@@ -130,7 +130,7 @@ describe("assertWithinModelRowLimit", () => {
       // Raising the cap IS a remedy here, unlike the unserializable case.
       expect(() =>
          assertWithinModelRowLimit(1001, 1000, "model_query"),
-      ).toThrow("PUBLISHER_MAX_QUERY_ROWS");
+      ).toThrow("PUBLISHER_QUERY_MAX_ROWS");
    });
 
    it("is disabled by a cap of 0", () => {
@@ -184,6 +184,38 @@ describe("assertWithinModelByteLimit", () => {
       } finally {
          measure.mockRestore();
       }
+   });
+});
+
+describe("the 413 names its cap as capType", () => {
+   const capTypeOf = (fn: () => unknown) => {
+      try {
+         fn();
+      } catch (error) {
+         return (error as PayloadTooLargeError).capType;
+      }
+      throw new Error("expected a throw");
+   };
+
+   it("rows, bytes and unserializable", () => {
+      expect(
+         capTypeOf(() => assertWithinModelRowLimit(1001, 1000, "model_query")),
+      ).toBe("rows");
+      expect(
+         capTypeOf(() =>
+            assertWithinModelByteLimit("x".repeat(500), 100, "model_query"),
+         ),
+      ).toBe("bytes");
+      expect(
+         capTypeOf(() =>
+            stringifyQueryResponse(
+               failingToSerialize(new RangeError("Invalid string length")),
+               100_000,
+               50_000_000,
+               "model_query",
+            ),
+         ),
+      ).toBe("unserializable");
    });
 });
 
@@ -248,7 +280,7 @@ describe("stringifyQueryResponse", () => {
       expect(message).toContain("filter wide values");
       // Raising the cap cannot help a response that will not serialize at any
       // cap, so the byte-cap message's third remedy must not be repeated here.
-      expect(message).not.toContain("PUBLISHER_MAX_RESPONSE_BYTES");
+      expect(message).not.toContain("PUBLISHER_QUERY_MAX_RESPONSE_BYTES");
    });
 
    it("omits the cap from the message when the byte cap is disabled", () => {
@@ -257,7 +289,7 @@ describe("stringifyQueryResponse", () => {
       );
       let message = "";
       try {
-         stringifyQueryResponse(tooBig, 42, 0, "notebook_cell");
+         stringifyQueryResponse(tooBig, 42, 0, "model_query");
       } catch (error) {
          message = (error as Error).message;
       }

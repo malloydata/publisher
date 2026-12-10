@@ -39,12 +39,12 @@ const FILES: Record<string, string> = {
       `source: s is duckdb.sql("select 1 as x") extend {\n` +
       `   view: v is { group_by: x }\n` +
       `}\n`,
-   "grid.malloy": `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`,
-   "story.malloy": `## artifact { layout=linear tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "grid.malloy": `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "story.malloy": `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
    // `kind=` is no longer read: a tag that makes no report.
    "old.malloy": `## artifact { kind=dashboard tiles=["s -> v"] }\nimport "base.malloy"\n`,
    // A linear tag with no tiles is the retired cell format: no report either.
-   "cells.malloy": `## artifact { layout=linear }\nimport "base.malloy"\nrun: s -> v\n`,
+   "cells.malloy": `## artifact { layout="linear" }\nimport "base.malloy"\nrun: s -> v\n`,
    "legacy.malloynb": `>>>markdown\n# A legacy notebook\n`,
 };
 

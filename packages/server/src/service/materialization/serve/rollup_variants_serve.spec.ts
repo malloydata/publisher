@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
@@ -10,10 +9,11 @@ import {
    type PersistedResultFixture,
    pinnedOf,
 } from "../../../test_helpers/persisted_result_fixture";
-import type { Binding } from "../domain/binding";
+import {
+   contractWithoutPassedKeys,
+   keyUniquenessOfContract,
+} from "../domain/column_contract";
 import { LegDecline } from "../domain/leg_decline";
-import { splitSourceID } from "../domain/table_plans";
-import { rollupCompanionURLOf } from "../text/read_text";
 
 /**
  * The rollup leg against a real compile: which queries a rollup reproduces
@@ -27,7 +27,7 @@ const MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 'east'), (20, 'B', 'west')) AS t(amount, category, region)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
   measure: n is count()
   view: by_cat is { group_by: category; aggregate: total }
@@ -57,13 +57,13 @@ async function outcomeOf(
    };
 }
 
-describe("RollupVariantServe (colocated)", () => {
+describe("RollupVariantServe (database)", () => {
    let f: PersistedResultFixture;
    let tableId: string;
    beforeAll(async () => {
       f = await persistedResultFixture(MODEL);
       const planned = [...f.catalog.planned.values()].find(
-         (t) => t.origin === "preaggregate",
+         (t) => t.origin === "rollup",
       );
       if (!planned) throw new Error("no rollup planned");
       tableId = planned.sourceEntityId;
@@ -182,18 +182,13 @@ describe("RollupVariantServe (colocated)", () => {
       });
    });
 
-   it("declines a query that sets its own time zone", async () => {
-      expect(
-         await outcomeOf(
-            attempt(
-               "run: orders -> { timezone: 'UTC'; group_by: category; aggregate: total }",
-            ),
-         ),
-      ).toMatchObject({
-         code: "rollup_time_zone",
-         detail:
-            "the query sets its own time zone, and the rollup was built in the model's",
-      });
+   it("answers a query that sets its own time zone and reads no time (A5)", async () => {
+      // Nothing it reads depends on a zone; one reading a stored truncation
+      // is declined `rollup_time_zone` (r4/rollup_gaps).
+      const answer = await attempt(
+         "run: orders -> { timezone: 'America/New_York'; group_by: category; aggregate: total }",
+      );
+      expect(answer.rollupSourceName).toBeDefined();
    });
 
    it("declines an extension that filters the rolled-up source's rows", async () => {
@@ -245,114 +240,93 @@ describe("RollupVariantServe (colocated)", () => {
    });
 });
 
-const STORAGE_MODEL = `##! experimental { persistence composite_sources }
+const HELD_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 'east'), (20, 'B', 'west')) AS t(amount, category, region)
 """) extend {
-  #(preaggregate) grain=["category"] storage="lake"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
 
-describe("RollupVariantServe (storage=)", () => {
+/**
+ * A database rollup altered outside its build: read through a typed source
+ * over the columns its table holds now, on its own connection.
+ */
+describe("RollupVariantServe (a table altered outside its build)", () => {
    let f: PersistedResultFixture;
-   let noDestination: PersistedResultFixture;
+   let tableId: string;
    const query = "run: orders -> { group_by: category; aggregate: total }";
+   const STORED = [
+      { name: "category", type: "VARCHAR" },
+      { name: "total__partial", type: "DOUBLE" },
+   ];
 
-   function bindingFor(
-      fixture: PersistedResultFixture,
-      over: Partial<Binding> = {},
-   ): Binding {
-      const [rollup] = fixture.rollups.rollups();
-      const declared = splitSourceID(rollup.baseSourceID);
-      const companion = rollupCompanionURLOf(declared!.url);
-      return {
-         kind: "rollup",
-         tier: "storage",
-         sourceName: rollup.rollupSourceName,
-         sourceIDs: [`${rollup.rollupSourceName}@${companion!.href}`],
-         destinationName: "lake",
-         virtualHandle: "vh_rollup",
-         tablePath: "main.rollup_t",
-         schema: [
-            { name: "category", type: "VARCHAR" },
-            { name: "total__partial", type: "DOUBLE" },
-         ],
-         ...over,
-      };
-   }
-
-   beforeAll(async () => {
-      f = await persistedResultFixture(STORAGE_MODEL, {
-         noBuildPlan: true,
-         destinations: { lake: new DuckDBConnection("lake", ":memory:") },
-      });
-      noDestination = await persistedResultFixture(STORAGE_MODEL, {
-         noBuildPlan: true,
-      });
-   });
-   afterAll(async () => {
-      await f?.cleanup();
-      await noDestination?.cleanup();
-   });
-
-   it("lists only the storage rollup bindings of a pin", () => {
-      const mine = bindingFor(f);
-      const pinned = pinnedOf([
-         mine,
-         { ...mine, kind: "persist" },
-         { ...mine, tier: "colocated" },
-      ]);
-      expect(f.rollups.rollupBindings(pinned, "bound")).toEqual([mine]);
-      expect(f.rollups.rollupBindings(pinned, "fresh")).toEqual([mine]);
-   });
-
-   it("answers from the stored table through its destination", async () => {
-      const binding = bindingFor(f);
-      const answer = await f.rollups.attempt({
+   function attempt(
+      columns: { name: string; type: string }[] = STORED,
+      pinned = pinnedHeld(columns),
+   ) {
+      return f.rollups.attempt({
          queryString: query,
          givens: undefined,
          authorRunnable: f.materializer.loadQuery(query),
-         pinned: pinnedOf([binding]),
+         pinned,
       });
-      expect(answer.binding).toBe(binding);
+   }
+
+   function pinnedHeld(columns: { name: string; type: string }[]) {
+      return pinnedOf([], {
+         [tableId]: {
+            tableName: "main.rollup_t",
+            heldRead: { connectionName: "duckdb", columns },
+         },
+      } as never);
+   }
+
+   beforeAll(async () => {
+      f = await persistedResultFixture(HELD_MODEL);
+      const planned = [...f.catalog.planned.values()].find(
+         (t) => t.origin === "rollup",
+      );
+      if (!planned) throw new Error("no rollup planned");
+      tableId = planned.sourceEntityId;
+   });
+   afterAll(async () => {
+      await f?.cleanup();
+   });
+
+   it("answers from the stored table through its typed source", async () => {
+      const answer = await attempt();
+      expect(answer.binding).toMatchObject({
+         tier: "database",
+         connectionName: "duckdb",
+         tablePath: "main.rollup_t",
+      });
       const { sql } = await answer.runnable.getPreparedResult({
          virtualMap: answer.virtualMap,
       } as never);
-      expect(sql).toContain('"main"."rollup_t"');
+      expect(sql).toContain("rollup_t");
    });
 
-   it("declines a fresh binding with no destination to read it as not built", async () => {
-      expect(
-         await outcomeOf(
-            noDestination.rollups.attempt({
-               queryString: query,
-               givens: undefined,
-               authorRunnable: noDestination.materializer.loadQuery(query),
-               pinned: pinnedOf([bindingFor(noDestination)]),
-            }),
-         ),
-      ).toMatchObject({ code: "rollup_not_built" });
+   // P3-06..09: a table a Snowflake session stored with its aliases folded
+   // upper-case is matched by a unique case fold, as the served copy matches.
+   it("P3-07: answers from a stored table whose columns a warehouse upper-cased", async () => {
+      const answer = await attempt([
+         { name: "CATEGORY", type: "VARCHAR" },
+         { name: "TOTAL__PARTIAL", type: "DOUBLE" },
+      ]);
+      expect(answer.binding?.tablePath).toBe("main.rollup_t");
    });
 
    it("refuses, as a stored column live's type cannot read, a stored partial whose type the measure cannot merge, without a warning", async () => {
       const warn = sinon.stub(logger, "warn");
       try {
-         const binding = bindingFor(f, {
-            virtualHandle: "vh_text",
-            schema: [
-               { name: "category", type: "VARCHAR" },
-               { name: "total__partial", type: "VARCHAR" },
-            ],
-         });
          expect(
             await outcomeOf(
-               f.rollups.attempt({
-                  queryString: query,
-                  givens: undefined,
-                  authorRunnable: f.materializer.loadQuery(query),
-                  pinned: pinnedOf([binding]),
-               }),
+               attempt([
+                  { name: "category", type: "VARCHAR" },
+                  { name: "total__partial", type: "VARCHAR" },
+               ]),
             ),
          ).toMatchObject({
             code: "rollup_missing_field",
@@ -368,23 +342,11 @@ describe("RollupVariantServe (storage=)", () => {
    it("warns once for a variant that does not compile, however many queries it declines", async () => {
       const warn = sinon.stub(logger, "warn");
       try {
-         const binding = bindingFor(f, {
-            virtualHandle: "vh_missing_partial",
-            schema: [{ name: "category", type: "VARCHAR" }],
-         });
          // One snapshot of the bindings, as every query until they change reads.
-         const pinned = pinnedOf([binding]);
+         const columns = [{ name: "category", type: "VARCHAR" }];
+         const pinned = pinnedHeld(columns);
          for (let i = 0; i < 3; i++) {
-            expect(
-               await outcomeOf(
-                  f.rollups.attempt({
-                     queryString: query,
-                     givens: undefined,
-                     authorRunnable: f.materializer.loadQuery(query),
-                     pinned,
-                  }),
-               ),
-            ).toMatchObject({
+            expect(await outcomeOf(attempt(columns, pinned))).toMatchObject({
                code: "rollup_missing_field",
                detail: "the query does not compile against the rollup",
             });
@@ -394,7 +356,7 @@ describe("RollupVariantServe (storage=)", () => {
             .filter(
                (call) =>
                   (call.args as unknown as [string])[0] ===
-                  "A #(preaggregate) rollup variant did not compile",
+                  "A #(rollup) rollup variant did not compile; the query is answered live",
             );
          expect(compileWarnings.length).toBe(1);
       } finally {
@@ -407,13 +369,13 @@ const JOIN_MODEL = `source: segments is duckdb.sql("""
   select * from (values (10, 1, 'p', 2.0), (11, 1, 'q', 3.0)) as t(seg_id, flight_id, kind, miles)
 """) extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 
 source: crew is duckdb.sql("select * from (values (1, 3)) as t(flight_id, size)") extend {
   primary_key: flight_id
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
 }
 
@@ -518,7 +480,10 @@ describe("RollupVariantServe (a joined source's rollup, read through the join)",
       expect(
          await outcomeOf(
             attempt(query, {
-               segments: { parentKeys: { [flightsID]: false } },
+               segments: {
+                  parentKeys: { [flightsID]: false },
+                  parentKeyColumns: { [flightsID]: "id" },
+               },
             }),
          ),
       ).toMatchObject({
@@ -526,9 +491,29 @@ describe("RollupVariantServe (a joined source's rollup, read through the join)",
          detail:
             "the query source holds a value of its primary key `id` more than once or NULL, so a row of the rollup of `segments` would be read once per row that shares it",
       });
+      // A check of the key `flights` declared at build, not now, says nothing.
       expect(
          await outcomeOf(
-            attempt(query, { segments: { parentKeys: { [flightsID]: true } } }),
+            attempt(query, {
+               segments: {
+                  parentKeys: { [flightsID]: true },
+                  parentKeyColumns: { [flightsID]: "old_id" },
+               },
+            }),
+         ),
+      ).toMatchObject({
+         code: "rollup_count_semantics",
+         detail:
+            "the query source's primary key `id` was not checked unique and never NULL when the rollup of `segments` was built, so a row of it could be read once per row that shares it",
+      });
+      expect(
+         await outcomeOf(
+            attempt(query, {
+               segments: {
+                  parentKeys: { [flightsID]: true },
+                  parentKeyColumns: { [flightsID]: "id" },
+               },
+            }),
          ),
       ).toMatchObject({
          code: "rollup_count_semantics",
@@ -536,8 +521,45 @@ describe("RollupVariantServe (a joined source's rollup, read through the join)",
             "`segments`'s primary key `seg_id` was not checked unique and never NULL when its rollup was built, and live counts and sums `segments.seg_miles` once per non-NULL key where its rollup reads every row",
       });
       const answer = await attempt(query, {
-         segments: { parentKeys: { [flightsID]: true, [segmentsID]: true } },
+         segments: {
+            parentKeys: { [flightsID]: true, [segmentsID]: true },
+            parentKeyColumns: { [flightsID]: "id", [segmentsID]: "seg_id" },
+         },
       });
+      expect(answer.rollupSourceName).toStartWith("segments__rollup__");
+   });
+
+   it("declines a join_many read beside a join_one whose rollup's build found its key repeated, also while a run is active", async () => {
+      const query =
+         "run: flights -> { group_by: crew.size; aggregate: segments.seg_miles }";
+      const segments = {
+         parentKeys: { [flightsID]: true, [segmentsID]: true },
+         parentKeyColumns: { [flightsID]: "id", [segmentsID]: "seg_id" },
+      };
+      // `crew`'s contract as the store holds it, and as a bind reads it while
+      // a run of the package is active: only a passed check is stripped, so
+      // the repeat is still known.
+      const crewContract = {
+         v: 1,
+         dialect: "duckdb",
+         columns: [],
+         keys: { "rollup:flight_id": { unique: false, level: "rollup" } },
+      };
+      const whileRunning = keyUniquenessOfContract(
+         contractWithoutPassedKeys(crewContract),
+         [],
+      );
+      expect(whileRunning).toEqual({ keyColumn: "flight_id", unique: false });
+      expect(
+         await outcomeOf(attempt(query, { segments, crew: whileRunning })),
+      ).toMatchObject({
+         code: "rollup_count_semantics",
+         detail:
+            "the query reads the join_one `crew`, whose key the data holds more than once, so live repeats rows through it",
+      });
+      // Unknown is served (known limitation 29): what stripping every check
+      // would have done.
+      const answer = await attempt(query, { segments });
       expect(answer.rollupSourceName).toStartWith("segments__rollup__");
    });
 
@@ -563,5 +585,62 @@ describe("RollupVariantServe (a joined source's rollup, read through the join)",
             ),
          ),
       ).toEqual({ name: "NoRollupForQuery", detail: "no rollup" });
+   });
+});
+
+const FOLDED_MODEL = `##! experimental { persistence composite_sources }
+source: trips_named is duckdb.sql("select * from (values (1, 1)) as t(trip_id, station_id)") extend {
+  primary_key: trip_id
+  #(rollup) grain=["station_id"] name="scratch.trips_by_station"
+  measure: trip_count is count()
+}
+
+source: trips_default is duckdb.sql("select * from (values (1, 1)) as t(trip_id, station_id)") extend {
+  primary_key: trip_id
+  #(rollup) grain=["station_id"]
+  measure: trip_count is count()
+}
+`;
+
+/**
+ * Campaign R-01: two rollups of one build placed apart are two addresses that
+ * Malloy files under one key. The moved one is read under that key, also
+ * when the manifest holds no entry at the key (its twin stored elsewhere, or
+ * not built), where before its compile recomputed and it read as NOT_BUILT.
+ */
+describe("RollupVariantServe (a rollup whose address is not Malloy's key)", () => {
+   let f: PersistedResultFixture;
+   let named: { sourceEntityId: string; compilerKey?: string };
+   beforeAll(async () => {
+      f = await persistedResultFixture(FOLDED_MODEL);
+      const found = [...f.catalog.planned.values()].find((t) =>
+         t.name.startsWith("trips_named__rollup__"),
+      );
+      if (!found) throw new Error("no rollup of trips_named planned");
+      named = found;
+   });
+   afterAll(async () => {
+      await f?.cleanup();
+   });
+
+   it("answers from its own table with only its own entry bound", async () => {
+      expect(named.compilerKey).toBeDefined();
+      expect(named.compilerKey).not.toBe(named.sourceEntityId);
+      const query =
+         "run: trips_named -> { group_by: station_id; aggregate: trip_count }";
+      const entries = {
+         [named.sourceEntityId]: { tableName: "named_rollup_t" },
+      };
+      const answer = await f.rollups.attempt({
+         queryString: query,
+         givens: undefined,
+         authorRunnable: f.materializer.loadQuery(query),
+         pinned: pinnedOf([], entries as never),
+      });
+      expect(answer.databaseTablePath).toBe("named_rollup_t");
+      expect(answer.keyedTable).toEqual({
+         tableId: named.sourceEntityId,
+         compilerKey: named.compilerKey!,
+      });
    });
 });

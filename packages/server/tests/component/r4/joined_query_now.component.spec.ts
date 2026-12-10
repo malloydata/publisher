@@ -3,7 +3,7 @@
 
 /**
  * A join to a query-shaped source whose query reads the current time, under
- * v2 `#(materialize)` and `#(preaggregate)`, at a pinned clock that then
+ * v2 `#(materialize)` and `#(rollup)`, at a pinned clock that then
  * moves. Every value read through the join depends on `now`, so a dimension
  * that reads it is computed at read, never stored, and a rollup measure that
  * reads it is not built, nor is a rollup grain that reads it, nor a
@@ -15,7 +15,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -47,23 +46,19 @@ function sumN(rows: Record<string, unknown>[], key: string): number {
 }
 
 describe("#(materialize): a join to a query-shaped source that reads now", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: m is ev extend {
   join_one: r is recent_ids on r.id = id
   dimension: in_window is r.id is not null
   measure: n is count()
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: mi is ev extend {
   join_one: r is recent_ids on r.id = id
   dimension: in_window is r.id is not null
@@ -77,7 +72,6 @@ source: mi is ev extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -102,7 +96,7 @@ source: mi is ev extend {
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          // `mi` is refused for its inline= and answers live (a query
          // through `m`'s join is answered live as before).
-         if (src !== "m") expect(run.servedFrom).not.toBe("storage");
+         if (src !== "m") expect(run.servedFrom).not.toBe("database");
          expect(
             sumN(
                run.live.filter((r) => r.in_window === true),
@@ -113,23 +107,19 @@ source: mi is ev extend {
    }
 });
 
-describe("#(preaggregate): a measure read through a join to a query-shaped source that reads now", () => {
-   let restore: () => void;
+describe("#(rollup): a measure read through a join to a query-shaped source that reads now", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `${BASE}
 source: p is ev extend {
   join_one: r is recent_ids on r.id = id
-  #(preaggregate) grain=["g"]
+  #(rollup) grain=["g"]
   measure: in_window is count(r.id)
   dimension: in_w is r.id is not null
-  #(preaggregate) grain=["g"]
-  #(preaggregate) grain=["in_w"]
+  #(rollup) grain=["g"]
+  #(rollup) grain=["in_w"]
   measure: total is amt.sum()
 }
 `,
@@ -140,7 +130,6 @@ source: p is ev extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 

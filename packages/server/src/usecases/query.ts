@@ -18,12 +18,18 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import { BadRequestError, ModelNotFoundError } from "../errors";
+import {
+   BadRequestError,
+   modelNotQueryable,
+   StorageAccessDeniedError,
+} from "../errors";
 import type { QuerySlotHandle, QuerySlots } from "../query_concurrency";
 import {
    type AccessIdentity,
    type AccessRecordBase,
+   type QueryAudit,
    recordRefusal,
+   runUnrecorded,
    withAccessRecord,
 } from "../service/access_record";
 import type { Environment } from "../service/environment";
@@ -40,6 +46,7 @@ import {
 } from "../service/query_metadata";
 import type { VersionRef } from "../service/identity";
 import { resolveQueryModel, runModelQuery } from "../service/run_model_query";
+import { assertAnnotationsWithinLimits } from "../service/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
 export interface QueryCommand {
@@ -62,6 +69,8 @@ export interface QueryCommand {
    includeHiddenFilesAndSources?: boolean;
    /** Aborted when the client goes away: cancels the query, and the record says so. */
    clientSignal?: AbortSignal;
+   /** The query's timeout, when it is not PUBLISHER_QUERY_TIMEOUT_MS (a value lookup's). */
+   timeoutMs?: number;
    /** The caller from the deployment's header and the trace id, for the access record. */
    identity: AccessIdentity;
 }
@@ -131,6 +140,13 @@ export interface QueryTransportOptions {
     * setup failure. Not told of the {@link modelNotFound} refusal.
     */
    onSetupError?: (error: unknown) => void;
+   /**
+    * A query the system issues for itself (the value-index build at package
+    * load): no caller asked for it, so it is owed no access record. It sends
+    * one set of givens to every model in a package, and Malloy refuses a
+    * given the model does not declare, so each model gets only its own.
+    */
+   system?: boolean;
 }
 
 /** What {@link resolveQueryTarget} reads from a transport's options. */
@@ -188,8 +204,7 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
    resolveModel: resolveCommandModel,
    // Worded exactly as Model.assertQueryBoundaryEarly's generic refusal, so
    // a 404 cannot tell a gated hidden file from a missing one.
-   modelNotFound: ({ modelPath }) =>
-      new ModelNotFoundError(`No queryable model "${modelPath}".`),
+   modelNotFound: ({ modelPath }) => modelNotQueryable(modelPath),
    // From the `x-publisher-bypass-authorize` header the route reads.
    honorBypassAuthorize: true,
    // The route's QuerySlots middleware holds the slot for the whole request.
@@ -269,93 +284,93 @@ export class QueryUseCase {
       options: QueryTransportOptions,
       present: (outcome: QueryOutcome) => T | Promise<T>,
    ): Promise<T> {
-      return withAccessRecord(
-         accessBase(command),
-         command.clientSignal,
-         async (audit) => {
-            if (options.precondition) throw options.precondition;
-            // The transports pass the request body's fields through as they
-            // arrived (MCP types them; REST does not): a non-string here is
-            // the caller's mistake, refused as a 400 inside the record.
-            assertOptionalStrings(command);
+      const recorded = (run: (audit: QueryAudit) => Promise<T>) =>
+         options.system
+            ? runUnrecorded(run)
+            : withAccessRecord(accessBase(command), command.clientSignal, run);
+      return recorded(async (audit) => {
+         if (options.precondition) throw options.precondition;
+         // The transports pass the request body's fields through as they
+         // arrived (MCP types them; REST does not): a non-string here is
+         // the caller's mistake, refused as a 400 inside the record.
+         assertOptionalStrings(command);
+         assertAnnotationsWithinLimits(
+            [command.query, command.sourceName, command.queryName].filter(
+               (text): text is string => typeof text === "string",
+            ),
+         );
 
-            let requestMetadata: QueryMetadata | undefined;
-            let queryClass: QueryClass | undefined;
-            try {
-               requestMetadata = parseSuppliedQueryMetadata(
-                  command.queryMetadata,
-               );
-               queryClass = parseQueryClass(command.queryClass);
-            } catch (error) {
-               throw new BadRequestError((error as Error).message);
+         let requestMetadata: QueryMetadata | undefined;
+         let queryClass: QueryClass | undefined;
+         try {
+            requestMetadata = parseSuppliedQueryMetadata(command.queryMetadata);
+            queryClass = parseQueryClass(command.queryClass);
+         } catch (error) {
+            throw new BadRequestError((error as Error).message);
+         }
+
+         const { environment, pkg, model } = await resolveQueryTarget(
+            this.environmentStore,
+            command,
+            options,
+         );
+         const version = pkg.getVersionId();
+         if (version) audit.version = version;
+         if (!model) throw options.modelNotFound(command);
+
+         let querySlot: QuerySlotHandle | null = null;
+         try {
+            if (options.querySlotLabel !== undefined) {
+               querySlot = this.querySlots.tryAcquire(options.querySlotLabel);
             }
-
-            const { environment, pkg, model } = await resolveQueryTarget(
-               this.environmentStore,
-               command,
-               options,
+            const queryMetadataInput = buildQueryMetadataInput({
+               environmentName: command.environmentName,
+               environment,
+               pkg,
+               request: requestMetadata,
+               queryClass,
+               // The version that answered (latest when none was named),
+               // not the raw request value.
+               version,
+               noLayersLogMessage: options.noLayersLogMessage,
+            });
+            const target = !options.adHocRunsAlone
+               ? {
+                    sourceName: command.sourceName,
+                    queryName: command.queryName,
+                    query: command.query,
+                 }
+               : command.query
+                 ? { query: command.query }
+                 : {
+                      sourceName: command.sourceName,
+                      queryName: command.queryName,
+                   };
+            const result = await withStorageRefusalJudged(environment, () =>
+               runModelQuery(audit, pkg, command.modelPath, model, {
+                  ...target,
+                  filterParams: command.filterParams,
+                  bypassFilters: command.bypassFilters,
+                  givens: options.system
+                     ? declaredOnly(command.givens, model.getGivens())
+                     : command.givens,
+                  queryMetadataInput,
+                  shape: options.shape,
+                  bypassAuthorize: options.honorBypassAuthorize
+                     ? command.bypassAuthorize
+                     : false,
+                  includeHiddenFilesAndSources:
+                     command.includeHiddenFilesAndSources,
+                  clientSignal: command.clientSignal,
+                  timeoutMs: command.timeoutMs,
+               }),
             );
-            const version = pkg.getVersionId();
-            if (version) audit.version = version;
-            if (!model) throw options.modelNotFound(command);
-
-            let querySlot: QuerySlotHandle | null = null;
-            try {
-               if (options.querySlotLabel !== undefined) {
-                  querySlot = this.querySlots.tryAcquire(
-                     options.querySlotLabel,
-                  );
-               }
-               const queryMetadataInput = buildQueryMetadataInput({
-                  environmentName: command.environmentName,
-                  environment,
-                  pkg,
-                  request: requestMetadata,
-                  queryClass,
-                  // The version that answered (latest when none was named),
-                  // not the raw request value.
-                  version,
-                  noLayersLogMessage: options.noLayersLogMessage,
-               });
-               const target = !options.adHocRunsAlone
-                  ? {
-                       sourceName: command.sourceName,
-                       queryName: command.queryName,
-                       query: command.query,
-                    }
-                  : command.query
-                    ? { query: command.query }
-                    : {
-                         sourceName: command.sourceName,
-                         queryName: command.queryName,
-                      };
-               const result = await runModelQuery(
-                  audit,
-                  pkg,
-                  command.modelPath,
-                  model,
-                  {
-                     ...target,
-                     filterParams: command.filterParams,
-                     bypassFilters: command.bypassFilters,
-                     givens: command.givens,
-                     queryMetadataInput,
-                     shape: options.shape,
-                     bypassAuthorize: options.honorBypassAuthorize
-                        ? command.bypassAuthorize
-                        : false,
-                     includeHiddenFilesAndSources:
-                        command.includeHiddenFilesAndSources,
-                     clientSignal: command.clientSignal,
-                  },
-               );
-               return await present({ pkg, version, result });
-            } finally {
-               // Idempotent, so a double-fault cannot double-decrement.
-               querySlot?.release();
-            }
-         },
-      );
+            return await present({ pkg, version, result });
+         } finally {
+            // Idempotent, so a double-fault cannot double-decrement.
+            querySlot?.release();
+         }
+      });
    }
 
    /**
@@ -376,5 +391,38 @@ export class QueryUseCase {
       error: Error,
    ): Promise<void> {
       return recordRefusal(accessBase(command), error);
+   }
+}
+
+/** `givens` cut to the ones `declared` names; undefined when none are left. */
+function declaredOnly(
+   givens: Record<string, GivenValue> | undefined,
+   declared: ReadonlyArray<{ name?: string }>,
+): Record<string, GivenValue> | undefined {
+   if (!givens) return undefined;
+   const names = new Set(declared.map((g) => g.name));
+   const kept = Object.entries(givens).filter(([name]) => names.has(name));
+   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
+/**
+ * Run `query`, judging a storage refusal it throws against `environment`: a
+ * path the environment configures is the storage credentials' fault, any
+ * other perhaps a path the query names (StorageAccessDeniedError.managed).
+ */
+async function withStorageRefusalJudged<T>(
+   environment: Pick<Environment, "isConfiguredStorageUrl">,
+   query: () => Promise<T>,
+): Promise<T> {
+   try {
+      return await query();
+   } catch (error) {
+      if (
+         error instanceof StorageAccessDeniedError &&
+         error.url !== undefined
+      ) {
+         error.managed = environment.isConfiguredStorageUrl(error.url);
+      }
+      throw error;
    }
 }

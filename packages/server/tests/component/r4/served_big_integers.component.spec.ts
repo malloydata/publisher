@@ -8,9 +8,8 @@
  * 9007199254740992 where live, on DuckDB, keeps every digit. Each stored
  * serving path now reads a column whose author field Malloy types as a
  * `bigint` number through its native type (`::"HUGEINT"`), so it stays served
- * from the table and comes back exact: the served copy over `#@ persist
- * storage=` and over `#(materialize)`, `storage=` and colocated, and the
- * storage serve shape. A column no cast reads exactly is left out per query.
+ * from the table and comes back exact: the served copy over `#@ persist` and
+ * over `#(materialize)`. A column no cast reads exactly is left out per query.
  *
  * On Postgres live itself rounds (its rows come back through JSON): served
  * equals that, never more precise. Run with `PUBLISHER_TEST_POSTGRES_URL`.
@@ -33,6 +32,7 @@ import {
    type R4Fixture,
    type R4Scenario,
    type Row,
+   itLeavesNoServedCopyProblem,
 } from "./harness";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -177,16 +177,16 @@ function models(w: string, schema: string) {
       persist: `##! experimental { persistence }
 source: base is ${t("big")}
 
-#@ persist name="sp" storage="lake"
+#@ persist
 source: s is base -> { select: * } extend {
   ${own}
 }
 `,
       materialize: (
-         storage: string,
+         name: string,
       ) => `source: par is ${t("par")} extend { primary_key: pid }
 
-#(materialize) ${storage} inline=["par"]
+#(materialize) ${name} inline=["par"]
 source: s is ${t("big")} extend {
   ${own}
   join_one: par with pid
@@ -208,8 +208,8 @@ const duckdbCases = [...DUCKDB_CASES, ...AUTHOR_FIELD_CASES];
 
 const tiers: Tier[] = [
    {
-      label: "#@ persist storage=, served copy",
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      label: "#@ persist, served copy",
+      env: {},
       cases: duckdbCases,
       scenario: async () => ({
          files: { "m.malloy": models("duckdb", "").persist },
@@ -217,20 +217,8 @@ const tiers: Tier[] = [
       }),
    },
    {
-      label: "#(materialize) storage=",
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      cases: [...duckdbCases, ...JOIN_CASES],
-      scenario: async () => ({
-         files: {
-            "m.malloy": models("duckdb", "").materialize('storage="lake"'),
-         },
-         seedSql: seed("", true),
-         materialize: true,
-      }),
-   },
-   {
-      label: "colocated #(materialize), DuckDB",
-      env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+      label: "database #(materialize), DuckDB",
+      env: {},
       cases: [...duckdbCases, ...JOIN_CASES],
       scenario: async () => ({
          files: {
@@ -243,11 +231,8 @@ const tiers: Tier[] = [
    ...(POSTGRES_URL
       ? [
            {
-              label: "colocated #(materialize), Postgres",
-              env: {
-                 PERSIST_STORAGE_MODE: "off",
-                 PUBLISHER_MATERIALIZE: "true",
-              },
+              label: "database #(materialize), Postgres",
+              env: {},
               cases: [...duckdbCases, ...JOIN_CASES].filter(
                  (c) => !c.duckdbOnly,
               ),
@@ -286,7 +271,7 @@ const tiers: Tier[] = [
 ];
 
 for (const tier of tiers) {
-   describe(`R4: integers past 2^53 served from storage equal live (${tier.label})`, () => {
+   describe(`R4: integers past 2^53 served from a table equal live (${tier.label})`, () => {
       let restore: () => void;
       let fixture: R4Fixture;
       let cleanup: (() => Promise<void>) | undefined;
@@ -302,9 +287,7 @@ for (const tier of tiers) {
          await cleanup?.();
       });
 
-      it("compiles the served copy with no problem", async () => {
-         expect(await fixture.servedCopyProblems()).toEqual([]);
-      });
+      itLeavesNoServedCopyProblem(() => fixture);
 
       for (const c of tier.cases) {
          it(c.name, async () => {
@@ -353,24 +336,17 @@ for (const tier of tiers) {
  */
 {
    describe("R4: a big-integer column no cast reads exactly is left out per query (served copy)", () => {
-      let restore: () => void;
       let fixture: R4Fixture;
       beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-            },
-         }).restore;
          fixture = await buildScenario({
             files: {
                "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('big')
 
-#@ persist name="plain" storage="lake"
+#@ persist
 source: plain is base -> { select: * }
 ${`
-#@ persist name="sp" storage="lake"
+#@ persist
 source: s is base -> { select: * } extend {
   measure: id_total is id.sum()
 }
@@ -379,14 +355,14 @@ source: s is base -> { select: * } extend {
             seedSql: seed("", true),
          });
          // The captured schema of a table whose `id` lost its digits.
+         const asDouble = (c: { name: string; type: string }) =>
+            c.name === "id" ? { ...c, type: "DOUBLE" } : c;
          for (const b of fixture.bindings) {
-            b.schema = b.schema.map((c) =>
-               c.name === "id" ? { ...c, type: "DOUBLE" } : c,
-            );
+            b.schema = b.schema.map(asDouble);
+            b.nativeSchema = b.nativeSchema?.map(asDouble);
          }
       });
       afterAll(async () => {
-         restore();
          await disposeScenarios();
       });
 
@@ -415,7 +391,7 @@ source: s is base -> { select: * } extend {
          const { live, served } = await answer(
             "run: plain -> { group_by: g; aggregate: n is count(), sm is small.sum() }",
          );
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
          expect(rowDifference(live.rows, served.rows)).toBeUndefined();
       });
 
@@ -436,17 +412,16 @@ source: s is base -> { select: * } extend {
 }
 
 /**
- * The v1 cutover's colocated tables (`#@ persist` with no `storage=`, under
- * the v1 cutover): the served copy reads them in the source's
+ * The v1 cutover's database tables (`#@ persist`, under the v1 cutover): the served copy reads them in the source's
  * own warehouse, and a big-integer column through the warehouse's own bigint
  * type, so it stays served and exact.
  */
-describe("R4: integers past 2^53 served from storage equal live (v1 colocated #@ persist, the v1 cutover)", () => {
+describe("R4: integers past 2^53 served from a table equal live (v1 database #@ persist, the v1 cutover)", () => {
    const values = seed("", true)[0].replace(/^CREATE TABLE big AS /, "");
    const model = `##! experimental { persistence }
 source: base is duckdb.sql("""${values}""")
 
-#@ persist name="r4_big_v1"
+#@ persist
 source: s is base -> { select: * } extend {
   primary_key: id
   dimension: id_next is id + 1
@@ -472,8 +447,8 @@ source: s is base -> { select: * } extend {
       await freshLoadPool();
    });
 
-   it("binds the table colocated", () => {
-      expect(fixture.built).toEqual([{ name: "s", tier: "colocated" }]);
+   it("binds the table database", () => {
+      expect(fixture.built).toEqual([{ name: "s", tier: "database" }]);
    });
 
    for (const c of duckdbCases) {
@@ -513,7 +488,7 @@ const PAST_HUGEINT = 2n ** 127n;
 const HALF_PAST_INT64 = 6000000000000000001n;
 
 /**
- * A colocated column wider than any type Malloy names for a `bigint` number
+ * A database column wider than any type Malloy names for a `bigint` number
  * (review of #1714): read through a cast to exactly the type its build
  * captured from the warehouse's catalog, or, with no such cast, answered
  * live. Never narrowed: a served read that fails where live answers is a
@@ -636,13 +611,13 @@ source: s is pg.table('${schema}.v') -> {
 ];
 
 for (const tier of narrowingTiers) {
-   describe(`R4: a colocated big integer wider than Malloy's bigint type is never narrowed (${tier.label})`, () => {
+   describe(`R4: a database big integer wider than Malloy's bigint type is never narrowed (${tier.label})`, () => {
       let restore: () => void;
       let fixture: R4Fixture;
       let cleanup: (() => Promise<void>) | undefined;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          const scenario = await tier.scenario();
          cleanup = scenario.cleanup;

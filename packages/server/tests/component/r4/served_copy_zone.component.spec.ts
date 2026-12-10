@@ -24,14 +24,12 @@
  *   the alias): declined.
  *
  * Every answer, served or declined, equals live, and every decline is the
- * served copy's time-zone decline. Each runs on colocated tables, where the
- * join reads them on its own connection, and the core cases on `storage=`
- * tables in one destination with the joining source materialized too.
+ * served copy's time-zone decline. Each runs on database tables, where the
+ * join reads them on its own connection.
  */
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../src/logger";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -64,16 +62,9 @@ source: ev_ny is duckdb.table('ev') extend {
 }
 `;
 
-type Tier = "colocated" | "storage";
-
-/**
- * The model for one tier: colocated tables (`name=`), or `storage=` tables in
- * one destination, where `jb` is materialized too, so its join to `mzny` is
- * read from storage. The colocated model adds the join shapes.
- */
-function modelFor(tier: Tier): string {
-   const at = (name: string) =>
-      tier === "colocated" ? `name="${name}"` : `storage="lake"`;
+/** The model: database tables (`name=`), with the join shapes over them. */
+function modelFor(): string {
+   const at = (name: string) => `name="${name}"`;
    const core = `import "base.malloy"
 
 #(materialize) ${at("mzny_t")}
@@ -87,16 +78,6 @@ source: mz is ev_base extend {
   measure: total is amt.sum()
 }
 `;
-   if (tier === "storage") {
-      return `${core}
-#(materialize) storage="lake"
-source: jb is duckdb.table('ev') extend {
-  primary_key: id
-  join_one: mzny on id = mzny.id
-  measure: c is count()
-}
-`;
-   }
    return `${core}
 #(materialize) name="inh_t"
 source: inh is ev_ny extend {
@@ -133,11 +114,7 @@ interface Case {
    malloy: string;
    /** Answered live with the served copy's time-zone decline (else served). */
    declines?: true;
-   /** The tiers it runs in (default both). */
-   tiers?: Tier[];
 }
-
-const COLOCATED: Tier[] = ["colocated"];
 
 const CASES: Case[] = [
    // A table built in New York, read through a join.
@@ -157,85 +134,68 @@ const CASES: Case[] = [
       name: "a New York hour through a join, under the query's own New York zone",
       malloy:
          "run: jb -> { timezone: 'America/New_York'; group_by: mzny.ts_hr; aggregate: n is count(); order_by: ts_hr }",
-      tiers: COLOCATED,
    },
    {
       name: "a New York day through a join, under the query's own New York zone",
       malloy:
          "run: jb -> { timezone: 'America/New_York'; group_by: mzny.ts_day; aggregate: n is count(); order_by: ts_day }",
-      tiers: COLOCATED,
    },
    {
       name: "a zone-free measure through a join",
       malloy: "run: jb -> { aggregate: t is mzny.total }",
-      tiers: COLOCATED,
-   },
-   {
-      name: "a materialized joining source that reads no zoned value",
-      malloy: "run: jb -> { aggregate: c }",
-      tiers: ["storage"],
    },
    {
       name: "a New York hour through a join under a Los Angeles root",
       malloy:
          "run: jla -> { group_by: mzny.ts_hr; aggregate: n is count(); order_by: ts_hr }",
       declines: true,
-      tiers: COLOCATED,
    },
    {
       name: "a New York hour two joins deep",
       malloy:
          "run: jj -> { group_by: jb.mzny.ts_hr; aggregate: n is count(); order_by: ts_hr }",
       declines: true,
-      tiers: COLOCATED,
    },
    {
       name: "a New York hour through a join from an inline extension",
       malloy:
          "run: jb extend { dimension: z is 1 } -> { group_by: mzny.ts_hr; aggregate: n is count(); order_by: ts_hr }",
       declines: true,
-      tiers: COLOCATED,
    },
    {
       name: "a UTC hour through a join, under the query's New York zone",
       malloy:
          "run: jb -> { timezone: 'America/New_York'; group_by: mz.ts_hr; aggregate: n is count(); order_by: ts_hr }",
       declines: true,
-      tiers: COLOCATED,
    },
    // Two stored tables in different zones.
    {
       name: "a New York root's own hour, joining a UTC table",
       malloy:
          "run: mzj -> { group_by: ts_hr; aggregate: n is count(); order_by: ts_hr }",
-      tiers: COLOCATED,
    },
    {
       name: "a New York root's own hour, with a zone-free measure of the joined UTC table",
       malloy:
          "run: mzj -> { group_by: ts_hr; aggregate: t is mz.total; order_by: ts_hr }",
-      tiers: COLOCATED,
    },
    {
       name: "a UTC table's hour, joined from a New York root",
       malloy:
          "run: mzj -> { group_by: ts_hr2 is mz.ts_hr; aggregate: n is count(); order_by: ts_hr2 }",
       declines: true,
-      tiers: COLOCATED,
    },
    // An extension that inherits its zone from its base.
    {
       name: "an inherited New York hour, read directly",
       malloy:
          "run: inh -> { group_by: ts_hr; aggregate: n is count(); order_by: ts_hr }",
-      tiers: COLOCATED,
    },
    {
       name: "an inherited New York hour through a join, no zone set",
       malloy:
          "run: jb -> { group_by: inh.ts_hr; aggregate: n is count(); order_by: ts_hr }",
       declines: true,
-      tiers: COLOCATED,
    },
    // Direct reads.
    {
@@ -272,65 +232,60 @@ const CASES: Case[] = [
 ];
 
 /** The served copy's time-zone declines, whose messages each name a zone. */
-const ZONE_DECLINE = /another (time )?zone than/;
+/** The code a served copy declines a zone-dependent read with (its skip log's `code`). */
+const ZONE_DECLINE = "served_copy_time_zone";
 
-for (const tier of ["colocated", "storage"] as const) {
-   describe(`R4: a served-copy table is read in the zone it was built in, or answered live [${tier}]`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": modelFor(tier), "base.malloy": baseModel },
-            seedSql,
-            materialize: true,
-         });
+describe("R4: a served-copy table is read in the zone it was built in, or answered live", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": modelFor(), "base.malloy": baseModel },
+         seedSql,
+         materialize: true,
       });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-
-      /**
-       * The served copy's decline of `malloy`, from its debug log: the path
-       * report does not place a joined table, which is on no chain of the
-       * queried source, so the log is the one place every decline shows.
-       */
-      async function servedCopyDecline(
-         malloy: string,
-      ): Promise<string | undefined> {
-         const debug = spyOn(logger, "debug");
-         try {
-            await fixture.runAsIs(malloy);
-            return debug.mock.calls
-               .filter(
-                  (c) =>
-                     String(c[0]) === "served copy cannot answer this query",
-               )
-               .map((c) =>
-                  String(
-                     ((c as unknown[])[1] as { error?: string } | undefined)
-                        ?.error,
-                  ),
-               )[0];
-         } finally {
-            debug.mockRestore();
-         }
-      }
-
-      for (const c of CASES.filter((c) => !c.tiers || c.tiers.includes(tier))) {
-         it(`${c.declines ? "declines" : "serves"} ${c.name}, equal to live`, async () => {
-            const run = await fixture.run({ name: c.name, malloy: c.malloy });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            if (c.declines) {
-               expect(run.servedVia).toBeUndefined();
-               expect(await servedCopyDecline(c.malloy)).toMatch(ZONE_DECLINE);
-            } else {
-               expect(run.servedVia).toBe("served_copy");
-            }
-         });
-      }
    });
-}
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   /**
+    * The served copy's decline of `malloy`, from its debug log: the path
+    * report does not place a joined table, which is on no chain of the
+    * queried source, so the log is the one place every decline shows.
+    */
+   async function servedCopyDecline(
+      malloy: string,
+   ): Promise<string | undefined> {
+      // The skip line is written only at debug.
+      const enabled = spyOn(logger, "isDebugEnabled").mockReturnValue(true);
+      const debug = spyOn(logger, "debug");
+      try {
+         await fixture.runAsIs(malloy);
+         return debug.mock.calls
+            .filter(
+               (c) => String(c[0]) === "served copy cannot answer this query",
+            )
+            .map((c) =>
+               String(
+                  ((c as unknown[])[1] as { code?: string } | undefined)?.code,
+               ),
+            )[0];
+      } finally {
+         debug.mockRestore();
+         enabled.mockRestore();
+      }
+   }
+
+   for (const c of CASES) {
+      it(`${c.declines ? "declines" : "serves"} ${c.name}, equal to live`, async () => {
+         const run = await fixture.run({ name: c.name, malloy: c.malloy });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         if (c.declines) {
+            expect(run.servedVia).toBeUndefined();
+            expect(await servedCopyDecline(c.malloy)).toBe(ZONE_DECLINE);
+         } else {
+            expect(run.servedVia).toBe("served_copy");
+         }
+      });
+   }
+});

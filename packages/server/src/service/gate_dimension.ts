@@ -11,10 +11,33 @@ import {
    isJoined,
    isSourceDef,
    type FieldDef,
+   type Model as MalloyModel,
    type ModelDef,
    type SourceDef,
 } from "@malloydata/malloy";
 import { ModelCompilationError } from "../errors";
+
+/** A Malloy `Given`, the value type of `Model.givens`, which the package root
+ *  does not re-export. */
+export type SurfaceGiven =
+   MalloyModel["givens"] extends ReadonlyMap<string, infer G> ? G : never;
+
+/**
+ * `Model.givens` keyed by `Given.id`. A compiled expression names a given by
+ * id, which holds across imports and renames; the `Given` carries the name a
+ * caller sends for it in this model (`import {s, H is G}` surfaces `G`'s id as
+ * `H`). An id absent from the map is off this model's surface. When two
+ * surface names share one id the first is kept.
+ */
+export function surfaceGivensById(
+   givens: MalloyModel["givens"],
+): Map<string, SurfaceGiven> {
+   const byId = new Map<string, SurfaceGiven>();
+   for (const given of givens.values()) {
+      if (!byId.has(given.id)) byId.set(given.id, given);
+   }
+   return byId;
+}
 
 /**
  * Result of {@link expandRefSummaryGivenIds}. `ok: false` must never be read
@@ -109,6 +132,17 @@ export function expandRefSummaryGivenIds(
    return { ok: true, givenIds: ids };
 }
 
+/** Whether a compiled condition is the literal `false`, parenthesized or not. */
+function isConstantFalse(node: unknown): boolean {
+   let n = node as { node?: unknown; e?: unknown } | null | undefined;
+   for (let depth = 0; depth < NEGATION_SCAN_DEPTH && n; depth++) {
+      if (n.node === "false") return true;
+      if (n.node !== "()") return false;
+      n = n.e as typeof n;
+   }
+   return false;
+}
+
 /** Deepest boolean nesting {@link negatedMembershipScan} walks. */
 const NEGATION_SCAN_DEPTH = 64;
 
@@ -162,7 +196,8 @@ export function containsNegatedMembership(node: unknown): boolean {
  *  the same metric channel as `RowLevelGateRejectionCause`. */
 export type SourceLineGateWarningCause =
    | "source_line_gate_no_given_reference"
-   | "source_line_gate_negated_membership";
+   | "source_line_gate_negated_membership"
+   | "source_line_gate_unchecked";
 
 /**
  * Load-time checks for a source-line gate (either route), run against its
@@ -186,6 +221,8 @@ export function validateSourceLineGateGivenUsage(
    struct: SourceDef,
    refSummary: ExpandableRefSummary | undefined,
    conditionExpr: unknown,
+   /** The compiled model's `Model.givens`. */
+   surfaceGivens: MalloyModel["givens"],
    modelDef: ModelDef,
    onWarning?: (cause: SourceLineGateWarningCause, detail: string) => void,
 ): void {
@@ -201,24 +238,34 @@ export function validateSourceLineGateGivenUsage(
       });
    }
    const givenIds = expansion.givenIds;
+   const surface = surfaceGivensById(surfaceGivens);
    for (const id of givenIds) {
-      const given = modelDef.givens?.[id];
-      if (
-         given &&
-         (given.default !== undefined || given.defaultText !== undefined)
-      ) {
+      const given = surface.get(id);
+      // MALLOY-GAP: a given off this model's surface has no public `Given`;
+      // its declaration record is the only place its default can be read.
+      const offSurface = given ? undefined : modelDef.givens?.[id];
+      const name = given?.name ?? offSurface?.name;
+      const hasDefault = given
+         ? given.default !== undefined
+         : offSurface !== undefined &&
+           (offSurface.default !== undefined ||
+              offSurface.defaultText !== undefined);
+      if (hasDefault) {
          throw new ModelCompilationError({
             message:
                `The ${gate} on source "${sourceName}" references ` +
-               `\`$${given.name}\`, which is declared with a default. A ` +
-               `caller who supplies no value for \`$${given.name}\` gets ` +
+               `\`$${name}\`, which is declared with a default. A ` +
+               `caller who supplies no value for \`$${name}\` gets ` +
                `that default, which can admit what the gate was meant to ` +
-               `exclude. Declare \`$${given.name}\` with no default`,
+               `exclude. Declare \`$${name}\` with no default`,
          });
       }
    }
 
-   if (givenIds.size === 0) {
+   // `#(authorize) false` is a deliberate deny-all lock (a locked base that
+   // only its extensions' own gates re-open), not an access rule that forgot
+   // its given: W1 does not warn on it.
+   if (givenIds.size === 0 && !isConstantFalse(conditionExpr)) {
       onWarning?.(
          "source_line_gate_no_given_reference",
          `The ${gate} on source "${sourceName}" references no given; it is ` +
@@ -234,10 +281,13 @@ export function validateSourceLineGateGivenUsage(
       );
    } else if (negated === "too_deep") {
       onWarning?.(
-         "source_line_gate_negated_membership",
-         `The ${gate} on source "${sourceName}" nests too deeply to check ` +
-            `for a negated membership test, which would match everything ` +
-            `when its given is empty; simplify the condition`,
+         "source_line_gate_unchecked",
+         // No negation was found: the scan stopped. Say so, never that the
+         // gate negates one.
+         `The ${gate} on source "${sourceName}" is too deep to check: the ` +
+            `scan stops before it can tell whether the gate negates a ` +
+            `membership test (one would match everything when its given is ` +
+            `empty); simplify the condition so it can be checked`,
       );
    }
 }

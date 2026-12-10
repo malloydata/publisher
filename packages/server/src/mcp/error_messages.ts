@@ -3,10 +3,11 @@
 
 import {
    AccessDeniedError,
-   ConnectionError,
    InvalidQueryRequestError,
-   logInternalFailure,
+   internalFailureText,
+   type ErrorDetailFields,
 } from "../errors";
+import { redactSecrets } from "../redaction";
 import {
    isRestrictedByMessage,
    matchMalloyErrorText,
@@ -16,6 +17,14 @@ import {
 export interface ErrorDetails {
    message: string;
    suggestions: string[];
+   /** The `reason` the same error's REST body carries, for a client that branches on it. */
+   reason?: string;
+   /**
+    * The fields the same error's REST body carries beside `reason`, under
+    * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,
+    * `extractFindings`, `problems`). Absent when it carries none.
+    */
+   details?: ErrorDetailFields;
 }
 
 /**
@@ -57,46 +66,28 @@ export function getEnvironmentNotFoundError(lookup: {
 }
 
 /**
- * Error details for an unexpected internal failure.
- *
- * A non-`callerSafe` `ConnectionError` is withheld (and logged), as on the HTTP
- * side: its driver text can name an internal host, echo the caller's SQL, or
- * distinguish refused from auth-failed, and withholding it on one transport only
- * would leave it retrievable over the other.
- *
- * Every other error keeps its message, because it is the only sentence telling
- * an agent what to do next. That is narrower than the HTTP mapper, which also
- * generalizes unrecognized errors (they can carry a filesystem path); it is
- * justified by this endpoint being local, and must generalize too if it ever
- * fronts a remote caller.
+ * Error details for an unexpected internal failure, worded as the HTTP side
+ * answers it (errors.ts ERROR_TABLE): an error the table generalizes there,
+ * such as driver text or an unrecognized error that can carry a filesystem
+ * path, is generalized here too and logged instead, unless the caller
+ * `logged` it already.
  */
 export function getInternalError(
    operation: string,
    error?: unknown,
+   { logged = false }: { logged?: boolean } = {},
 ): ErrorDetails {
    const baseMessage = `An unexpected internal error occurred during ${operation}.`;
    const suggestions = [
       "Try the request again later.",
       "If the problem persists, check server logs or contact support.",
    ];
-   if (error instanceof ConnectionError && !error.callerSafe) {
-      // warn, not error: a caller can drive this in a loop, so it must not
-      // fill the error log or move an error-rate dashboard.
-      logInternalFailure(
-         `Upstream connection error during ${operation}`,
-         error,
-         "warn",
-      );
-      return {
-         message: `${baseMessage}: Upstream connection error.`,
-         suggestions,
-      };
-   }
-   const errorMessage = error instanceof Error ? error.message : String(error);
-   return {
-      message: error ? `${baseMessage}: ${errorMessage}` : baseMessage,
-      suggestions,
-   };
+   if (error === undefined) return { message: baseMessage, suggestions };
+   // Driver text can quote a storage URL: never in an answer.
+   const text = redactSecrets(
+      internalFailureText(error, operation, { log: !logged }),
+   );
+   return { message: `${baseMessage}: ${text}`, suggestions };
 }
 
 /**
@@ -158,16 +149,33 @@ export function getMalloyErrorDetails(
          };
       }
 
-      baseMessage = `Error during ${operation} for resource '${modelIdentifier}': ${error.message}`;
+      // Driver text can quote a storage URL (bucket, organization and
+      // database paths): never in an answer.
+      baseMessage = `Error during ${operation} for resource '${modelIdentifier}': ${redactSecrets(error.message)}`;
 
       // What Publisher's own errors say they are, read as data; then what a
       // Malloy message says, read as text (malloy_error_text.ts).
-      if (error instanceof AccessDeniedError && error.source !== undefined) {
-         // `#(authorize)` denial: the error names only the source (gate logic
-         // is never leaked), and the advice is about access, not syntax.
+      if (
+         error instanceof AccessDeniedError &&
+         error.source !== undefined &&
+         error.inheritedFilter !== undefined
+      ) {
+         // Not a gate: the model's own inherited `where:` could not be
+         // verified, so givens do not help and the query text is not at fault.
          refined = true;
          suggestions = [
-            `Suggestion: Access to source '${error.source}' is restricted by an authorize gate. Supply the givens its authorize expression requires (e.g. a role/region given) and retry. This is an authorization denial, not a syntax error.`,
+            `Suggestion: This is not a permission rule, and supplying givens or rewriting the query will not help. A where: that source '${error.source}' inherits could not be verified on it (reason: ${error.inheritedFilter}). Report it to the model's author: the server log names the filter and the source that declares it. Other sources in the package may answer.`,
+         ];
+      } else if (
+         error instanceof AccessDeniedError &&
+         error.source !== undefined
+      ) {
+         // A gate's denial (`reason: ACCESS_DENIED`): the error names only the
+         // source (gate logic is never leaked, nor which gate refused), and the
+         // advice is about access, not syntax.
+         refined = true;
+         suggestions = [
+            `Suggestion: Access to source '${error.source}' is restricted by a gate (#(authorize) or #(access_filter)). Supply the givens the gate reads (e.g. a role/region given; get_context lists them under the source's authorize and givens) and retry. This is an authorization denial, not a syntax error.`,
          ];
       } else if (error instanceof InvalidQueryRequestError) {
          refined = true;
@@ -227,7 +235,7 @@ function refineForMalloyText(
          const { query } = matched;
          return [
             `Suggestion: Named query '${query}' was not found. Verify its definition (e.g., \`query: ${query} is source_name -> { ... }\`) within the model '${modelIdentifier}'.`,
-            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "view"}], which covers named queries too.`,
+            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "query"}].`,
             ...generic,
          ];
       }

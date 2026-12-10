@@ -11,7 +11,6 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import type { Environment } from "./environment";
-import { unrecordedAudit } from "./access_record";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`
@@ -44,8 +43,13 @@ afterEach(async () => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
+/**
+ * `versioned`: the configured package is published as its version. `watched`:
+ * its environment is watched, so it is mounted in place with no version, the
+ * one way a configured package loads unversioned.
+ */
 function boot(
-   versioning: "on" | "off",
+   mode: "versioned" | "watched",
    model: string | Record<string, string>,
    options: {
       /** Leave the root as `os.tmpdir()` spells it (macOS: `/var`, a symlink). */
@@ -88,7 +92,7 @@ function boot(
       }),
    );
    restoreSettings = installSettings({
-      env: { PUBLISHER_PACKAGE_VERSIONING: versioning },
+      env: mode === "watched" ? { PUBLISHER_WATCH: ENV } : {},
       cwd: server,
    }).restore;
    store = startedStore(new EnvironmentStore(server));
@@ -130,10 +134,10 @@ function expectNoServerPaths(text: string) {
    expect(text).not.toMatch(/(^|[\s'"(])\/(private|var|tmp|Users|home)\//);
 }
 
-for (const versioning of ["on", "off"] as const) {
-   describe(`load error paths (versioning ${versioning})`, () => {
+for (const mode of ["versioned", "watched"] as const) {
+   describe(`load error paths (${mode})`, () => {
       it("names the failing file package-relative in a boot loadErrors entry", async () => {
-         boot(versioning, BROKEN);
+         boot(mode, BROKEN);
          await store!.finishedInitialization;
          const status = await store!.getStatus();
          const entry = status.loadErrors?.find((e) => e.package === "broken");
@@ -142,7 +146,7 @@ for (const versioning of ["on", "off"] as const) {
       });
 
       it("names it package-relative where the package resource is read", async () => {
-         boot(versioning, BROKEN);
+         boot(mode, BROKEN);
          await store!.finishedInitialization;
          const environment = await store!.getEnvironment(
             parseEnvironmentName(ENV),
@@ -162,7 +166,7 @@ for (const versioning of ["on", "off"] as const) {
 
 describe("load error paths beyond boot", () => {
    it("names the file package-relative in a failed reload and its stale loadErrors entry", async () => {
-      const { server } = boot("off", GOOD);
+      const { server } = boot("watched", GOOD);
       const env = await environment();
       await env.getPackage(parsePackageName("broken"), false);
       fs.writeFileSync(
@@ -181,7 +185,7 @@ describe("load error paths beyond boot", () => {
    });
 
    it("names the file package-relative in a refused unversioned install", async () => {
-      boot("off", GOOD);
+      boot("watched", GOOD);
       const env = await environment();
       const from = brokenSource("other", "1.0.0");
       const message = await messageOf(() =>
@@ -194,7 +198,7 @@ describe("load error paths beyond boot", () => {
    });
 
    it("names the file package-relative in a refused version publish", async () => {
-      boot("on", GOOD);
+      boot("versioned", GOOD);
       const env = await environment();
       const versions = env.getVersionService();
       if (!versions) throw new Error("versioning is not bound");
@@ -210,9 +214,9 @@ describe("load error paths beyond boot", () => {
       expectNoServerPaths(message);
    });
 
-   for (const versioning of ["on", "off"] as const) {
-      it(`names the file package-relative in compile diagnostics (versioning ${versioning})`, async () => {
-         boot(versioning, GOOD);
+   for (const mode of ["versioned", "watched"] as const) {
+      it(`names the file package-relative in compile diagnostics (${mode})`, async () => {
+         boot(mode, GOOD);
          const env = await environment();
          for (const [scope, text] of [
             ["file", BROKEN],
@@ -239,34 +243,32 @@ describe("load error paths beyond boot", () => {
 });
 
 describe("load error paths: recompiles, outside paths and every load", () => {
-   it("names the file package-relative on a model a recompile could not compile, and in its query's 424", async () => {
-      const { server } = boot("off", GOOD);
+   it("names the file package-relative on a save a reload refused, and serves the model before it", async () => {
+      const { server } = boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
+      const before = pkg.getModel("model.malloy");
       fs.writeFileSync(
          path.join(server, "publisher_data", ENV, "broken", "model.malloy"),
          BROKEN,
       );
-      // A recompile keeps a model that does not compile as a placeholder
-      // rather than throwing: its error is what every later reader sees.
-      await pkg.reloadAllModels({});
-      const model = pkg.getModel("model.malloy");
-      const compileError = model?.getCompilationError()?.message ?? "";
-      expect(compileError).toContain("model.malloy");
-      expectNoServerPaths(compileError);
-      const queryError = await messageOf(() =>
-         model!.runQuery(unrecordedAudit(), {
-            query: "run: numbers -> { select: answer }",
-         }),
+      const reloadError = await messageOf(() =>
+         env.getPackage(parsePackageName("broken"), true),
       );
-      expect(queryError).toContain("model.malloy");
-      expectNoServerPaths(queryError);
+      expect(reloadError).toContain("model.malloy");
+      expectNoServerPaths(reloadError);
+      const stale = env.getStaleCompileErrors().get("broken")?.message ?? "";
+      expect(stale).toContain("model.malloy");
+      expectNoServerPaths(stale);
+      // A bind does not install the refused save either.
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("model.malloy")).toBe(before);
    });
 
-   for (const versioning of ["on", "off"] as const) {
-      it(`names an import outside the package as outside it (versioning ${versioning})`, async () => {
+   for (const mode of ["versioned", "watched"] as const) {
+      it(`names an import outside the package as outside it (${mode})`, async () => {
          boot(
-            versioning,
+            mode,
             { "model.malloy": `import "../shared/x.malloy"\n${GOOD}` },
             {
                beside: {
@@ -281,9 +283,9 @@ describe("load error paths: recompiles, outside paths and every load", () => {
          expectNoServerPaths(entry?.message ?? "");
       });
 
-      it(`names a configured location that does not exist by its package (versioning ${versioning})`, async () => {
+      it(`names a configured location that does not exist by its package (${mode})`, async () => {
          const missing = path.join(os.tmpdir(), "no-such-publisher-location");
-         boot(versioning, GOOD, { location: missing });
+         boot(mode, GOOD, { location: missing });
          await store!.finishedInitialization;
          const status = await store!.getStatus();
          const entry = status.loadErrors?.find((e) => e.package === "broken");
@@ -292,8 +294,8 @@ describe("load error paths: recompiles, outside paths and every load", () => {
          expect(entry?.message).not.toContain(missing);
       });
 
-      it(`names the file package-relative under a root spelled through a symlink (versioning ${versioning})`, async () => {
-         boot(versioning, BROKEN, { unresolvedRoot: true });
+      it(`names the file package-relative under a root spelled through a symlink (${mode})`, async () => {
+         boot(mode, BROKEN, { unresolvedRoot: true });
          await store!.finishedInitialization;
          const status = await store!.getStatus();
          const entry = status.loadErrors?.find((e) => e.package === "broken");
@@ -303,7 +305,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
    }
 
    it("names the file package-relative in a dry run", async () => {
-      boot("on", GOOD);
+      boot("versioned", GOOD);
       const env = await environment();
       const from = brokenSource("other", "1.0.0");
       const message = await messageOf(() =>
@@ -318,13 +320,13 @@ describe("load error paths: recompiles, outside paths and every load", () => {
    });
 
    it("judges a dry run as the version it would publish: two equal name=s are two tables only under scope: version", async () => {
-      boot("on", GOOD);
+      boot("versioned", GOOD);
       const env = await environment();
       const twoNamed = `##! experimental.persistence
 source: raw is duckdb.sql("SELECT 1 AS x")
-#@ persist name="t"
+#(materialize) name="t"
 source: a is raw -> { group_by: x }
-#@ persist name="t"
+#(materialize) name="t"
 source: b is raw -> { select: x }
 `;
       const dryRun = (scope: string) => {
@@ -353,7 +355,7 @@ source: b is raw -> { select: x }
    });
 
    it("names the file package-relative in an add from the environment's folder", async () => {
-      const { server } = boot("off", GOOD);
+      const { server } = boot("watched", GOOD);
       const env = await environment();
       writePackageFiles(
          path.join(server, "publisher_data", ENV, "other"),
@@ -366,7 +368,7 @@ source: b is raw -> { select: x }
    });
 
    it("names a file under a spaced directory decoded in a compile's at.url", async () => {
-      boot("off", { "model.malloy": GOOD, "sub dir/a b.malloy": GOOD });
+      boot("watched", { "model.malloy": GOOD, "sub dir/a b.malloy": GOOD });
       const env = await environment();
       const { problems } = await env.compileSource(
          "broken",

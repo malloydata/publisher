@@ -18,8 +18,8 @@
  * the fact table, all bound. The serve shape is compiled package-wide, over
  * every binding, so its cost grows with N; queries read the first.
  *
- * `--rollup` also declares a `#(preaggregate)` rollup on the first source,
- * with `materialize.enabled` on, so the router tries the rollup leg first:
+ * `--rollup` also declares a `#(rollup)` rollup on the first source,
+ * so the router tries the rollup leg first:
  * `cheap` is answered from the rollup, `grouped` and `miss` are declined by
  * its shape check, and `declined` compiles against it and is declined by its
  * coverage check. Compare each row with a run without the flag for the leg's
@@ -79,9 +79,7 @@ const WARMUP = 5;
 const ROLLUP = process.argv.includes("--rollup");
 
 const rollupOn = (first: boolean) =>
-   ROLLUP && first
-      ? `#(preaggregate) grain=["region_code"] storage="lake"\n  `
-      : "";
+   ROLLUP && first ? `#(rollup) grain=["region_code"] storage="lake"\n  ` : "";
 const persisted = (name: string, where: string, first = false) => `
 #@ persist name="${name}_rows" storage="lake"
 source: ${name} is duckdb.table('fact') -> { select: *${where} } extend {
@@ -148,18 +146,17 @@ function served(
    servedFrom: string | null,
    servedBy: string | undefined,
 ): boolean {
-   if (path === "live") return servedFrom !== "storage";
+   if (path === "live") return servedFrom !== "database";
    // With `--rollup`, only `cheap` is the rollup's to answer.
    if (ROLLUP && (servedBy === "rollup") !== (name === "cheap")) return false;
-   // A miss must be a clean compile miss, not a storage run that fell back.
-   return name === "miss" ? servedFrom === null : servedFrom === "storage";
+   // A miss must be a clean compile miss, not a stored run that fell back.
+   return name === "miss" ? servedFrom === null : servedFrom === "database";
 }
 
 async function main() {
    const restore = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
-         ...(ROLLUP ? { PUBLISHER_MATERIALIZE: "true" } : {}),
+         ...(ROLLUP ? {} : {}),
       },
    }).restore;
    const level = logger.level;
@@ -215,7 +212,7 @@ async function main() {
       }
       logger.level = level;
       console.log(
-         `\nRouter baseline${ROLLUP ? ", with a #(preaggregate) rollup" : ""}: ${SOURCES} persisted source${SOURCES === 1 ? "" : "s"} bound, ${ROWS.toLocaleString()} fact rows, ${ITERATIONS} iterations after ${WARMUP} warm-up, paths interleaved, ms (median · p95; served minus live median in parentheses)\n`,
+         `\nRouter baseline${ROLLUP ? ", with a #(rollup) rollup" : ""}: ${SOURCES} persisted source${SOURCES === 1 ? "" : "s"} bound, ${ROWS.toLocaleString()} fact rows, ${ITERATIONS} iterations after ${WARMUP} warm-up, paths interleaved, ms (median · p95; served minus live median in parentheses)\n`,
       );
       console.log(
          "| sources | query | path | live | served, warm | served, cold |",

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Persisted-view variants (P14): the router's view leg for `#@ persist` on a
+ * Persisted-view variants: the router's view leg for `#@ persist` on a
  * view.
  *
  * A persisted view's table holds the view's result, so it answers a query
@@ -11,11 +11,11 @@
  * - `run: ops -> by_carrier`: an exact call, recognized from its text
  *   (`extractRunViewCall`) and confirmed by the public result schema
  *   (`resultExplore.name` is the view's name; a hand-written look-alike with
- *   identical SQL is `__stage0`, plan Evidence 4);
+ *   identical SQL is `__stage0`);
  * - `run: ops -> by_carrier -> { … }`: a query that starts from the view,
  *   which only its text shows; its later stages read the stored result;
  * - never `ops -> by_carrier + { … }` (a refinement changes the view's own
- *   query: skipped `MISSING_FIELD`), `ops -> { nest: by_carrier }` or a
+ *   query: skipped `SHAPE_MISMATCH`), `ops -> { nest: by_carrier }` or a
  *   hand-written look-alike (neither reads as a call, so the leg does not
  *   apply), nor a call on another source, an extension or a caller's own
  *   redefinition (the run target's `sourceID` must be the view's source's).
@@ -31,22 +31,23 @@
  *     }
  *
  * so the result keeps the view's name, its columns in their order, its
- * ordering and its render tags. The table is read where it was built: a
- * `storage=` view through `virtual()` on the destination, a colocated one by
+ * ordering and its render tags. The table is read where it was built: by
  * importing its build source from the companion and letting the build
- * manifest substitute its table.
+ * manifest substitute its table, or, once it was altered outside its build,
+ * through `virtual()` on its own connection.
  *
  * Route, then govern: the source's row-level gates are written on the
  * variant's source, so `govern()` grafts and proves them on the variant as on
- * live (R3). Only a view whose gate fields it groups by is ever built
- * (question 3, `persisted_view_compile.ts`), and a gated entry point is tried
- * only with `PUBLISHER_MATERIALIZE_GATED_SOURCES` on.
- *
- * Behind `materialize.enabled`.
+ * live. Only a view whose gate fields it groups by is ever built
+ * (`persisted_view_compile.ts`), and a gated entry point is tried
+ * only with gated sources on, which they are not until a security review.
  */
 
+import { parseSourceID } from "../../source_id";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
+import { VariantCompileCache } from "./variant_compile_cache";
+import { runTargetName } from "./run_target";
 import type {
-   MalloyConfig,
    ModelDef,
    ModelMaterializer,
    QueryMaterializer,
@@ -66,8 +67,8 @@ import {
 } from "../../malloy_text";
 import { queryTimezoneOf } from "../../governance/ir/compiled_model";
 import type { ModelConnectionInput } from "../../model_runtime";
-import { extractRunViewCall, type RunViewCall } from "../../query_text";
-import { quoteManifestTablePath } from "../../quoting";
+import type { RunViewCall } from "../../query_text";
+import { calledView } from "../../view_call";
 import type { BuildManifest } from "../domain/types";
 import {
    generatePersistedResultFile,
@@ -75,25 +76,31 @@ import {
    viewNoteTexts,
 } from "../text/read_text";
 import {
-   splitSourceID,
+   isPersistedQuerySourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
-import type { Binding, Pinned } from "../domain/binding";
+import {
+   type Binding,
+   heldReadBinding,
+   type KeyedTable,
+   manifestUnderCompilerKey,
+   type Pinned,
+} from "../domain/binding";
 import type { MaterializedTableCatalog } from "./query_path";
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "./served_copy";
 import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
-import { servedCopyAlias, servedCopyConfig } from "./served_copy_config";
 import { LegDecline } from "../domain/leg_decline";
 import {
-   bigIntegerReadOf,
-   serveTypePlan,
-   storedColumnTypeMismatches,
+   canonicalStoredSchema,
+   nativeTypeLookup,
+   storedColumnReadPlan,
 } from "../stored_column_types";
-import { STORAGE_DIALECT } from "../domain/dialect";
+
+import { reportedVariantCompile } from "./compile_timing";
 
 type VirtualMap = Map<string, Map<string, string>>;
 
@@ -102,7 +109,6 @@ interface ViewVariantHost {
    modelPath(): string;
    modelDef(): ModelDef | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
-   serveDestinationConfig(): (() => MalloyConfig) | undefined;
    /** The package's planned tables, to find each view's address. */
    catalog(): MaterializedTableCatalog | undefined;
    /**
@@ -120,13 +126,34 @@ interface ViewVariantHost {
 /** A persisted view's answer, for the router. */
 export interface ViewAnswer {
    runnable: QueryMaterializer;
-   /** The view's table: its address, tier and as-of. */
+   /** The view's table: its address and as-of. */
    table: ViewTable;
-   /** For a `storage=` view: how its `virtual()` handle resolves. */
+   /**
+    * For a view altered outside its build: how its `virtual()` handle
+    * resolves on its own connection.
+    */
    virtualMap?: VirtualMap;
-   /** For a `storage=` view: its binding. */
-   binding?: Binding;
-   /** Where `govern()` grafts the source's gates on the variant (R3). */
+   /**
+    * For a database view: its table, for the check that a later stage's
+    * filter compares its columns as live compares them
+    * (`admission_lookup.ts`): its binding, or its path as the manifest
+    * substitutes it.
+    */
+   databaseTableRead?: {
+      tier: "database";
+      tablePath?: string;
+      connectionName?: string;
+      /** Its content address, which its column contract is kept under. */
+      virtualHandle?: string;
+      /** Stored as of its build: see `Binding.asOfBuild`. */
+      asOfBuild?: true;
+   };
+   /**
+    * For a database view whose address is not Malloy's key for it: the run
+    * that answers reads its entry under that key too.
+    */
+   keyedTable?: KeyedTable;
+   /** Where `govern()` grafts the source's gates on the variant. */
    graftScope: GraftScope;
 }
 
@@ -134,7 +161,6 @@ export interface ViewAnswer {
 export interface ViewTable {
    /** The table's `sourceEntityId`, when the plan knows it. */
    tableId?: string;
-   tier: "storage" | "colocated";
    /** Bound to the package at all. */
    built: boolean;
    /** Bound, but past its freshness window. */
@@ -146,12 +172,27 @@ export interface ResolvedTable extends ViewTable {
    virtualMap?: VirtualMap;
    quotedPath?: string;
    binding?: Binding;
-   /** A colocated table's name as the manifest substitutes it. */
-   colocatedTable?: string;
+   /** A database table's name as the manifest substitutes it. */
+   databaseTable?: string;
+   /**
+    * A database table's stored columns no faithful cast reads as declared
+    * since it was altered outside a build (the bind's `leftOutColumns`):
+    * every query on a persisted result reads all its columns, so the leg
+    * declines while one is.
+    */
+   leftOut?: readonly string[];
+   /**
+    * A database table stored as of its build: its manifest entry in the
+    * pinned snapshot says so (`FreshnessAwareManifestEntry.asOfBuild`), so
+    * read admission declines an access decision over it.
+    */
+   asOfBuild?: true;
 }
 
 export interface CompiledVariant {
    materializer?: ModelMaterializer;
+   /** This compile's own graft cache scope (`VariantCompileCache`). */
+   cacheScope?: string;
    modelDef?: ModelDef;
    runtime?: GraftRuntime;
    error?: string;
@@ -163,11 +204,8 @@ export interface CompiledVariant {
 export class PersistedViewServe {
    private packagePath?: string;
    private packageConfig?: ModelConnectionInput;
-   /** Bumped when the context, the destinations or the bindings change: a graft cache scope. */
-   private generation = 0;
-   private compiled = new Map<string, Promise<CompiledVariant>>();
-   /** The snapshot bindings {@link compiled} was compiled over. */
-   private compiledFor: readonly Binding[] | undefined;
+   /** The compiled variants, by key: a graft cache scope per generation. */
+   private readonly compiled = new VariantCompileCache<CompiledVariant>();
    private planMemo?: { modelDef: unknown; plans: PersistedViewPlan[] };
 
    constructor(private readonly host: ViewVariantHost) {}
@@ -179,15 +217,7 @@ export class PersistedViewServe {
    }
 
    invalidate(): void {
-      this.generation++;
-      this.compiled.clear();
-   }
-
-   /** Start a new compile cache when the snapshot's bindings changed. */
-   private compiledOver(pinned: Pinned): void {
-      if (this.compiledFor === pinned.snapshot.bindings) return;
-      if (this.compiledFor !== undefined) this.invalidate();
-      this.compiledFor = pinned.snapshot.bindings;
+      this.compiled.invalidate();
    }
 
    /** Every persisted view a source this model can see declares. */
@@ -207,48 +237,44 @@ export class PersistedViewServe {
    }
 
    /**
-    * The `storage=` view tables of a pinned snapshot that store a view this
-    * model can see: every one bound, or only those read at the pin.
+    * The view the query text calls, when it is a persisted view of this
+    * model: the exact-view-call predicate (view_call.ts), with this leg's
+    * target, the plan of the view on the called source by its sourceID.
     */
-   viewBindings(pinned: Pinned, which: "bound" | "fresh"): Binding[] {
-      const ids = new Set(this.plans().map((p) => p.buildSourceID));
-      return (
-         which === "bound" ? pinned.snapshot.bindings : pinned.fresh
-      ).filter(
-         (b) =>
-            b.kind === "view" &&
-            b.tier === "storage" &&
-            (b.sourceIDs ?? []).some((id) => ids.has(id)),
-      );
-   }
-
-   /** The view the query text calls, when it is a persisted view of this model. */
    calledView(
       queryString: string,
    ): { call: RunViewCall; plan: PersistedViewPlan } | undefined {
       if (!this.hasViews()) return undefined;
-      const call = extractRunViewCall(queryString);
-      if (!call) return undefined;
-      const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(
-         call.source,
-      );
-      if (sourceID === undefined) return undefined;
-      const plan = this.plans().find(
-         (p) => p.sourceID === sourceID && p.viewName === call.view,
-      );
-      return plan ? { call, plan } : undefined;
+      const called = calledView(queryString, (source, view) => {
+         const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(source);
+         if (sourceID === undefined) return undefined;
+         const plan = this.plans().find(
+            (p) => p.sourceID === sourceID && p.viewName === view,
+         );
+         return plan ? { target: plan, itself: true } : undefined;
+      });
+      return called ? { call: called.call, plan: called.target } : undefined;
    }
 
    /** The table a query calling a persisted view would read, for the path report. */
    reportedTable(queryString: string, pinned: Pinned): ViewTable | undefined {
       const called = this.calledView(queryString);
       if (!called) return undefined;
-      const { virtualMap, quotedPath, binding, colocatedTable, ...table } =
-         this.tableOf(called.plan, pinned, pinned.compilerManifest);
+      const {
+         virtualMap,
+         quotedPath,
+         binding,
+         databaseTable,
+         leftOut,
+         asOfBuild,
+         ...table
+      } = this.tableOf(called.plan, pinned, pinned.compilerManifest);
       void virtualMap;
       void quotedPath;
       void binding;
-      void colocatedTable;
+      void databaseTable;
+      void leftOut;
+      void asOfBuild;
       return table;
    }
 
@@ -266,10 +292,10 @@ export class PersistedViewServe {
       /** The pinned build manifest without the rollups' entries. */
       buildManifest: BuildManifest | undefined;
    }): Promise<ViewAnswer> {
-      this.compiledOver(args.pinned);
+      this.compiled.over(args.pinned);
       const called = this.calledView(args.queryString);
       if (!called) {
-         throw new LegDecline("view_missing_field");
+         throw new LegDecline("view_shape_mismatch");
       }
       const { call, plan } = called;
       const refined =
@@ -282,7 +308,7 @@ export class PersistedViewServe {
                contents: this.host.modelDef()?.contents as
                   | Record<string, unknown>
                   | undefined,
-               declaringURL: splitSourceID(plan.sourceID)?.url,
+               declaringURL: parseSourceID(plan.sourceID)?.url,
             },
          );
       if (refined) throw refined;
@@ -293,10 +319,11 @@ export class PersistedViewServe {
          prepared.structRef,
          prepared.modelDef ?? this.host.modelDef(),
       );
-      const localName =
-         typeof prepared.structRef === "string"
-            ? prepared.structRef
-            : undefined;
+      const localName = runTargetName(
+         prepared.structRef,
+         prepared.modelDef ?? this.host.modelDef(),
+         plan.sourceName,
+      );
       const offTarget = callTargetDecline(
          call,
          plan,
@@ -306,7 +333,7 @@ export class PersistedViewServe {
       // An unnamed run target is always declined (`offTarget` is set).
       if (offTarget || !localName) throw offTarget;
       // An exact call shows in the public result schema; a query that goes on
-      // past the view shows only in its text (Evidence 4).
+      // past the view shows only in its text.
       if (call.laterStages === 0) {
          const result = await args.authorRunnable.getPreparedResult({
             ...(args.givens ? { givens: args.givens as never } : {}),
@@ -322,8 +349,15 @@ export class PersistedViewServe {
       if (!table.built) {
          throw new LegDecline("view_not_built");
       }
-      if (table.stale || (!table.virtualMap && !table.colocatedTable)) {
+      if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("view_stale");
+      }
+      const altered = alteredColumnsRefusal(table);
+      if (altered) {
+         throw new LegDecline(
+            "view_missing_field",
+            `the stored result cannot answer \`${call.view}\` with live's columns: ${altered}`,
+         );
       }
       const variant = await this.compiledVariant(plan, localName, table);
       if (variant.refusal) {
@@ -338,86 +372,79 @@ export class PersistedViewServe {
          table,
          modelPath: this.host.modelPath(),
          subject: `${plan.sourceName} -> ${plan.viewName}`,
-         cacheScope: `persisted_view\u0000${this.generation}\u0000${plan.buildSourceID}\u0000${localName}`,
+         cacheScope: variant.cacheScope,
          compilerKey: this.compilerKeyOf(plan.buildSourceID),
       });
    }
 
    /**
-    * The key Malloy substitutes `buildSourceID`'s colocated table under,
+    * The key Malloy substitutes `buildSourceID`'s database table under,
     * where it is not the table's address (see PlannedTable.compilerKey).
     */
    compilerKeyOf(buildSourceID: string): string | undefined {
       return this.host.catalog()?.planned.get(buildSourceID)?.compilerKey;
    }
 
-   /** A persisted result's table: a `storage=` binding, or a colocated manifest entry. */
+   /** A persisted result's table: its database manifest entry. */
    tableOf(
-      plan: Pick<PersistedViewPlan, "buildSourceID" | "storage">,
+      plan: Pick<PersistedViewPlan, "buildSourceID">,
       pinned: Pinned,
       freshManifest: BuildManifest | undefined,
    ): ResolvedTable {
       const planned = this.host.catalog()?.planned.get(plan.buildSourceID);
       const tableId = planned?.sourceEntityId;
       const withId = tableId !== undefined ? { tableId } : {};
-      if (plan.storage !== undefined) {
-         const lookup = pinned.tableFor(plan.buildSourceID, "view");
-         if (lookup.state === "not_built") {
-            return { ...withId, tier: "storage", built: false, stale: false };
-         }
-         const { binding } = lookup;
-         const dataAsOf = binding.freshAsOf
-            ? { dataAsOf: binding.freshAsOf }
-            : {};
-         if (lookup.state === "stale" || !this.host.serveDestinationConfig()) {
-            return {
-               ...withId,
-               ...dataAsOf,
-               tier: "storage",
-               built: true,
-               stale: true,
-            };
-         }
-         const quotedPath = quoteManifestTablePath(
-            binding.tablePath,
-            STORAGE_DIALECT,
-         );
-         return {
-            ...withId,
-            ...dataAsOf,
-            tier: "storage",
-            built: true,
-            stale: false,
-            binding,
-            quotedPath,
-            virtualMap: new Map([
-               [
-                  servedCopyAlias(binding.destinationName),
-                  new Map([[binding.virtualHandle, quotedPath]]),
-               ],
-            ]),
-         };
-      }
       const bound =
          tableId !== undefined ? pinned.snapshot.entries[tableId] : undefined;
       if (!bound || tableId === undefined) {
-         return { ...withId, tier: "colocated", built: false, stale: false };
+         return { ...withId, built: false, stale: false };
       }
       const dataAsOf = bound.dataAsOf ? { dataAsOf: bound.dataAsOf } : {};
+      const asOfBuild = bound.asOfBuild ? { asOfBuild: true as const } : {};
       const fresh = freshManifest?.entries[tableId]?.tableName;
+      const leftOut = bound.leftOutColumns?.length
+         ? { leftOut: bound.leftOutColumns }
+         : {};
+      // Altered outside its build: read through a typed source on its own
+      // connection, never by the substitution.
+      const held =
+         fresh !== undefined
+            ? heldReadBinding(
+                 isPersistedQuerySourceID(plan.buildSourceID)
+                    ? "query"
+                    : "view",
+                 tableId,
+                 bound,
+              )
+            : undefined;
+      if (held) {
+         return {
+            ...withId,
+            ...dataAsOf,
+            built: true,
+            stale: false,
+            binding: held,
+            quotedPath: held.tablePath,
+            virtualMap: new Map([
+               [held.connectionName, new Map([[tableId, held.tablePath]])],
+            ]),
+            ...leftOut,
+            ...asOfBuild,
+         };
+      }
       return fresh
          ? {
               ...withId,
               ...dataAsOf,
-              tier: "colocated",
               built: true,
               stale: false,
-              colocatedTable: fresh,
+              databaseTable: fresh,
+              ...leftOut,
+              ...asOfBuild,
            }
          : {
               ...withId,
               ...dataAsOf,
-              tier: "colocated",
               built: true,
               stale: true,
            };
@@ -432,17 +459,20 @@ export class PersistedViewServe {
          plan.buildSourceID,
          localName,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
-            : "colocated",
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
+            : "database",
       ].join("\u0000");
-      let compiled = this.compiled.get(key);
-      if (!compiled) {
-         compiled = this.compile(plan, localName, table).catch((error) => ({
-            error: error instanceof Error ? error.message : String(error),
-         }));
-         this.compiled.set(key, compiled);
-      }
-      return compiled;
+      return this.compiled.get(
+         key,
+         (scope) =>
+            reportedVariantCompile("view", () =>
+               this.compile(plan, localName, table),
+            ).then((v) => ({
+               ...v,
+               cacheScope: `persisted_view\u0000${scope}\u0000${plan.buildSourceID}\u0000${localName}`,
+            })),
+         (error) => ({ error }),
+      );
    }
 
    /**
@@ -463,102 +493,176 @@ export class PersistedViewServe {
       const packageConfig = this.packageConfig;
       const modelDef = this.host.modelDef();
       const author = this.host.modelMaterializer();
-      const declared = splitSourceID(plan.sourceID);
+      const declared = parseSourceID(plan.sourceID);
       if (!packagePath || !packageConfig || !modelDef || !author || !declared) {
          return { error: "no context" };
       }
       const shape = await viewShape(author, modelDef, plan, localName);
-      const modelPath = this.host.modelPath();
-      const modelFile = path.join(packagePath, modelPath);
-      const destinations = this.host.serveDestinationConfig();
-      const config =
-         table.binding && destinations
-            ? servedCopyConfig(
-                 packageConfig,
-                 destinations(),
-                 new Set([table.binding.destinationName]),
-              )
-            : packageConfig;
       const view = viewDeclaration(plan.viewName, shape);
       if ("refusal" in view) return { refusal: view.refusal };
-      // A stored column whose type or value does not serve as live's is read
-      // through the served copy's faithful cast (a date truncation a build
-      // stored as a TIMESTAMP, a big integer as HUGEINT), or refuses the
-      // variant.
-      const read = table.binding
-         ? storedColumnCasts(table.binding.schema, shape)
-         : { casts: new Map<string, ColumnCast>() };
-      if ("refusal" in read) return { refusal: read.refusal };
-      const { casts } = read;
       // malloy-text: viewDeclaration's text, every value through identifier or noteSource
       const viewBody = view.text;
-      // The source's own time zone, on the variant's source: a `storage=`
-      // read truncates each stored truncation again, and a later stage
-      // truncates a stored timestamp, each in the zone live computes it in,
-      // never UTC.
-      const sourceTimezone = shape.sourceTimezone
-         ? `\n  timezone: ${stringLiteral(shape.sourceTimezone)}`
-         : "";
-      return compileDeclaringFileVariant({
+      return compilePersistedResultVariant({
          packagePath,
-         modelPath,
          packageConfig,
-         config,
          modelDef,
-         sourceID: plan.sourceID,
-         copySuffix: ".view-author.malloy",
-         queryModelURL: pathToFileURL(`${modelFile}.view.malloy`),
-         flags: VARIANT_FLAGS,
-         declare: ({
-            gates: authorGates,
-            sourceName: source,
-            copyName,
-            declaringURL,
-            addFile,
-         }) => {
+         modelPath: this.host.modelPath(),
+         companionPlans: () => ({
+            views: this.host.planModelPersistedViews(modelDef).plans,
+            queries: this.host.planModelPersistedQueries(modelDef).plans,
+         }),
+         plan,
+         table,
+         shape,
+         redeclare: { sourceID: plan.sourceID },
+         databaseAlias: `${plan.buildSourceName}__built`,
+         emit: (read) => {
             // malloy-text: the source's own gate expressions, as the author wrote them, one per line (see gateLines)
-            const gates = authorGates;
-            if (table.binding) {
-               const typeName = `${plan.buildSourceName}__type`;
-               const stored = `${plan.buildSourceName}__stored`;
-               const { typeText, timeframes } = storedTypedSource({
-                  columns: shape.columns,
-                  casts,
-                  binding: table.binding,
-                  typeName,
-                  stored,
-               });
+            const gates = read.gates;
+            // malloy-text: the source's own `timezone:` statement, its zone through stringLiteral
+            const zone = read.sourceTimezone;
+            const declared = `${gates}source: ${identifier(read.sourceName)} is ${identifier(read.stored.name)}`;
+            if ("typeText" in read.stored) {
+               // malloy-text: storedTypedSource's text, names through identifier
+               const typeText = read.stored.typeText;
                // malloy-text: the served copy's timeframe and cast emitter, the author's notes, names through identifier
-               const restated = timeframes;
-               // malloy-text: storedTypedSource's text, the author's gate and view notes (single lines), and names through identifier
+               const timeframes = read.stored.timeframes;
                return `${typeText}
-${gates}source: ${identifier(source)} is ${identifier(stored)} extend {${sourceTimezone}${restated}
+${declared} extend {${zone}${timeframes}
 ${viewBody}
 }`;
             }
-            // The companion over the copy, so its build SQL (and so its
-            // address) is the one the build plan computed.
-            const text = generatePersistedResultFile(
-               this.host
-                  .planModelPersistedViews(modelDef)
-                  .plans.filter((p) => p.declaringURL === declared.url),
-               this.host
-                  .planModelPersistedQueries(modelDef)
-                  .plans.filter((p) => p.declaringURL === declared.url),
-               copyName,
-            );
-            if (!text) return { error: "no companion" };
-            const companion = persistedViewCompanionHref(declaringURL.href);
-            addFile(new URL(companion), text);
-            const built = `${plan.buildSourceName}__built`;
-            return `import { ${identifier(built)} is ${identifier(plan.buildSourceName)} } from ${doubleQuotedString(path.basename(fileURLToPath(companion)))}
-${gates}source: ${identifier(source)} is ${identifier(built)} extend {${sourceTimezone}
+            // malloy-text: the companion import, names through identifier and its file through doubleQuotedString
+            const importLine = read.stored.importLine;
+            return `${importLine}
+${declared} extend {${zone}
 ${viewBody}
 }`;
          },
       });
    }
 }
+
+/**
+ * Compile a persisted result's variant, the view leg's and the query leg's
+ * alike: the source it reads redeclared over its table in an overlay of its
+ * own declaring file, so it keeps the author's `sourceID` and every gate the
+ * governor keys on it finds its graft target, as the served copy keeps it by
+ * re-rooting the author's own file. A table altered outside its build is
+ * read through a typed source, each stored column whose type or value does
+ * not serve as live's through the served copy's faithful cast (or the
+ * variant is refused); any other through its build source, imported from the companion over
+ * the copy so its address is the one the build plan computed. `emit` writes
+ * the leg's own declarations over that stored source.
+ */
+export async function compilePersistedResultVariant(args: {
+   packagePath: string;
+   packageConfig: ModelConnectionInput;
+   modelDef: ModelDef;
+   modelPath: string;
+   /** Every persisted view and named query the model sees: the companion's. */
+   companionPlans(): {
+      views: readonly PersistedViewPlan[];
+      queries: readonly PersistedQueryPlan[];
+   };
+   plan: { buildSourceName: string; declaringURL: string };
+   table: ResolvedTable;
+   shape: ViewShape;
+   /** What the variant redeclares: a source by `sourceID`, or its declaring file. */
+   redeclare:
+      | { sourceID: string; alsoRedeclared?: string[] }
+      | {
+           declaringURL: string;
+           alsoRedeclared: string[];
+           alsoExported?: string[];
+        };
+   /** The name a database build source is imported under. */
+   databaseAlias: string;
+   emit(read: {
+      gates: string;
+      sourceName: string;
+      /** The source's own `timezone:` statement, or "". */
+      sourceTimezone: string;
+      stored:
+         | { name: string; typeText: string; timeframes: string }
+         | { name: string; importLine: string };
+   }): string;
+}): Promise<CompiledVariant> {
+   const { packagePath, packageConfig, plan, table, shape } = args;
+   const read = table.binding
+      ? storedColumnCasts(
+           // Matched by a unique case fold too, as the served copy matches:
+           // a warehouse that folded the build's quoted aliases.
+           canonicalStoredSchema(
+              table.binding.schema,
+              shape.columns.map((c) => c.name),
+           ),
+           shape,
+           nativeTypeLookup(table.binding.nativeSchema),
+        )
+      : { casts: new Map<string, ColumnCast>() };
+   if ("refusal" in read) return { refusal: read.refusal };
+   // The source's own time zone: a typed read truncates each stored
+   // truncation again, and a later stage truncates a stored timestamp, each
+   // in the zone live computes it in, never UTC.
+   const sourceTimezone = shape.sourceTimezone
+      ? `\n  timezone: ${stringLiteral(shape.sourceTimezone)}`
+      : "";
+   const modelFile = path.join(packagePath, args.modelPath);
+   return compileDeclaringFileVariant({
+      packagePath,
+      modelPath: args.modelPath,
+      packageConfig,
+      config: packageConfig,
+      modelDef: args.modelDef,
+      ...args.redeclare,
+      copySuffix: VIEW_AUTHOR_COPY_SUFFIX,
+      queryModelURL: pathToFileURL(`${modelFile}.view.malloy`),
+      flags: VARIANT_FLAGS,
+      declare: ({ gates, sourceName, copyName, declaringURL, addFile }) => {
+         if (table.binding) {
+            const name = `${plan.buildSourceName}__stored`;
+            const { typeText, timeframes } = storedTypedSource({
+               columns: shape.columns,
+               casts: read.casts,
+               binding: table.binding,
+               typeName: `${plan.buildSourceName}__type`,
+               stored: name,
+            });
+            return args.emit({
+               gates,
+               sourceName,
+               sourceTimezone,
+               stored: { name, typeText, timeframes },
+            });
+         }
+         const ownFile = (p: { declaringURL: string }) =>
+            p.declaringURL === plan.declaringURL;
+         const { views, queries } = args.companionPlans();
+         const text = generatePersistedResultFile(
+            views.filter(ownFile),
+            queries.filter(ownFile),
+            copyName,
+         );
+         if (!text) return { error: "no companion" };
+         const companion = persistedViewCompanionHref(declaringURL.href);
+         addFile(new URL(companion), text);
+         const name = args.databaseAlias;
+         return args.emit({
+            gates,
+            sourceName,
+            sourceTimezone,
+            stored: {
+               name,
+               importLine: `import { ${identifier(name)} is ${identifier(plan.buildSourceName)} } from ${doubleQuotedString(path.basename(fileURLToPath(companion)))}`,
+            },
+         });
+      },
+   });
+}
+
+/** The failed variants {@link readStoredVariant} has warned of. */
+const warnedFailures = new WeakSet<object>();
 
 /**
  * Compile the caller's text on a compiled variant and check that its SQL
@@ -574,39 +678,44 @@ export async function readStoredVariant(args: {
    modelPath: string;
    /** What the variant answers, for the log. */
    subject: string;
-   /** The graft cache scope of this variant. */
-   cacheScope: string;
-   /** The key Malloy substitutes a colocated table under, when not its address. */
+   /**
+    * The graft cache scope of this variant: its compile's own. Undefined on
+    * a compiled variant is refused rather than read as a scope shared with
+    * every other such variant.
+    */
+   cacheScope: string | undefined;
+   /** The key Malloy substitutes a database table under, when not its address. */
    compilerKey?: string;
 }): Promise<ViewAnswer> {
    const { variant, table } = args;
    // Sources folded apart on one build share Malloy's key: under it, this
-   // variant reads its own table.
-   const own =
-      args.compilerKey && table.tableId
-         ? args.buildManifest?.entries[table.tableId]
+   // variant reads its own table, and so does the run that answers.
+   const keyedTable =
+      args.compilerKey && table.tableId && !table.virtualMap
+         ? { tableId: table.tableId, compilerKey: args.compilerKey }
          : undefined;
-   const buildManifest =
-      own && args.buildManifest
-         ? {
-              ...args.buildManifest,
-              entries: {
-                 ...args.buildManifest.entries,
-                 [args.compilerKey!]: own,
-              },
-           }
-         : args.buildManifest;
+   const buildManifest = manifestUnderCompilerKey(
+      args.buildManifest,
+      keyedTable,
+   );
    if (!variant.materializer || !variant.modelDef) {
-      logger.warn("A persisted-view variant did not compile", {
-         modelPath: args.modelPath,
-         view: args.subject,
-         error: variant.error,
-      });
+      // Warned once per compiled variant: the leg asks on every query.
+      const fields = { modelPath: args.modelPath, view: args.subject };
+      if (warnedFailures.has(variant)) {
+         logger.debug("A persisted-view variant did not compile", fields);
+      } else {
+         warnedFailures.add(variant);
+         logger.warn("A persisted-view variant did not compile", fields);
+      }
       throw new LegDecline(
          "view_missing_field",
          "the query does not compile against the stored view",
       );
    }
+   if (!args.cacheScope) {
+      throw new Error("a compiled variant has no graft cache scope of its own");
+   }
+   const cacheScope = args.cacheScope;
    const runnable = variant.materializer.loadRestrictedQuery(args.queryString);
    let sql: string;
    try {
@@ -623,30 +732,64 @@ export async function readStoredVariant(args: {
       );
    }
    // The compiled SQL must read the table, never recompute the result.
-   const read = table.virtualMap ? table.quotedPath : table.colocatedTable;
+   const read = table.virtualMap ? table.quotedPath : table.databaseTable;
    if (!read || !sql.includes(read)) {
       throw new LegDecline("view_stale");
    }
-   const { virtualMap, quotedPath, binding, colocatedTable, ...reported } =
-      table;
+   const {
+      virtualMap,
+      quotedPath,
+      binding,
+      databaseTable,
+      leftOut,
+      asOfBuild,
+      ...reported
+   } = table;
    void quotedPath;
-   void colocatedTable;
+   void leftOut;
+   // An access decision over a table stored as of its build is declined at
+   // read admission, which sees the table only through what is reported here.
+   const stamp = asOfBuild ? { asOfBuild } : {};
    return {
       runnable,
       table: reported,
+      ...(keyedTable ? { keyedTable } : {}),
       ...(virtualMap ? { virtualMap } : {}),
-      ...(binding ? { binding } : {}),
+      // A table read through its typed source is reported as through the
+      // substitution.
+      ...(binding
+         ? {
+              databaseTableRead: {
+                 tier: "database" as const,
+                 tablePath: binding.tablePath,
+                 connectionName: binding.connectionName,
+                 virtualHandle: binding.virtualHandle,
+                 ...stamp,
+              },
+           }
+         : !virtualMap && databaseTable
+           ? {
+                databaseTableRead: {
+                   tier: "database" as const,
+                   tablePath: databaseTable,
+                   ...(table.tableId !== undefined
+                      ? { virtualHandle: table.tableId }
+                      : {}),
+                   ...stamp,
+                },
+             }
+           : {}),
       graftScope: {
          modelDef: variant.modelDef,
          materializer: variant.materializer,
-         cacheScope: args.cacheScope,
+         cacheScope,
          ...(variant.runtime ? { runtime: variant.runtime } : {}),
       },
    };
 }
 
 /** The flags every generated variant file declares. */
-export const VARIANT_FLAGS =
+const VARIANT_FLAGS =
    "##! experimental { access_modifiers givens persistence virtual_source }";
 
 /** What the variant reproduces of the view's result. */
@@ -825,29 +968,42 @@ async function viewShape(
 }
 
 /**
- * The stored columns of a `storage=` view's table read through a cast, by
- * name, or why the stored table cannot give live's values:
- *
- * - `DATE` or `BOOLEAN`, the served copy's faithful casts
- *   ({@link serveTypePlan}). A build stores each column as its declared type
- *   where it can, but one whose cast it declined (a view or source with a
- *   query time zone) or a build whose casts failed and stored what the
- *   warehouse returned holds a date truncation as a TIMESTAMP, which the
- *   `type:` would declare a timestamp where live types it a date.
- * - `HUGEINT` for a column live types as a `bigint` number (a BIGINT, a max
- *   over one), the served copy's big-integer read ({@link bigIntegerReadOf}):
- *   a `type:` declares it only as a `number`, which Malloy reads through a
- *   JavaScript number and rounds above 2^53.
- *
- * The refusal, so the query answers live, for a column no faithful cast reads
- * as live's type, a big integer stored as a float (its digits already lost),
- * and a column live answers as a warehouse-native value (`sql native`: a
- * TIMESTAMP_NS, whose digits past the millisecond a `timestamp` drops) or
- * JSON, which no `type:` reads back as live does.
+ * Why a database persisted result cannot answer with live's columns: a
+ * stored column altered outside its build that no faithful cast reads as
+ * declared (the bind's `leftOutColumns`), which every query on the result
+ * reads. Undefined when none is.
+ */
+export function alteredColumnsRefusal(
+   table: Pick<ResolvedTable, "leftOut">,
+): string | undefined {
+   return table.leftOut?.length
+      ? alteredColumnsDetail(table.leftOut)
+      : undefined;
+}
+
+/** Why a stored table's columns the bind left out cannot be read, for a decline. */
+export function alteredColumnsDetail(leftOut: readonly string[]): string {
+   const detail = `its table was altered outside a build, and no cast reads ${leftOut.map((c) => `\`${c}\``).join(", ")} as declared`;
+   return detail;
+}
+
+/**
+ * The stored columns of a view's table read through a cast, by
+ * name ({@link storedColumnReadPlan}: a faithful `DATE` or `BOOLEAN`, or a big
+ * integer's native read), or why the stored table cannot give live's values:
+ * a column no faithful cast reads as live's type, a big integer stored as a
+ * float (its digits already lost), or a column live answers as a
+ * warehouse-native value (`sql native`) or JSON, which no `type:` reads back
+ * as live does.
  */
 export function storedColumnCasts(
    schema: readonly { name: string; type: string }[],
    shape: Pick<ViewShape, "columns" | "queryTimezone" | "dialect">,
+   /**
+    * The type the table's catalog names for a column: it is read where it
+    * was built, each big integer through that type.
+    */
+   nativeTypeOf: (column: string) => string | undefined,
 ): { casts: Map<string, ColumnCast> } | { refusal: string } {
    const native = shape.columns.find(
       (c) => c.type === "sql native" || c.type === "json",
@@ -859,36 +1015,34 @@ export function storedColumnCasts(
    }
    const declared = shape.columns
       .filter((c) => c.kind !== "nest" && c.type !== "")
-      .map((c) => ({ name: c.name, type: c.type }));
-   const mismatches = storedColumnTypeMismatches(schema, declared);
-   const plan = serveTypePlan(mismatches, {
+      .map((c) => ({ name: c.name, type: c.type, field: c.field }));
+   const plan = storedColumnReadPlan(schema, declared, {
       queryTimezone: shape.queryTimezone,
+      dialect: shape.dialect,
+      nativeTypeOf,
    });
-   const [unservable] = plan.unservable;
+   const [unservable] = plan.leftOut;
    if (unservable) {
       return {
          refusal: `the stored \`${unservable.column}\` (${unservable.storedType}) cannot be read as live's ${unservable.declaredType}`,
       };
    }
-   const casts = new Map<string, ColumnCast>(
-      plan.casts.map((c) => [
-         c.column,
-         { castTo: c.castTo === "BOOLEAN" ? "BOOLEAN" : "DATE" },
-      ]),
-   );
-   for (const c of shape.columns) {
-      const stored = schema.find((s) => s.name === c.name);
-      if (!stored || casts.has(c.name)) continue;
-      const big = bigIntegerReadOf(c.field, stored, { dialect: shape.dialect });
-      if (!big) continue;
-      if (!big.castTo) {
-         return {
-            refusal: `the stored \`${c.name}\` (${stored.type}) cannot hold live's integer exactly`,
-         };
-      }
-      casts.set(c.name, { nativeCast: big.castTo });
+   const [lost] = plan.refusals;
+   if (lost) {
+      return {
+         refusal: `the stored \`${lost.column}\` (${lost.storedType}) cannot hold live's integer exactly`,
+      };
    }
-   return { casts };
+   return {
+      casts: new Map(
+         plan.casts.map((c): [string, ColumnCast] => [
+            c.column,
+            c.native
+               ? { nativeCast: c.castTo }
+               : { castTo: c.castTo === "BOOLEAN" ? "BOOLEAN" : "DATE" },
+         ]),
+      ),
+   };
 }
 
 /**
@@ -969,7 +1123,7 @@ export function viewDeclaration(
    }
    // malloy-text: the author's own view notes (single lines, no `#@`), names through identifier
    const notes = shape.notes.map((n) => `  ${n}\n`).join("");
-   // The view's own time zone, so a timeframe a `storage=` read truncates
+   // The view's own time zone, so a timeframe a typed read truncates
    // again, and a later stage, compute in the zone live does.
    const zone = shape.viewTimezone
       ? `timezone: ${stringLiteral(shape.viewTimezone)}`
@@ -1027,7 +1181,7 @@ function groupedColumn(c: ViewColumn): string {
 export function refinedCallDecline(call: RunViewCall): LegDecline | undefined {
    if (call.refined) {
       return new LegDecline(
-         "view_missing_field",
+         "view_shape_mismatch",
          `the query refines \`${call.view}\` (\`+ { … }\`), and the stored result holds only the view as written`,
       );
    }
@@ -1061,11 +1215,15 @@ export function callerTextDecline(
       contents: Record<string, unknown> | undefined;
       declaringURL: string | undefined;
    },
+   /** The leg that asks, which the decline's code is attributed to. */
+   leg: "view" | "query" = "view",
 ): LegDecline | undefined {
+   const code =
+      leg === "query" ? "query_shape_mismatch" : "view_shape_mismatch";
    const named = redeclared.find((n) => n !== undefined && otherNames.has(n));
    if (named !== undefined) {
       return new LegDecline(
-         "view_missing_field",
+         code,
          `the query text names \`${named}\` beside the call of \`${name}\`, a name the stored result's variant gives to the stored rows`,
       );
    }
@@ -1080,20 +1238,20 @@ export function callerTextDecline(
          | undefined;
       if (entry?.type === "query") {
          return new LegDecline(
-            "view_missing_field",
+            code,
             `the query text names the named query \`${other}\` beside the call of \`${name}\`, which may read the stored rows where live reads its source`,
          );
       }
       const declaredIn =
          (typeof entry?.sourceID === "string"
-            ? splitSourceID(entry.sourceID)?.url
+            ? parseSourceID(entry.sourceID)?.url
             : undefined) ??
          (typeof entry?.location?.url === "string"
             ? entry.location.url
             : undefined);
       if (declaredIn === undefined || declaredIn !== model.declaringURL) {
          return new LegDecline(
-            "view_missing_field",
+            code,
             `the query text names \`${other}\`, declared in another file than the stored result's, beside the call of \`${name}\`, which may read the stored rows where live reads its source`,
          );
       }
@@ -1114,7 +1272,7 @@ export function callTargetDecline(
 ): LegDecline | undefined {
    if (!localName || sourceID !== plan.sourceID) {
       return new LegDecline(
-         "view_missing_field",
+         "view_shape_mismatch",
          `the query does not call \`${call.view}\` on the source that declares it`,
       );
    }
@@ -1133,7 +1291,7 @@ export function exactCallDecline(
 ): LegDecline | undefined {
    if (resultName !== plan.viewName) {
       return new LegDecline(
-         "view_missing_field",
+         "view_shape_mismatch",
          `the query is not a call of \`${call.view}\``,
       );
    }

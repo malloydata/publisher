@@ -1,6 +1,17 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "persist_test.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "order_summary"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -12,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "order_summary@<pkg>/persist_test.malloy": "persist"
     },
@@ -28,7 +38,15 @@
       "order_summary@<pkg>/persist_test.malloy": "persist_test.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "persist_test.malloy",
+      "severity": "warn",
+      "subject": "order_summary"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {
@@ -73,10 +91,33 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "218fa4ffa546f2a111269e08a2004f00e5f76922c05e984890204e4a53107cb9",
+        "sourceEntityId": "4ab942004fa34a997237fa2e6b732c6b53cf7454f079c4345dea24a95d653bc6",
         "sourceID": "order_summary@<pkg>/persist_test.malloy",
-        "sql": "sha256:5e69f4a7c8d758cd"
+        "sql": "sha256:5e69f4a7c8d758cd",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "category",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ]
       }
     }
   }

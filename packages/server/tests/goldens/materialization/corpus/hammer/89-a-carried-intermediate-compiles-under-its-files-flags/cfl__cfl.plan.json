@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "cfl.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cfl_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "cfl.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cfl_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/cfl/cfl.malloy": "persist",
       "rollup@<hammer>/cfl/cfl.malloy": "persist"
@@ -66,8 +85,7 @@
     "sources": {
       "daily@<hammer>/cfl/cfl.malloy": {
         "annotationFields": {
-          "name": "cfl_daily",
-          "storage": "lake"
+          "name": "cfl_daily"
         },
         "columns": [
           {
@@ -91,6 +109,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cfl_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "2ea78588915bc00b4efb8b94868a14ed503d2ea5d2ed0dedcd37042ca14f5ba5",
         "sourceID": "daily@<hammer>/cfl/cfl.malloy",
@@ -98,8 +122,7 @@
       },
       "rollup@<hammer>/cfl/cfl.malloy": {
         "annotationFields": {
-          "name": "cfl_rollup",
-          "storage": "lake"
+          "name": "cfl_rollup"
         },
         "columns": [
           {
@@ -115,6 +138,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cfl_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "198f637e0b29e9e18bec81e49117c69565ea81f82c50615107a9f02920d90db2",
         "sourceID": "rollup@<hammer>/cfl/cfl.malloy",

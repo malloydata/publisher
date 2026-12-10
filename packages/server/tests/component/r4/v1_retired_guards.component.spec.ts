@@ -2,27 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What the retired storage serve shape guarded, answered by the served copy
- * (v1 cutover 6g). The serve shape rebuilt each stored source from extracted
- * pieces on the destination alone, so it needed:
- *
- *  - `withholdUnreproducibleCallerScopedJoins`: a source joining a
- *    given-scoped source was withheld unless that target was bound on the
- *    same destination and the join public, since a re-emitted join could
- *    not otherwise apply the caller's scope;
- *  - `restrictMalloyConfigToConnections`: the shape resolved only the
- *    destinations its bindings named.
- *
- * The served copy is the author's own text with each stored source re-rooted,
- * so a join (to a stored source or not) is kept as written and the caller's
- * givens apply at read; its connections are the package's plus an alias for
- * each destination it reads (served_copy_config.spec.ts). This spec runs the
- * retired guard's own fixture through the real package path, in every
- * binding the guard distinguished (all bound, the grant table unbound, the
- * grant table on another destination), with a source gated by
- * `#(access_filter)` and one locked by `#(authorize)`, and with
- * `PUBLISHER_MATERIALIZE_GATED_SOURCES` off and on: two callers or more per
- * gate kind, each served answer equal to live.
+ * Given-scoped joins on the served copy (v1 cutover 6g). The served copy is
+ * the author's own text with each stored source re-rooted, so a join (to a
+ * stored source or not) is kept as written and the caller's givens apply at
+ * read, whether or not the join's target has a table bound: no source
+ * joining a given-scoped source needs withholding. This spec runs such a
+ * fixture through the real package path with the grant table bound and
+ * unbound, with a source gated by `#(access_filter)` and one locked by
+ * `#(authorize)`: two callers or more per gate kind, each served answer
+ * equal to live.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -48,12 +36,12 @@ source: grants_raw is duckdb.sql("""SELECT * FROM (VALUES
   (1, 7, 10), (1, 7, 11), (1, 8, 12), (2, 9, 20)
 ) AS g(org_id, user_id, opp_id)""")
 
-#@ persist name="grants" storage="lake"
+#@ persist name="grants"
 source: grants is grants_raw -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="opps" storage="lake"
+#@ persist name="opps"
 source: opps is raw -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -61,14 +49,14 @@ source: opps is raw -> { select: * } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="opp_notes" storage="lake"
+#@ persist name="opp_notes"
 source: opp_notes is raw -> { where: amount > 0; select: * } extend {
   where: org_id = $ORG_ID
   join_one: o is opps on opp_id = o.opp_id
   measure: total is amount.sum()
 }
 
-#@ persist name="hidden_grants_opps" storage="lake"
+#@ persist name="hidden_grants_opps"
 source: hidden_grants_opps is raw -> { where: amount > 1; select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -76,10 +64,10 @@ source: hidden_grants_opps is raw -> { where: amount > 1; select: * } extend {
   measure: total is amount.sum()
 } include { private: g; public: * }
 
-// A gated v1 storage= source is read past its own gate, grafted and proven,
-// as its colocated form is (G3, contracts at read).
+// A gated v1 source is read past its own gate, grafted and proven (G3,
+// contracts at read).
 #(access_filter) org_id = $ORG_ID
-#@ persist name="gated_opps" storage="lake"
+#@ persist name="gated_opps"
 source: gated_opps is raw -> { where: amount > 2; select: * } extend {
   measure: total is amount.sum()
 }
@@ -138,7 +126,7 @@ const QUERIES: [string, string, Givens[]][] = [
       CALLERS.map(([, g]) => g),
    ],
    [
-      "a gated storage= source (G3)",
+      "a gated source (G3)",
       "run: gated_opps -> { group_by: org_id; aggregate: total; order_by: org_id }",
       CALLERS.map(([, g]) => g),
    ],
@@ -154,29 +142,18 @@ const QUERIES: [string, string, Givens[]][] = [
    ],
 ];
 
-type Binding = "all bound" | "grants unbound" | "grants on another destination";
-const BINDINGS: Binding[] = [
-   "all bound",
-   "grants unbound",
-   "grants on another destination",
-];
+type Binding = "all bound" | "grants unbound";
+const BINDINGS: Binding[] = ["all bound", "grants unbound"];
 
 function entriesFor(
-   stored: Record<string, Record<string, unknown>>,
+   database: Record<string, Record<string, unknown>>,
    binding: Binding,
 ): Record<string, Record<string, unknown>> {
-   const out: Record<string, Record<string, unknown>> = {};
-   for (const [id, entry] of Object.entries(stored)) {
-      if (entry.sourceName === "grants") {
-         if (binding === "grants unbound") continue;
-         if (binding === "grants on another destination") {
-            out[id] = { ...entry, storageDestinationName: "other_lake" };
-            continue;
-         }
-      }
-      out[id] = entry;
-   }
-   return out;
+   return Object.fromEntries(
+      Object.entries(database).filter(
+         ([, entry]) => binding === "all bound" || entry.tableName !== "grants",
+      ),
+   );
 }
 
 const sameOutcome = (live: Outcome, served: Outcome): string | undefined => {
@@ -187,102 +164,91 @@ const sameOutcome = (live: Outcome, served: Outcome): string | undefined => {
    return rowDifference(live.answer.rows, served.answer.rows);
 };
 
-for (const gated of [false, true]) {
-   describe(`retired serve-shape guards, on the served copy (gated sources ${gated ? "on" : "off"})`, () => {
-      let restore: () => void = () => {};
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      const live = new Map<string, Outcome>();
-      const servedBy = new Map<string, string>();
+describe("given-scoped joins on the served copy", () => {
+   let restore: () => void = () => {};
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const live = new Map<string, Outcome>();
+   const servedBy = new Map<string, string>();
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gated ? "true" : "false",
-            },
-         }).restore;
-         await freshLoadPool();
-         loader = await loadFixture({ "m.malloy": MODEL });
-         for (const [name, q, callers] of QUERIES) {
-            for (const [i, g] of callers.entries()) {
-               live.set(`${name}#${i}`, await loader.run("m.malloy", q, g));
-            }
-         }
-         fixture = await loader.bind();
-      }, 300_000);
-      afterAll(async () => {
-         restore();
-         await loader?.dispose();
-         await freshLoadPool();
-      });
-
-      it("builds every source the fixture declares", () => {
-         expect(fixture.buildErrors).toEqual({});
-         expect(
-            Object.values(fixture.stored)
-               .map((e) => e.sourceName)
-               .sort(),
-         ).toContain("grants");
-      });
-
-      for (const binding of BINDINGS) {
-         for (const [name, q, callers] of QUERIES) {
-            it(`${binding}: ${name}, each caller as live`, async () => {
-               await fixture.rebind();
-               fixture.pkg.bindStorageServeBindings(
-                  entriesFor(fixture.stored, binding) as never,
-               );
-               await fixture.pkg.getModel("m.malloy")?.prepareServedCopy();
-               for (const [i, g] of callers.entries()) {
-                  const l = live.get(`${name}#${i}`)!;
-                  const out = await fixture.run("m.malloy", q, g);
-                  expect({
-                     caller: g,
-                     difference: sameOutcome(l, out),
-                  }).toEqual({ caller: g, difference: undefined });
-                  if (!("error" in out)) {
-                     servedBy.set(
-                        `${binding}|${name}#${i}`,
-                        out.answer.servedBy,
-                     );
-                  }
-               }
-            });
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": MODEL });
+      for (const [name, q, callers] of QUERIES) {
+         for (const [i, g] of callers.entries()) {
+            live.set(`${name}#${i}`, await loader.run("m.malloy", q, g));
          }
       }
-
-      it("serves from the tables, not only live, where they are bound", () => {
-         // The equalities above are not equal only because everything fell
-         // back to live: each gate kind and the given-scoped joins are read
-         // from tables when every target is bound.
-         for (const key of [
-            "a given-scoped join#0",
-            "a given-scoped join#2",
-            "a join to a source joining a given-scoped one#1",
-            "a private given-scoped join read through a public dimension#0",
-            "an #(access_filter) source with a given-scoped join#0",
-            "an #(access_filter) source with a given-scoped join#2",
-            "an #(authorize) source#0",
-            "a join to an #(authorize) source#0",
-            "a gated storage= source (G3)#0",
-         ]) {
-            expect([key, servedBy.get(`all bound|${key}`)]).toEqual([
-               key,
-               "materialized",
-            ]);
-         }
-      });
-
-      it("the callers' live answers differ, so one caller's rows could not pass for another's", () => {
-         const a = live.get("a given-scoped join#0");
-         const b = live.get("a given-scoped join#1");
-         const c = live.get("a given-scoped join#2");
-         if (!a || !b || !c || "error" in a || "error" in b || "error" in c)
-            throw new Error("live failed");
-         expect(rowDifference(a.answer.rows, b.answer.rows)).toBeDefined();
-         expect(rowDifference(a.answer.rows, c.answer.rows)).toBeDefined();
-      });
+      fixture = await loader.bind();
+   }, 300_000);
+   afterAll(async () => {
+      restore();
+      await loader?.dispose();
+      await freshLoadPool();
    });
-}
+
+   it("builds every source the fixture declares", () => {
+      expect(fixture.buildErrors).toEqual({});
+      expect(Object.values(fixture.database).map((e) => e.tableName)).toContain(
+         "grants",
+      );
+   });
+
+   for (const binding of BINDINGS) {
+      for (const [name, q, callers] of QUERIES) {
+         it(`${binding}: ${name}, each caller as live`, async () => {
+            await fixture.pkg.materialization().bindCompiled({ database: {} });
+            await fixture.pkg.materialization().bindCompiled({
+               database: entriesFor(fixture.database, binding) as never,
+            });
+            await fixture.pkg.getModel("m.malloy")?.prepareServedCopy();
+            for (const [i, g] of callers.entries()) {
+               const l = live.get(`${name}#${i}`)!;
+               const out = await fixture.run("m.malloy", q, g);
+               expect({
+                  caller: g,
+                  difference: sameOutcome(l, out),
+               }).toEqual({ caller: g, difference: undefined });
+               if (!("error" in out)) {
+                  servedBy.set(`${binding}|${name}#${i}`, out.answer.servedBy);
+               }
+            }
+         });
+      }
+   }
+
+   it("serves from the tables, not only live, where they are bound", () => {
+      // The equalities above are not equal only because everything fell
+      // back to live: each gate kind and the given-scoped joins are read
+      // from tables when every target is bound.
+      for (const key of [
+         "a given-scoped join#0",
+         "a given-scoped join#2",
+         "a join to a source joining a given-scoped one#1",
+         "a private given-scoped join read through a public dimension#0",
+         "an #(access_filter) source with a given-scoped join#0",
+         "an #(access_filter) source with a given-scoped join#2",
+         "an #(authorize) source#0",
+         "a join to an #(authorize) source#0",
+         "a gated source (G3)#0",
+      ]) {
+         expect([key, servedBy.get(`all bound|${key}`)]).toEqual([
+            key,
+            "materialized",
+         ]);
+      }
+   });
+
+   it("the callers' live answers differ, so one caller's rows could not pass for another's", () => {
+      const a = live.get("a given-scoped join#0");
+      const b = live.get("a given-scoped join#1");
+      const c = live.get("a given-scoped join#2");
+      if (!a || !b || !c || "error" in a || "error" in b || "error" in c)
+         throw new Error("live failed");
+      expect(rowDifference(a.answer.rows, b.answer.rows)).toBeDefined();
+      expect(rowDifference(a.answer.rows, c.answer.rows)).toBeDefined();
+   });
+});

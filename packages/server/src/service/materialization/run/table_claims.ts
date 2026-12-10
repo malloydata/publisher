@@ -11,22 +11,24 @@
  * its store.
  */
 
+import { errorCodeOf } from "../../../error_code";
+import { leafKey } from "../domain/physical_table";
 import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
-import { ResourceRepository } from "../../../storage/DatabaseInterface";
-import { errMessage } from "../../../utils";
+import type { RunStore } from "../host";
 import {
    isVersionOwnedRun,
    SUPERSEDED_TABLES_KEY,
-   tableIdentity,
    tableNamesIn,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
    type WriteTarget,
 } from "../../versions/materialization_scope";
 import { BuildInstruction } from "../domain/types";
-import { isActiveRun } from "./materialization_run_support";
+import { isActiveRun } from "./run_status";
 import { KeyedLock } from "./keyed_lock";
+import { assertNoOwnedNameHeld } from "./table_ownership";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * Which tables an active run of a package writes, so two runs never write one
@@ -37,7 +39,7 @@ import { KeyedLock } from "./keyed_lock";
 export class TableClaims {
    private readonly tableLock = new KeyedLock();
 
-   constructor(private readonly repository: () => ResourceRepository) {}
+   constructor(private readonly repository: () => RunStore) {}
 
    /**
     * Run `fn` under the lock in which a published version's run checks and
@@ -50,6 +52,7 @@ export class TableClaims {
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
+      assertNoOwnedNameHeld("table");
       return this.tableLock.withLock(`${environmentId}|${packageName}`, fn);
    }
 
@@ -66,12 +69,13 @@ export class TableClaims {
       excludeId: string | undefined,
       instructed: boolean,
    ): Promise<void> {
-      // Compared by what a name names (see tableIdentity), not its spelling.
-      const wanted = new Set(tables.map(tableIdentity));
+      // Compared by what a name names (see leafKey), not its spelling.
+      const wanted = new Set(tables.map(leafKey));
       if (wanted.size === 0) return;
       // Read under the table lock, never from a run's snapshot: what other
       // runs claim is what changes between a run's start and its claim.
-      const runs = await this.repository().listMaterializations(
+      const runs = await readRunHistory(
+         this.repository(),
          environmentId,
          packageName,
       );
@@ -79,7 +83,7 @@ export class TableClaims {
          if (m.id === excludeId) continue;
          if (!isActiveRun(m.status)) continue;
          const clash = tableNamesIn(m.metadata, WRITES_TABLES_KEY).find((t) =>
-            wanted.has(tableIdentity(t)),
+            wanted.has(leafKey(t)),
          );
          if (clash !== undefined) {
             throw new MaterializationConflictError(
@@ -106,7 +110,7 @@ export class TableClaims {
                (e) => e.physicalTableName,
             ),
          );
-      const clash = shared.find((t) => wanted.has(tableIdentity(t)));
+      const clash = shared.find((t) => wanted.has(leafKey(t)));
       if (clash !== undefined) {
          throw new MaterializationConflictError(
             `Table ${clash} is one the versions of package ${packageName} share, which only an auto-run of its latest version rebuilds; name tables of your own in buildInstructions.`,
@@ -160,6 +164,36 @@ export class TableClaims {
    }
 
    /**
+    * Record the tables run `id` writes (WRITES_TABLES_KEY) and where each
+    * lives (WRITES_TARGETS_KEY),
+    * under the package's table lock, which a reclaim of swept runs decides
+    * under: the reclaim reads either no record, and decides nothing, or this
+    * one, and keeps these tables.
+    */
+   async recordTargets(
+      environmentId: string,
+      packageName: string,
+      id: string,
+      instructions: BuildInstruction[],
+      targets: WriteTarget[],
+   ): Promise<void> {
+      await this.withTableLock(environmentId, packageName, async () => {
+         const run = await this.repository().getMaterializationById(id);
+         await this.repository().updateMaterialization(id, {
+            metadata: {
+               ...(run?.metadata ?? {}),
+               // Every table, by name: a target is recorded only for a
+               // source the package's plan knows, and the run's may differ.
+               [WRITES_TABLES_KEY]: [
+                  ...new Set(instructions.map((i) => i.physicalTableName)),
+               ],
+               [WRITES_TARGETS_KEY]: targets,
+            },
+         });
+      });
+   }
+
+   /**
     * Mark, on every other run of the package, the entries a run about to
     * write `instructions` makes stale: an entry naming one of those tables
     * built from another definition (another content address) no longer says
@@ -173,24 +207,25 @@ export class TableClaims {
       id: string,
       instructions: BuildInstruction[],
    ): Promise<void> {
-      // Keyed by what a name names (see tableIdentity), not its spelling.
+      // Keyed by what a name names (see leafKey), not its spelling.
       const rebuilt = new Map<string, Set<string>>();
       for (const i of instructions) {
-         const table = tableIdentity(i.physicalTableName);
+         const table = leafKey(i.physicalTableName);
          const addresses = rebuilt.get(table) ?? new Set<string>();
          addresses.add(i.sourceEntityId);
          rebuilt.set(table, addresses);
       }
-      for (const m of await this.repository().listMaterializations(
+      for (const m of await readRunHistory(
+         this.repository(),
          environmentId,
          packageName,
       )) {
          if (m.id === id) continue;
          const marked = tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY);
-         const already = new Set(marked.map(tableIdentity));
+         const already = new Set(marked.map(leafKey));
          const stale = Object.values(m.manifest?.entries ?? {})
             .filter((e) => {
-               const table = tableIdentity(e.physicalTableName);
+               const table = leafKey(e.physicalTableName);
                const addresses = rebuilt.get(table);
                return (
                   addresses !== undefined &&
@@ -210,8 +245,8 @@ export class TableClaims {
          } catch (err) {
             // Deleted meanwhile: nothing of it is read any more.
             logger.debug("Could not mark a run's entries superseded", {
-               materializationId: m.id,
-               error: errMessage(err),
+               runId: m.id,
+               code: errorCodeOf(err),
             });
          }
       }
@@ -252,7 +287,8 @@ export class TableClaims {
    ): Promise<void> {
       if (tables.length === 0) return;
       await this.withTableLock(environmentId, packageName, async () => {
-         for (const m of await this.repository().listMaterializations(
+         for (const m of await readRunHistory(
+            this.repository(),
             environmentId,
             packageName,
          )) {
@@ -283,7 +319,7 @@ export class TableClaims {
             } catch (err) {
                logger.warn(
                   "Could not retire a run's entry for a table it no longer holds",
-                  { materializationId: m.id, error: errMessage(err) },
+                  { runId: m.id, code: errorCodeOf(err) },
                );
             }
          }

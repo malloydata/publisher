@@ -47,6 +47,7 @@ import {
 } from "./annotation_reader";
 import { BadRequestError, ModelCompilationError } from "../errors";
 import { logger } from "../logger";
+import { grammarGivenNames } from "./authorize_grammar";
 import { quotedIdentifier } from "./malloy_text";
 import { type AnnotationNote } from "./annotations";
 import {
@@ -198,6 +199,7 @@ type MakeMalloyParser = (
    },
 ) => {
    tokenStream: {
+      fill(): void;
       getTokens(): LexedToken[];
       tokenSource?: {
          vocabulary?: {
@@ -242,7 +244,7 @@ export function setMalloyParserLoaderForTest(
 }
 
 /** Malloy's lexer and parser as the translator builds them, with our listeners, so errors are counted and caller text never reaches stderr. */
-function malloyParserFactory(): MakeMalloyParser | undefined {
+export function malloyParserFactory(): MakeMalloyParser | undefined {
    if (makeMalloyParser === undefined) makeMalloyParser = parserLoader();
    return makeMalloyParser ?? undefined;
 }
@@ -746,7 +748,16 @@ export function assertNoMisplacedAuthorizeAnnotations(
  * caller with a fabricated 200. Own-wins-over-ancestor is also scoped per
  * route.
  */
-export type AuthorizeMapGroup = { route: string; exprs: string[] };
+export type AuthorizeMapGroup = {
+   route: string;
+   exprs: string[];
+   /**
+    * Read on a `->` derivation's base, not on the source itself: the gate
+    * filters that base's rows, in the base's field space, so it is validated
+    * where the base is an entry point and not against this source's output.
+    */
+   fromBase?: true;
+};
 export type AuthorizeMap = Map<string, AuthorizeMapGroup[]>;
 
 /**
@@ -767,14 +778,21 @@ const GIVEN_REF_PATTERN = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const SINGLE_QUOTE_ESCAPE = /\\(['\\])/g;
 const DOUBLE_QUOTE_ESCAPE = /\\(["\\])/g;
 const STRING_LITERAL_PATTERN = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g;
+const BACKTICK_NAME_PATTERN = /`[^`]*`/g;
 
 /**
- * Given names an authorize expression references (`$NAME` tokens), deduped,
- * in first-seen order. Used by `Model.computeAuthorizeReferencedGivenNames`
- * to find which givens an entry's `exprs` reference.
+ * Given names an authorize expression references, deduped, in first-seen
+ * order: the grammar terms' givens ({@link grammarGivenNames}). Every gate a
+ * model serves passed the grammar at load, so the `$NAME` scan below runs
+ * only for text outside it; it strips string literals and backticked names
+ * first, so it does not invent a given either.
  */
 export function referencedGivenNames(expr: string): string[] {
-   const scanned = expr.replace(STRING_LITERAL_PATTERN, "''");
+   const fromGrammar = grammarGivenNames(expr);
+   if (fromGrammar) return fromGrammar;
+   const scanned = expr
+      .replace(STRING_LITERAL_PATTERN, "''")
+      .replace(BACKTICK_NAME_PATTERN, "``");
    const names: string[] = [];
    const seen = new Set<string>();
    for (const match of scanned.matchAll(GIVEN_REF_PATTERN)) {
@@ -812,6 +830,7 @@ export type RowLevelGateRejectionCause =
    // Non-fatal load warnings W1/W2 (`validateSourceLineGateGivenUsage`).
    | "source_line_gate_no_given_reference"
    | "source_line_gate_negated_membership"
+   | "source_line_gate_unchecked"
    // Fatal at load: the retired quoted-string form.
    | "legacy_string_gate"
    | "given_usage_unresolvable"
@@ -839,6 +858,7 @@ export const ROW_LEVEL_GATE_REJECTION_CAUSES =
       "entry_point_unexpressible",
       "source_line_gate_no_given_reference",
       "source_line_gate_negated_membership",
+      "source_line_gate_unchecked",
       "legacy_string_gate",
       "given_usage_unresolvable",
       "unclassifiable_condition",
@@ -1039,8 +1059,10 @@ export async function validateAuthorizeProbes(
    // Each group is validated INDEPENDENTLY so a rejection names the source
    // that actually declared the term (see `AuthorizeMap`).
    for (const [sourceName, groups] of options.authorizeMap ?? []) {
-      for (const { route, exprs } of groups) {
-         if (exprs.length === 0) continue;
+      for (const { route, exprs, fromBase } of groups) {
+         // A derivation's base gate filters the base's rows; it is lifted
+         // there, and the base's own entry is validated on its own.
+         if (exprs.length === 0 || fromBase) continue;
          let condition: CompiledGateCondition;
          try {
             condition = await liftRowLevelCondition(

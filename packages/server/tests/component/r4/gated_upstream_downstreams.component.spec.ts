@@ -9,20 +9,21 @@
  *
  * The upstream is gated three ways (`#(access_filter)` in the same file and in
  * an imported one, `#(authorize)`, and an extend-block `where:` over a
- * given), and each downstream shape is stored four ways (v1 `#@ persist`
- * colocated and `storage=`, `#(materialize)` colocated and `storage=`):
+ * given), and each downstream shape is stored two ways (v1 `#@ persist` and
+ * `#(materialize)`, both in the database):
  *
  *  - a query over it (`a -> { group_by … }`, `a -> { aggregate … }`,
- *    `a -> { select: * }`), an `extend` of it, and a query two hops away;
+ *    `a -> { select: * }`), an `extend` of it, a query two hops away, and
+ *    an `extend` of a named query over it (`query: q is a -> { … }`, then
+ *    `x is q extend { … }`), which the served copy re-roots as it does a
+ *    `->` declaration;
  *  - a source that joins it, plainly and through an annotated join;
- *  - `#@ preaggregate` and `#(preaggregate)` rollups over a derivation of it.
+ *  - `#(rollup)` rollups over a derivation of it.
  *
- * With `PUBLISHER_MATERIALIZE_GATED_SOURCES` off and on, each is queried as
- * three callers whose gates admit different rows, and each served answer
+ * Each is queried as three callers whose gates admit different rows, and each served answer
  * must equal live. A downstream that reads an `#(access_filter)` from the
  * source it derives from or extends (a query over it, an `extend`, two hops,
- * across files) is refused at plan in every form, with the switch off or on:
- * its table would hold every caller's rows, and the served copy cannot graft
+ * across files) is refused at plan in every form: its table would hold every caller's rows, and the served copy cannot graft
  * an inherited row filter onto it, so it would never be read. Readers of
  * those sources that are not stored themselves (an author join, an
  * extension, a caller join, a caller derivation) are queried too.
@@ -50,13 +51,20 @@ source: az_a is raw -> { where: amount > -1; select: * }`,
 
 /** How each downstream is stored, by prefix. */
 const STORED: Record<string, (name: string) => string> = {
-   pc: (n) => `#@ persist name="${n}"`,
-   ps: (n) => `#@ persist name="${n}" storage="lake"`,
+   pc: (n) => `#(materialize) name="${n}"`,
    mc: (n) => `#(materialize) name="${n}_t"`,
-   ms: () => `#(materialize) storage="lake"`,
 };
 
-const SHAPES = ["q", "agg", "sel", "ext", "join", "ajoin", "hop2"] as const;
+const SHAPES = [
+   "q",
+   "agg",
+   "sel",
+   "ext",
+   "join",
+   "ajoin",
+   "hop2",
+   "nq",
+] as const;
 
 function downstreams(g: string, v: string): string {
    const a = STORED[v];
@@ -82,27 +90,26 @@ source: ${p}_ajoin is orgs extend {
 source: ${p}_mid is ${g}_a -> { select: * }
 ${a(`${p}_hop2`)}
 source: ${p}_hop2 is ${p}_mid -> { group_by: org_id; aggregate: total is amount.sum() }
+query: ${p}_nqq is ${g}_a -> { select: * }
+${a(`${p}_nq`)}
+source: ${p}_nq is ${p}_nqq extend { dimension: k is opp_id + 1 }
 `;
 }
 
-const ROLLUPS = ["pre1_q", "pre2_q", "pre2s_q", "pre2_ext"] as const;
+const ROLLUPS = ["pre1_q", "pre2_q", "pre2_ext"] as const;
 
 function rollups(g: string): string {
    return `
 source: ${g}_pre1_q is ${g}_a -> { select: * } extend {
-  #@ preaggregate grain="org_id"
+  #(rollup) grain=["org_id"]
   measure: total is amount.sum()
 }
 source: ${g}_pre2_q is ${g}_a -> { select: * } extend {
-  #(preaggregate) grain=["org_id"]
-  measure: total is amount.sum()
-}
-source: ${g}_pre2s_q is ${g}_a -> { select: * } extend {
-  #(preaggregate) grain=["org_id"] storage="lake"
+  #(rollup) grain=["org_id"]
   measure: total is amount.sum()
 }
 source: ${g}_pre2_ext is ${g}_a extend {
-  #(preaggregate) grain=["org_id"]
+  #(rollup) grain=["org_id"]
   measure: total is amount.sum()
 }
 `;
@@ -133,11 +140,11 @@ ${Object.keys(GATES)
    .flatMap((g) => Object.keys(STORED).map((v) => downstreams(g, v)))
    .join("\n")}
 ${Object.keys(GATES).map(rollups).join("\n")}
-source: rd_author is orgs extend { join_many: s is af_ms_sel on org_id = s.org_id }
+source: rd_author is orgs extend { join_many: s is af_mc_sel on org_id = s.org_id }
 source: rd_author_pc is orgs extend { join_many: s is af_pc_sel on org_id = s.org_id }
-source: rd_ext is af_ms_sel extend { dimension: z is 1 }
+source: rd_ext is af_mc_sel extend { dimension: z is 1 }
 source: rd_ext_pc is af_pc_sel extend { dimension: z is 1 }
-source: rd_xf is xf_ms_sel extend { dimension: z is 1 }
+source: rd_xf is xf_mc_sel extend { dimension: z is 1 }
 `;
 
 /** Readers of a stored gated downstream that are not stored themselves. */
@@ -147,27 +154,27 @@ const READERS: [string, string][] = [
       "run: rd_author -> { group_by: org_id; aggregate: t is s.amount.sum() }",
    ],
    [
-      "an author join to its v1 colocated form",
+      "an author join to its v1 database form",
       "run: rd_author_pc -> { group_by: org_id; aggregate: t is s.amount.sum() }",
    ],
    ["an extension of it", "run: rd_ext -> { select: * }"],
-   ["an extension of its v1 colocated form", "run: rd_ext_pc -> { select: * }"],
+   ["an extension of its v1 database form", "run: rd_ext_pc -> { select: * }"],
    ["an extension, cross-file upstream", "run: rd_xf -> { select: * }"],
    [
       "a caller join to it",
-      "run: orgs extend { join_many: s is af_ms_sel on org_id = s.org_id } -> { group_by: org_id; aggregate: t is s.amount.sum() }",
+      "run: orgs extend { join_many: s is af_mc_sel on org_id = s.org_id } -> { group_by: org_id; aggregate: t is s.amount.sum() }",
    ],
    [
-      "a caller join to its v1 colocated form",
+      "a caller join to its v1 database form",
       "run: orgs extend { join_many: s is af_pc_sel on org_id = s.org_id } -> { group_by: org_id; aggregate: t is s.amount.sum() }",
    ],
    [
       "a caller derivation of it",
-      "run: af_ms_sel -> { group_by: org_id; aggregate: t is amount.sum() }",
+      "run: af_mc_sel -> { group_by: org_id; aggregate: t is amount.sum() }",
    ],
    [
       "a caller derivation, cross-file upstream",
-      "run: xf_ms_q -> { group_by: org_id; aggregate: t is total.sum() }",
+      "run: xf_mc_q -> { group_by: org_id; aggregate: t is total.sum() }",
    ],
 ];
 
@@ -212,222 +219,221 @@ const sameOutcome = (live: Outcome, served: Outcome): string | undefined => {
  * the gate live either, so the table equals live). A downstream that inherits
  * a row filter (`af`, `xf`) is refused in every form, so no table holds every
  * caller's rows that nothing reads. One that inherits a lock (`az`) is
- * admitted on both tiers, v1 and `#(materialize)` alike, with the switch off
- * or on (G3), and refused only through a join.
+ * admitted, v1 and `#(materialize)` alike (G3), and refused only through a
+ * join.
  */
 function expectedGateRefusals(): string[] {
    const out: string[] = [];
    for (const g of ["af", "az", "xf"]) {
       for (const s of SHAPES) {
          if (s === "ajoin") {
-            // The v1 colocated annotated join compiles to the plain join's
+            // The v1 database annotated join compiles to the plain join's
             // SQL, but names its own table (`name=`), so it is not on the
             // refused plain join's address and is not refused with it.
             continue;
          }
          // A gate reached only through a join is never the entry point's own;
          // a row filter over a dropped gate column classifies rejected; an
-         // inherited row filter is refused colocated and stored, either way.
+         // inherited row filter is refused, either way.
          if (s === "join" || g !== "az") {
-            out.push(`${g}_pc_${s}:colocated:authorize`);
-            out.push(`${g}_ps_${s}:storage:authorize`);
-            out.push(`${g}_mc_${s}:colocated:authorize`);
-            out.push(`${g}_ms_${s}:storage:authorize`);
+            // Named by the gate's kind: a row filter or a lock.
+            const reason = g === "az" ? "authorize" : "access_filter";
+            out.push(`${g}_pc_${s}:database:${reason}`);
+            out.push(`${g}_mc_${s}:database:${reason}`);
          }
-         // The authorize-route lock is admitted on both tiers (it is decided
-         // before any row is read), the switch off or on: G3.
+         // The authorize-route lock is admitted (it is decided before any
+         // row is read): G3.
       }
    }
    return out.sort();
 }
 
-for (const gated of [false, true]) {
-   describe(`a stored downstream of a gated upstream (gated sources ${gated ? "on" : "off"})`, () => {
-      let restore: () => void = () => {};
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      let refused: string[] = [];
-      const live = new Map<string, Outcome>();
-      const served = new Map<string, Outcome>();
+describe("a stored downstream of a gated upstream", () => {
+   let restore: () => void = () => {};
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   let refused: string[] = [];
+   const live = new Map<string, Outcome>();
+   const served = new Map<string, Outcome>();
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gated ? "true" : "false",
-            },
-         }).restore;
-         await freshLoadPool();
-         loader = await loadFixture({ "m.malloy": MODEL, "base.malloy": BASE });
-         for (const [name, q] of CASES) {
-            for (const [i, c] of CALLERS.entries()) {
-               live.set(`${name}#${i}`, await loader.run("m.malloy", q, c));
-            }
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": MODEL, "base.malloy": BASE });
+      for (const [name, q] of CASES) {
+         for (const [i, c] of CALLERS.entries()) {
+            live.set(`${name}#${i}`, await loader.run("m.malloy", q, c));
          }
-         refused = Object.values(
-            (
-               loader.pkg.getBuildPlan() as unknown as {
-                  refusedSources?: Record<
-                     string,
-                     { name: string; tier: string; reason: string }
-                  >;
-               }
-            )?.refusedSources ?? {},
-         ).map((r) => `${r.name}:${r.tier}:${r.reason}`);
-         fixture = await loader.bind({ includeRollups: true });
-         for (const [name, q] of CASES) {
-            for (const [i, c] of CALLERS.entries()) {
-               served.set(`${name}#${i}`, await fixture.run("m.malloy", q, c));
-            }
-         }
-      }, 600_000);
-      afterAll(async () => {
-         restore();
-         await loader?.dispose();
-         await freshLoadPool();
-      });
-
-      it("builds every source the plan admits", () => {
-         expect(fixture.buildErrors).toEqual({});
-      });
-
-      it("refuses the gated downstreams it cannot prove at read", () => {
-         const gateRefusals = refused
-            .filter((r) => /^(af|az|xf)_(pc|ps|mc|ms)_/.test(r))
-            .sort();
-         expect(gateRefusals).toEqual(expectedGateRefusals());
-         // A downstream that bakes the upstream's given into its build is
-         // refused whatever the switch. An extension inherits the upstream's
-         // given-reading `where:`, which only the upstream's own declaration
-         // re-applies at read: a v1 one is refused as
-         // `inherited_where_with_given`, a `#(materialize)` one at plan
-         // (`materialize-not-built`, no refusedSources entry); none is built.
-         const built = fixture.built.map((b) => b.name);
-         for (const v of Object.keys(STORED)) {
-            for (const s of SHAPES) {
-               const name = `gv_${v}_${s}`;
-               const hit = refused.find((r) => r.startsWith(`${name}:`));
-               if (s === "ext") {
-                  expect([name, hit]).toEqual([
-                     name,
-                     v.startsWith("p")
-                        ? `${name}:${v === "pc" ? "colocated" : "storage"}:inherited_where_with_given`
-                        : undefined,
-                  ]);
-                  expect([name, built.includes(name)]).toEqual([name, false]);
-               } else expect(hit).toEndWith(":given_in_persisted_query");
-            }
-         }
-      });
-
-      for (const [name] of CASES) {
-         it(`${name}: each caller as live`, () => {
-            for (const [i, c] of CALLERS.entries()) {
-               const l = live.get(`${name}#${i}`)!;
-               const s = served.get(`${name}#${i}`)!;
-               expect({ caller: c, difference: sameOutcome(l, s) }).toEqual({
-                  caller: c,
-                  difference: undefined,
-               });
-            }
-         });
       }
-
-      it("the callers' live answers differ, so one caller's rows could not pass for another's", () => {
-         for (const name of ["af_pc_sel", "xf_ms_q", "gv_ms_ext"]) {
-            const a = live.get(`${name}#0`)!;
-            const b = live.get(`${name}#1`)!;
-            if ("error" in a || "error" in b) throw new Error(`${name} failed`);
-            expect(rowDifference(a.answer.rows, b.answer.rows)).toBeDefined();
-         }
-         const viewer = live.get("az_pc_sel#2")!;
-         expect("error" in viewer).toBe(true);
-      });
-
-      it("builds no table of an inherited row filter, and answers its callers live", () => {
-         // Refused at plan (above): nothing holds every caller's rows.
-         const inherited = [
-            "af_pc_q",
-            "af_pc_sel",
-            "af_pc_ext",
-            "af_pc_hop2",
-            "xf_pc_sel",
-            "af_ms_q",
-            "af_ms_sel",
-            "af_ms_ext",
-            "af_ms_hop2",
-            "xf_ms_sel",
-         ];
-         const built = fixture.built.map((b) => b.name);
-         for (const name of inherited) {
-            expect([name, built.includes(name)]).toEqual([name, false]);
-            for (const i of CALLERS.keys()) {
-               const out = served.get(`${name}#${i}`)!;
-               if ("error" in out) throw new Error(`${name}: ${out.error}`);
-               expect([name, out.answer.servedBy]).toEqual([name, "live"]);
+      refused = Object.values(
+         (
+            loader.pkg.getBuildPlan() as unknown as {
+               refusedSources?: Record<
+                  string,
+                  { name: string; tier: string; reason: string }
+               >;
             }
+         )?.refusedSources ?? {},
+      ).map((r) => `${r.name}:${r.tier}:${r.reason}`);
+      fixture = await loader.bind({ includeRollups: true });
+      for (const [name, q] of CASES) {
+         for (const [i, c] of CALLERS.entries()) {
+            served.set(`${name}#${i}`, await fixture.run("m.malloy", q, c));
          }
-         // The refusal names the inherited gate.
-         const plan = loader.pkg.getBuildPlan() as unknown as {
-            refusedSources?: Record<string, { name: string; message: string }>;
-         };
-         const message = Object.values(plan.refusedSources ?? {}).find(
-            (r) => r.name === "af_pc_sel",
-         )?.message;
-         expect(message).toContain("reads an #(access_filter) row-level gate");
-      });
+      }
+   }, 600_000);
+   afterAll(async () => {
+      restore();
+      await loader?.dispose();
+      await freshLoadPool();
+   });
 
-      it("builds the v1 colocated annotated join its own table, apart from the refused plain join's, and serves it", () => {
-         // One build SQL, two `name=`s: two tables (foldDistinctTableNames),
-         // so the plain join's refusal is its own. Every caller's answer
-         // equals live (the matrix above).
-         const built = fixture.built.map((b) => b.name);
-         for (const g of ["af", "az", "xf"]) {
-            const name = `${g}_pc_ajoin`;
-            expect([name, built.includes(name)]).toEqual([name, true]);
-            expect([`${g}_pc_join`, built.includes(`${g}_pc_join`)]).toEqual([
-               `${g}_pc_join`,
-               false,
-            ]);
-            for (const i of CALLERS.keys()) {
-               const out = served.get(`${name}#${i}`)!;
-               if ("error" in out) throw new Error(`${name}: ${out.error}`);
-               expect([name, out.answer.servedBy]).toEqual([
+   it("builds every source the plan admits", () => {
+      expect(fixture.buildErrors).toEqual({});
+   });
+
+   it("refuses the gated downstreams it cannot prove at read", () => {
+      const gateRefusals = refused
+         .filter((r) => /^(af|az|xf)_(pc|mc)_/.test(r))
+         .sort();
+      expect(gateRefusals).toEqual(expectedGateRefusals());
+      // A downstream that bakes the upstream's given into its build is
+      // refused whatever the switch. An extension inherits the upstream's
+      // given-reading `where:`, which only the upstream's own declaration
+      // re-applies at read: each is refused as
+      // `inherited_where_with_given`; none is built.
+      const built = fixture.built.map((b) => b.name);
+      for (const v of Object.keys(STORED)) {
+         for (const s of SHAPES) {
+            const name = `gv_${v}_${s}`;
+            const hit = refused.find((r) => r.startsWith(`${name}:`));
+            if (s === "ext") {
+               expect([name, hit]).toEqual([
                   name,
-                  "materialized",
+                  `${name}:database:inherited_where_with_given`,
                ]);
-            }
+               expect([name, built.includes(name)]).toEqual([name, false]);
+            } else expect(hit).toEndWith(":reads_given");
+         }
+      }
+      // A rollup over a query on it: its given (ORG_ID) has no default, so
+      // the build cannot be planned with a value and the eligibility gate
+      // refuses it, under the reason every mechanism gives a build that
+      // reads a given.
+      for (const r of ["pre1_q", "pre2_q"]) {
+         const hit = refused.find((x) => x.startsWith(`gv_${r}__rollup__`));
+         expect([r, hit?.split(":").pop()]).toEqual([r, "reads_given"]);
+      }
+   });
+
+   for (const [name] of CASES) {
+      it(`${name}: each caller as live`, () => {
+         for (const [i, c] of CALLERS.entries()) {
+            const l = live.get(`${name}#${i}`)!;
+            const s = served.get(`${name}#${i}`)!;
+            expect({ caller: c, difference: sameOutcome(l, s) }).toEqual({
+               caller: c,
+               difference: undefined,
+            });
          }
       });
+   }
 
-      it("still builds and serves the gated downstreams it can read: an annotated join, an authorize lock (on either tier, G3)", () => {
-         const built = fixture.built.map((b) => b.name);
-         // `az_ps_sel` and `az_mc_sel` share their tables' content address
-         // with `az_ms_sel` and `az_pc_sel`, which the fixture builds once.
-         for (const name of ["af_ms_ajoin", "az_pc_sel", "az_ms_sel"]) {
-            expect([name, built.includes(name)]).toEqual([name, true]);
-            const out = served.get(`${name}#0`)!;
+   it("the callers' live answers differ, so one caller's rows could not pass for another's", () => {
+      for (const name of ["af_pc_sel", "xf_mc_q", "gv_mc_ext"]) {
+         const a = live.get(`${name}#0`)!;
+         const b = live.get(`${name}#1`)!;
+         if ("error" in a || "error" in b) throw new Error(`${name} failed`);
+         expect(rowDifference(a.answer.rows, b.answer.rows)).toBeDefined();
+      }
+      const viewer = live.get("az_pc_sel#2")!;
+      expect("error" in viewer).toBe(true);
+   });
+
+   it("builds no table of an inherited row filter, and answers its callers live", () => {
+      // Refused at plan (above): nothing holds every caller's rows.
+      const inherited = [
+         "af_pc_q",
+         "af_pc_sel",
+         "af_pc_ext",
+         "af_pc_hop2",
+         "xf_pc_sel",
+         "af_mc_q",
+         "af_mc_sel",
+         "af_mc_ext",
+         "af_mc_hop2",
+         "xf_mc_sel",
+         // Through a named query: refused as its `->` form is.
+         "af_pc_nq",
+         "xf_pc_nq",
+         "af_mc_nq",
+         "xf_mc_nq",
+      ];
+      const built = fixture.built.map((b) => b.name);
+      for (const name of inherited) {
+         expect([name, built.includes(name)]).toEqual([name, false]);
+         for (const i of CALLERS.keys()) {
+            const out = served.get(`${name}#${i}`)!;
+            if ("error" in out) throw new Error(`${name}: ${out.error}`);
+            expect([name, out.answer.servedBy]).toEqual([name, "live"]);
+         }
+      }
+      // The refusal names the inherited gate.
+      const plan = loader.pkg.getBuildPlan() as unknown as {
+         refusedSources?: Record<string, { name: string; message: string }>;
+      };
+      const message = Object.values(plan.refusedSources ?? {}).find(
+         (r) => r.name === "af_pc_sel",
+      )?.message;
+      expect(message).toContain("reads an #(access_filter) row-level gate");
+   });
+
+   it("builds the v1 database annotated join its own table, apart from the refused plain join's, and serves it", () => {
+      // One build SQL, two `name=`s: two tables (foldDistinctTableNames),
+      // so the plain join's refusal is its own. Every caller's answer
+      // equals live (the matrix above).
+      const built = fixture.built.map((b) => b.name);
+      for (const g of ["af", "az", "xf"]) {
+         const name = `${g}_pc_ajoin`;
+         expect([name, built.includes(name)]).toEqual([name, true]);
+         expect([`${g}_pc_join`, built.includes(`${g}_pc_join`)]).toEqual([
+            `${g}_pc_join`,
+            false,
+         ]);
+         for (const i of CALLERS.keys()) {
+            const out = served.get(`${name}#${i}`)!;
             if ("error" in out) throw new Error(`${name}: ${out.error}`);
             expect([name, out.answer.servedBy]).toEqual([name, "materialized"]);
          }
-      });
-
-      if (gated) {
-         it("a rollup over a row-gated derivation is read, with the gate grafted on it", () => {
-            for (const name of [
-               "af_pre1_q",
-               "af_pre2_q",
-               "af_pre2_ext",
-               "xf_pre2_q",
-            ]) {
-               for (const i of CALLERS.keys()) {
-                  const out = served.get(`${name}#${i}`)!;
-                  if ("error" in out) throw new Error(`${name}: ${out.error}`);
-                  expect([name, out.answer.servedBy]).toEqual([name, "rollup"]);
-               }
-            }
-         });
       }
    });
-}
+
+   it("still builds and serves the gated downstreams it can read: an annotated join, an authorize lock (G3)", () => {
+      const built = fixture.built.map((b) => b.name);
+      for (const name of ["af_mc_ajoin", "az_pc_sel", "az_mc_sel"]) {
+         expect([name, built.includes(name)]).toEqual([name, true]);
+         const out = served.get(`${name}#0`)!;
+         if ("error" in out) throw new Error(`${name}: ${out.error}`);
+         expect([name, out.answer.servedBy]).toEqual([name, "materialized"]);
+      }
+   });
+
+   it("serves an extend of a named query under an authorize lock from its own table, with the lock kept", () => {
+      // The v1 form re-roots on its table as `az_pc_sel` does; the viewer is
+      // denied exactly as live (the matrix above).
+      for (const name of ["az_pc_nq", "az_mc_nq"]) {
+         for (const i of [0, 1]) {
+            const out = served.get(`${name}#${i}`)!;
+            if ("error" in out) throw new Error(`${name}: ${out.error}`);
+            expect([name, out.answer.servedBy, out.answer.via]).toEqual([
+               name,
+               "materialized",
+               "served_copy",
+            ]);
+         }
+         expect("error" in served.get(`${name}#2`)!).toBe(true);
+      }
+   });
+});

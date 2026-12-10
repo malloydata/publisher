@@ -14,7 +14,7 @@ The sibling of `host-binding-honors-row-level-access`. That one covers a source 
 build plan **knows about and refuses**: it is planned, so a refusal is recorded, and
 the bind path consults it. This one covers the source the plan never contains at all.
 
-A source with no `#@ persist` annotation is never handed to the plan, so it produces
+A source with no `#(materialize)` annotation is never handed to the plan, so it produces
 no plan entry: not a refusal, an absence. Nothing refuses it, because there is nothing
 to refuse. (A `#@ persist` on a shape Malloy does not plan fails the load instead —
 `persist-shape-not-materializable` — so an unannotated source is how a loaded package
@@ -35,8 +35,6 @@ region, then binds the given-FILTERED, unannotated source to that same table and
 queries it with `REGION=US`. A live serve returns US only.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.hbd_orders
 
@@ -59,7 +57,7 @@ source: base is orders_pg.table('public.hbd_orders')
 // Eligible and query-shaped, so it is a build root and really materializes. Its
 // columns match `scoped` below, which is what makes the forged binding compile
 // rather than self-correct through the fallback ladder.
-#@ persist name="hbd_all" storage=lake
+#(materialize) name="hbd_all"
 source: all_rows is base -> {
   select: order_id, region, amount
 }
@@ -74,7 +72,7 @@ source: scoped is base extend {
 
 ## Publish (sources=all_rows)
 
-expect binding: all_rows -> lake
+expect binding: all_rows -> orders_pg
 
 ## Build refusals
 
@@ -113,7 +111,7 @@ at the real `hbd_all` table, and binds it. `(unplanned)` says the premise out lo
 the plan has no entry for this source, so the step uses the source name as the
 handle, exactly as a host naming the source directly would.
 
-- scoped -> hbd_all @ lake (unplanned)
+- scoped -> hbd_all (unplanned)
 
 ## Query the given-filtered source
 

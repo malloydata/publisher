@@ -6,11 +6,12 @@
  * could not be computed, it refused the source, or the table it holds was
  * built from another definition) and the served copy's (its re-root of the
  * source did not compile, or did not keep what live keeps). Each row is a
- * value of `publisher_served_copy_bind_total`'s `reason` label, so the label
- * and the code that declines can never name different things.
+ * value of the `reason` label of `publisher_served_copy_bind_total` (the
+ * bind's) or `publisher_served_copy_outcome_total` (the served copy's), so
+ * the label and the code that declines can never name different things.
  *
  * A reason whose row says `servesInPart` leaves the source served, with a
- * join read as written or left out; the bind counter counts it `partial`.
+ * join read as written; the served copy counts it `partial`.
  *
  * Pure.
  */
@@ -21,30 +22,46 @@ const SOURCE_DECLINES = {
    build_plan_unavailable: { stage: "bind" },
    refused: { stage: "bind" },
    missing_table: { stage: "bind" },
+   // A manifest entry's table name its dialect cannot read or quote.
+   unquotable_name: { stage: "bind" },
+   // A manifest entry built on another connection than its address's
+   // sources are on, or at an address sources on two connections share.
+   connection_mismatch: { stage: "bind" },
    // The served copy's compile (`serve/served_copy_serve.ts`).
    compile_failed: { stage: "served_copy" },
-   cross_connection_unbuilt: { stage: "served_copy" },
    column_types: { stage: "served_copy" },
    no_declaration: { stage: "served_copy" },
-   range_not_found: { stage: "served_copy" },
    definition_not_parsed: { stage: "served_copy" },
+   // Declared by refinement alone over a base whose filter or gate its table
+   // does not hold, and reading no re-rooted base: left as written.
+   refinement_left_as_written: { stage: "served_copy" },
    pair_join_not_found: { stage: "served_copy" },
    pair_not_compiled: { stage: "served_copy" },
    fields_not_carried: { stage: "served_copy" },
    read_terms_not_kept: { stage: "served_copy" },
-   // These two leave the source served, with a join read as written (kept
-   // inline) or left out (across connections, read live when a query uses it).
-   cross_connection_join: { stage: "served_copy", servesInPart: true },
+   // Leaves the source served, with an inlined join read as written.
    inline_join_kept: { stage: "served_copy", servesInPart: true },
    reroot_not_compiled: { stage: "served_copy" },
    classification_not_kept: { stage: "served_copy" },
+   // A `.sql()` source embeds it bare (`%{ x }`), which Malloy allows only of
+   // a persistable source, and its re-root is not one.
+   sql_embed_bare: { stage: "served_copy" },
 } as const satisfies Record<
    string,
    { stage: "bind" | "served_copy"; servesInPart?: true }
 >;
 
+/**
+ * How to serve a source a `.sql()` source embeds bare (`sql_embed_bare`):
+ * said by the warning and the serve verdict alike. The component spec serves
+ * it this way.
+ */
+export const SQL_EMBED_FIX =
+   "To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the " +
+   "source's fields, not its SQL's): the copy then reads its table.";
+
 /** Why a source entry is not served. */
-export type SourceDeclineReason = keyof typeof SOURCE_DECLINES;
+type SourceDeclineReason = keyof typeof SOURCE_DECLINES;
 
 type DeclinedAt<S extends "bind" | "served_copy"> = {
    [R in SourceDeclineReason]: (typeof SOURCE_DECLINES)[R]["stage"] extends S
@@ -57,6 +74,42 @@ export type BindDeclineReason = DeclinedAt<"bind">;
 
 /** The served copy's reasons (`ServedCopyProblem`'s). */
 export type ServedCopyProblemReason = DeclinedAt<"served_copy">;
+
+/**
+ * The served copy's reasons, most actionable first: what an author changes
+ * in the model (a bare `%{}` embed, a filter, inherited fields, a
+ * column's type) before what only a Publisher fix or a rebuild changes.
+ */
+const ACTIONABLE_ORDER: readonly string[] = [
+   "sql_embed_bare",
+   "inline_join_kept",
+   "read_terms_not_kept",
+   "refinement_left_as_written",
+   "fields_not_carried",
+   "column_types",
+   "classification_not_kept",
+   "pair_join_not_found",
+   "pair_not_compiled",
+   "definition_not_parsed",
+   "compile_failed",
+   "no_declaration",
+   "reroot_not_compiled",
+] satisfies readonly ServedCopyProblemReason[];
+
+/**
+ * `reasons` without repeats, most actionable first; a reason the order does
+ * not know goes last, in the order given.
+ */
+export function byActionability(reasons: readonly string[]): string[] {
+   const rank = (r: string) => {
+      const at = ACTIONABLE_ORDER.indexOf(r);
+      return at < 0 ? ACTIONABLE_ORDER.length : at;
+   };
+   return [...new Set(reasons)]
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+      .map((x) => x.r);
+}
 
 /** Every reason, in the table's order. */
 export const SOURCE_DECLINE_REASONS = Object.keys(

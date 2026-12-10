@@ -13,18 +13,21 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { computeSourceEntityId } from "./build_plan";
+import { computeSourceEntityId } from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
 } from "./build_plan_compile";
 import { setEventLoopYieldBudgetMsForTesting } from "../../event_loop_yield";
 import * as modelRuntime from "../../model_runtime";
+// Installs the observer that logs and counts a finding reported outside a
+// collected derivation, as every server that runs a plan has loaded it.
+import "../run/run_plan";
 
 /**
  * Compiling a package's build plan on the main thread (build_plan_compile.ts):
  * the real-compiler main path, its failure paths, notebook/flag skipping and
- * cancellation, gate-outcome recording, and the projected plan's colocated
+ * cancellation, gate-outcome recording, and the projected plan's database
  * eligibility.
  */
 
@@ -32,7 +35,7 @@ const ONE_PERSIST_SOURCE = `##! experimental.persistence
 
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -127,6 +130,8 @@ source: broken is duckdb.sql("select 1 as id") extend { dimension: x is no_such_
 });
 
 describe("compilePackageBuildPlan", () => {
+   const flagPackages = tempBuildPlanPackages();
+   afterEach(() => flagPackages.cleanup());
    // DEPRECATED FEATURE COVERAGE — delete together with
    // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
    describe("deprecated: .malloynb notebooks", () => {
@@ -137,6 +142,9 @@ describe("compilePackageBuildPlan", () => {
          try {
             const pkg = {
                getModelPaths: () => ["notes.malloynb"],
+               getMaterializationConfig: () => null,
+               getPackageMetadata: () => ({}),
+               getVersionId: () => undefined,
                getPackagePath: () => "/test",
                getMalloyConfig: () => ({}),
                getMalloyConnection: async () => ({}),
@@ -159,6 +167,9 @@ describe("compilePackageBuildPlan", () => {
       try {
          const pkg = {
             getModelPaths: () => ["m.malloy"],
+            getMaterializationConfig: () => null,
+            getPackageMetadata: () => ({}),
+            getVersionId: () => undefined,
             getPackagePath: () => "/test",
             getMalloyConfig: () => ({}),
             getMalloyConnection: async () => ({}),
@@ -177,78 +188,21 @@ describe("compilePackageBuildPlan", () => {
       }
    });
 
-   it("skips a model lacking ##! experimental.persistence instead of aborting the package", async () => {
-      // getBuildTargets() THROWS on a model without the flag (it does not
-      // return empty), so a header-less non-persist model — e.g. an imported
-      // base that only defines raw sources — must be skipped, or it would abort
-      // the whole package plan and drop the persist source in the sibling model.
-      const fakeModel = (hasFlag: boolean, sourceIDs: string[]) => ({
-         hasFlag,
-         sourceIDs,
-         modelAnnotations: {
-            forRoute: () => [],
-            parseAsTag: () => ({ tag: { has: () => hasFlag } }),
-         },
-         givens: new Map(),
-         _modelDef: { contents: {} },
+   it("plans a #@ persist source whatever the files declare about the persistence flag", async () => {
+      // The persist leg's companion carries the flag, so neither a base that
+      // declares no flag nor a declaring file without one costs the plan a
+      // source.
+      const pkg = await flagPackages.create({
+         "base.malloy": `source: raw is duckdb.sql("select 1 as a")\n`,
+         "agg.malloy": `import "base.malloy"
+#@ persist
+source: daily is raw -> { group_by: a }
+`,
       });
-      const models: Record<string, ReturnType<typeof fakeModel>> = {
-         "base.malloy": fakeModel(false, []), // header-less: must be skipped
-         "agg.malloy": fakeModel(true, ["daily@agg"]),
-      };
-      const getBuildTargets = async (model: ReturnType<typeof fakeModel>) => {
-         if (!model.hasFlag) {
-            throw new Error(
-               "Model must have ##! experimental.persistence to use _walkPersistSources()",
-            );
-         }
-         const sources = model.sourceIDs.map((sourceID) => ({
-            sourceID,
-            name: sourceID.split("@")[0],
-            connectionName: "duckdb",
-         }));
-         return {
-            connections: [
-               {
-                  connectionName: "duckdb",
-                  targets: [{ buildId: "b", dependsOn: [], sources }],
-               },
-            ],
-            tagParseLog: [],
-            unbuildable: [],
-         };
-      };
-      const getModelRuntime = spyOn(
-         modelRuntime,
-         "createModelRuntime",
-      ).mockImplementation((async (_path: unknown, modelPath: unknown) => ({
-         runtime: {
-            loadModel: () => ({
-               getModel: async () => models[modelPath as string],
-            }),
-            getBuildTargets,
-         },
-         modelURL: new URL(`file:///${modelPath}`),
-         importBaseURL: new URL("file:///"),
-         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      })) as any);
-      try {
-         const pkg = {
-            getModelPaths: () => ["base.malloy", "agg.malloy"],
-            getPackagePath: () => "/test",
-            getMalloyConfig: () => ({}),
-            getMalloyConnection: async () => ({ getDigest: async () => "dig" }),
-         } as unknown as Parameters<typeof compilePackageBuildPlan>[0];
-
-         // Would throw here before the guard (base.malloy's getBuildTargets).
-         const compiled = await compilePackageBuildPlan(pkg);
-
-         // The header-less model is skipped; the persist source in agg survives.
-         expect(compiled.builds).toHaveLength(1);
-         expect(compiled.builds[0].order).toEqual(["daily@agg"]);
-      } finally {
-         getModelRuntime.mockRestore();
-      }
+      const compiled = await compilePackageBuildPlan(pkg);
+      expect(compiled.builds.flatMap((b) => b.order)).toEqual([
+         expect.stringMatching(/^daily@.*agg\.malloy$/),
+      ]);
    });
 });
 
@@ -276,7 +230,7 @@ given:
 source: base is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#@ persist
 source: gated is base -> { select: org_id } extend {}
 `);
 
@@ -305,7 +259,7 @@ source: gated is base -> { select: org_id } extend {}
          // expression, that payload is a STRING LITERAL, not a boolean, so
          // `resolveGateShape`'s probe fails to lift it and the outcome is
          // `rejected`. This is the invariant `build_plan.spec.ts`'s
-         // `colocatedSourceEligibility` "keys eligibility..." test protects
+         // `databaseSourceEligibility` "keys eligibility..." test protects
          // at the eligibility layer; this test pins the classification
          // itself, one level down.
          const pkg = await packages.create(`##! experimental.persistence
@@ -317,7 +271,7 @@ given:
 #(authorize) "org_id = 999"
 source: base is duckdb.sql("select 1 as org_id")
 
-#@ persist name="gated"
+#@ persist
 source: gated is base -> { select: org_id }
 `);
 
@@ -331,7 +285,7 @@ source: gated is base -> { select: org_id }
          // own (via query-source derivation from `base`), not reached
          // through a join. It is the CLASSIFICATION, not the attribution,
          // that the legacy quoted form flips to `rejected`; either alone
-         // (`rejected` OR `!attributed`) already refuses colocated
+         // (`rejected` OR `!attributed`) already refuses database
          // eligibility (`materialization_eligibility.ts`), so this pins the
          // specific mechanism findings-r2 is about rather than the
          // coarser "somehow refused" shape.
@@ -344,7 +298,7 @@ source: gated is base -> { select: org_id }
    );
 
    it(
-      "records a row_level/attributed outcome for a synthesized #@ preaggregate rollup, from the DIFFERENT {model, materializer} pair the rollup was compiled with",
+      "records a row_level/attributed outcome for a synthesized #(rollup) rollup, from the DIFFERENT {model, materializer} pair the rollup was compiled with",
       async () => {
          // No `#(authorize)` gate anywhere in this fixture, so the vacuous
          // (no entry-point gate) case applies: `row_level` because there is
@@ -359,7 +313,7 @@ source: gated is base -> { select: org_id }
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -382,15 +336,16 @@ describe("computePackageBuildPlan", () => {
    it("returns a null plan and no dropped sources when the package declares no persist sources", async () => {
       const pkg = {
          getModelPaths: () => [],
+         getMaterializationConfig: () => null,
+         getPackageMetadata: () => ({}),
+         getVersionId: () => undefined,
          getPackagePath: () => "/test",
          getMalloyConfig: () => ({}),
          getMalloyConnection: async () => ({}),
       } as unknown as Parameters<typeof computePackageBuildPlan>[0];
 
-      const { plan, droppedPersistSources } =
-         await computePackageBuildPlan(pkg);
+      const { plan } = await computePackageBuildPlan(pkg);
       expect(plan).toBeNull();
-      expect(droppedPersistSources).toEqual([]);
    });
 
    describe("a persist source Malloy cannot plan", () => {
@@ -404,24 +359,22 @@ describe("computePackageBuildPlan", () => {
                await packages.create(`##! experimental { persistence givens }
 given: TENANT :: string
 source: base is duckdb.sql("select 1 as amount, 'A' as category")
-#@ persist name="scoped"
+#(materialize) name="scoped"
 source: scoped is base -> { where: category = $TENANT; group_by: category }
 `);
 
-            const { plan, droppedPersistSources } =
-               await computePackageBuildPlan(pkg);
+            const { plan } = await computePackageBuildPlan(pkg);
 
-            expect(droppedPersistSources).toEqual([]);
             const refused = Object.values(plan?.refusedSources ?? {});
             expect(refused.map((r) => [r.name, r.reason])).toEqual([
-               ["scoped", "given_in_persisted_query"],
+               ["scoped", "reads_given"],
             ]);
          },
          { timeout: 20000 },
       );
    });
 
-   describe("colocatedSourceEligibility", () => {
+   describe("databaseSourceEligibility", () => {
       const packages = tempBuildPlanPackages();
       afterEach(() => packages.cleanup());
 
@@ -429,7 +382,7 @@ source: scoped is base -> { where: category = $TENANT; group_by: category }
          "keys eligibility so a same-NAMED source in a DIFFERENT model is judged independently — one eligible, one refused",
          async () => {
             // Two models each declare a persist source named "s". model_a's is
-            // row-level and attributed (colocated-eligible); model_b's carries a
+            // row-level and attributed (database-eligible); model_b's carries a
             // gate that classifies REJECTED (a literal-vs-field comparison). A
             // name-keyed positive check ("is `s` eligible anywhere in the
             // package?") would incorrectly authorize model_b's binding off
@@ -448,7 +401,7 @@ given:
 source: base_a is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist name="s_a"
+#(materialize) name="s_a"
 source: s is base_a -> { select: org_id } extend {}
 `,
                "model_b.malloy": `##! experimental.persistence
@@ -460,13 +413,13 @@ given:
 #(authorize) "org_id = 999"
 source: base_b is duckdb.sql("select 2 as org_id")
 
-#@ persist name="s_b"
+#(materialize) name="s_b"
 source: s is base_b -> { select: org_id }
 `,
             });
 
             const compiled = await compilePackageBuildPlan(pkg);
-            const { colocatedSourceEligibility } =
+            const { databaseSourceEligibility } =
                await computePackageBuildPlan(pkg);
 
             const sourceIDA = Object.keys(sourcesIn(compiled)).find(
@@ -493,10 +446,10 @@ source: s is base_b -> { select: org_id }
             // Distinct content ⇒ distinct entity ids, which is what makes this a
             // real collision-avoidance test rather than a tautology.
             expect(idA).not.toBe(idB);
-            expect(colocatedSourceEligibility.eligibleEntityIds.has(idA)).toBe(
+            expect(databaseSourceEligibility.eligibleEntityIds.has(idA)).toBe(
                true,
             );
-            expect(colocatedSourceEligibility.eligibleEntityIds.has(idB)).toBe(
+            expect(databaseSourceEligibility.eligibleEntityIds.has(idB)).toBe(
                false,
             );
          },
@@ -529,7 +482,7 @@ given:
 
 source: base is duckdb.sql("select 1 as x")
 
-#@ persist name="s"
+#(materialize) name="s"
 #(access_filter) x = $ORG
 source: s is base -> { select: x }
 `,
@@ -542,7 +495,7 @@ given:
 #(access_filter) x = 1
 source: locked is duckdb.sql("select 1 as x")
 
-#@ persist name="s"
+#(materialize) name="s"
 source: s is duckdb.sql("select 1 as x") extend {
    join_one: locked on 1 = 1
 } -> { select: x }
@@ -550,7 +503,7 @@ source: s is duckdb.sql("select 1 as x") extend {
             });
 
             const compiled = await compilePackageBuildPlan(pkg);
-            const { colocatedSourceEligibility } =
+            const { databaseSourceEligibility } =
                await computePackageBuildPlan(pkg);
 
             const sourceIDA = Object.keys(sourcesIn(compiled)).find(
@@ -576,8 +529,8 @@ source: s is duckdb.sql("select 1 as x") extend {
             );
             // Same id: this is the real collision, not a tautology.
             expect(idA).toBe(idB);
-            expect(colocatedSourceEligibility.refused[idA]).toBeDefined();
-            expect(colocatedSourceEligibility.eligibleEntityIds.has(idA)).toBe(
+            expect(databaseSourceEligibility.refused[idA]).toBeDefined();
+            expect(databaseSourceEligibility.eligibleEntityIds.has(idA)).toBe(
                false,
             );
          },
@@ -585,14 +538,14 @@ source: s is duckdb.sql("select 1 as x") extend {
       );
 
       it(
-         "one unreadable source costs the package that source's binding, not its whole colocated tier",
+         "one unreadable source costs the package that source's binding, not its whole database tier",
          async () => {
-            // The colocated gate deliberately admits a given-referencing source
-            // (materialization_eligibility.spec.ts's mz_colocated_given), and
+            // The database gate deliberately admits a given-referencing source
+            // (materialization_eligibility.spec.ts's mz_database_given), and
             // `bad`'s given has no default, so getSQL() — and every content
             // address derived from it — throws. An escaping throw would leave
-            // colocatedSourceEligibility undefined, and colocated is the default
-            // tier: bindColocatedServeManifest would then drop EVERY binding for
+            // databaseSourceEligibility undefined, and database is the default
+            // tier: bindDatabaseServeManifest would then drop EVERY binding for
             // the package, reverting `good` to live recompute too.
             const pkg = await packages.create({
                "m.malloy": `##! experimental.persistence
@@ -602,15 +555,15 @@ given: ORG :: number
 
 source: base is duckdb.sql("select 1 as org_id, 2 as amount")
 
-#@ persist name="good"
+#(materialize) name="good"
 source: good is base -> { select: org_id, amount }
 
-#@ persist name="bad"
+#(materialize) name="bad"
 source: bad is base -> { where: org_id = $ORG; select: org_id, amount }
 `,
             });
 
-            const { plan, colocatedSourceEligibility } =
+            const { plan, databaseSourceEligibility } =
                await computePackageBuildPlan(pkg);
 
             expect(
@@ -618,10 +571,10 @@ source: bad is base -> { where: org_id = $ORG; select: org_id, amount }
             ).toEqual(["good"]);
             // `good` keeps a usable binding; `bad` contributes neither an
             // eligibility nor a refusal, since it has no id to key either under.
-            expect(colocatedSourceEligibility.eligibleEntityIds.size).toBe(1);
+            expect(databaseSourceEligibility.eligibleEntityIds.size).toBe(1);
             const [good] = Object.values(plan?.sources ?? {});
             expect(
-               colocatedSourceEligibility.eligibleEntityIds.has(
+               databaseSourceEligibility.eligibleEntityIds.has(
                   good.sourceEntityId,
                ),
             ).toBe(true);

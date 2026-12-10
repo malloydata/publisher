@@ -3,14 +3,22 @@
 
 /// <reference types="bun-types" />
 
+import { contractFor } from "../../../src/test_helpers/contract_fixture";
+import {
+   type RecordedColumn,
+   runNativeSchema,
+} from "../../../src/test_helpers/host_manifest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as fsp from "fs/promises";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
+import {
+   deleteLeftoverEnvironment,
+   RestE2EEnv,
+   startRestE2E,
+} from "../../harness/rest_e2e";
 import { pollFor, TERMINAL_STATUSES, waitUntilOk } from "./polling";
-import { recordConnectionsAsForTests } from "../../../src/service/connection_type";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,8 +32,8 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  * Covers the publisher's manifestLocation plumbing: create/update accepts a
  * manifest URI, it is persisted to publisher.json (so it survives a reload),
  * the package loader fetches + binds it through the existing reloadAllModels
- * primitive on every (re)load, an unreachable manifest degrades to serving
- * live, and clearing it reverts.
+ * primitive on every (re)load, a PATCH naming an unreachable manifest is
+ * refused with 500 and leaves the package as it was, and clearing it reverts.
  *
  * The build-time rewrite of upstream persist references to physical tables is
  * Malloy's reloadAllModels behavior, exercised by the materialization lifecycle
@@ -36,20 +44,13 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    let baseUrl: string;
    let tmpDir: string;
 
-   // The fixture's sources are on the package's DuckDB sandbox, which stands
-   // in for a warehouse here: the serve side admits a `storage=` binding only
-   // for a source whose connection a `storage=` build can read.
-   let restoreConnectionTypes: (() => void) | undefined;
-
    beforeAll(async () => {
-      restoreConnectionTypes = recordConnectionsAsForTests({
-         duckdb: "postgres",
-      });
       env = await startRestE2E();
       baseUrl = env.baseUrl;
       tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "manifest-bind-"));
 
       const fixtureDir = path.resolve(__dirname, "../../fixtures/persist-test");
+      await deleteLeftoverEnvironment(baseUrl, PROJECT_NAME);
       const createRes = await fetch(`${baseUrl}/api/v0/environments`, {
          method: "POST",
          headers: { "Content-Type": "application/json" },
@@ -77,7 +78,6 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
       await env?.stop();
       await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       env = null;
-      restoreConnectionTypes?.();
    });
 
    function url(p: string): string {
@@ -86,7 +86,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
 
    // These tests share one package and run serially, so a failed assertion would
    // otherwise leak its binding into the next one and fail it for the wrong
-   // reason — the failed-rebind case deliberately ends in `live_fallback`. Revert
+   // reason — the failed-rebind case deliberately ends in `bind_failed`. Revert
    // to live after every test, unconditionally, and without assertions of its own
    // so a cleanup failure cannot mask the real one.
    afterEach(async () => {
@@ -102,7 +102,16 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    async function getPackage(reload = false): Promise<Record<string, unknown>> {
       const res = await fetch(url(reload ? "?reload=true" : ""));
       expect(res.status).toBe(200);
-      return (await res.json()) as Record<string, unknown>;
+      return withServingState((await res.json()) as Record<string, unknown>);
+   }
+
+   /** `pkg` with the package's serving state (`…/status`), where the binding fields are read. */
+   async function withServingState(
+      pkg: Record<string, unknown>,
+   ): Promise<Record<string, unknown>> {
+      const res = await fetch(url("/status"));
+      expect(res.status).toBe(200);
+      return { ...pkg, ...((await res.json()) as Record<string, unknown>) };
    }
 
    async function patchPackage(
@@ -140,12 +149,12 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
 
    /** Read the package's build plan and return the persist source's real sourceEntityId. */
    async function orderSummarySourceEntityId(): Promise<string> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await res.json()) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
-      const sources = pkg.buildPlan?.sources ?? {};
+      const sources = plan.sources ?? {};
       const sourceEntityId = Object.values(sources)[0]?.sourceEntityId;
       expect(typeof sourceEntityId).toBe("string");
       return sourceEntityId as string;
@@ -175,6 +184,9 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
     * package to live (unbound) — keeping the table — so a subsequent
     * manifest-URI bind is what routes the served query.
     */
+   /** The column types the build reported for `order_summary`. */
+   let builtTypes: RecordedColumn[] = [];
+
    async function buildTableThenRevertToLive(): Promise<void> {
       const createRes = await fetch(url("/materializations"), {
          method: "POST",
@@ -185,6 +197,9 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
       const { id } = (await createRes.json()) as { id: string };
       const built = await pollUntilTerminal(id);
       expect(built.status).toBe("MANIFEST_FILE_READY");
+      // What the build reported of its table, for each manifest a test binds,
+      // as a host copies it (host_manifest.ts).
+      builtTypes = runNativeSchema(built);
       // Revert to live: drop the auto-load binding but leave the built table.
       await fetch(url("?reload=true"));
       // Retire the run record so it doesn't hold the per-package active slot.
@@ -208,37 +223,8 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
                   sourceName: "order_summary",
                   physicalTableName,
                   connectionName: "duckdb",
-               },
-            },
-         }),
-         "utf8",
-      );
-      return file;
-   }
-
-   /**
-    * Write a manifest carrying a `storage=` (cross-connection) entry — one that
-    * names a `storageDestinationName` and carries a captured `schema`. Such an
-    * entry serves through the virtual-source transform, so it must bind as a
-    * serve BINDING, never as a same-connection tableName substitution.
-    */
-   async function writeStorageManifest(
-      sourceEntityId: string,
-   ): Promise<string> {
-      const file = path.join(tmpDir, `storage-manifest-${Date.now()}.json`);
-      await fsp.writeFile(
-         file,
-         JSON.stringify({
-            builtAt: new Date().toISOString(),
-            strict: false,
-            entries: {
-               [sourceEntityId]: {
-                  sourceEntityId,
-                  sourceName: "order_summary",
-                  physicalTableName: "order_summary",
-                  connectionName: "duckdb",
-                  storageDestinationName: "lake",
-                  schema: [{ name: "c", type: "BIGINT" }],
+                  nativeSchema: builtTypes,
+                  contract: contractFor(builtTypes),
                },
             },
          }),
@@ -260,6 +246,8 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
                   sourceName: "order_summary",
                   physicalTableName: "main.order_summary_mz",
                   connectionName: "duckdb",
+                  nativeSchema: builtTypes,
+                  contract: contractFor(builtTypes),
                },
             },
          }),
@@ -285,7 +273,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
             manifestLocation: manifestFile,
          });
          expect(patchRes.status).toBe(200);
-         const patched = await patchRes.json();
+         const patched = await withServingState(await patchRes.json());
          expect(patched.manifestLocation).toBe(manifestFile);
          expect(patched.manifestBindingStatus).toBe("bound");
          expect(patched.manifestEntryCount).toBe(1);
@@ -305,7 +293,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
          // Clearing reverts to live (unbound) and survives a reload.
          const clearRes = await patchPackage({ manifestLocation: null });
          expect(clearRes.status).toBe(200);
-         const cleared = await clearRes.json();
+         const cleared = await withServingState(await clearRes.json());
          expect(cleared.manifestLocation ?? null).toBeNull();
          expect(cleared.manifestBindingStatus).toBe("unbound");
          expect(cleared.manifestEntryCount).toBe(0);
@@ -341,7 +329,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
             manifestLocation: manifestFile,
          });
          expect(patchRes.status).toBe(200);
-         const patched = await patchRes.json();
+         const patched = await withServingState(await patchRes.json());
          expect(patched.manifestBindingStatus).toBe("bound");
          expect(patched.manifestEntryCount).toBe(1);
 
@@ -359,83 +347,32 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    );
 
    it(
-      "binds a storage= entry as a cross-connection serve binding, not a tableName substitution",
-      async () => {
-         await getPackage(true); // start from live (unbound)
-         const sourceEntityId = await orderSummarySourceEntityId();
-         const manifestFile = await writeStorageManifest(sourceEntityId);
-
-         const patchRes = await patchPackage({
-            manifestLocation: manifestFile,
-         });
-         expect(patchRes.status).toBe(200);
-         const patched = (await patchRes.json()) as Record<string, unknown>;
-
-         // The storage entry never enters the same-connection tableName manifest,
-         // so there is nothing to substitute (and no recompile happened).
-         expect(patched.manifestEntryCount).toBe(0);
-         // It surfaces instead as a cross-connection storage serve binding.
-         expect(patched.storageServeBindings).toEqual([
-            {
-               sourceName: "order_summary",
-               // An entry with no `origin` describes a source the modeler
-               // annotated, which is what the wire default means. Asserted rather
-               // than omitted because a caller reads this field to know whether
-               // `sourceName` resolves against the package's models at all.
-               origin: "persist",
-               storageDestinationName: "lake",
-               tablePath: "lake.order_summary",
-            },
-         ]);
-         // The bound URI is recorded even though no tableName manifest bound.
-         expect(patched.boundManifestUri).toBe(manifestFile);
-         // And it reports BOUND despite the zero colocated entry count. This is
-         // what a control plane reads to decide whether the worker honoured the
-         // manifest it distributed; reporting `unbound` after a successful bind
-         // reads as drift, and the package is rebound on every reconcile tick.
-         expect(patched.manifestBindingStatus).toBe("bound");
-
-         // Clearing reverts: the storage serve binding is dropped and the package
-         // reports unbound again, so the bound status tracks real state in both
-         // directions rather than latching on.
-         const clearRes = await patchPackage({ manifestLocation: null });
-         expect(clearRes.status).toBe(200);
-         const cleared = (await clearRes.json()) as Record<string, unknown>;
-         expect(cleared.storageServeBindings ?? null).toBeNull();
-         expect(cleared.manifestBindingStatus).toBe("unbound");
-         expect(cleared.boundManifestUri ?? null).toBeNull();
-         await getPackage(true);
-      },
-      { timeout: 60_000 },
-   );
-
-   it(
-      "recovers from live_fallback when a later storage= manifest binds",
+      "binds a later manifest after refusing one it could not fetch",
       async () => {
          await getPackage(true); // start from live (unbound)
 
-         // Degrade first: a manifest URI that cannot be fetched reports
-         // live_fallback.
+         // Refused first: a manifest URI with nothing at it answers 400 and
+         // leaves the package unbound, as it was.
          const missing = path.join(tmpDir, `absent-${Date.now()}.json`);
-         const failed = (await (
-            await patchPackage({ manifestLocation: missing })
-         ).json()) as Record<string, unknown>;
-         expect(failed.manifestBindingStatus).toBe("live_fallback");
+         const failedRes = await patchPackage({ manifestLocation: missing });
+         expect(failedRes.status).toBe(400);
+         expect(((await failedRes.json()) as { reason?: string }).reason).toBe(
+            "MANIFEST_UNAVAILABLE",
+         );
+         expect((await getPackage()).manifestBindingStatus).toBe("unbound");
 
-         // A pure-`storage=` manifest binds with no colocated entry to recompile, so
-         // nothing on that path recomputes the status — the successful bind has to
-         // report itself. Otherwise the package stays live_fallback while healthily
-         // bound, which reads as degraded to a caller that alerts on it.
-         const sourceEntityId = await orderSummarySourceEntityId();
-         const manifestFile = await writeStorageManifest(sourceEntityId);
-         const bound = (await (
-            await patchPackage({ manifestLocation: manifestFile })
-         ).json()) as Record<string, unknown>;
+         // The successful bind reports itself: otherwise the package stays
+         // bind_failed while healthily bound, which reads as degraded to a
+         // caller that alerts on it.
+         const manifestFile = await writeManifest();
+         const bound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: manifestFile })
+            ).json()) as Record<string, unknown>,
+         );
          expect(bound.manifestBindingStatus).toBe("bound");
          expect(bound.boundManifestUri).toBe(manifestFile);
-         expect(
-            (bound.storageServeBindings as unknown[] | undefined)?.length,
-         ).toBe(1);
+         expect(bound.manifestEntryCount).toBe(1);
 
          await patchPackage({ manifestLocation: null });
          await getPackage(true);
@@ -444,30 +381,34 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    );
 
    it(
-      "a failed rebind keeps the previously bound manifest in every field but the status",
+      "a refused rebind keeps the previously bound manifest in every field",
       async () => {
          await getPackage(true); // start from live (unbound)
 
          const manifestFile = await writeManifest();
-         const bound = (await (
-            await patchPackage({ manifestLocation: manifestFile })
-         ).json()) as Record<string, unknown>;
+         const bound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: manifestFile })
+            ).json()) as Record<string, unknown>,
+         );
          expect(bound.manifestBindingStatus).toBe("bound");
          expect(bound.manifestEntryCount).toBe(1);
          expect(bound.boundManifestUri).toBe(manifestFile);
 
-         // Rebind to a URI that cannot be fetched. The CONFIGURED manifest is not
-         // applied, but the previously bound one stays fully in place: the fetch
-         // fails before either tier applies, so nothing was even partially
-         // replaced — and only the status moves. A reclaim gate reading
-         // live_fallback as "not serving from manifest tables" would drop the
-         // generation boundManifestUri still points at, out from under a package
-         // actively serving it.
+         // Rebind to a URI with nothing at it: refused with 400, and the
+         // previously bound manifest stays fully in place, configured, bound
+         // and served. The fetch fails before anything applies, so nothing
+         // was even partially replaced. A reclaim gate must still read
+         // boundManifestUri as a live reference whatever the status says.
          const missing = path.join(tmpDir, `absent-rebind-${Date.now()}.json`);
-         const failed = (await (
-            await patchPackage({ manifestLocation: missing })
-         ).json()) as Record<string, unknown>;
-         expect(failed.manifestBindingStatus).toBe("live_fallback");
+         const failedRes = await patchPackage({ manifestLocation: missing });
+         expect(failedRes.status).toBe(400);
+         expect(((await failedRes.json()) as { reason?: string }).reason).toBe(
+            "MANIFEST_UNAVAILABLE",
+         );
+         const failed = await getPackage();
+         expect(failed.manifestLocation).toBe(manifestFile);
+         expect(failed.manifestBindingStatus).toBe("bound");
          expect(failed.manifestEntryCount).toBe(1);
          expect(failed.boundManifestUri).toBe(manifestFile);
          expect(await queryOrderSummaryStatus()).toBe(200);
@@ -479,43 +420,41 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    );
 
    it(
-      "a rebind to a manifest whose storage entries vanished clears the old bindings",
+      "a rebind to a manifest whose entries vanished clears the old binding",
       async () => {
-         // Regression (MED-2): bindManifest must drop storage serve bindings when
-         // a NEW manifest (still a real URI, not a clear) no longer carries them —
-         // otherwise stale bindings keep routing at a table the host no longer
-         // vouches for.
+         // A NEW manifest (still a real URI, not a clear) that no longer
+         // carries an entry drops its binding: otherwise it keeps routing at a
+         // table the host no longer vouches for.
          await getPackage(true);
-         const sourceEntityId = await orderSummarySourceEntityId();
-         const withStorage = await writeStorageManifest(sourceEntityId);
-         const bound = (await (
-            await patchPackage({ manifestLocation: withStorage })
-         ).json()) as Record<string, unknown>;
-         expect(
-            (bound.storageServeBindings as unknown[] | undefined)?.length,
-         ).toBe(1);
+         const withEntry = await writeManifest();
+         const bound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: withEntry })
+            ).json()) as Record<string, unknown>,
+         );
+         expect(bound.manifestEntryCount).toBe(1);
 
-         // Rebind to a DIFFERENT manifest URI that carries no storage entries.
-         const noStorage = path.join(tmpDir, `no-storage-${Date.now()}.json`);
+         // Rebind to a DIFFERENT manifest URI that carries no entries.
+         const empty = path.join(tmpDir, `empty-${Date.now()}.json`);
          await fsp.writeFile(
-            noStorage,
+            empty,
             JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
             "utf8",
          );
-         const rebound = (await (
-            await patchPackage({ manifestLocation: noStorage })
-         ).json()) as Record<string, unknown>;
-         // Stale storage binding must be gone, not left routing.
-         expect(rebound.storageServeBindings ?? null).toBeNull();
+         const rebound = await withServingState(
+            (await (
+               await patchPackage({ manifestLocation: empty })
+            ).json()) as Record<string, unknown>,
+         );
          // An empty manifest is still a manifest that was fetched and applied, so
-         // it reports bound with neither tier populated. That combination — bound
-         // with a zero count and no storage bindings — is what tells a caller the
-         // manifest carried nothing, as against the bind having been missed.
+         // it reports bound with nothing populated. That combination — bound
+         // with a zero count — is what tells a caller the manifest carried
+         // nothing, as against the bind having been missed.
          // Reporting `unbound` here would instead be permanent drift to a caller
          // that rebinds on anything but `bound`.
          expect(rebound.manifestBindingStatus).toBe("bound");
          expect(rebound.manifestEntryCount).toBe(0);
-         expect(rebound.boundManifestUri).toBe(noStorage);
+         expect(rebound.boundManifestUri).toBe(empty);
 
          await patchPackage({ manifestLocation: null });
          await getPackage(true);
@@ -523,24 +462,27 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
       { timeout: 60_000 },
    );
 
-   it("degrades to serving live when the manifest is unreachable", async () => {
+   it("refuses a manifest that is not there with 400, and goes on serving live", async () => {
+      await getPackage(true); // start from live (unbound)
       const missing = path.join(tmpDir, "does-not-exist.json");
 
       const patchRes = await patchPackage({ manifestLocation: missing });
-      expect(patchRes.status).toBe(200);
-      const patched = await patchRes.json();
-      expect(patched.manifestLocation).toBe(missing);
-      // The configured location is retained, but the binding is reported as a
-      // degraded live fallback (not "bound") with nothing actually bound.
-      expect(patched.manifestBindingStatus).toBe("live_fallback");
+      expect(patchRes.status).toBe(400);
+      expect(await patchRes.json()).toMatchObject({
+         code: 400,
+         reason: "MANIFEST_UNAVAILABLE",
+      });
+      // Nothing of the PATCH applied: not the location, not publisher.json.
+      const patched = await getPackage();
+      expect(patched.manifestLocation ?? null).toBeNull();
+      expect(patched.manifestBindingStatus).toBe("unbound");
       expect(patched.manifestEntryCount).toBe(0);
       expect(patched.boundManifestUri ?? null).toBeNull();
 
-      // A fetch failure must not brick the package — it still serves live.
+      // A fetch failure must not brick the package — it still serves live,
+      // through a reload that reads publisher.json again.
       expect(await queryOrderSummaryStatus()).toBe(200);
-      expect((await getPackage(true)).manifestLocation).toBe(missing);
+      expect((await getPackage(true)).manifestLocation ?? null).toBeNull();
       expect(await queryOrderSummaryStatus()).toBe(200);
-
-      await patchPackage({ manifestLocation: null });
    });
 });

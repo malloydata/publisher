@@ -19,13 +19,15 @@ type Flag = Exclude<keyof Capabilities, "leafBudget">;
  * a dialect is allowed to do, so it says why in its commit.
  */
 const DECIDED: Record<Flag, DialectName[]> = {
-   incrementalSourceRange: ["postgres", "snowflake", "standardsql"],
+   incrementalSourceRange: ["duckdb", "postgres", "snowflake", "standardsql"],
    incrementalTargetDml: ["duckdb", "postgres", "snowflake", "standardsql"],
    merge: ["duckdb", "postgres", "snowflake", "standardsql"],
    mergeGatedByServerVersion: ["postgres"],
-   pairDelta: ["duckdb"],
+   decodedTablePath: ["duckdb", "postgres", "snowflake", "standardsql"],
+   passthroughNumericAsDouble: ["postgres"],
+   // A kept table a probe cannot see may be hidden by a grant, not gone.
+   catalogHidesTables: ["mysql", "snowflake"],
    transactionalSwap: ["duckdb", "postgres"],
-   dependencyGuard: ["postgres"],
    relationProbe: [
       "databricks",
       "duckdb",
@@ -47,8 +49,20 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    needsQualifiedTable: ["standardsql"],
-   nestedColumns: ["duckdb"],
+   caseBlindColumnNames: [
+      "databricks",
+      "duckdb",
+      "mysql",
+      "presto",
+      "sqlserver",
+      "standardsql",
+      "trino",
+   ],
+   renamesCaseFoldedColumn: ["duckdb"],
+   nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
+   liveRoundsBigIntegersMeasured: ["postgres"],
+   liveWritesFloat4Shortest: ["postgres"],
    castsToIntegerType: [
       "databricks",
       "duckdb",
@@ -61,6 +75,34 @@ const DECIDED: Record<Flag, DialectName[]> = {
    ],
    onlyBigIntegerType: ["standardsql"],
    foldsTableNameCase: ["databricks", "duckdb", "presto", "sqlserver", "trino"],
+   utcSessions: ["duckdb"],
+   naiveWatermarkExact: [
+      "duckdb",
+      "postgres",
+      "snowflake",
+      "sqlserver",
+      "standardsql",
+   ],
+   bytewiseStringCompare: ["duckdb", "postgres", "snowflake", "standardsql"],
+   // A string column's comparison is read only where it can be: BigQuery is
+   // byte-exact, DuckDB and Postgres are probed (`serve/admission_lookup.ts`).
+   stringCollation: ["duckdb", "postgres", "standardsql"],
+   // A SELECT is described without running it or creating an object only
+   // here (simulated materialization reads nothing elsewhere): decided per
+   // dialect, never inferred from another capability.
+   describesWithoutRunning: ["duckdb", "postgres", "standardsql"],
+   // An inlined join's bigint key reads both sides' native types at build.
+   mixedBigintKeys: ["duckdb"],
+   // BigQuery and Postgres refuse GROUP BY on some types (F-45); a pair
+   // table's build groups.
+   ungroupableTypes: ["postgres", "standardsql"],
+   // Refused until the nightly proves TIMESTAMP_TZ groups as it compares.
+   unprovenKeyGrouping: ["snowflake"],
+   // A stored DOUBLE compares as live only where live's double orders NaN
+   // as DuckDB does (not BigQuery's FLOAT64).
+   binary64Types: ["duckdb", "postgres", "snowflake"],
+   // Where a `name=`'s container is read (F-03); elsewhere it is not.
+   containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
 };
 
 /** Each dialect's leaf budget, as decided (`domain/table_name.ts`). */
@@ -89,6 +131,24 @@ describe("the dialect table", () => {
       });
    }
 
+   it("decides describesWithoutRunning for every dialect whose collations are read, and never infers it", () => {
+      // A dialect whose collations become read must be decided here too:
+      // described (its connector runs nothing to describe), or declined.
+      const DECLINED: DialectName[] = [];
+      for (const name of dialectsWith("stringCollation")) {
+         expect({
+            dialect: name,
+            decided:
+               DECIDED.describesWithoutRunning.includes(name) ||
+               DECLINED.includes(name),
+         }).toEqual({ dialect: name, decided: true });
+      }
+      // And no dialect describes that is not decided above.
+      for (const name of dialectsWith("describesWithoutRunning")) {
+         expect(DECIDED.describesWithoutRunning).toContain(name);
+      }
+   });
+
    it("reads a named dialect's row", () => {
       for (const name of Object.keys(CAPABILITIES) as DialectName[]) {
          expect(capabilitiesOf(name)).toBe(CAPABILITIES[name]);
@@ -101,6 +161,22 @@ describe("the dialect table", () => {
             DECIDED_LEAF_BUDGETS[name],
          );
       }
+   });
+
+   it("names the types BigQuery's GROUP BY refuses", () => {
+      expect(capabilitiesOf("standardsql").ungroupableTypes).toEqual({
+         malloy: ["json", "array", "record"],
+         native: ["geography"],
+      });
+   });
+
+   it("names the native types Postgres's GROUP BY refuses, and not jsonb", () => {
+      const refused = capabilitiesOf("postgres").ungroupableTypes;
+      expect(refused?.malloy).toEqual([]);
+      expect(refused?.native).toContain("json");
+      expect(refused?.native).toContain("xml");
+      expect(refused?.native).toContain("point");
+      expect(refused?.native).not.toContain("jsonb");
    });
 
    it("gives an unknown dialect no capability, and the least leaf budget", () => {

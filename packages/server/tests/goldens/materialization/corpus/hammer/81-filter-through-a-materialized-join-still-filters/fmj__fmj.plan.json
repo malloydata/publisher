@@ -1,7 +1,47 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"big_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_big\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "big_orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"broken_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_broken\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "broken_orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"north_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_north\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "north_orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_regions_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "regions"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -12,14 +52,13 @@
           "regions@<hammer>/fmj/fmj.malloy": []
         },
         "order": [
-          "regions@<hammer>/fmj/fmj.malloy",
-          "north_orders@<hammer>/fmj/fmj.malloy",
+          "big_orders@<hammer>/fmj/fmj.malloy",
           "broken_orders@<hammer>/fmj/fmj.malloy",
-          "big_orders@<hammer>/fmj/fmj.malloy"
+          "north_orders@<hammer>/fmj/fmj.malloy",
+          "regions@<hammer>/fmj/fmj.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "big_orders@<hammer>/fmj/fmj.malloy": "persist",
       "broken_orders@<hammer>/fmj/fmj.malloy": "persist",
@@ -62,11 +101,7 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "big_orders@<hammer>/fmj/fmj.malloy"
             },
             {
               "dependsOn": [],
@@ -74,7 +109,11 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "big_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
             }
           ]
         ]
@@ -86,8 +125,7 @@
     "sources": {
       "big_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_big",
-          "storage": "lake"
+          "name": "fmj_big"
         },
         "columns": [
           {
@@ -118,8 +156,7 @@
       },
       "broken_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_broken",
-          "storage": "lake"
+          "name": "fmj_broken"
         },
         "columns": [
           {
@@ -150,8 +187,7 @@
       },
       "north_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_north",
-          "storage": "lake"
+          "name": "fmj_north"
         },
         "columns": [
           {
@@ -182,8 +218,7 @@
       },
       "regions@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_regions",
-          "storage": "lake"
+          "name": "fmj_regions_t"
         },
         "columns": [
           {

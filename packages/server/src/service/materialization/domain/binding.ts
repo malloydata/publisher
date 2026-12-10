@@ -6,46 +6,54 @@
  *
  * A {@link Binding} is one stored table as serving reads it, under one source
  * name: its kind and tier, carried from the plan, never inferred from a name.
- * A {@link Snapshot} is every binding a package serves, with the colocated
+ * A {@link Snapshot} is every binding a package serves, with the database
  * manifest entries Malloy's own build-manifest substitution reads (the
- * colocated rollup and view legs). It is immutable and replaced by one
+ * database rollup and view legs) and the extract generations bound (the
+ * manifest entries that carry `extract`). It is immutable and replaced by one
  * reference swap; a cache keyed by a snapshot's `bindings` array is
  * invalidated exactly when the bindings change.
  *
  * A query pins the snapshot once, before routing ({@link pin}): freshness is
  * evaluated there and nowhere else, so every leg, the run and the path report
  * read the same tables at the same instant, and a rebind mid-query cannot
- * split it. The pinned compiler manifest is never undefined.
+ * split it. That holds for extracts too: a query's statements read the
+ * generations its snapshot holds, never ones bound after it was pinned. The pinned compiler manifest is never undefined.
  *
- * Made by `serve/bind.ts` and the facade (the snapshot), and, for a chained
- * `storage=` build's upstreams, by the run ({@link deriveServeBindings});
- * pinned by `Model` once per query; read by the three legs, the query
+ * Made by `serve/bind.ts` and the facade (the snapshot); pinned by `Model` once per query; read by the three legs, the query
  * pipeline and the path report.
  *
  * Pure: the caller passes the instant.
  */
 
+import type { StoredTier, TableKind } from "./vocabulary";
 import { freshnessOf, type Freshness } from "./freshness";
-import { storageTablePath } from "./storage_table_path";
-import type { BuildManifest, FreshnessManifest, ManifestEntry } from "./types";
+import type {
+   BuildManifest,
+   FreshnessAwareManifestEntry,
+   FreshnessManifest,
+   KeyUniqueness,
+   ManifestEntry,
+} from "./types";
+import type { ColumnContract } from "./column_contract";
+import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
-export type BindingKind = "persist" | "materialize" | "rollup" | "view";
-
-/** Where a stored table lives: the source's own warehouse, or a storage destination. */
-type BindingTier = "colocated" | "storage";
+export type BindingKind = Exclude<TableKind, "pair">;
 
 /**
- * One stored table as serving reads it, under one source name.
- *
- * A `storage` table is read through `virtual()`, by its destination's alias
- * and {@link virtualHandle}; a `colocated` one (a `#(materialize)` or v1
- * `#@ persist` table in the source's own warehouse) is named in the served
- * copy's text on the connection {@link destinationName} names.
+ * One stored table as serving reads it, under one source name: a
+ * `#(materialize)` or v1 `#@ persist` table in the source's own warehouse,
+ * named in the served copy's text on the connection {@link connectionName}
+ * names.
  */
 export interface Binding {
    readonly kind: BindingKind;
-   readonly tier: BindingTier;
+   /**
+    * Its stored relation reads the current time, so it holds the rows as of
+    * its build (`PackagePlan.asOfBuild`); see `TableRead.asOfBuild`.
+    */
+   readonly asOfBuild?: boolean;
+   readonly tier: StoredTier;
    /** The Malloy source name it rebinds (`source: <sourceName> is ...`). */
    sourceName: string;
    /**
@@ -62,61 +70,139 @@ export interface Binding {
     * is NULL. Internal: absent on every binding a host's manifest makes.
     */
    primaryKeys?: Record<string, boolean>;
+   /** The key column each of {@link primaryKeys} checked, by sourceID. */
+   primaryKeyColumns?: Record<string, string>;
    /**
-    * A stored rollup's own key check (known limitation 29), as the run that
-    * wrote or carried the table found it: whether its base held the grain's
-    * one dimension once per row. Internal, as {@link primaryKeys} is.
+    * A database table's columns whose type the bind found moved since its
+    * build, each with the type the warehouse holds it as now (its native
+    * type when known): a column altered in the warehouse, and a 128-bit
+    * integer a DuckLake catalog holds as a DOUBLE (`storedAsDouble`). A
+    * row-level gate over one is judged by that type, so one now stored
+    * inexactly is not read from the table (`domain/gate_policy.ts`,
+    * `gateColumnTypes`). Set by the bind.
     */
-   rollupKey?: { keyColumn: string; unique: boolean };
-   /**
-    * A `storage=` table plan admitted past a stored source's own row-level
-    * gate under G3 (`SourceEligibility.gateKept`), marked under every name
-    * it is bound by: the router lets a served answer reading it past an
-    * entry-point gate, as it does a colocated table's. Set by the bind;
-    * absent reads as not kept (fail closed).
-    */
-   ownGateKept?: boolean;
-   /**
-    * The storage destination the table lives in; for a colocated table, the
-    * source's own connection.
-    */
-   destinationName: string;
+   retypedColumns?: { name: string; type: string }[];
+   /** The source's own connection. */
+   connectionName: string;
    /** The `virtual()` handle: the table's content address. */
    virtualHandle: string;
-   /**
-    * The table's path: unquoted for a storage table (quoted for DuckDB when
-    * read); canonical for its connection's dialect for a colocated one.
-    */
+   /** The table's path, canonical for its connection's dialect. */
    tablePath: string;
    /** The stored columns as the build captured them. */
    schema: { name: string; type: string }[];
    /**
-    * A colocated table's columns with the warehouse's own types
+    * A database table's columns with the warehouse's own types
     * (`ManifestEntry.nativeSchema`): a big-integer column is cast to exactly
-    * its type. Absent for a storage table, whose schema is native.
+    * its type.
     */
    nativeSchema?: { name: string; type: string }[];
    /** The data-as-of instant the freshness window is aged from. */
    freshAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
-}
-
-/** Whether a binding is a colocated table. */
-export function isColocated(b: Pick<Binding, "tier">): boolean {
-   return b.tier === "colocated";
+   freshnessFallback?: "live" | "stale_ok";
 }
 
 /**
- * Every table a package serves, fixed. `entries` are the colocated run
+ * Every table a package serves, fixed. `entries` are the database run
  * manifest entries, freshness facts and key checks included, that Malloy's
- * compiler manifest substitutes; `bindings` are the tables the served copy and the
- * `storage=` legs read.
+ * compiler manifest substitutes; `bindings` are the tables the served copy
+ * reads.
  */
+/**
+ * A database table read by Malloy's build-manifest substitution, altered
+ * outside its build (its entry's `heldRead`): read instead through a typed
+ * `virtual()` source over the columns it holds now,
+ * on its own connection. Its handle is its content address. Undefined when
+ * the bind recorded no `heldRead`.
+ *
+ * The rollup leg hands this binding to the gate policy (`gateTablesRead`),
+ * so a gate over a held table is judged on it. It does not set
+ * `retypedColumns` (a binding's columns retyped since the build, with the
+ * type held now, which the gate policy's `gateColumnTypes` judges a gate
+ * column by): that field is not on `Binding` here. The held read's `moved`
+ * columns are what it would carry (`{ name, type: nativeType ?? type }`),
+ * and whichever change lands second wires the two together. Until then a
+ * moved column is read as it is only on a lossless widening, so a gate over
+ * a held column never compares a rounded value.
+ */
+export function heldReadBinding(
+   kind: BindingKind,
+   sourceEntityId: string,
+   entry: FreshnessAwareManifestEntry,
+): Binding | undefined {
+   const held = entry.heldRead;
+   if (!held) return undefined;
+   const nativeSchema = held.columns.flatMap((c) =>
+      c.nativeType !== undefined ? [{ name: c.name, type: c.nativeType }] : [],
+   );
+   // What the gate policy judges a gate over a moved column by: the type it
+   // holds now, as the bind records for any other drifted database table.
+   const retypedColumns = held.columns.flatMap((c) =>
+      c.moved ? [{ name: c.name, type: c.nativeType ?? c.type }] : [],
+   );
+   return {
+      kind,
+      tier: "database",
+      sourceName: sourceEntityId,
+      connectionName: held.connectionName,
+      virtualHandle: sourceEntityId,
+      tablePath: entry.tableName,
+      schema: held.columns.map(({ name, type }) => ({ name, type })),
+      ...(nativeSchema.length > 0 ? { nativeSchema } : {}),
+      ...(retypedColumns.length > 0 ? { retypedColumns } : {}),
+   };
+}
+
 export interface Snapshot {
    readonly bindings: readonly Binding[];
    readonly entries: Readonly<FreshnessManifest>;
+   /**
+    * Content addresses whose tables are bound but not served: a failed
+    * reload found what they were built from changed upstream. A pin leaves
+    * their entries out of the compiler's manifest and their bindings out of
+    * {@link Pinned.tableFor}; the served copy keeps them (its files no longer
+    * compile against the refetched schemas, so it must not recompile) and
+    * the router declines an answer that reads one (`query_serving.ts`), so
+    * their queries answer live.
+    */
+   readonly withdrawn?: ReadonlySet<string>;
+   /**
+    * The addresses of {@link withdrawn} taken out because their upstream
+    * could not be read, so whether it changed is not known: an answer that
+    * reads one is declined as `upstream_unread`, not as stale.
+    */
+   readonly withdrawnUnread?: ReadonlySet<string>;
+   /**
+    * The key Malloy files each address's table under, where it is not the
+    * address (`PackagePlan.compilerKeys`): what {@link underCompilerKeys}
+    * files a manifest handed to Malloy under.
+    */
+   readonly compilerKeys?: Readonly<Record<string, string>>;
+   /**
+    * Each served table's column contract, as its build recorded it and the
+    * bind held its table to, by content address: what read admission looks
+    * a stored column's collation up in (`serve/admission_lookup.ts`).
+    */
+   readonly contracts?: ReadonlyMap<string, ColumnContract>;
+   /**
+    * How the package's tables came to be (`MaterializationMode`). Under
+    * `simulated` no table exists: a query routed to one is answered from
+    * live, and the routed SQL never runs (`model_serving.ts`). Absent:
+    * not known (a spec's snapshot), which is never `simulated`.
+    */
+   readonly mode?: MaterializationMode;
+   /**
+    * The extract generations bound (each a manifest entry carrying
+    * `extract`): what an extract's readers read, for every statement of a
+    * query pinned over this snapshot. Absent: none known here (a spec's
+    * snapshot, or a model with no package), when the extract binder reads
+    * its own bound entries.
+    */
+   readonly extracts?: readonly ManifestEntry[];
 }
+
+/** How a package's tables came to be, as the summary names it. */
+type MaterializationMode = components["schemas"]["MaterializationMode"];
 
 /**
  * A snapshot of `bindings` and `entries`. Pass the previous snapshot's
@@ -125,8 +211,27 @@ export interface Snapshot {
 export function makeSnapshot(
    bindings: readonly Binding[],
    entries: Readonly<FreshnessManifest> = {},
+   withdrawn?: ReadonlySet<string>,
+   compilerKeys?: Readonly<Record<string, string>>,
+   contracts?: ReadonlyMap<string, ColumnContract>,
+   mode?: MaterializationMode,
+   withdrawnUnread?: ReadonlySet<string>,
+   extracts?: readonly ManifestEntry[],
 ): Snapshot {
-   return Object.freeze({ bindings, entries });
+   return Object.freeze({
+      bindings,
+      entries,
+      ...(extracts ? { extracts: Object.freeze([...extracts]) } : {}),
+      ...(mode ? { mode } : {}),
+      ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
+      ...(withdrawn && withdrawn.size > 0 && withdrawnUnread?.size
+         ? { withdrawnUnread }
+         : {}),
+      ...(compilerKeys && Object.keys(compilerKeys).length > 0
+         ? { compilerKeys }
+         : {}),
+      ...(contracts && contracts.size > 0 ? { contracts } : {}),
+   });
 }
 
 /** Nothing bound: every query is answered live. */
@@ -153,11 +258,11 @@ export interface Pinned {
    /** The bindings a query may read at {@link asOf}: fresh, or stale and allowed. */
    readonly fresh: readonly Binding[];
    /**
-    * The colocated entries a query may read at {@link asOf}, as Malloy's
+    * The database entries a query may read at {@link asOf}, as Malloy's
     * build manifest: never undefined, empty when nothing is bound.
     */
    readonly compilerManifest: BuildManifest;
-   /** Whether any colocated entry is bound at all, fresh or not. */
+   /** Whether any database entry is bound at all, fresh or not. */
    readonly hasEntries: boolean;
    /** Whether `binding` may be read at {@link asOf}. */
    serves(binding: Binding): boolean;
@@ -180,11 +285,36 @@ function readable(state: Freshness): boolean {
 }
 
 /**
+ * Whether `b`'s table is read at `at`: within its window, or past it with
+ * `fallback=stale_ok`. The one rule a query's pin, a served copy's lanes and
+ * discovery read a binding's freshness by.
+ */
+export function readAt(b: Binding, at: Date): boolean {
+   return readable(freshnessOf(factsOf(b), at));
+}
+
+/**
+ * Pin `snapshot` for a compile that never reads its tables (a preview of a
+ * served copy declared from the plan): no window has passed, so every
+ * binding is read.
+ */
+export function pinDeclared(snapshot: Snapshot): Pinned {
+   return pin(snapshot, new Date(0));
+}
+
+/** Nothing bound, pinned at `asOf` (the epoch when none is given). */
+export function pinNothing(asOf: Date = new Date(0)): Pinned {
+   return pin(EMPTY_SNAPSHOT, asOf);
+}
+
+/**
  * Pin `snapshot` at `asOf`: the one place freshness is evaluated for a query.
  * Evaluated lazily and once each.
  */
 export function pin(snapshot: Snapshot, asOf: Date): Pinned {
    const states = new Map<Binding, Freshness>();
+   const withdrawn = snapshot.withdrawn;
+   const servable = (b: Binding): boolean => !withdrawn?.has(b.virtualHandle);
    const stateOf = (b: Binding): Freshness => {
       let state = states.get(b);
       if (state === undefined) {
@@ -208,7 +338,7 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
          if (!compilerManifest) {
             const entries: BuildManifest["entries"] = {};
             for (const [id, entry] of Object.entries(snapshot.entries)) {
-               if (readable(freshnessOf(entry, asOf))) {
+               if (!withdrawn?.has(id) && readable(freshnessOf(entry, asOf))) {
                   entries[id] = { tableName: entry.tableName };
                }
             }
@@ -223,7 +353,10 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
       serves: (b: Binding) => readable(stateOf(b)),
       tableFor(sourceID: string, kind: BindingKind): TableLookup {
          const stored = snapshot.bindings.filter(
-            (b) => b.kind === kind && (b.sourceIDs ?? []).includes(sourceID),
+            (b) =>
+               servable(b) &&
+               b.kind === kind &&
+               (b.sourceIDs ?? []).includes(sourceID),
          );
          if (stored.length === 0) return { state: "not_built" };
          for (const binding of stored) {
@@ -236,123 +369,209 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
 }
 
 /**
- * Whether a model may serve `binding`: false only when the model's own source
- * of that name carries a sourceID the binding does not name, an unrelated
- * source that happens to share the name. A binding with no `sourceIDs`, a
- * rollup (its name is generated and names nothing in the author's model), and
- * a name the model does not define are left to the checks downstream.
+ * Each content address paired with the key Malloy files its table under
+ * (`PackagePlan.compilerKeys`, where the two differ), in plan order.
  */
-export function bindingServesModelSource(
-   binding: Binding,
-   contents: Record<string, { sourceID?: unknown } | undefined> | undefined,
-): boolean {
-   if (binding.kind === "rollup" || !binding.sourceIDs) return true;
-   const sourceID = contents?.[binding.sourceName]?.sourceID;
-   if (typeof sourceID !== "string" || sourceID.length === 0) return true;
-   return binding.sourceIDs.includes(sourceID);
+type CompilerKeys =
+   | Readonly<Record<string, string>>
+   | Iterable<readonly [address: string, key: string]>;
+
+function pairsOf(keys: CompilerKeys): Iterable<readonly [string, string]> {
+   return Symbol.iterator in keys
+      ? (keys as Iterable<readonly [string, string]>)
+      : Object.entries(keys as Readonly<Record<string, string>>);
 }
 
 /**
- * The primary key checks a local run recorded on a stored entry (its own
- * source's, by sourceID): internal, set only by the committing run or a
- * restore from the store, never by a host's manifest.
+ * Which address fills each compiler key {@link underCompilerKeys} files:
+ * the first address, in plan order, with an entry, whose key is neither
+ * its own address, `claimed`, nor already a key of `entries`.
  */
-export function primaryKeysOf(entry: {
-   keyUniqueness?: { parentKeys?: unknown };
-}): Record<string, boolean> | undefined {
-   const keys = entry.keyUniqueness?.parentKeys;
-   if (!keys || typeof keys !== "object") return undefined;
-   const out = Object.fromEntries(
-      Object.entries(keys).filter(([, v]) => typeof v === "boolean"),
-   ) as Record<string, boolean>;
-   return Object.keys(out).length > 0 ? out : undefined;
-}
-
-/** A rollup's own key check a local run recorded on a stored entry, as {@link primaryKeysOf}. */
-function rollupKeyOf(entry: {
-   keyUniqueness?: { keyColumn?: unknown; unique?: unknown };
-}): Binding["rollupKey"] {
-   const k = entry.keyUniqueness;
-   return typeof k?.keyColumn === "string" && typeof k.unique === "boolean"
-      ? { keyColumn: k.keyColumn, unique: k.unique }
-      : undefined;
-}
-
-/**
- * The `storage=` bindings a run's manifest entries make: one per name that
- * reads each table (its builder, then its aliases), each with the plan's
- * sourceIDs for it. An entry with no complete column binds nothing. Each is
- * a `rollup` when its entry says so (a manifest travels without its plan),
- * else `persist`; the facade reads the rest of a binding's kind off the plan.
- */
-export function deriveServeBindings(
-   entries: Record<string, ManifestEntry>,
-   aliasesBySourceName: Record<string, string[]>,
-   /** A destination's schema by name (see storageTablePath); absent, or answering undefined, is `main`. */
-   destinationSchema?: (destinationName: string) => string | undefined,
-   /** The package's own sourceIDs for a name at a content address (`planSourceIds`). */
-   sourceIDsFor?: (sourceName: string, sourceEntityId: string) => string[],
-): Binding[] {
-   const bindings: Binding[] = [];
-   // Names that OWN a table. An alias never claims one, or the name would be
-   // bound twice and declared twice in one served copy.
-   const builders = new Set(
-      Object.values(entries)
-         .map((entry) => entry.sourceName)
-         .filter((name): name is string => !!name),
-   );
-   for (const entry of Object.values(entries)) {
+function filings(
+   entries: Readonly<Record<string, unknown>>,
+   keys: CompilerKeys,
+   claimed: ReadonlySet<string>,
+): Map<string, string> {
+   const filed = new Map<string, string>();
+   for (const [address, key] of pairsOf(keys)) {
       if (
-         !entry.sourceName ||
-         !entry.storageDestinationName ||
-         !entry.physicalTableName
+         key === address ||
+         claimed.has(key) ||
+         !(address in entries) ||
+         key in entries ||
+         filed.has(key)
       ) {
          continue;
       }
-      // The wire Column has optional name/type; keep only complete columns.
-      const schema = (entry.schema ?? [])
-         .filter((c) => c.name && c.type)
-         .map((c) => ({ name: c.name as string, type: c.type as string }));
-      if (schema.length === 0) continue;
-      // Builder first so it wins any ordering downstream; deduplicated because
-      // the builder is normally in its own alias group.
-      const names = [
-         entry.sourceName,
-         ...(aliasesBySourceName[entry.sourceName] ?? []).filter(
-            (name) => !builders.has(name),
-         ),
-      ].filter((name, i, all) => all.indexOf(name) === i);
-      const primaryKeys = primaryKeysOf(entry as never);
-      const rollupKey =
-         entry.origin === "preaggregate"
-            ? rollupKeyOf(entry as never)
-            : undefined;
-      for (const sourceName of names) {
-         // Set whenever there is a plan to read, even empty: an empty list
-         // names no source, so the binding serves nothing (planSourceIds).
-         const sourceIDs = sourceIDsFor?.(sourceName, entry.sourceEntityId);
-         bindings.push({
-            kind: entry.origin === "preaggregate" ? "rollup" : "persist",
-            tier: "storage",
-            sourceName,
-            ...(sourceIDs !== undefined ? { sourceIDs } : {}),
-            destinationName: entry.storageDestinationName,
-            virtualHandle: entry.sourceEntityId,
-            // Qualified with the attach alias: unqualified, it would resolve
-            // against the serve session's default catalog.
-            tablePath: storageTablePath(
-               entry.storageDestinationName,
-               entry.physicalTableName,
-               destinationSchema?.(entry.storageDestinationName),
-            ),
-            schema,
-            freshAsOf: entry.dataAsOf,
-            freshnessWindowSeconds: entry.freshnessWindowSeconds,
-            freshnessFallback: entry.freshnessFallback,
-            ...(primaryKeys ? { primaryKeys } : {}),
-            ...(rollupKey ? { rollupKey } : {}),
-         });
-      }
+      filed.set(key, address);
    }
-   return bindings;
+   return filed;
+}
+
+/**
+ * `manifest`, keyed by Publisher's content addresses, as Malloy must see
+ * it: each entry also under the key Malloy files its table under, so
+ * Malloy's own lookup finds it (an address folds in more than Malloy's key
+ * does: a destination, a `name=`, the upstream column types). Sources
+ * folded apart share one key; the first in plan order with an entry fills
+ * it, unless the key is an entry's own address or `claimed` (a key the
+ * caller decided itself). Every manifest handed to a Malloy runtime, a
+ * compile or a package load passes through here; Publisher's own reads of
+ * a manifest (freshness, the path report, verdicts) stay on addresses.
+ * Unchanged when nothing is filed.
+ */
+export function underCompilerKeys<M extends BuildManifest | undefined>(
+   manifest: M,
+   keys: CompilerKeys | undefined,
+   claimed: ReadonlySet<string> = new Set(),
+): M {
+   if (!manifest || !keys) return manifest;
+   const filed = filings(manifest.entries, keys, claimed);
+   if (filed.size === 0) return manifest;
+   const entries = { ...manifest.entries };
+   for (const [key, address] of filed) entries[key] = entries[address];
+   return { ...manifest, entries };
+}
+
+/**
+ * The manifest entries a run over {@link underCompilerKeys}`(manifest, keys)`
+ * read, by address: a read of a key it filed is a read of the address that
+ * filled it.
+ */
+export function readsUnderCompilerKeys(
+   read: ReadonlySet<string>,
+   manifest: BuildManifest | undefined,
+   keys: CompilerKeys | undefined,
+): ReadonlySet<string> {
+   if (!manifest || !keys || read.size === 0) return read;
+   const filed = filings(manifest.entries, keys, new Set());
+   if (![...read].some((k) => filed.has(k))) return read;
+   return new Set([...read].map((k) => filed.get(k) ?? k));
+}
+
+/**
+ * A database table Malloy files under a key that is not its address: sources
+ * of one build placed in two tables (foldDistinctTableNames) each have an
+ * address of their own, and Malloy files every one under the build's
+ * `buildId` (PlannedTable.compilerKey).
+ */
+export interface KeyedTable {
+   readonly tableId: string;
+   readonly compilerKey: string;
+}
+
+/**
+ * `manifest` with `table`'s entry also under its compiler key, so a compile
+ * that reads `table`'s source substitutes `table`, not a twin filed under the
+ * same key. Unchanged when `manifest` holds no entry at `table`'s address.
+ */
+export function manifestUnderCompilerKey<M extends BuildManifest | undefined>(
+   manifest: M,
+   table: KeyedTable | undefined,
+): M {
+   const own = table ? manifest?.entries[table.tableId] : undefined;
+   if (!manifest || !table || !own) return manifest;
+   return {
+      ...manifest,
+      entries: { ...manifest.entries, [table.compilerKey]: own },
+   };
+}
+
+/**
+ * The manifest entries a run read, by address: a read under `table`'s
+ * compiler key is a read of `table`, since {@link manifestUnderCompilerKey}
+ * put its entry there.
+ */
+export function readsByAddress(
+   read: ReadonlySet<string>,
+   table: KeyedTable | undefined,
+): ReadonlySet<string> {
+   if (!table || !read.has(table.compilerKey)) return read;
+   const byAddress = new Set(read);
+   byAddress.delete(table.compilerKey);
+   byAddress.add(table.tableId);
+   return byAddress;
+}
+
+/**
+ * A stored entry's `keyUniqueness`, each part kept only when it is well formed
+ * and not empty: the rollup's own check (`keyColumn` with `unique`), the
+ * primary key checks by sourceID (`parentKeys`), the column each read
+ * (`parentKeyColumns`), and the grain join key checks (`grainJoinKeys`).
+ * Undefined when no part is.
+ */
+function parseKeyUniqueness(raw: unknown): KeyUniqueness | undefined {
+   if (!raw || typeof raw !== "object") return undefined;
+   const k = raw as Record<string, unknown>;
+   const own =
+      typeof k.keyColumn === "string" && typeof k.unique === "boolean"
+         ? { keyColumn: k.keyColumn, unique: k.unique }
+         : undefined;
+   const parentKeys = recordOf(k.parentKeys, "boolean") as
+      | Record<string, boolean>
+      | undefined;
+   const parentKeyColumns = recordOf(k.parentKeyColumns, "string") as
+      | Record<string, string>
+      | undefined;
+   const grainJoinKeys = recordOf(k.grainJoinKeys, "boolean") as
+      | Record<string, boolean>
+      | undefined;
+   if (!own && !parentKeys && !parentKeyColumns && !grainJoinKeys) {
+      return undefined;
+   }
+   return {
+      ...(own ?? {}),
+      ...(grainJoinKeys ? { grainJoinKeys } : {}),
+      ...(parentKeys ? { parentKeys } : {}),
+      ...(parentKeyColumns ? { parentKeyColumns } : {}),
+   };
+}
+
+/** `value`'s entries of type `of`, or undefined when it has none. */
+function recordOf(
+   value: unknown,
+   of: "boolean" | "string",
+): Record<string, unknown> | undefined {
+   if (!value || typeof value !== "object") return undefined;
+   const out = Object.fromEntries(
+      Object.entries(value).filter(([, v]) => typeof v === of),
+   );
+   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * The primary key checks a stored entry carries, by sourceID: internal, set
+ * only by a bind, off the table's contract (`keyUniquenessOfContract`).
+ */
+export function primaryKeysOf(
+   entry: object,
+): Record<string, boolean> | undefined {
+   return keyUniquenessOf(entry)?.parentKeys;
+}
+
+/** The key column each of {@link primaryKeysOf}'s checks read, by sourceID. */
+export function primaryKeyColumnsOf(
+   entry: object,
+): Record<string, string> | undefined {
+   return keyUniquenessOf(entry)?.parentKeyColumns;
+}
+
+/** The `keyUniqueness` a stored entry carries, parsed ({@link parseKeyUniqueness}). */
+function keyUniquenessOf(entry: object): KeyUniqueness | undefined {
+   return parseKeyUniqueness(
+      (entry as { keyUniqueness?: unknown }).keyUniqueness,
+   );
+}
+
+/**
+ * Whether `columns` records `sourceID`'s primary key check as one of `key`:
+ * a check of another column, or one with no column recorded, says nothing,
+ * so a primary key moved since the check reads as unchecked.
+ */
+export function checkedKeyIs(
+   columns: Readonly<Record<string, string>> | undefined,
+   sourceID: string,
+   key: string | undefined,
+): boolean {
+   return key !== undefined && columns?.[sourceID] === key;
 }

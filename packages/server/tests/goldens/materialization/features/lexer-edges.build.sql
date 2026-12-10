@@ -77,11 +77,36 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+          
+source: café is orders_raw -> { group_by: region; aggregate: größe is count() } extend {
+  measure: summe is größe.sum()
+}
+
+#(materialize) name="orders_cjk"
+source: 注文 is orders_raw extend {
+  dimension: 地域 is region
+  measure: 件数 is count()
+}
+
+          
+source: via_sql is duckdb.sql("""select * from %{ orders_raw -> { select: region, amount } }""") -> { group_by: region; aggregate: total is amount.sum() }
+
+#@ persist
+source: `café__persist` is `café`
+
+#@ persist
+source: via_sql__persist is via_sql
+
 -- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence
 import { `注文__mat__base` is `注文` } from 'm.malloy'
 
-#@ persist name="orders_cjk" storage="lake"
+#@ persist name="orders_cjk"
 source: `注文__mat` is `注文__mat__base` -> {
   select:
     id,

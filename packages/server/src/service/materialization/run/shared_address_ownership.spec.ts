@@ -4,15 +4,13 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../../storage/DatabaseInterface";
+import { ConnectionNotFoundError } from "../../../errors";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
-import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
-import { initializeSchema } from "../../../storage/duckdb/schema";
 import {
    compiledWith,
    fakeSource,
@@ -21,14 +19,18 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../access_record";
 import { Environment } from "../../environment";
-import type { EnvironmentStore } from "../../environment_store";
 import { parsePackageName, VersionRef } from "../../identity";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { InstructedBuild } from "./instructed_build";
-import type { BuildEnvironment } from "./materialization_run_support";
+import { type BuildEnvironment } from "./build_upstreams";
 import { MaterializationService } from "./materialization_service";
 import { ownedTableComment, TABLE_OWNED_ELSEWHERE } from "./table_ownership";
+import {
+   openTempStorage,
+   disposeTempStorage,
+} from "../../../test_helpers/temp_storage";
+import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 
 /**
  * Two persisted sources that compile to one build: `named`, at its author's
@@ -40,7 +42,7 @@ import { ownedTableComment, TABLE_OWNED_ELSEWHERE } from "./table_ownership";
  * serving its own table instead. (A host that instructs one table for the
  * shared build is the build loop's case, below.)
  *
- * The colocated tier and a `scope: package` version, on a real DuckDB
+ * The database tier and a `scope: package` version, on a real DuckDB
  * warehouse; the `storage=` tier is
  * tests/component/materialization_shared_address_ownership.component.spec.ts.
  */
@@ -59,7 +61,7 @@ const OTHER_MARK = ownedTableComment(`${ENV}/pb`);
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'live' AS who, 1 AS k")`,
-   '#@ persist name="named_t"',
+   '#(materialize) name="named_t"',
    "source: named is base -> { group_by: who }",
    "#@ persist",
    "source: twin is base -> { group_by: who }",
@@ -86,34 +88,26 @@ beforeEach(async () => {
    restoreSettings = installSettings({
       env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
    }).restore;
-   root = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), "shared-address-ownership-")),
-   );
-   envPath = path.join(root, "env");
-   fs.mkdirSync(envPath);
-   db = new DuckDBConnection(":memory:");
-   await db.initialize();
-   await initializeSchema(db);
-   await db.run(
-      "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, ?, ?, now(), now())",
-      [ENV_ID, ENV, envPath],
-   );
-   repo = createDuckDBRepository(db);
+   ({ root, envPath, db, repo } = await openTempStorage(
+      "shared-address-ownership-",
+      {
+         id: ENV_ID,
+         name: ENV,
+      },
+   ));
 });
 
 afterEach(async () => {
    await env?.closeAllConnections().catch(() => undefined);
-   await db.close();
-   fs.rmSync(root, { recursive: true, force: true });
+   await disposeTempStorage({ db, root });
    restoreSettings();
 });
 
 function newService(): MaterializationService {
-   return new MaterializationService({
-      storageManager: { getRepository: () => repo },
-      getEnvironment: async () => env,
-      getLoadedEnvironments: () => [env],
-   } as unknown as EnvironmentStore);
+   return serviceOverEnvironment(
+      () => repo,
+      () => env,
+   );
 }
 
 async function build(
@@ -145,6 +139,17 @@ async function build(
 async function sql(text: string): Promise<Record<string, unknown>[]> {
    const connection = await env.getMalloyConnection("warehouse");
    return (await connection.runSQL(text)).rows as Record<string, unknown>[];
+}
+
+/** Where DuckDB's catalog says `table` is, as a mark names it. */
+async function locationOf(table: string): Promise<string> {
+   return String(
+      (
+         await sql(
+            `SELECT database_name || '.' || schema_name || '.' || table_name AS loc FROM duckdb_tables() WHERE table_name = '${table}'`,
+         )
+      )[0]?.loc,
+   );
 }
 
 /** The planted table, as a reader of the warehouse sees it. */
@@ -253,7 +258,7 @@ async function expectServedFromOwnTable(
    expect((await answer(source, versionId)).who).toBe(`${source}_stored`);
 }
 
-describe("the colocated tier: a refused name= refuses its own source, and a twin builds its own table", () => {
+describe("the database tier: a refused name= refuses its own source, and a twin builds its own table", () => {
    beforeEach(async () => {
       writePackageFiles(
          path.join(envPath, PKG),
@@ -297,8 +302,28 @@ describe("the colocated tier: a refused name= refuses its own source, and a twin
       expect(outcome(m).built).toEqual(["named", "solo", "twin"]);
       expect(await planted()).toEqual({
          rows: ["live"],
-         comment: ownedTableComment(`${ENV}/${PKG}`),
+         comment: ownedTableComment(
+            `${ENV}/${PKG}`,
+            await locationOf("named_t"),
+         ),
       });
+      // The tables Publisher named carry the package's mark too.
+      for (const entry of Object.values(
+         (m.manifest as { entries: Record<string, ManifestEntry> }).entries,
+      )) {
+         const comment = (
+            await sql(
+               `SELECT comment FROM duckdb_tables() WHERE table_name = '${entry.physicalTableName}'`,
+            )
+         )[0]?.comment;
+         expect([entry.sourceName, comment]).toEqual([
+            entry.sourceName,
+            ownedTableComment(
+               `${ENV}/${PKG}`,
+               await locationOf(entry.physicalTableName),
+            ),
+         ]);
+      }
       await sql("UPDATE named_t SET who = 'stored'");
       expect((await answer("named")).who).toBe("stored");
       await expectServedFromOwnTable(m, "twin");
@@ -313,22 +338,8 @@ describe('a "scope: package" version: a refused name= refuses its own source, an
          downloaderFor: (_packageName, location) => async (stagingPath) => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
-         ensurePackageRecord: async (packageName, description) => {
-            if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description,
-               manifestPath: "",
-            });
-            return true;
-         },
-         removePackageRecord: async (packageName) => {
-            const row = await repo.getPackageByName(ENV_ID, packageName);
-            if (row) await repo.deletePackage(row.id);
-         },
       });
-      env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+      env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
       const location = path.join(root, "sources", "1.0.0");
       writePackageFiles(
          location,
@@ -374,7 +385,11 @@ describe('a "scope: package" version: a refused name= refuses its own source, an
 describe("the build loop: one ownership decision per shared table", () => {
    const ADDRESS = "bsharedownership";
 
-   function harness(order: string[], holder: string | null) {
+   function harness(
+      order: string[],
+      holder: string | null,
+      options: { hostInstructed?: boolean; twinOnly?: boolean } = {},
+   ) {
       const probes: string[] = [];
       const statements: string[] = [];
       const connection = {
@@ -383,6 +398,21 @@ describe("the build loop: one ownership decision per shared table", () => {
          runSQL: async (text: string) => {
             if (/duckdb_tables|information_schema/i.test(text)) {
                probes.push(text);
+               // Once a source has built, the table is there: the mark's
+               // probe reads where the catalog says it is.
+               if (built.length > 0) {
+                  return {
+                     rows: [
+                        {
+                           kind: "BASE TABLE",
+                           comment: holder,
+                           location_database: "memory",
+                           location_schema: "main",
+                           location_name: "named_t",
+                        },
+                     ],
+                  };
+               }
                return {
                   rows:
                      holder === null
@@ -401,7 +431,7 @@ describe("the build loop: one ownership decision per shared table", () => {
       });
       const twin = fakeSource({ name: "twin", sourceEntityId: ADDRESS });
       const compiled = compiledWith(
-         { named, twin },
+         options.twinOnly ? { twin } : { named, twin },
          [order],
          new Map([["duckdb", connection]]),
       );
@@ -425,14 +455,15 @@ describe("the build loop: one ownership decision per shared table", () => {
                realization: "COPY",
             } as ManifestEntry;
          }) as never,
-         reclaimStorageTablesFromFailedRun: async () => {},
          tableNotOwned: async (_env, _pkg, target) => {
             retired.push(target.physicalTableName);
          },
       });
       const environment = {
-         getApiConnection: () => {
-            throw new Error("unused");
+         // As Environment answers a connection it does not configure (the
+         // package's own DuckDB): the build marks its tables on it.
+         getApiConnection: (name: string) => {
+            throw new ConnectionNotFoundError(`Connection ${name} not found`);
          },
          getEnvironmentName: () => ENV,
          getEnvironmentPath: () => "/tmp/env",
@@ -451,8 +482,8 @@ describe("the build loop: one ownership decision per shared table", () => {
             ],
             seedEntries: {},
             signal: new AbortController().signal,
-            strict: false,
             owner: { environmentId: ENV_ID, packageName: PKG },
+            ...(options.hostInstructed ? { hostInstructed: true } : {}),
          });
       return { run, built, probes, statements, retired };
    }
@@ -481,13 +512,46 @@ describe("the build loop: one ownership decision per shared table", () => {
       });
    }
 
+   // Every database table a build writes is marked, not only an author's
+   // name=, so a caller's drop can prove it is this package's once its run's
+   // record is gone. The mark is written after the build, naming where the
+   // catalog says the table is (one probe).
+   for (const hostInstructed of [false, true]) {
+      it(`marks a table no author named as this package's${hostInstructed ? ", on a host-instructed run" : ""}`, async () => {
+         const h = harness(["twin"], null, { hostInstructed, twinOnly: true });
+         const result = await h.run();
+         expect(h.built).toEqual(["twin"]);
+         expect(result.failures).toEqual({});
+         expect(h.probes).toHaveLength(1);
+         expect(h.statements).toEqual([
+            `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t")}'`,
+         ]);
+      });
+   }
+
+   it("a mark that cannot be written leaves the build as it was", async () => {
+      const h = harness(["twin"], null, { twinOnly: true });
+      const failing = h.statements;
+      // The warehouse refuses the COMMENT: the table is still built and
+      // committed, and the run's records say it is the package's.
+      const original = failing.push.bind(failing);
+      failing.push = (...items: string[]) => {
+         original(...items);
+         throw new Error("permission denied to comment");
+      };
+      const result = await h.run();
+      expect(h.built).toEqual(["twin"]);
+      expect(result.failures).toEqual({});
+      expect(Object.values(result.entries)).toHaveLength(1);
+   });
+
    it("marks the shared table as this package's when the source with no name= builds it", async () => {
       const h = harness(["twin", "named"], null);
       const result = await h.run();
       expect(h.built).toEqual(["twin"]);
       expect(result.failures).toEqual({});
       expect(h.statements).toEqual([
-         `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`)}'`,
+         `COMMENT ON TABLE "named_t" IS '${ownedTableComment(`${ENV}/${PKG}`, "memory.main.named_t")}'`,
       ]);
    });
 });

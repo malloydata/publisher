@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { BASE } from "../../../test_helpers/materialize_spec_models";
 import { computeSourceEntityId } from "./addressing";
-import { deriveBuildPlanOutcome } from "./build_plan";
+import { derivePackagePlan } from "./build_plan";
 
 /**
  * The plan-wide collision checks in `eligibility_collect.ts`: rollups that
@@ -20,7 +20,7 @@ const rollupModel = (
    category: string,
 ) => `##! experimental.persistence
 source: orders is duckdb.sql("SELECT ${id} AS id, ${id * 10} AS amount, '${category}' AS category") extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }`;
 
@@ -47,7 +47,7 @@ describe("rollups of same-named bases in two models", () => {
             ),
          );
          expect(new Set(addresses).size).toBe(2);
-         const outcome = deriveBuildPlanOutcome(c, null);
+         const outcome = derivePackagePlan(c, null);
          for (const [id] of rollups) {
             expect(outcome.plan?.refusedSources?.[id]).toBeUndefined();
             expect(outcome.plan?.sources[id]).toBeDefined();
@@ -57,7 +57,7 @@ describe("rollups of same-named bases in two models", () => {
    );
 });
 
-describe("refuseCollidingMaterialize", () => {
+describe("collidingMaterialize", () => {
    it(
       "refuses a #(materialize) source and its #@ persist partner on one table, each as invalid, naming the other",
       async () => {
@@ -70,7 +70,7 @@ source: placed is orders_raw -> { select: * }
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `);
          const reason = (other: string) =>
-            `its name= \`shared\` is a table in "duckdb", which "${other}" ` +
+            `its name= \`shared\` is a table on connection "duckdb", which "${other}" ` +
             `(m.malloy) also writes, so each build would overwrite the other ` +
             `and one source would read the other's rows; give each source a ` +
             `distinct name=.`;
@@ -81,19 +81,31 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
          ).toEqual([
             {
                route: "materialize",
-               tier: "malformed",
+               outcome: "malformed",
                code: "materialization-table-collision",
                message: `#(materialize) on source "orders" is invalid: ${reason("placed")}`,
                subject: "orders",
                model: "m.malloy",
+               // The refusal record the finding carries.
+               refused: expect.objectContaining({
+                  name: "orders",
+                  reason: "table_name_collision",
+                  tier: "database",
+               }),
             },
             {
                route: "@",
-               tier: "malformed",
+               outcome: "malformed",
                code: "materialization-table-collision",
                message: `#@ persist source "placed" is invalid: ${reason("orders")}`,
                subject: "placed",
                model: "m.malloy",
+               // The refusal record the finding carries.
+               refused: expect.objectContaining({
+                  name: "placed",
+                  reason: "table_name_collision",
+                  tier: "database",
+               }),
             },
          ]);
          const planned = Object.values(c.tables).map((t) => t.source.name);

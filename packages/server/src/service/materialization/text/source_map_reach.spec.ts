@@ -161,6 +161,7 @@ describe("reachPersisted", () => {
          raw: false,
          rawLeaves: [],
          rawVia: [],
+         rawReaches: [],
          visited: ["daily_wider", "daily_wide", "daily"],
       });
    });
@@ -209,6 +210,7 @@ describe("reachPersisted", () => {
          raw: true,
          rawLeaves: ["regions"],
          rawVia: ["daily_regional"],
+         rawReaches: [{ leaf: "regions", via: "daily_regional" }],
          visited: ["daily_regional", "regions"],
       });
    });
@@ -329,5 +331,110 @@ describe("reachPersisted", () => {
          rawLeaves: ["(unnamed)"],
          rawVia: ["wide"],
       });
+   });
+});
+
+describe("reachPersisted through a table or SQL source's joins", () => {
+   // `d_raw is conn.table(…) extend { join_one: cur is crm_current }`,
+   // `src` the same but stored (a persisted `.sql()` or `#(materialize)`
+   // source), and stages over each. The run reads the same walk
+   // (run/source_build.ts, run/storage_build_strategy.ts,
+   // text/chain_build_files.ts).
+   const tableWithJoin = (name: string, join: string) => ({
+      ...tableDef(name),
+      fields: [joinField(join)],
+   });
+   const contents = {
+      orders: tableDef("orders"),
+      crm_current: persistedDef("crm_current", "orders"),
+      d_raw: tableWithJoin("d_raw", "crm_current"),
+      src: tableWithJoin("src", "crm_current"),
+      stage: queryDef("stage", "d_raw"),
+      over_src: queryDef("over_src", "src"),
+   };
+   const isPersisted = persistedIn("crm_current", "src");
+
+   it("reaches a stored source joined in by a table source a stage reads", () => {
+      const reached = reachPersisted(modelCtx(contents), "stage", isPersisted);
+      expect(reached.persisted).toEqual([stop("crm_current")]);
+      expect(reached.rawLeaves).toEqual(["d_raw"]);
+   });
+
+   it("reaches what a stored table source joins, past the stop", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_src",
+         isPersisted,
+      );
+      expect(reached.persisted).toEqual([stop("src"), stop("crm_current")]);
+      expect(reached.raw).toBe(false);
+   });
+
+   it("leaves out the root's own joins, which its read applies", () => {
+      const reached = reachPersisted(modelCtx(contents), "src", isPersisted);
+      expect(reached.persisted).toEqual([]);
+      expect(reached.rawLeaves).toEqual(["src"]);
+   });
+});
+
+describe("reachPersisted with the joins a stored table holds (storedJoins)", () => {
+   // A pair table: a stored table source whose table holds one join inlined
+   // (`pair_held`, the join it was built with), beside one it does not
+   // (`crm_current`, applied when it is read). A build over the table reads
+   // the held join from it, so the walk does not follow that one. The run's
+   // storage build and the chain build text pass it (#2116).
+   const contents = {
+      orders: tableDef("orders"),
+      items: tableDef("items"),
+      crm_current: persistedDef("crm_current", "orders"),
+      pair_held: persistedDef("pair_held", "items"),
+      pair: {
+         ...tableDef("pair"),
+         fields: [joinField("pair_held"), joinField("crm_current")],
+      },
+      over_pair: queryDef("over_pair", "pair"),
+   };
+   const isPersisted = persistedIn("crm_current", "pair_held", "pair");
+
+   it("follows every join of a stored table source when no join is held", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+      );
+      expect(reached.persisted).toEqual([
+         stop("pair"),
+         stop("pair_held"),
+         stop("crm_current"),
+      ]);
+   });
+
+   it("leaves out a join the stop's table holds, and still follows the rest", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+         (sourceID) =>
+            sourceID === modelId("pair") ? new Set(["pair_held"]) : undefined,
+      );
+      expect(reached.persisted).toEqual([stop("pair"), stop("crm_current")]);
+      expect(reached.visited).not.toContain("pair_held");
+   });
+
+   it("reads held joins only for the stop that holds them", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+         (sourceID) =>
+            sourceID === modelId("crm_current")
+               ? new Set(["pair_held"])
+               : undefined,
+      );
+      expect(reached.persisted).toEqual([
+         stop("pair"),
+         stop("pair_held"),
+         stop("crm_current"),
+      ]);
    });
 });

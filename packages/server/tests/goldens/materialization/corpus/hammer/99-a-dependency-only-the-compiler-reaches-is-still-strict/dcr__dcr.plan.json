@@ -1,7 +1,37 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "dcr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dcr_counts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "counts"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "dcr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dcr_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "dcr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dcr_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -21,7 +51,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "counts@<hammer>/dcr/dcr.malloy": "persist",
       "daily@<hammer>/dcr/dcr.malloy": "persist",
@@ -102,6 +131,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dcr_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "9649ac4da618f5bf43b41ba01ae55ea8b1bc4b58c0b17c888f1f64ad1e93bb30",
         "sourceID": "counts@<hammer>/dcr/dcr.malloy",
@@ -129,6 +164,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dcr_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a",
         "sourceID": "daily@<hammer>/dcr/dcr.malloy",
@@ -136,8 +177,7 @@
       },
       "rollup@<hammer>/dcr/dcr.malloy": {
         "annotationFields": {
-          "name": "dcr_rollup",
-          "storage": "lake"
+          "name": "dcr_rollup"
         },
         "columns": [
           {
@@ -157,6 +197,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dcr_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e",
         "sourceID": "rollup@<hammer>/dcr/dcr.malloy",

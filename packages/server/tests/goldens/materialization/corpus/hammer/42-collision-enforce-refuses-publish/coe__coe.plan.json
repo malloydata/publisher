@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"alpha\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "coe.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "alpha"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"beta\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "coe.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "beta"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -15,7 +35,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "alpha@<hammer>/coe/coe.malloy": "persist",
       "beta@<hammer>/coe/coe.malloy": "persist"
@@ -62,8 +81,7 @@
     "sources": {
       "alpha@<hammer>/coe/coe.malloy": {
         "annotationFields": {
-          "name": "coe_dup",
-          "storage": "lake"
+          "name": "coe_dup"
         },
         "columns": [
           {
@@ -83,6 +101,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.coe_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "fc620d71b142acae673f709f11c58c4435e62b6bec1deef8c57d21d48491ed74",
         "sourceID": "alpha@<hammer>/coe/coe.malloy",
@@ -90,8 +114,7 @@
       },
       "beta@<hammer>/coe/coe.malloy": {
         "annotationFields": {
-          "name": "coe_dup",
-          "storage": "lake"
+          "name": "coe_dup"
         },
         "columns": [
           {
@@ -111,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.coe_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "811aae00abcb99687d8bd1f64915a40f2a92349ebde02f851d48ba81058ede84",
         "sourceID": "beta@<hammer>/coe/coe.malloy",

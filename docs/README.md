@@ -19,14 +19,16 @@ SPDX-License-Identifier: MIT
 
 ## Examples
 
-Three runnable packages ship in the default `examples` environment, plus one standalone React app —
-every doc below points back to one of them, and each example's README points back to the docs.
+Three runnable packages ship in the default `examples` environment (four when serving from a clone,
+which adds `clinical-records`), plus one standalone React app — every doc below points back to one
+of them, and each example's README points back to the docs.
 
 | Example                                              | What it shows                                                                                                                     |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | [storefront](../examples/storefront)                 | A complete ecommerce model — joins, measures, `# dashboard` views, and a no-build HTML app. The flagship first-open package.      |
 | [governed-analytics](../examples/governed-analytics) | Givens, `#(access_filter)`, row-level access, and discovery curation in one small package.                                        |
 | [html-data-app](../examples/html-data-app)           | A no-build SaaS-subscriptions dashboard served from a package's `public/` directory.                                              |
+| [clinical-records](../examples/clinical-records)     | A HIPAA access policy, classified fields, analytical domains per role, and a compliance review. Served from a clone.             |
 | [data-app](../examples/data-app)                     | _Advanced/internal:_ a standalone React app built on the SDK, reading from `storefront`. Not a served package — run it with Vite. |
 
 ## Concepts
@@ -35,7 +37,9 @@ every doc below points back to one of them, and each example's README points bac
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
 | [architecture.md](architecture.md)         | Understand how Malloy, Render, Publisher, and the SDK fit together.                                      |
 | [api-overview.md](api-overview.md)         | Understand the REST + MCP surfaces and the resource hierarchy.                                           |
-| [packages.md](packages.md)                 | Understand the package format: `publisher.json`, models, data files, and how a package gets served.      |
+| [api-v1-overview.md](api-v1-overview.md)   | _Planned:_ the `/api/v1` surface the v1 plan designs; no release serves it yet.                          |
+| [packages.md](packages.md)                 | Understand the package format: `publisher.json`, models, data files, workflows and their skills, and how a package gets served. |
+| [annotation-reference.md](annotation-reference.md) | Look up an annotation route: where it attaches, its keys, its payload, and the codes for one written wrong. Generated from the route registry. |
 | [package-versions.md](package-versions.md) | Publish immutable versions, read one by `versionId`, move `latest`, archive, and build per version.      |
 | [scaffolding.md](scaffolding.md)           | Scaffold a package with `npm create` — the `@latest` rule, the workspace it writes, seeding from a file. |
 | [dbt-roadmap.md](dbt-roadmap.md)           | See how Malloy and dbt fit together, where the gaps are, and the plan to close them.                     |
@@ -49,7 +53,7 @@ every doc below points back to one of them, and each example's README points bac
 | [choosing-a-surface.md](choosing-a-surface.md) | Pick between a report (and its layout, linear or grid) and an HTML data app.                       |
 | [reports.md](reports.md)                       | Build a report, linear or grid, by dragging tiles in the Console or by writing its `.malloy` file. |
 | [ai-agents.md](ai-agents.md)                   | Connect an AI agent, over MCP or (unattended) over REST, and ground it in your models.             |
-| [html-data-apps.md](html-data-apps.md)         | Ship a no-build HTML dashboard **inside a package**, hosted by Publisher.                          |
+| [html-data-apps.md](html-data-apps.md)         | Ship a no-build HTML data app **inside a package**, hosted by Publisher.                           |
 | [embedded-data-apps.md](embedded-data-apps.md) | _Advanced/internal:_ the React SDK the Console is built from.                                      |
 
 ## Model & govern
@@ -67,20 +71,24 @@ there for the primitive, then follow the application you need.
 | [access-record.md](access-record.md)               | The one structured line written per query: who, which source, which gates, which fields and classes.   |
 | [compliance-review.md](compliance-review.md)       | Check a package against a written access policy on every change, and attest to the result.             |
 | [security-posture.md](security-posture.md)         | Understand what Publisher does and does not defend against, before deploying it or adding a feature.   |
+| [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
+| [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
 
 ## Deploy & operate
 
 | Doc                                                        | Read it when you want to…                                                                                                                                                                                |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [deployment.md](deployment.md)                             | Run a built server via npx, Docker, or Docker Compose.                                                                                                                                                   |
+| [local-state.md](local-state.md)                           | What a server keeps on disk, and what a crash or restart does.                                                                                                                                           |
 | [connections.md](connections.md)                           | Connect BigQuery, Snowflake, Postgres, DuckDB, and more.                                                                                                                                                 |
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
-| [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(preaggregate)`, routed views, the path report, telemetry and consistency — by phase.                                               |
-| [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and `#@ preaggregate` to v2's `#(materialize)` and `#(preaggregate)`: each v1 form, its v2 form, and which work today (on by default; `PUBLISHER_MATERIALIZE=false` turns v2 off). |
-| [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#@ preaggregate` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                           |
-| [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA=on`. |
+| [extracts.md](extracts.md)                                 | In development: a query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                    |
+| [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
+| [upgrading-to-0.23.md](upgrading-to-0.23.md) | Upgrade to 0.23.0: what fails the load or warns, which API values changed, and what operators do, by who has to act. |
+| [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and the retired `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
+| [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#(rollup)` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                                |
+| [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA_ENABLED=on`. |
 | [ducklake.md](ducklake.md)                                 | Attach a DuckLake catalog (read-only), understand catalog-format compatibility, and run offline / air-gapped.                                                                                            |
-| [persist-storage-tutorial.md](persist-storage-tutorial.md) | Materialize a `#@ persist` source into a DuckLake storage destination and serve queries from it (the `storage=` tier + the `PERSIST_STORAGE_MODE` switch).                                               |
 | [theming.md](theming.md)                                   | Customize colors, fonts, and light/dark mode.                                                                                                                                                            |
 | [configuration.md](configuration.md)                       | Look up an env var / CLI flag, or tune the OOM guards.                                                                                                                                                   |
 
@@ -89,11 +97,12 @@ there for the primitive, then follow the application you need.
 | Doc                                                            | Read it when you want to…                                                                                                                                                    |
 | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [development.md](development.md)                               | Build and hack on Publisher from a clone.                                                                                                                                    |
+| [retrieval-replay.md](retrieval-replay.md)                     | Run, re-record and read the `get_context` replay: recorded responses over synthetic packages and a frozen storefront that every retrieval change is diffed against.          |
 | [performance.md](performance.md)                               | Load-test package loads and queries: throughput, average and p95 latency, alone and concurrently.                                                                                                  |
 | [performance-profile.md](performance-profile.md)               | Where package-load and query time goes, profiled against the baseline, and a ranked list of optimizations.                                                                                         |
 | [agent-skills/](agent-skills/)                                 | Author or contribute the bundled agent skills.                                                                                                                               |
 | [../SECURITY.md](../SECURITY.md)                               | Report a security vulnerability, or check what's in scope.                                                                                                                   |
-| [configuration-design.md](configuration-design.md)             | _Design doc (proposed):_ one registry for every setting, each available in the config file, as an environment variable and as a flag.                                        |
+| [publisher-v1.md](publisher-v1.md)                             | _Plan of record (proposed):_ Publisher v1, the first major release: the new API (`/api/v1`), the storage rebuilt under it, and the removal of `/api/v0` and every deprecated feature in 1.0.0, in one ordered sequence.                              |
 | [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md) | _Design doc:_ the grammar and architecture behind Publisher's dashboards, now grid reports.                                                                                  |
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |

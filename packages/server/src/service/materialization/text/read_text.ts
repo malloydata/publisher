@@ -16,10 +16,20 @@
  * Pure.
  */
 
+import { parseSourceID } from "../../source_id";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { fileURLToPath } from "url";
 import { annotationTexts, type AnnotationsDef } from "../../annotations";
 import { byCodepoint, routeOfNote } from "../../annotation_reader";
+import {
+   accessLiftEdits,
+   applyEdits,
+   TERM_NOT_FOUND,
+   termSpans,
+   type TextEdit,
+} from "./declaration_text";
+import { offsetOf } from "./malloy_lexer";
+import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import {
    annotationValue,
    doubleQuotedString,
@@ -35,7 +45,6 @@ import type {
 } from "../domain/rollup_measures";
 import {
    PERSISTED_VIEW_COMPANION_SUFFIX,
-   splitSourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
    type RollupVariantPlan,
@@ -61,15 +70,18 @@ export function generatePersistedViewFile(
    plans: readonly PersistedViewPlan[],
    importPath: string,
    extra?: { imports: string; sources: string },
+   /** Another file a build source's source is imported from, by build sourceID. */
+   importOf: (buildSourceID: string) => string | undefined = () => undefined,
 ): string | undefined {
    if (plans.length === 0 && !extra) return undefined;
    const sources = [...new Set(plans.map((p) => p.sourceName))].sort(
       byCodepoint,
    );
-   const viewImports = sources.map(
-      (s) =>
-         `import { ${identifier(baseAlias(s))} is ${identifier(s)} } from ${doubleQuotedString(importPath)}`,
-   );
+   const viewImports = sources.map((s) => {
+      const first = plans.find((p) => p.sourceName === s);
+      const from = (first && importOf(first.buildSourceID)) ?? importPath;
+      return `import { ${identifier(baseAlias(s))} is ${identifier(s)} } from ${doubleQuotedString(from)}`;
+   });
    const viewSources = plans.map(
       (p) =>
          // malloy-text: the author's own `#@` lines, verbatim (single lines, no `@env.`; see planSourcePersistedViews)
@@ -103,18 +115,27 @@ ${sourcesText}
 function persistedQueryCompanionParts(
    plans: readonly PersistedQueryPlan[],
    importPath: string,
+   importOf: (buildSourceID: string) => string | undefined = () => undefined,
 ): { imports: string; sources: string } | undefined {
    if (plans.length === 0) return undefined;
-   const names = [
-      ...new Set(
-         plans.flatMap((p) =>
-            p.sourceName !== undefined
-               ? [p.queryName, p.sourceName]
-               : [p.queryName],
-         ),
-      ),
-   ].sort(byCodepoint);
-   const imports = `import { ${names.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(importPath)}`;
+   // One import per file, in the order each is first named.
+   const byFile = new Map<string, Set<string>>();
+   for (const p of plans) {
+      const from = importOf(p.buildSourceID) ?? importPath;
+      const names = byFile.get(from) ?? new Set<string>();
+      names.add(p.queryName);
+      if (p.sourceName !== undefined) names.add(p.sourceName);
+      byFile.set(from, names);
+   }
+   const imports = [...byFile]
+      .map(
+         ([from, names]) =>
+            `import { ${[...names]
+               .sort(byCodepoint)
+               .map((n) => identifier(n))
+               .join(", ")} } from ${doubleQuotedString(from)}`,
+      )
+      .join("\n");
    const sources = plans
       .map(
          (p) =>
@@ -135,11 +156,14 @@ export function generatePersistedResultFile(
    views: readonly PersistedViewPlan[],
    queries: readonly PersistedQueryPlan[],
    importPath: string,
+   /** Another file a build source's source is imported from, by build sourceID. */
+   importOf?: (buildSourceID: string) => string | undefined,
 ): string | undefined {
    return generatePersistedViewFile(
       views,
       importPath,
-      persistedQueryCompanionParts(queries, importPath),
+      persistedQueryCompanionParts(queries, importPath, importOf),
+      importOf,
    );
 }
 
@@ -148,16 +172,19 @@ export const ROLLUP_COMPANION_SUFFIX = ".preaggregate.malloy";
 
 /**
  * The companion URL of the file a `sourceID` was declared in, or undefined
- * for a declaration that is not a local file.
+ * for a declaration that is not a local file. Appended at the URL, never
+ * through a filesystem path, so it is the same URL on every platform.
  */
 export function rollupCompanionURLOf(declaringURL: string): URL | undefined {
+   let url: URL;
    try {
-      return pathToFileURL(
-         `${fileURLToPath(declaringURL)}${ROLLUP_COMPANION_SUFFIX}`,
-      );
+      url = new URL(declaringURL);
    } catch {
       return undefined;
    }
+   if (url.protocol !== "file:") return undefined;
+   url.pathname += ROLLUP_COMPANION_SUFFIX;
+   return url;
 }
 
 /**
@@ -169,7 +196,7 @@ export function packageRelativeSourceID(
    packagePath: string,
    sourceID: string,
 ): string {
-   const at = splitSourceID(sourceID);
+   const at = parseSourceID(sourceID);
    if (!at) return sourceID;
    try {
       const file = fileURLToPath(at.url);
@@ -190,9 +217,6 @@ export function rollupBaseAlias(baseDeclaredName: string): string {
 
 /** One rollup's `#@ persist` line. */
 function persistLine(plan: RollupVariantPlan): string {
-   if (plan.storage !== undefined) {
-      return `#@ persist storage=${annotationValue(plan.storage)}`;
-   }
    if (plan.namespace !== undefined) {
       return `#@ persist name=${annotationValue(`${plan.namespace}.${plan.rollupSourceName}`)}`;
    }
@@ -201,8 +225,15 @@ function persistLine(plan: RollupVariantPlan): string {
 
 /** One rollup's build source. */
 function emitRollupBuildSource(plan: RollupVariantPlan): string {
+   // A path grain (`account.region`) is grouped under its stored column's
+   // name, `account__region`, read through the join.
    const grain = plan.grainDimensions
-      .map((g) => `    ${identifier(g)}`)
+      .map((g) => {
+         const path = grainPathOf(g);
+         return path
+            ? `    ${identifier(grainColumnOf(g))} is ${identifier(path.join)}.${identifier(path.field)}`
+            : `    ${identifier(g)}`;
+      })
       .join("\n");
    const partials = plan.rollupMeasures
       .flatMap((m) => m.partials)
@@ -213,7 +244,7 @@ function emitRollupBuildSource(plan: RollupVariantPlan): string {
       .join("\n");
    // A grain an `internal` gate field is in reads it through
    // `include { public: * }`, which lifts the fields the base hides from a
-   // query (A4); the SQL, and so the table's address, is the same.
+   // query; the SQL, and so the table's address, is the same.
    const base = identifier(rollupBaseAlias(plan.baseDeclaredName));
    const from =
       (plan.internalGrain ?? []).length > 0
@@ -229,23 +260,144 @@ ${partials}
 }
 
 /**
+ * The build copy a rollup's base is imported from when its plan has one
+ * (`RollupVariantPlan.buildCopy`): the base's declaring file, `importPath`,
+ * with its given-reading terms left out and its hidden fields lifted, beside
+ * it so its own imports resolve.
+ */
+export function rollupBuildCopyName(
+   importPath: string,
+   baseDeclaredName: string,
+): string {
+   return `${importPath}.${baseDeclaredName}.rollup-build.malloy`;
+}
+
+/**
+ * The copy a rollup's `#(materialize)` base is imported from when the rollup
+ * builds from the base's stored table (rollup_compile.ts): the base's
+ * declaring file, `importPath`, with the base re-rooted on its generated
+ * build source, beside it so its own imports resolve.
+ */
+export function rollupStoredBaseCopyName(
+   importPath: string,
+   baseDeclaredName: string,
+): string {
+   return `${importPath}.${baseDeclaredName}.rollup-stored-base.malloy`;
+}
+
+/** Whether a rollup's base is read from its build copy. */
+export function readsBuildCopy(
+   plan: Pick<RollupVariantPlan, "readTimeTerms" | "privateGrain">,
+): boolean {
+   return (
+      (plan.readTimeTerms ?? []).length > 0 ||
+      (plan.privateGrain ?? []).length > 0
+   );
+}
+
+/**
+ * A rollup base's build copy: `text`, its declaring file with every
+ * source-level `#@` line blanked, with the base's given-reading terms
+ * replaced by `true` (each found where the compiler says it is, {@link
+ * termSpans}) and, with `lift`, its own access modifiers lifted and its
+ * declaration wrapped in `include { public: * }` under the flag that needs
+ * (as a `#(materialize)` build copy lifts them), and those of the sources
+ * it extends that declare a private grain dimension (`liftedAncestors`).
+ * Made the same by the plan's
+ * companion and the serving variant, so the build source's SQL, and so its
+ * table, is one. Or why it cannot be made.
+ */
+export function rollupBuildCopyText(
+   text: string,
+   plan: Pick<
+      RollupVariantPlan,
+      "readTimeTerms" | "declaration" | "liftedAncestors"
+   >,
+   lift: boolean,
+): { copy: string } | { reason: string } {
+   const edits: TextEdit[] = [];
+   const terms = plan.readTimeTerms ?? [];
+   if (terms.length > 0) {
+      const found = termSpans(text, plan, terms);
+      if ("reason" in found) return found;
+      for (const span of found.spans) edits.push({ ...span, insert: "true" });
+   }
+   if (lift) {
+      const range = plan.declaration?.range;
+      const from = range ? offsetOf(text, range.start) : -1;
+      const to = range ? offsetOf(text, range.end) : -1;
+      const lifted =
+         from >= 0 && to >= from
+            ? accessLiftEdits(text.slice(from, to))
+            : undefined;
+      if (!lifted) {
+         return {
+            reason:
+               "the source's declaration could not be read to lift its access modifiers for the build",
+         };
+      }
+      edits.push(
+         ...lifted.map((e) => ({
+            ...e,
+            start: from + e.start,
+            end: from + e.end,
+         })),
+         { start: to, end: to, insert: " include { public: * }" },
+         { start: 0, end: 0, insert: "##! experimental.access_modifiers\n" },
+      );
+      // A private grain dimension a source it extends declares: that
+      // source's statement, and each between it and the base, lifted too,
+      // so the field reaches the base public in the copy.
+      for (const ancestor of plan.liftedAncestors ?? []) {
+         const at = offsetOf(text, ancestor.range.start);
+         const end = offsetOf(text, ancestor.range.end);
+         const ancestorLifts =
+            at >= 0 && end >= at
+               ? accessLiftEdits(text.slice(at, end))
+               : undefined;
+         if (!ancestorLifts) {
+            return {
+               reason:
+                  "the declaration of a source it extends could not be read to lift its access modifiers for the build",
+            };
+         }
+         edits.push(
+            ...ancestorLifts.map((e) => ({
+               ...e,
+               start: at + e.start,
+               end: at + e.end,
+            })),
+         );
+      }
+   }
+   const copy = applyEdits(text, edits);
+   return copy === undefined ? { reason: TERM_NOT_FOUND } : { copy };
+}
+
+/**
  * The generated build companion for one declaring model, or undefined when it
  * declares no rollup. Every planned base is declared in that model, so each is
- * imported from it by `importPath`. The experimental flag lives here, so the
- * author's file needs none.
+ * imported from it by `importPath`, or from its build copy beside it when its
+ * plans have one, or, for a base named in `storedBases`, from the copy that
+ * re-roots it on its stored table ({@link rollupStoredBaseCopyName}). The
+ * experimental flag lives here, so the author's file needs none.
  */
 export function generateRollupBuildFile(
    plans: readonly RollupVariantPlan[],
    importPath: string,
+   storedBases: ReadonlySet<string> = new Set(),
 ): string | undefined {
    if (plans.length === 0) return undefined;
    const bases = [...new Set(plans.map((p) => p.baseDeclaredName))].sort(
       byCodepoint,
    );
+   const copied = new Set(
+      plans.filter(readsBuildCopy).map((p) => p.baseDeclaredName),
+   );
    const imports = bases
       .map(
          (base) =>
-            `import { ${identifier(rollupBaseAlias(base))} is ${identifier(base)} } from ${doubleQuotedString(importPath)}`,
+            `import { ${identifier(rollupBaseAlias(base))} is ${identifier(base)} } from ${doubleQuotedString(copied.has(base) ? rollupBuildCopyName(importPath, base) : storedBases.has(base) ? rollupStoredBaseCopyName(importPath, base) : importPath)}`,
       )
       .join("\n");
    // `include { public: * }` (an internal gate field in a grain) needs the
@@ -370,12 +522,17 @@ export function emitMeasureExpr(e: MeasureExpr): string {
          return `(${emitMeasureExpr(e.expr)})`;
       case "partial":
          return `${identifier(e.column)}.${reaggregateText(e.reaggregate)}()`;
+      case "distinct_partial":
+         // The grain column holds each value of the counted field; a group
+         // whose partial is 0 had no row the leaf's filters kept.
+         return `count(${identifier(e.counted)}) { where: ${identifier(e.column)} > 0 }`;
    }
 }
 
 /**
  * The notes of a view field the variant carries onto its own view: every
- * route but `#@`, inherited levels included (an alias `view: v2 is v`, or an
+ * route but the stored-result declarations (`#@`, `#(materialize)`), which
+ * the copy has no table of its own for, inherited levels included (an alias `view: v2 is v`, or an
  * `include:` re-annotation, keeps the render tags of the view it names on an
  * inherited level, and live renders with them), ancestors first so a later
  * note overrides an earlier one as it does live.
@@ -385,5 +542,10 @@ export function viewNoteTexts(
 ): string[] {
    return (annotationTexts(annotations) ?? [])
       .map((t) => t.trim())
-      .filter((t) => routeOfNote(t) !== "@" && !t.includes("\n"));
+      .filter(
+         (t) =>
+            routeOfNote(t) !== "@" &&
+            routeOfNote(t) !== "materialize" &&
+            !t.includes("\n"),
+      );
 }

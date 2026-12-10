@@ -13,15 +13,38 @@ import {
    resolveStructRefSource,
 } from "../../governance/ir/prepared_query";
 import {
-   buildQueryPath,
+   buildQueryPath as buildQueryPathWithOrigins,
    MAX_NOT_CONSIDERED,
    type MaterializedTableCatalog,
    type PlannedTable,
    type QueryPathInput,
    queryShapeOf,
-   type StorageTable,
+   type ServedCopyTable,
 } from "./query_path";
 import { sourceChain } from "../text/source_map";
+
+/**
+ * The report with every `origin`, and each candidate's name, set aside: the
+ * cases below pin what each table's kind, outcome and reason are; `origin`
+ * and the name have cases of their own ("names each table's origin", "names
+ * each candidate's source").
+ */
+function buildQueryPath(
+   ...args: Parameters<typeof buildQueryPathWithOrigins>
+): ReturnType<typeof buildQueryPathWithOrigins> {
+   return JSON.parse(
+      JSON.stringify(
+         buildQueryPathWithOrigins(...args),
+         function (this: object, k: string, v: unknown) {
+            if (k === "origin") return undefined;
+            const candidate = "outcome" in this;
+            return candidate && (k === "sourceName" || k === "grain")
+               ? undefined
+               : v;
+         },
+      ),
+   );
+}
 
 const shape = {
    sourceName: "daily",
@@ -52,7 +75,7 @@ function catalog(
    };
 }
 
-const storageOf = (name: string): StorageTable => ({
+const storageOf = (name: string): ServedCopyTable => ({
    sourceName: name,
    sourceIDs: [`${name}@file:///m.malloy`],
    origin: "persist",
@@ -83,7 +106,106 @@ describe("buildQueryPath", () => {
       });
    });
 
-   it("skips every applicable table behind a row-level gate as CONTRACT", () => {
+   it("names a served-copy decline for a left-out stored column against that column's table only", () => {
+      // Two database `#@ persist` tables on the chain, neither read by the
+      // run; the served copy declined for a column only `daily`'s table
+      // leaves out.
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")], {
+               id_daily: "daily_built",
+               id_orders: "orders_built",
+            }),
+            considered: [
+               {
+                  kind: "served",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "served_copy_column_left_out",
+                  callerDetail: "no cast reads column `n` as declared",
+                  tableIds: ["id_daily"],
+               },
+            ],
+         }),
+      );
+      expect(report.servedBy).toEqual({ kind: "live" });
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "MISSING_FIELD",
+            detail: "no cast reads column `n` as declared",
+            declineCode: "served_copy_column_left_out",
+         },
+      ]);
+   });
+
+   it("names a gate the served copy could not keep against the queried source's own database table", () => {
+      // Two database `#@ persist` tables on the chain, the queried source's
+      // own nearest; the served copy was skipped for the query's gate.
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")], {
+               id_daily: "daily_built",
+               id_orders: "orders_built",
+            }),
+            considered: [
+               { kind: "served", outcome: "skipped", reason: "row_level_gate" },
+            ],
+         }),
+      );
+      expect(report.servedBy).toEqual({ kind: "live" });
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "ROW_LEVEL_GATE",
+         },
+      ]);
+   });
+
+   it("names each table's origin: the mechanism that declared it, beside its kind", () => {
+      const daily = storageOf("daily");
+      const tables = [planned("daily", "materialize"), planned("orders")];
+      const report = buildQueryPathWithOrigins(
+         input({
+            catalog: catalog(tables, { id_orders: "orders_built" }),
+            storage: { all: [daily], fresh: [daily] },
+            considered: [{ kind: "served", outcome: "used" }],
+            storageTablesRead: [daily],
+         }),
+      );
+      // The plan's origin wins over the binding's for one table.
+      expect(report.servedBy).toMatchObject({
+         kind: "materialized",
+         origin: "materialize",
+         tier: "database",
+      });
+      expect(report.considered[0]).toMatchObject({
+         tableId: "id_daily",
+         origin: "materialize",
+      });
+      const query = buildQueryPathWithOrigins(
+         input({
+            view: {
+               kind: "query",
+               tableId: "id_q",
+               built: true,
+               stale: false,
+            },
+            considered: [{ kind: "query", outcome: "used" }],
+         }),
+      );
+      expect(query.servedBy).toMatchObject({ kind: "query", origin: "query" });
+      // A live answer names no origin.
+      expect(buildQueryPathWithOrigins(input({})).servedBy).toEqual({
+         kind: "live",
+      });
+   });
+
+   it("skips every applicable table behind a row-level gate as ROW_LEVEL_GATE", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(
          input({
@@ -104,7 +226,7 @@ describe("buildQueryPath", () => {
             tableId: "id_daily",
             kind: "materialized",
             outcome: "skipped",
-            reason: "CONTRACT",
+            reason: "ROW_LEVEL_GATE",
          },
       ]);
    });
@@ -115,7 +237,6 @@ describe("buildQueryPath", () => {
             view: {
                kind: "query",
                tableId: "id_q",
-               tier: "colocated",
                built: true,
                stale: false,
             },
@@ -135,11 +256,12 @@ describe("buildQueryPath", () => {
             kind: "query",
             outcome: "skipped",
             reason: "MISSING_FIELD",
+            declineCode: "view_missing_field",
          },
       ]);
    });
 
-   it("lists storage before colocated, and a colocated table only when no stored one answered", () => {
+   it("lists the served copy's tables first, and another database table only when none answered", () => {
       const daily = storageOf("daily");
       const tables = [planned("daily"), planned("orders")];
       const answered = buildQueryPath(
@@ -166,12 +288,13 @@ describe("buildQueryPath", () => {
                   detail: "no field x",
                },
             ],
-            colocatedRead: new Set(["id_orders"]),
+            databaseRead: new Set(["id_orders"]),
          }),
       );
       expect(missed.servedBy).toEqual({
          kind: "materialized",
          tableId: "id_orders",
+         tier: "database",
       });
       expect(missed.considered).toEqual([
          {
@@ -218,29 +341,71 @@ describe("buildQueryPath", () => {
       const row = (
          reason: NonNullable<Candidate["reason"]>,
          code?: string,
+         declineCode?: string,
       ): Candidate => ({
          tableId: "id_daily",
          kind: "materialized",
          outcome: "skipped",
          reason,
          ...(code ? { code } : {}),
+         ...(declineCode ? { declineCode } : {}),
       });
       for (const withShape of [false, true]) {
          expect(skipFor("served_copy_time_zone", withShape)).toEqual(
-            row("TIME_ZONE"),
-         );
-         expect(skipFor("served_copy_cross_connection", withShape)).toEqual(
-            row("CROSS_CONNECTION"),
+            row("TIME_ZONE", undefined, "served_copy_time_zone"),
          );
          expect(skipFor("served_copy_not_served", withShape)).toEqual(
-            row("WARNED", "served-copy-not-served"),
+            row("NOT_SERVED", "served_copy", "served_copy_not_served"),
          );
          expect(skipFor("served_copy_opt_out", withShape)).toEqual(
-            row("WARNED", "persist-opt-out"),
+            row("OPTED_OUT", undefined, "served_copy_opt_out"),
          );
          // A query that does not compile against the table: a field it lacks.
          expect(skipFor(undefined, withShape)).toEqual(row("MISSING_FIELD"));
       }
+   });
+
+   it("names a served-copy comparison decline's leg code and comparison, beside the code it reports", () => {
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")], {
+               id_daily: "daily_built",
+               id_orders: "orders_built",
+            }),
+            considered: [
+               {
+                  kind: "served",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "served_copy_filter_comparison",
+                  callerDetail:
+                     "the query filters on `region`, which a stored table does not compare as its source does: how its source compares the string could not be read",
+                  tableIds: ["id_daily"],
+                  comparison: {
+                     field: "region",
+                     compare: "unread",
+                     why: "strings_unread",
+                  },
+               },
+            ],
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            detail:
+               "the query filters on `region`, which a stored table does not compare as its source does: how its source compares the string could not be read",
+            declineCode: "served_copy_filter_comparison",
+            comparison: {
+               field: "region",
+               compare: "unread",
+               why: "strings_unread",
+            },
+         },
+      ]);
    });
 
    it("maps every leg's decline code to one public reason, warning code and caller detail", () => {
@@ -276,7 +441,7 @@ describe("buildQueryPath", () => {
          pick(
             buildQueryPath(
                input({
-                  catalog: catalog([planned("orders_rollup", "preaggregate")], {
+                  catalog: catalog([planned("orders_rollup", "rollup")], {
                      id_orders_rollup: "rollup_t",
                   }),
                   rollups: [
@@ -296,7 +461,6 @@ describe("buildQueryPath", () => {
                input({
                   view: {
                      tableId: "id_view",
-                     tier: "colocated",
                      built: true,
                      stale: false,
                   },
@@ -307,7 +471,6 @@ describe("buildQueryPath", () => {
       const detail = "why, in the caller's terms";
       const seen: Record<string, unknown> = {
          served_copy_time_zone: served("served_copy_time_zone"),
-         served_copy_cross_connection: served("served_copy_cross_connection"),
          served_copy_not_served: served("served_copy_not_served"),
          served_copy_opt_out: served("served_copy_opt_out"),
          served_copy_count_semantics: served("served_copy_count_semantics"),
@@ -323,27 +486,22 @@ describe("buildQueryPath", () => {
          rollup_count_semantics: rollup("rollup_count_semantics"),
          rollup_time_zone: rollup("rollup_time_zone"),
          rollup_not_built: rollup("rollup_not_built"),
-         rollup_contract: rollup("rollup_contract"),
-         rollup_cross_connection: rollup("rollup_cross_connection"),
+         rollup_row_level_gate: rollup("rollup_row_level_gate"),
          rollup_unexplained: rollup(undefined),
          view_missing_field: view("view_missing_field"),
+         view_shape_mismatch: view("view_shape_mismatch"),
          view_not_built: view("view_not_built"),
          view_stale: view("view_stale"),
          view_unexplained: view(undefined),
       };
       expect(seen).toEqual({
          served_copy_time_zone: { reason: "TIME_ZONE", detail },
-         served_copy_cross_connection: { reason: "CROSS_CONNECTION", detail },
          served_copy_not_served: {
-            reason: "WARNED",
-            code: "served-copy-not-served",
+            reason: "NOT_SERVED",
+            code: "served_copy",
             detail,
          },
-         served_copy_opt_out: {
-            reason: "WARNED",
-            code: "persist-opt-out",
-            detail,
-         },
+         served_copy_opt_out: { reason: "OPTED_OUT", detail },
          served_copy_count_semantics: { reason: "COUNT_SEMANTICS", detail },
          served_copy_joined_annotations: { reason: "MISSING_FIELD", detail },
          served_copy_pair_shape: { reason: "COUNT_SEMANTICS", detail },
@@ -355,17 +513,17 @@ describe("buildQueryPath", () => {
          rollup_count_semantics: { reason: "COUNT_SEMANTICS", detail },
          rollup_time_zone: { reason: "TIME_ZONE", detail },
          rollup_not_built: { reason: "NOT_BUILT", detail },
-         rollup_contract: { reason: "CONTRACT", detail },
-         rollup_cross_connection: { reason: "CROSS_CONNECTION", detail },
+         rollup_row_level_gate: { reason: "ROW_LEVEL_GATE", detail },
          rollup_unexplained: { reason: "MISSING_FIELD" },
          view_missing_field: { reason: "MISSING_FIELD", detail },
+         view_shape_mismatch: { reason: "SHAPE_MISMATCH", detail },
          view_not_built: { reason: "NOT_BUILT", detail },
          view_stale: { reason: "STALE", detail },
          view_unexplained: { reason: "MISSING_FIELD" },
       });
    });
 
-   it("names a storage answer's table even when the chain does not place it", () => {
+   it("names a served copy answer's table even when the chain does not place it", () => {
       const other = storageOf("other");
       const report = buildQueryPath(
          input({
@@ -378,33 +536,162 @@ describe("buildQueryPath", () => {
       expect(report.servedBy).toEqual({
          kind: "materialized",
          tableId: "id_other",
+         tier: "database",
       });
    });
 
-   it("names the colocated table the run read from the manifest, whatever the SQL says", () => {
+   it("names the database table the run read from the manifest, whatever the SQL says", () => {
       const tables = catalog([planned("daily"), planned("orders")], {
          id_daily: "daily_t",
          id_orders: "orders_t",
       });
       // Bound, fresh and not read: not reported as tried.
       const unread = buildQueryPath(
-         input({ catalog: tables, colocatedRead: new Set() }),
+         input({ catalog: tables, databaseRead: new Set() }),
       );
       expect(unread.servedBy).toEqual({ kind: "live" });
       expect(unread.considered).toEqual([]);
       // The run substituted orders' table (daily's own is not in the manifest
       // it read), so orders answered.
       const read = buildQueryPath(
-         input({ catalog: tables, colocatedRead: new Set(["id_orders"]) }),
+         input({ catalog: tables, databaseRead: new Set(["id_orders"]) }),
       );
       expect(read.servedBy).toEqual({
          kind: "materialized",
          tableId: "id_orders",
+         tier: "database",
       });
    });
 
+   it("names each candidate's source, and a rollup's grain, unless the caller cannot list the source", () => {
+      const byRegion = planned("orders_by_region", "rollup");
+      const byDay = planned("orders_by_day", "rollup");
+      const orders = planned("orders");
+      const report = (isVisibleSource?: (name: string) => boolean) =>
+         buildQueryPathWithOrigins(
+            input({
+               catalog: catalog([byRegion, byDay, orders], {
+                  id_orders_by_region: "r_t",
+                  id_orders_by_day: "d_t",
+                  id_orders: "o_t",
+               }),
+               rollups: [
+                  {
+                     rollupSourceName: "orders_by_region",
+                     baseSourceName: "orders",
+                     baseSourceID: "orders@file:///m.malloy",
+                     grain: ["region"],
+                     variant: true,
+                  },
+                  {
+                     rollupSourceName: "orders_by_day",
+                     baseSourceName: "orders",
+                     baseSourceID: "orders@file:///m.malloy",
+                     grain: ["region", "order_day"],
+                     variant: true,
+                  },
+               ],
+               considered: [
+                  {
+                     kind: "rollup",
+                     outcome: "skipped",
+                     reason: "does_not_answer",
+                     code: "rollup_missing_field",
+                     members: {
+                        orders_by_region: { code: "rollup_missing_field" },
+                        orders_by_day: { code: "rollup_grain_too_coarse" },
+                     },
+                  },
+               ],
+               // The source's own database table answered.
+               databaseRead: new Set(["id_orders"]),
+               ...(isVisibleSource ? { isVisibleSource } : {}),
+            }),
+         ).considered;
+      const seen = report();
+      expect(seen).toContainEqual(
+         expect.objectContaining({
+            tableId: "id_orders_by_region",
+            sourceName: "orders",
+            grain: ["region"],
+            reason: "MISSING_FIELD",
+         }),
+      );
+      expect(seen).toContainEqual(
+         expect.objectContaining({
+            tableId: "id_orders_by_day",
+            sourceName: "orders",
+            grain: ["region", "order_day"],
+            reason: "GRAIN_TOO_COARSE",
+         }),
+      );
+      // A materialized source's table: its source, and no grain.
+      const own = seen.find((c) => c.tableId === "id_orders");
+      expect(own?.outcome).toBe("used");
+      expect(own?.sourceName).toBe("orders");
+      expect(own?.grain).toBeUndefined();
+      // A source hidden from the caller is never named.
+      for (const c of report((name) => name !== "orders")) {
+         expect(c.sourceName).toBeUndefined();
+         expect(c.grain).toBeUndefined();
+      }
+
+      // A row-level gate's skip never names what the gate reads: no grain.
+      const gated = buildQueryPathWithOrigins(
+         input({
+            catalog: catalog([byRegion], { id_orders_by_region: "r_t" }),
+            rollups: [
+               {
+                  rollupSourceName: "orders_by_region",
+                  baseSourceName: "orders",
+                  baseSourceID: "orders@file:///m.malloy",
+                  grain: ["region"],
+                  variant: true,
+               },
+            ],
+            considered: [
+               { kind: "rollup", outcome: "skipped", reason: "row_level_gate" },
+            ],
+         }),
+      ).considered[0];
+      expect(gated).toMatchObject({
+         reason: "ROW_LEVEL_GATE",
+         sourceName: "orders",
+      });
+      expect(gated?.grain).toBeUndefined();
+      // Nor when a serve verdict says every entry point gates it.
+      const verdictGated = buildQueryPathWithOrigins(
+         input({
+            catalog: {
+               ...catalog([byRegion]),
+               liveVerdicts: new Map([
+                  [
+                     "database:id_orders_by_region",
+                     { reason: "row_level_gate", sourceName: "orders" },
+                  ],
+               ]),
+            },
+            rollups: [
+               {
+                  rollupSourceName: "orders_by_region",
+                  baseSourceName: "orders",
+                  baseSourceID: "orders@file:///m.malloy",
+                  grain: ["region"],
+                  variant: true,
+               },
+            ],
+         }),
+      ).considered[0];
+      expect(verdictGated).toMatchObject({
+         reason: "NOT_SERVED",
+         code: "row_level_gate",
+         sourceName: "orders",
+      });
+      expect(verdictGated?.grain).toBeUndefined();
+   });
+
    it("maps a rollup coverage refusal to COUNT_SEMANTICS, or MISSING_FIELD past the rollup's fields", () => {
-      const rollup = planned("orders_rollup", "preaggregate");
+      const rollup = planned("orders_rollup", "rollup");
       const base = {
          catalog: catalog([rollup], { id_orders_rollup: "rollup_t" }),
          rollups: [
@@ -447,7 +734,7 @@ describe("buildQueryPath", () => {
       });
    });
 
-   it("reports a run-time storage failure without its error text", () => {
+   it("reports a run-time served copy failure without its error text", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(
          input({
@@ -463,12 +750,12 @@ describe("buildQueryPath", () => {
             tableId: "id_daily",
             kind: "materialized",
             outcome: "skipped",
-            reason: "RUN_FAILED",
+            reason: "READ_FAILED",
          },
       ]);
    });
 
-   it("never names a storage table by its physical path", () => {
+   it("never names a served copy's table by its physical path", () => {
       // The plan failed to compute: the binding has no content address.
       const daily = storageOf("daily");
       const report = buildQueryPath(
@@ -479,46 +766,12 @@ describe("buildQueryPath", () => {
             storageTablesRead: [daily],
          }),
       );
-      expect(report.servedBy).toEqual({ kind: "materialized" });
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tier: "database",
+      });
       expect(report.considered).toEqual([]);
       expect(JSON.stringify(report)).not.toContain("lake.t_daily");
-   });
-
-   it("with the storage tier not routed, reports its table WARNED and still names the colocated table", () => {
-      const daily = storageOf("daily");
-      const tables = catalog([planned("daily")], { id_daily: "daily_t" });
-      const warned = buildQueryPath(
-         input({
-            catalog: tables,
-            storage: { all: [daily], fresh: [daily] },
-            storageWarned: true,
-            colocatedRead: new Set(["id_daily"]),
-         }),
-      );
-      // The same content address in two places: the storage copy is not
-      // routed, and the warehouse's own copy answered.
-      expect(warned.considered).toEqual([
-         {
-            tableId: "id_daily",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "WARNED",
-         },
-         { tableId: "id_daily", kind: "materialized", outcome: "used" },
-      ]);
-      expect(warned.servedBy).toEqual({
-         kind: "materialized",
-         tableId: "id_daily",
-      });
-      // No warning (a destination missing while the tier is on): the storage
-      // table is left out, and an unbuilt colocated twin is not invented.
-      const absent = buildQueryPath(
-         input({
-            catalog: catalog([planned("daily")]),
-            storage: { all: [daily], fresh: [daily] },
-         }),
-      );
-      expect(absent.considered).toEqual([]);
    });
 
    it("matches a rollup to its own model's plan, and names none when ambiguous", () => {
@@ -526,7 +779,7 @@ describe("buildQueryPath", () => {
          sourceID: `orders_rollup@file:///${modelPath}#preaggregate`,
          name: "orders_rollup",
          sourceEntityId: id,
-         origin: "preaggregate",
+         origin: "rollup",
          modelPath,
       });
       const rollups = [
@@ -555,7 +808,7 @@ describe("buildQueryPath", () => {
                rollupMember: "orders_rollup",
             }),
          ).servedBy,
-      ).toEqual({ kind: "rollup", tableId: "id_b" });
+      ).toEqual({ kind: "rollup", tableId: "id_b", tier: "database" });
       expect(ownModel.considered).toEqual([]);
       // A third model with the same name: ambiguous, so no table is named.
       expect(
@@ -630,11 +883,11 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       entries: Record<string, { reason: string; sourceName: string }>,
    ) => new Map(Object.entries(entries));
 
-   it("reports a table the bind refuses as WARNED with its reason, not NOT_BUILT", () => {
+   it("reports a table the bind refuses as NOT_SERVED with its reason, not NOT_BUILT", () => {
       const tables = {
          ...catalog([planned("daily")]),
          liveVerdicts: verdicts({
-            "colocated:id_daily": { reason: "refused", sourceName: "daily" },
+            "database:id_daily": { reason: "refused", sourceName: "daily" },
          }),
       };
       const report = buildQueryPath(input({ catalog: tables }));
@@ -643,7 +896,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             tableId: "id_daily",
             kind: "materialized",
             outcome: "skipped",
-            reason: "WARNED",
+            reason: "NOT_SERVED",
             code: "refused",
          },
       ]);
@@ -657,14 +910,49 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       ]);
    });
 
-   it("reports a rollup every entry point gates as WARNED row_level_gate, in place of CONTRACT", () => {
+   it("reports a table the bind left out against its contract as NOT_SERVED incompatible, not NOT_BUILT", () => {
+      const report = buildQueryPath(
+         input({
+            catalog: {
+               ...catalog([planned("daily")]),
+               liveVerdicts: verdicts({
+                  "database:id_daily": {
+                     reason: "incompatible",
+                     sourceName: "daily",
+                  },
+               }),
+            },
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            code: "incompatible",
+         },
+      ]);
+      expect(report.warnings).toEqual([
+         {
+            code: "incompatible",
+            tableId: "id_daily",
+            sourceName: "daily",
+            message: expect.stringContaining(
+               "no longer matches the column contract",
+            ),
+         },
+      ]);
+   });
+
+   it("reports a rollup every entry point gates as NOT_SERVED row_level_gate, in place of ROW_LEVEL_GATE", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(
          input({
             catalog: {
                ...catalog([planned("daily")]),
                liveVerdicts: verdicts({
-                  "storage:id_daily": {
+                  "database:id_daily": {
                      reason: "row_level_gate",
                      sourceName: "daily",
                   },
@@ -685,23 +973,23 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             tableId: "id_daily",
             kind: "materialized",
             outcome: "skipped",
-            reason: "WARNED",
+            reason: "NOT_SERVED",
             code: "row_level_gate",
          },
       ]);
       expect(report.warnings?.map((w) => w.code)).toEqual(["row_level_gate"]);
    });
 
-   it("reports a gated source the build refused as WARNED refused, in place of CONTRACT, on either tier", () => {
-      // storage=: the router skipped the stored table for the entry point's
+   it("reports a gated source the build refused as NOT_SERVED refused, in place of ROW_LEVEL_GATE, for the served copy and a rollup", () => {
+      // The served copy: the router skipped the stored table for the entry point's
       // gate; the verdict knows the build refused the gated source outright.
       const daily = storageOf("daily");
-      const storageReport = buildQueryPath(
+      const copyReport = buildQueryPath(
          input({
             catalog: {
                ...catalog([planned("daily")]),
                liveVerdicts: verdicts({
-                  "storage:id_daily": {
+                  "database:id_daily": {
                      reason: "refused",
                      sourceName: "daily",
                   },
@@ -717,25 +1005,25 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             ],
          }),
       );
-      expect(storageReport.considered).toEqual([
+      expect(copyReport.considered).toEqual([
          {
             tableId: "id_daily",
             kind: "materialized",
             outcome: "skipped",
-            reason: "WARNED",
+            reason: "NOT_SERVED",
             code: "refused",
          },
       ]);
-      expect(storageReport.warnings?.map((w) => w.code)).toEqual(["refused"]);
+      expect(copyReport.warnings?.map((w) => w.code)).toEqual(["refused"]);
 
-      // Colocated: a rollup skipped for the gate, whose verdict is a refusal.
-      const rollup = planned("orders_rollup", "preaggregate");
+      // A rollup skipped for the gate, whose verdict is a refusal.
+      const rollup = planned("orders_rollup", "rollup");
       const rollupInput = (isVisibleSource?: (name: string) => boolean) =>
          input({
             catalog: {
                ...catalog([rollup], { id_orders_rollup: "rollup_t" }),
                liveVerdicts: verdicts({
-                  "colocated:id_orders_rollup": {
+                  "database:id_orders_rollup": {
                      reason: "refused",
                      sourceName: "orders_rollup",
                   },
@@ -753,12 +1041,12 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             ],
             ...(isVisibleSource ? { isVisibleSource } : {}),
          });
-      const colocated = buildQueryPath(rollupInput());
-      expect(colocated.considered[0]).toMatchObject({
-         reason: "WARNED",
+      const database = buildQueryPath(rollupInput());
+      expect(database.considered[0]).toMatchObject({
+         reason: "NOT_SERVED",
          code: "refused",
       });
-      expect(colocated.warnings?.map((w) => w.code)).toEqual(["refused"]);
+      expect(database.warnings?.map((w) => w.code)).toEqual(["refused"]);
       // A source the caller cannot list keeps its code but is never named.
       const hidden = buildQueryPath(
          rollupInput((name) => name !== "orders_rollup"),
@@ -768,7 +1056,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
    });
 
    it("reads the queried source's own verdict when the table it shares serves another source", () => {
-      // storage=: a gated extension shares its base's table. The table serves
+      // The served copy: a gated extension shares its base's table. The table serves
       // the base (no table verdict), but the extension's own verdict says the
       // build refused it, which is why this query could not use the table.
       const base = planned("daily");
@@ -780,7 +1068,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       const sourceVerdicts = new Map([
          [secure.sourceID, { reason: "refused", sourceName: "daily_secure" }],
       ]);
-      const storageReport = buildQueryPath(
+      const copyReport = buildQueryPath(
          input({
             chain: [secure.sourceID, base.sourceID],
             catalog: {
@@ -799,16 +1087,16 @@ describe("buildQueryPath, reading the serve verdicts", () => {
          }),
       );
       // Every row naming the shared table carries the refusal; one warning.
-      expect(storageReport.considered.length).toBeGreaterThan(0);
-      for (const entry of storageReport.considered) {
+      expect(copyReport.considered.length).toBeGreaterThan(0);
+      for (const entry of copyReport.considered) {
          expect(entry).toMatchObject({
             tableId: "id_daily",
             outcome: "skipped",
-            reason: "WARNED",
+            reason: "NOT_SERVED",
             code: "refused",
          });
       }
-      expect(storageReport.warnings).toEqual([
+      expect(copyReport.warnings).toEqual([
          expect.objectContaining({
             code: "refused",
             tableId: "id_daily",
@@ -816,11 +1104,11 @@ describe("buildQueryPath, reading the serve verdicts", () => {
          }),
       ]);
 
-      // Colocated: a rollup that serves other entry points (no table verdict),
+      // A rollup that serves other entry points (no table verdict),
       // queried through a gated source whose own verdict is the gate.
-      const rollup = planned("orders_rollup", "preaggregate");
+      const rollup = planned("orders_rollup", "rollup");
       const gated: PlannedTable = planned("orders_gated");
-      const colocated = buildQueryPath(
+      const database = buildQueryPath(
          input({
             chain: [gated.sourceID, "orders@file:///m.malloy"],
             catalog: {
@@ -844,24 +1132,22 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             ],
          }),
       );
-      expect(colocated.considered[0]).toMatchObject({
+      expect(database.considered[0]).toMatchObject({
          tableId: "id_orders_rollup",
-         reason: "WARNED",
+         reason: "NOT_SERVED",
          code: "row_level_gate",
       });
       // One warning per table: the rollup, and the gated source's own table
       // its gate left unbuilt; both name the queried source.
-      expect(colocated.warnings?.map((w) => [w.tableId, w.sourceName])).toEqual(
-         [
-            ["id_orders_rollup", "orders_gated"],
-            ["id_orders_gated", "orders_gated"],
-         ],
-      );
+      expect(database.warnings?.map((w) => [w.tableId, w.sourceName])).toEqual([
+         ["id_orders_rollup", "orders_gated"],
+         ["id_orders_gated", "orders_gated"],
+      ]);
    });
 
-   it("gives no queried-source warning for a table whose other-tier copy answered", () => {
-      // A colocated and a storage= copy share one address; the storage copy
-      // is skipped behind the gate while the colocated copy answered. The
+   it("gives no queried-source warning for a table that answered where the served copy skipped it", () => {
+      // The served copy skipped the table behind the gate while Malloy's own
+      // substitution read it. The
       // queried source's refusal codes the skip, but no warning contradicts
       // the table that served.
       const secure: PlannedTable = {
@@ -891,7 +1177,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
                   reason: "row_level_gate",
                },
             ],
-            colocatedRead: new Set(["id_daily"]),
+            databaseRead: new Set(["id_daily"]),
          }),
       );
       expect(report.considered.some((c) => c.outcome === "used")).toBe(true);
@@ -899,7 +1185,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
    });
 
    it("never lets the queried source's verdict replace a skip the router reached by trying the table", () => {
-      const rollup = planned("orders_rollup", "preaggregate");
+      const rollup = planned("orders_rollup", "rollup");
       const gated = planned("orders_gated");
       const report = buildQueryPath(
          input({
@@ -937,18 +1223,17 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       const tried = report.considered.find(
          (c) => c.tableId === "id_orders_rollup",
       );
-      expect(tried?.reason).not.toBe("WARNED");
+      expect(tried?.reason).not.toBe("NOT_SERVED");
       expect(tried?.code).toBeUndefined();
       expect(report.warnings?.map((w) => w.tableId)).toEqual([
          "id_orders_gated",
       ]);
    });
 
-   it("keeps what only this query shows: a table that answered, STALE and RUN_FAILED", () => {
+   it("keeps what only this query shows: a table that answered, STALE and READ_FAILED", () => {
       const daily = storageOf("daily");
       const liveVerdicts = verdicts({
-         "colocated:id_daily": { reason: "unreachable", sourceName: "daily" },
-         "storage:id_daily": { reason: "unreachable", sourceName: "daily" },
+         "database:id_daily": { reason: "unreachable", sourceName: "daily" },
       });
       const usedReport = buildQueryPath(
          input({
@@ -956,7 +1241,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
                ...catalog([planned("daily")], { id_daily: "daily_t" }),
                liveVerdicts,
             },
-            colocatedRead: new Set(["id_daily"]),
+            databaseRead: new Set(["id_daily"]),
          }),
       );
       expect(usedReport.considered).toEqual([
@@ -969,7 +1254,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
                ...catalog([planned("daily")], { id_daily: "daily_t" }),
                liveVerdicts,
             },
-            freshColocated: new Set(),
+            freshDatabase: new Set(),
          }),
       );
       expect(stale.considered.map((c) => c.reason)).toEqual(["STALE"]);
@@ -982,7 +1267,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             runFailed: true,
          }),
       );
-      expect(failed.considered[0]).toMatchObject({ reason: "RUN_FAILED" });
+      expect(failed.considered[0]).toMatchObject({ reason: "READ_FAILED" });
       expect(failed.considered[0]).not.toHaveProperty("code");
    });
 
@@ -992,7 +1277,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             catalog: {
                ...catalog([planned("daily")]),
                liveVerdicts: verdicts({
-                  "colocated:id_daily": {
+                  "database:id_daily": {
                      reason: "unreachable",
                      sourceName: "daily",
                   },
@@ -1002,42 +1287,11 @@ describe("buildQueryPath, reading the serve verdicts", () => {
          }),
       );
       expect(report.considered[0]).toMatchObject({
-         reason: "WARNED",
+         reason: "NOT_SERVED",
          code: "unreachable",
       });
       expect(report.warnings).toEqual([]);
       expect(JSON.stringify(report.warnings)).not.toContain("daily");
-   });
-
-   it("gives no warning for a table whose colocated copy answered beside an unrouted storage copy", () => {
-      const daily = storageOf("daily");
-      const report = buildQueryPath(
-         input({
-            catalog: {
-               ...catalog([planned("daily")], { id_daily: "daily_t" }),
-               liveVerdicts: verdicts({
-                  "storage:id_daily": {
-                     reason: "storage_mode",
-                     sourceName: "daily",
-                  },
-               }),
-            },
-            storage: { all: [daily], fresh: [daily] },
-            storageWarned: true,
-            colocatedRead: new Set(["id_daily"]),
-         }),
-      );
-      expect(report.considered).toEqual([
-         {
-            tableId: "id_daily",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "WARNED",
-            code: "storage_mode",
-         },
-         { tableId: "id_daily", kind: "materialized", outcome: "used" },
-      ]);
-      expect(report.warnings).toEqual([]);
    });
    it("keeps a skip the router reached by trying the table, with its detail", () => {
       const daily = storageOf("daily");
@@ -1046,7 +1300,7 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             catalog: {
                ...catalog([planned("daily")]),
                liveVerdicts: verdicts({
-                  "storage:id_daily": {
+                  "database:id_daily": {
                      reason: "unreachable",
                      sourceName: "daily",
                   },
@@ -1072,14 +1326,14 @@ describe("buildQueryPath, reading the serve verdicts", () => {
       expect(report.warnings).toEqual([]);
    });
 
-   it("keeps CONTRACT when the verdict names a different reason than the gate", () => {
+   it("keeps ROW_LEVEL_GATE when the verdict names a different reason than the gate", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(
          input({
             catalog: {
                ...catalog([planned("daily")]),
                liveVerdicts: verdicts({
-                  "storage:id_daily": {
+                  "database:id_daily": {
                      reason: "unreachable",
                      sourceName: "daily",
                   },
@@ -1095,38 +1349,8 @@ describe("buildQueryPath, reading the serve verdicts", () => {
             ],
          }),
       );
-      expect(report.considered[0]).toMatchObject({ reason: "CONTRACT" });
+      expect(report.considered[0]).toMatchObject({ reason: "ROW_LEVEL_GATE" });
       expect(report.considered[0]).not.toHaveProperty("code");
-   });
-
-   it("reads the verdict of the tier that was skipped, never its twin's", () => {
-      const daily = storageOf("daily");
-      const report = buildQueryPath(
-         input({
-            catalog: {
-               ...catalog([planned("daily")]),
-               // Only the colocated copy is refused; the storage copy is
-               // merely unrouted, which this verdict does not explain.
-               liveVerdicts: verdicts({
-                  "colocated:id_daily": {
-                     reason: "refused",
-                     sourceName: "daily",
-                  },
-               }),
-            },
-            storage: { all: [daily], fresh: [daily] },
-            storageWarned: true,
-         }),
-      );
-      expect(report.considered).toEqual([
-         {
-            tableId: "id_daily",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "WARNED",
-         },
-      ]);
-      expect(report.warnings).toEqual([]);
    });
 });
 
@@ -1259,5 +1483,42 @@ source: orders is duckdb.sql("""
          filteredBy: ["big"],
          measures: ["total"],
       });
+   });
+});
+
+describe("buildQueryPath, a read-admission decline under a serve verdict", () => {
+   const declined = (code: string) =>
+      input({
+         view: { tableId: "id_v", built: true, stale: false },
+         considered: [
+            {
+               kind: "view",
+               outcome: "skipped",
+               reason: "does_not_answer",
+               code,
+               callerDetail: "a detail",
+            },
+         ],
+         catalog: {
+            ...catalog([]),
+            liveVerdicts: new Map([
+               ["database:id_v", { reason: "refused", sourceName: "v" }],
+            ]),
+         },
+      });
+
+   it("a view's as-of-build access decline (ROW_LEVEL_GATE) reads the table's refused verdict", () => {
+      expect(
+         buildQueryPath(declined("view_as_of_build_access")).considered[0],
+      ).toMatchObject({ reason: "NOT_SERVED", code: "refused" });
+   });
+
+   it("a view's filter decline (COMPARISON_SEMANTICS) keeps its own reason, as MISSING_FIELD did", () => {
+      expect(
+         buildQueryPath(declined("view_filter_comparison")).considered[0],
+      ).toMatchObject({ reason: "COMPARISON_SEMANTICS", detail: "a detail" });
+      expect(
+         buildQueryPath(declined("view_missing_field")).considered[0],
+      ).toMatchObject({ reason: "MISSING_FIELD", detail: "a detail" });
    });
 });

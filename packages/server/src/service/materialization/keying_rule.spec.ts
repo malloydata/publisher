@@ -33,6 +33,8 @@ const NAME_KEY = new RegExp(
       String.raw`(?:[\w\])]|\?\.)\[\s*[A-Za-z_][A-Za-z0-9_]*\.sourceName\s*\]`,
       String.raw`\.(?:set|get|has|delete|includes)\(\s*[A-Za-z_]*(?:[Ss]ource|[Bb]inding|[Pp]lan|[Rr]ollup|persist)[A-Za-z_]*\.name\b`,
       String.raw`(?:[\w\])]|\?\.)\[\s*[A-Za-z_]*(?:[Ss]ource|[Bb]inding|[Pp]lan|[Rr]ollup)[A-Za-z_]*\.name\s*\]`,
+      // A name matched as a sourceID's prefix (`${name}@url`): a key by name.
+      String.raw`\.startsWith\(\s*\x60\$\{\s*[\w.]*[nN]ame\s*\}@`,
    ].join("|"),
 );
 
@@ -46,10 +48,6 @@ const ALLOWED: Record<string, Record<string, string>> = {
       "const plan = planByName.get(source.name);":
          "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",
    },
-   "run/storage_build_strategy.ts": {
-      "names[b.sourceName] = b.sourceIDs;":
-         "the names that read one stored table, each with its own sourceIDs, for the chained build's request",
-   },
    "run/run_instructions.ts": {
       "if (include && !include.has(persistSource.name)) continue;":
          "a scoped run's sourceNames filter is a caller request by name",
@@ -62,25 +60,9 @@ const ALLOWED: Record<string, Record<string, string>> = {
       "else if (!group.includes(source.name)) group.push(source.name);":
          "aliases grouped per address for rebinding by name in Malloy text",
    },
-   "domain/binding.ts": {
-      "const sourceID = contents?.[binding.sourceName]?.sourceID;":
-         "the model's own namespace, resolving a name to its sourceID",
-      "...(aliasesBySourceName[entry.sourceName] ?? []).filter(":
-         "aliases grouped per address for rebinding by name in Malloy text",
-   },
-   "serve/serve_verdict.ts": {
-      "const storageBound = facts.boundStorageNames.has(source.name);":
-         "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",
-      "!facts.servedStorageNames.has(source.name)":
-         "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",
-      "!facts.freshStorageNames.has(source.name)":
-         "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",
-   },
-   "serve/storage_bindings.ts": {
-      "const def = contents?.[binding.sourceName] as":
-         "the model's own namespace",
-      "const def = contents?.[binding.sourceName];":
-         "the model's own namespace",
+   "serve_verdicts.ts": {
+      ": [...ids].some((id) => id.startsWith(`${sourceName}@`));":
+         "a verdict fact with no sourceID, matched by the name its sourceIDs start with; migrate with the verdict facts to sourceID",
    },
 };
 
@@ -129,6 +111,11 @@ describe("the keying rule: a source's name is never a map key", () => {
       expect(NAME_KEY.test("...(e.sourceName ? [e.sourceName] : []),")).toBe(
          false,
       );
+      // A sourceID matched by its name prefix.
+      expect(
+         NAME_KEY.test("ids.some((id) => id.startsWith(`${sourceName}@`))"),
+      ).toBe(true);
+      expect(NAME_KEY.test("key.startsWith(`${packageName}/`)")).toBe(false);
    });
 
    it("adds no new name-keyed lookup", () => {

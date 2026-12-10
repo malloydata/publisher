@@ -9,14 +9,13 @@
  * each column's name, kind and annotations, apart from Malloy's per-compile
  * drill expressions. A refinement and any use of the query inside another
  * definition are answered live, equal to live. A persisted query over a gated
- * source is never built, and the leg is never tried past its gate (CONTRACT),
- * whatever PUBLISHER_MATERIALIZE_GATED_SOURCES says. The route counter counts
+ * source is never built, and the leg is never tried past its gate (CONTRACT).
+ * The route counter counts
  * the leg as `query`, and a persisted view's as `view`. A text with a
  * statement beside the call, or a later stage that extends or joins, is
  * declined by both legs (the variant gives the run target's name to the
  * stored result). Every query here orders its rows fully: rows that tie on
- * `order_by:`, or have none, may come back in another order than live's. With PUBLISHER_MATERIALIZE off, a persisted query is
- * warned and answered live.
+ * `order_by:`, or have none, may come back in another order than live's.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -28,7 +27,6 @@ import { resetMaterializationTelemetryForTesting } from "../../../src/materializ
 import {
    type Answer,
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -67,11 +65,11 @@ source: fl is ${TABLE} extend {
 }
 
 # bar_chart
-#@ persist storage="${LAKE}"
+#@ persist
 query: by_carrier is fl -> { group_by: carrier; aggregate: n, dist; order_by: dist desc }
 
 #@ persist
-query: by_carrier_colocated is fl -> { group_by: carrier; aggregate: n, dist; order_by: dist desc, carrier }
+query: by_carrier_database is fl -> { group_by: carrier; aggregate: n, dist; order_by: dist desc, carrier }
 
 #@ persist
 query: top is fl -> { group_by: carrier; aggregate: n; order_by: n desc, carrier; limit: 2 }
@@ -79,8 +77,8 @@ query: top is fl -> { group_by: carrier; aggregate: n; order_by: n desc, carrier
 #@ persist
 query: by_month is fl -> { group_by: m is ts.month; aggregate: n; order_by: m }
 
-#@ persist storage="${LAKE}"
-query: by_month_stored is fl -> { group_by: m is ts.month; aggregate: n, dist; order_by: m }
+#@ persist
+query: by_month_dist is fl -> { group_by: m is ts.month; aggregate: n, dist; order_by: m }
 
 #@ persist
 query: listing is fl -> { select: id, carrier, tenant; order_by: id }
@@ -131,7 +129,7 @@ query: ops_by_carrier is ops -> { group_by: carrier; aggregate: n }
 `;
 
 /** A grid report over the model: a tile naming a query, and a single-query report's name. */
-const REPORT = `## artifact layout=grid tiles=["by_carrier"]
+const REPORT = `## artifact layout="grid" tiles=["by_carrier"]
 import "m.malloy"
 `;
 
@@ -182,7 +180,7 @@ const FILES = {
    "other.malloy": OTHER_FILE,
 };
 
-/** A number's integer/decimal subtype, which a `storage=` read loses (a separate tolerance, as for views). */
+/** A number's integer/decimal subtype, which a stored read loses (a separate tolerance, as for views). */
 function stripSubtype(t: unknown): unknown {
    if (Array.isArray(t)) return t.map(stripSubtype);
    if (t && typeof t === "object") {
@@ -215,19 +213,26 @@ function answerOf(outcome: Outcome): Answer {
 }
 
 describe("R4: a persisted named query answers its exact call, equal to live", () => {
-   let restore: () => void;
    let loaded: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
    const live = new Map<string, Answer>();
 
    /** Shapes queried live before the bind, served after it, by model. */
    const served: [label: string, model: string, malloy: string][] = [
-      ["an exact call, storage=", "m.malloy", "run: by_carrier"],
+      ["an exact call", "m.malloy", "run: by_carrier"],
       ["a backticked call", "m.malloy", "run: `by_carrier`"],
-      ["an exact call, colocated", "m.malloy", "run: by_carrier_colocated"],
+      [
+         "an exact call ordered by two columns",
+         "m.malloy",
+         "run: by_carrier_database",
+      ],
       ["a limited query", "m.malloy", "run: top"],
-      ["a timeframe column, colocated", "m.malloy", "run: by_month"],
-      ["a timeframe column, storage=", "m.malloy", "run: by_month_stored"],
+      ["a timeframe column", "m.malloy", "run: by_month"],
+      [
+         "a timeframe column beside two measures",
+         "m.malloy",
+         "run: by_month_dist",
+      ],
       ["a query that selects", "m.malloy", "run: listing"],
       ["a query that selects duplicate rows", "m.malloy", "run: with_dupes"],
       ["an inline run target", "inline.malloy", "run: inline_target"],
@@ -240,7 +245,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "run: by_carrier -> { aggregate: total is dist.sum() }",
       ],
       [
-         "a query that goes on past it, colocated",
+         "a query that goes on past it, database",
          "m.malloy",
          "run: top -> { select: carrier; where: n > 1; order_by: carrier }",
       ],
@@ -264,13 +269,13 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a refinement",
          "m.malloy",
          "run: by_carrier + { limit: 1 }",
-         "MISSING_FIELD",
+         "SHAPE_MISMATCH",
       ],
       [
          "a refinement that filters a limited query",
          "m.malloy",
          "run: top + { where: carrier = 'cc' }",
-         "MISSING_FIELD",
+         "SHAPE_MISMATCH",
       ],
       [
          "a use inside another definition of the model",
@@ -318,9 +323,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
    ];
 
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       await freshLoadPool();
       loaded = await loadFixture(FILES);
       for (const [, model, malloy] of served) {
@@ -339,29 +341,28 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
    });
    afterAll(async () => {
       await loaded?.dispose();
-      restore();
    });
 
    it("builds every persisted query the planner admits, and warns about the rest", () => {
       expect(fixture.buildErrors).toEqual({});
       expect(fixture.built.map((b) => `${b.name}:${b.tier}`).sort()).toEqual(
          [
-            "by_carrier__query:storage",
-            "by_carrier_colocated__query:colocated",
-            "by_month__query:colocated",
-            "by_month_stored__query:storage",
-            "elsewhere__query:colocated",
-            "flagged__query:colocated",
-            "inline_target__query:colocated",
-            "listing__query:colocated",
-            "with_dupes__query:colocated",
-            "having_only__query:colocated",
-            "totals__query:colocated",
-            "null_flag__query:colocated",
-            "top__query:colocated",
-            "two_stage__query:colocated",
-            "vq__query:colocated",
-            "vs__by_tenant__view:colocated",
+            "by_carrier__query:database",
+            "by_carrier_database__query:database",
+            "by_month__query:database",
+            "by_month_dist__query:database",
+            "elsewhere__query:database",
+            "flagged__query:database",
+            "inline_target__query:database",
+            "listing__query:database",
+            "with_dupes__query:database",
+            "having_only__query:database",
+            "totals__query:database",
+            "null_flag__query:database",
+            "top__query:database",
+            "two_stage__query:database",
+            "vq__query:database",
+            "vs__by_tenant__view:database",
          ].sort(),
       );
       const notBuilt = fixture.warnings
@@ -385,7 +386,8 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       expect(fixture.verdicts).toContain("by_carrier__query:serves");
       expect(fixture.verdicts).toContain("inline_target__query:serves");
       const verdict = fixture.pkg
-         .getServeVerdicts()
+         .materialization()
+         .serveVerdicts()
          .find((v) => v.sourceName === "by_carrier__query");
       expect(verdict?.message).toContain("The persisted query `by_carrier`");
    });
@@ -450,7 +452,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          );
          expect(byName.path?.servedBy.kind).toBe("query");
-         expect(byName.servedFrom).toBe("storage");
+         expect(byName.servedFrom).toBe("database");
          const before = live.get("m.malloy\u0000run: by_carrier")!;
          expect(byName.compactResult as unknown).toEqual(before.rows);
       });
@@ -476,7 +478,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          const before = live.get(`${model}\u0000${malloy}`)!;
          const after = answerOf(await fixture.run(model, malloy, givens));
          expect(after.servedBy).not.toBe("query");
-         expect(after.servedFrom).not.toBe("storage");
+         expect(after.servedFrom).not.toBe("database");
          expect(rowDifference(before.rows, after.rows)).toBeUndefined();
          const result = await fixture.pkg
             .getModel(model)!
@@ -551,7 +553,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a join to a named query that reads the run target",
          "query",
          "m.malloy",
-         "run: by_carrier_colocated -> { extend: { join_one: f is fl_q on carrier = f.carrier }; select: carrier, f.c; order_by: carrier }",
+         "run: by_carrier_database -> { extend: { join_one: f is fl_q on carrier = f.carrier }; select: carrier, f.c; order_by: carrier }",
          "names the named query `fl_q` beside",
       ],
       [
@@ -603,7 +605,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             (c) => (c.kind as string) === leg,
          );
          expect(considered?.outcome).toBe("skipped");
-         expect(considered?.reason).toBe("MISSING_FIELD");
+         expect(considered?.reason).toBe("SHAPE_MISMATCH");
          expect(considered?.detail).toContain(detail);
       });
    }
@@ -637,8 +639,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a join to another model source after the query",
          "query",
          "m.malloy",
-         // A colocated table: a storage= one cannot join a warehouse source.
-         "run: by_carrier_colocated -> { extend: { join_one: cc is carrier_counts on carrier = cc.carrier }; select: carrier, n, cc.c; order_by: carrier }",
+         "run: by_carrier_database -> { extend: { join_one: cc is carrier_counts on carrier = cc.carrier }; select: carrier, n, cc.c; order_by: carrier }",
       ],
    ];
 
@@ -651,53 +652,43 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       });
    }
 
-   for (const gatedSwitch of [true, false]) {
-      it(`answers a gated query live with gated sources ${gatedSwitch ? "on" : "off"}, per caller`, async () => {
-         const inner = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
-                  ? "true"
-                  : "false",
-            },
-         }).restore;
-         try {
-            for (const tenant of ["t1", "t2"]) {
-               const malloy = "run: ops_by_tenant";
-               const givens = { TENANT: tenant };
-               const result = await fixture.pkg
-                  .getModel("m.malloy")!
-                  .runQuery(
-                     unrecordedAudit(),
-                     { query: malloy, givens } as never,
-                     QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-                  );
-               const before = answerOf(
-                  await loaded.run("m.malloy", malloy, givens),
+   it("answers a gated query live, per caller", async () => {
+      const inner = installSettings({ env: {} }).restore;
+      try {
+         for (const tenant of ["t1", "t2"]) {
+            const malloy = "run: ops_by_tenant";
+            const givens = { TENANT: tenant };
+            const result = await fixture.pkg
+               .getModel("m.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query: malloy, givens } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
                );
-               const rows = result.compactResult as unknown as Record<
-                  string,
-                  unknown
-               >[];
-               expect(rows.length).toBeGreaterThan(0);
-               for (const row of rows) expect(row.tenant).toBe(tenant);
-               expect(rows).toEqual(before.rows);
-               expect(result.path?.servedBy.kind).toBe("live");
-               expect(result.servedFrom ?? null).toBeNull();
-               // Never planned, so the path report has no table to name;
-               // the route counter records the leg's CONTRACT skip (below).
-               expect(
-                  result.path?.considered.find(
-                     (c) => (c.kind as string) === "query",
-                  ),
-               ).toBeUndefined();
-            }
-         } finally {
-            inner();
+            const before = answerOf(
+               await loaded.run("m.malloy", malloy, givens),
+            );
+            const rows = result.compactResult as unknown as Record<
+               string,
+               unknown
+            >[];
+            expect(rows.length).toBeGreaterThan(0);
+            for (const row of rows) expect(row.tenant).toBe(tenant);
+            expect(rows).toEqual(before.rows);
+            expect(result.path?.servedBy.kind).toBe("live");
+            expect(result.servedFrom ?? null).toBeNull();
+            // Never planned, so the path report has no table to name;
+            // the route counter records the leg's CONTRACT skip (below).
+            expect(
+               result.path?.considered.find(
+                  (c) => (c.kind as string) === "query",
+               ),
+            ).toBeUndefined();
          }
-      });
-   }
+      } finally {
+         inner();
+      }
+   });
 
    describe("publisher_query_route_total", () => {
       const counted = async (
@@ -717,12 +708,12 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
                });
             return {
                queryUsed: await count("query", "used", "NONE"),
-               queryMissingField: await count(
+               queryShapeMismatch: await count(
                   "query",
                   "skipped",
-                  "MISSING_FIELD",
+                  "SHAPE_MISMATCH",
                ),
-               queryContract: await count("query", "skipped", "CONTRACT"),
+               queryContract: await count("query", "skipped", "ROW_LEVEL_GATE"),
                viewUsed: await count("view", "used", "NONE"),
                liveUsed: await count("live", "used", "NONE"),
             };
@@ -734,7 +725,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
 
       const none = {
          queryUsed: 0,
-         queryMissingField: 0,
+         queryShapeMismatch: 0,
          queryContract: 0,
          viewUsed: 0,
          liveUsed: 0,
@@ -747,10 +738,10 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          });
       });
 
-      it("counts a refinement as the query leg skipped MISSING_FIELD, then live", async () => {
+      it("counts a refinement as the query leg skipped SHAPE_MISMATCH, then live", async () => {
          expect(await counted("run: by_carrier + { limit: 1 }")).toEqual({
             ...none,
-            queryMissingField: 1,
+            queryShapeMismatch: 1,
             liveUsed: 1,
          });
       });
@@ -785,51 +776,5 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          );
          expect(rowDifference(before.rows, outcome.rows)).toBeUndefined();
       }
-   });
-});
-
-describe("R4: a persisted named query with PUBLISHER_MATERIALIZE off", () => {
-   let restore: () => void;
-   let loaded: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "false" },
-      }).restore;
-      await freshLoadPool();
-      loaded = await loadFixture({ "m.malloy": MODEL });
-      fixture = await loaded.bind();
-   });
-   afterAll(async () => {
-      await loaded?.dispose();
-      restore();
-   });
-
-   it("builds nothing for it and warns persist-query-not-built", () => {
-      expect(fixture.built.filter((b) => b.name.endsWith("__query"))).toEqual(
-         [],
-      );
-      const warned = fixture.warnings.filter(
-         (w) => w.code === "persist-query-not-built",
-      );
-      expect(warned.map((w) => w.subject)).toContain("by_carrier");
-      expect(warned[0]?.message).toContain("answered live");
-   });
-
-   it("answers run: q and queryName live", async () => {
-      const outcome = answerOf(
-         await fixture.run("m.malloy", "run: by_carrier"),
-      );
-      expect(outcome.servedBy).toBe("live");
-      expect(outcome.rows.length).toBe(3);
-      const byName = await fixture.pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { queryName: "by_carrier" } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
-      expect(byName.path?.servedBy.kind ?? "live").toBe("live");
-      expect(byName.compactResult as unknown).toEqual(outcome.rows);
    });
 });

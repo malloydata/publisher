@@ -11,15 +11,13 @@
  */
 
 import { components } from "../../api";
-import { getMaterializeEnabled } from "../../config";
-import {
-   GIVENS_DOCS_URL,
-   MATERIALIZATION_MIGRATION_DOCS_URL,
-} from "../../constants";
+import { GIVENS_DOCS_URL } from "../../constants";
 import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
 } from "../../deprecated_usage_metrics";
+import { deprecatedRouteCode } from "../annotation_reader";
+import { FILTER_ROUTE } from "../filter";
 import type { Model } from "../model";
 import { isMalloynbPath } from "./malloynb";
 
@@ -30,9 +28,7 @@ type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a `.malloynb` notebook's deprecated-format warning. */
 const DEPRECATED_MALLOYNB_NOTEBOOK = "deprecated-malloynb-notebook";
 /** `PackageWarning.code` of a source's deprecated `#(filter)` annotations warning. */
-const DEPRECATED_FILTER_ANNOTATION = "deprecated-filter-annotation";
-/** `PackageWarning.code` of a measure's deprecated `#@ preaggregate` warning. */
-const DEPRECATED_PREAGGREGATE_ANNOTATION = "deprecated-preaggregate-annotation";
+const DEPRECATED_FILTER = deprecatedRouteCode(FILTER_ROUTE);
 
 /** One deprecated format's warnings over a package's models. */
 type DeprecatedLint = (
@@ -64,35 +60,12 @@ const filterAnnotations: DeprecatedLint = (models) =>
       model.declaredFilterSourceNames().map((name) => ({
          model: modelPath,
          subject: name,
-         code: DEPRECATED_FILTER_ANNOTATION,
+         code: DEPRECATED_FILTER,
          severity: "warn" as const,
          message:
             `Source ${name} uses deprecated #(filter) annotations. Replace them ` +
             `with given: runtime parameters (see ${GIVENS_DOCS_URL}).`,
       })),
-   );
-
-/**
- * One per measure a file declares `#@ preaggregate` on (however many grains),
- * naming the source (`subject`) and the measure. Its v2 spelling is
- * `#(preaggregate) grain=[…]`, which materialization v2's phase 4 builds.
- */
-const preaggregateAnnotations: DeprecatedLint = (models) =>
-   Array.from(models).flatMap(([modelPath, model]) =>
-      model
-         .declaredDeprecatedPersistAnnotations()
-         .map(({ source, measure }) => ({
-            model: modelPath,
-            subject: source,
-            code: DEPRECATED_PREAGGREGATE_ANNOTATION,
-            severity: "warn" as const,
-            message:
-               `Measure ${measure} on source ${source} uses #@ preaggregate, ` +
-               `which is deprecated: its v2 spelling is #(preaggregate) ` +
-               `grain=[…] (see ${MATERIALIZATION_MIGRATION_DOCS_URL}). ` +
-               `Until you switch, #@ preaggregate still builds and serves ` +
-               `its rollups.`,
-         })),
    );
 
 const DEPRECATED_LINTS: readonly {
@@ -106,13 +79,6 @@ const DEPRECATED_LINTS: readonly {
 }[] = [
    { feature: "malloynb", lint: malloynbNotebooks },
    { feature: "filter_annotation", lint: filterAnnotations },
-   // `#(preaggregate)` is read, built and served with the switch on, so the
-   // warning points at a spelling that works there.
-   {
-      feature: "preaggregate_annotation",
-      lint: preaggregateAnnotations,
-      shown: getMaterializeEnabled,
-   },
 ];
 
 /** Every deprecated format's warnings, in registry order. */
@@ -126,8 +92,8 @@ export function deprecatedFormatWarnings(
 
 /**
  * Count each deprecated-format warning as one use of its feature: a
- * `.malloynb` file, a source declaring `#(filter)`, or a measure declaring
- * `#@ preaggregate`, whether or not its warning is shown.
+ * `.malloynb` file or a source declaring `#(filter)`, whether or not its
+ * warning is shown.
  * Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.

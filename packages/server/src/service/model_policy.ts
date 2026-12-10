@@ -77,11 +77,17 @@ export interface ModelPolicy {
     *  author model's manifest. Undefined or empty strips nothing. */
    preaggregateEntityIds(): ReadonlySet<string> | undefined;
    /**
-    * The package's materialized tables (its build plan and bound colocated
+    * The package's materialized tables (its build plan and bound database
     * manifest), for the path report. Undefined outside a package, or before
-    * the package wires it; the report then names no colocated table.
+    * the package wires it; the report then names no database table.
     */
    materializedTables(): MaterializedTableCatalog | undefined;
+   /**
+    * Report that a stored read found these tables (by virtual handle) not as
+    * their bind found them (the drift handler's failed-read trigger). A
+    * model outside a package reports to nobody.
+    */
+   reportIncompatible?(handles: readonly string[]): void;
 }
 
 /**
@@ -182,22 +188,50 @@ export class PackageModelPolicy {
            snapshot: () => Snapshot;
            preaggregateEntityIds: () => ReadonlySet<string>;
            materializedTables?: () => MaterializedTableCatalog | undefined;
+           reportIncompatible?: (handles: readonly string[]) => void;
         }
       | undefined;
 
+   /** The policy that replaced this one ({@link handOffTo}), if any. */
+   private successor: PackageModelPolicy | undefined;
+
    /** The live view one model reads. */
    public forModel(modelPath: string): ModelPolicy {
+      const live = () => this.current();
       return Object.freeze({
          origin: "package" as const,
-         discoveryCurationEnabled: () => this.discoveryCuration,
+         discoveryCurationEnabled: () => live().discoveryCuration,
          // A path the package did not decide is refused, never admitted.
          queryBoundary: () =>
-            this.boundaries?.get(modelPath) ?? UNDECIDED_PACKAGE_BOUNDARY,
-         siblingModelDefResolver: () => this.siblingResolver,
-         snapshot: () => this.serving?.snapshot(),
-         preaggregateEntityIds: () => this.serving?.preaggregateEntityIds(),
-         materializedTables: () => this.serving?.materializedTables?.(),
+            live().boundaries?.get(modelPath) ?? UNDECIDED_PACKAGE_BOUNDARY,
+         siblingModelDefResolver: () => live().siblingResolver,
+         snapshot: () => live().serving?.snapshot(),
+         preaggregateEntityIds: () => live().serving?.preaggregateEntityIds(),
+         materializedTables: () => live().serving?.materializedTables?.(),
+         reportIncompatible: (handles: readonly string[]) =>
+            live().serving?.reportIncompatible?.(handles),
       });
+   }
+
+   /**
+    * Make every model hydrated under this policy read `next` from now on: a
+    * reload that keeps a model it could not recompile installs it beside
+    * models hydrated under `next`, and all of them read the package's one
+    * current policy.
+    */
+   public handOffTo(next: PackageModelPolicy): void {
+      if (next !== this) this.successor = next;
+   }
+
+   /**
+    * The policy in force: the last one handed off to. Points this one
+    * straight at it, so a model kept across many reloads holds no chain of
+    * the policies between.
+    */
+   private current(): PackageModelPolicy {
+      if (!this.successor) return this;
+      this.successor = this.successor.current();
+      return this.successor;
    }
 
    /** Whether discovery curates to each model's `export {}` closure (`explores` declared). */
@@ -225,6 +259,11 @@ export class PackageModelPolicy {
       snapshot: () => Snapshot;
       preaggregateEntityIds: () => ReadonlySet<string>;
       materializedTables?: () => MaterializedTableCatalog | undefined;
+      /**
+       * A stored read found these tables (by virtual handle) not as their
+       * bind found them: the drift handler's failed-read trigger.
+       */
+      reportIncompatible?: (handles: readonly string[]) => void;
    }): void {
       this.serving = resolvers;
    }

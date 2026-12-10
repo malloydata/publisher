@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "su.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"su_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "su.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"su_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/su/su.malloy": "persist",
       "rollup@<hammer>/su/su.malloy": "persist"
@@ -66,8 +85,7 @@
     "sources": {
       "daily@<hammer>/su/su.malloy": {
         "annotationFields": {
-          "name": "su_daily",
-          "storage": "lake"
+          "name": "su_daily"
         },
         "columns": [
           {
@@ -87,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.su_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "71cccaa18633fc6cb2e7e8f8bd82493b9c04ebd94ff75ace97bd7dd37ac4a749",
         "sourceID": "daily@<hammer>/su/su.malloy",
@@ -94,8 +118,7 @@
       },
       "rollup@<hammer>/su/su.malloy": {
         "annotationFields": {
-          "name": "su_rollup",
-          "storage": "lake"
+          "name": "su_rollup"
         },
         "columns": [
           {
@@ -111,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.su_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "732ca4509f2c7f60a5a2850d829750c349838172937fe60d7633d2b44c0e1e31",
         "sourceID": "rollup@<hammer>/su/su.malloy",

@@ -378,8 +378,9 @@ describe("a caller join into an #(access_filter) row gate", () => {
          { r_region: "US", a_region: "US" },
       ]);
       // The caller join carries the gate; the author join's ON is its own key only.
+      // Since Malloy 0.0.439 (malloydata/malloy#3251) the `1=1` may come parenthesised.
       expect(sql).toMatch(
-         /JOIN t AS r_0\s+ON 1=1 AND \(+r_0\."region" IN \('US'\)/,
+         /JOIN t AS r_0\s+ON \(?1=1\)? AND \(+r_0\."region" IN \('US'\)/,
       );
       expect(sql).toMatch(
          /JOIN t AS author_rg_0\s+ON base\."id"=author_rg_0\."id"\s*\n/,

@@ -6,12 +6,15 @@
  * with a model-level `## artifact` note), driven through `Package.create` on
  * the package-load worker pool, the way a real load and reload run.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PackageLoadPool } from "../../src/package_load/package_load_pool";
+import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Model, ModelPolicy } from "../../src/service/model";
 import { Package } from "../../src/service/package";
+import { attachedCells } from "../../src/test_helpers/attached_cells";
 import {
    artifactNoteLine,
    docNotesAboveArtifact,
@@ -23,14 +26,18 @@ import {
    readReportTagOfText,
 } from "../../src/service/report";
 import {
-   getDashboard,
-   listDashboards,
-   listNotebooks,
-} from "../../src/service/legacy_report_views";
-import {
    duckdbMalloyConfig,
    usePackageLoadPool,
 } from "../../src/test_helpers/temp_package";
+
+/** The grid reports a package lists. */
+const gridReports = (pkg: Package) =>
+   pkg.listReports().filter((report) => report.layout === "grid");
+const linearReports = (pkg: Package) =>
+   pkg.listReports().filter((report) => report.layout === "linear");
+/** A linear report's own title and description, before the listing falls back to its name. */
+const listingOf = (pkg: Package, path: string) =>
+   pkg.getModel(path)!.getNotebookListing();
 
 /** The layout `readReportTagOfText` gives, or `null` for no report. */
 const layoutOfText = (source: string) => {
@@ -64,46 +71,46 @@ describe("notebook predicates", () => {
 
    it("takes the layout from the tag, never from the folder", () => {
       const tag = (props: string) => `## artifact { ${props} }\nrun: x`;
-      expect(layoutOfText(tag("layout=grid"))).toBe("grid");
-      expect(layoutOfText(tag('layout=linear tiles=["a -> b"]'))).toBe(
+      expect(layoutOfText(tag('layout="grid"'))).toBe("grid");
+      expect(layoutOfText(tag('layout="linear" tiles=["a -> b"]'))).toBe(
          "linear",
       );
       expect(layoutOfText(tag('tiles=["a -> b"]'))).toBe("grid");
       // Linear with no tiles is the retired cell format, so no report.
       expect(layoutOfText(tag(""))).toBeNull();
-      expect(layoutOfText(tag("layout=linear"))).toBeNull();
-      expect(layoutOfText(tag("layout=linear tiles=[]"))).toBe("linear");
+      expect(layoutOfText(tag('layout="linear"'))).toBeNull();
+      expect(layoutOfText(tag('layout="linear" tiles=[]'))).toBe("linear");
       // `kind=` is no longer read, so a tag that sets it makes no report.
       expect(layoutOfText(tag("kind=notebook"))).toBeNull();
-      expect(layoutOfText(tag("kind=text"))).toBeNull();
+      expect(layoutOfText(tag('kind="text"'))).toBeNull();
    });
 
    it("reads the artifact tag written as a ##| block", () => {
       const block =
-         '##| artifact { layout=linear\n  tiles=[\n    a { kind=text },\n    "s -> v"\n  ]\n}\n|##\nrun: x';
+         '##| artifact { layout="linear"\n  tiles=[\n    "a" { kind="text" },\n    "s -> v"\n  ]\n}\n|##\nrun: x';
       expect(layoutOfText(block)).toBe("linear");
       // The lexer takes the opener's whole line, so a same-line `|##` is tag text the tag cannot parse.
-      const sameLine = "##| artifact { layout=grid } |##\n}\n|##\nrun: x";
+      const sameLine = '##| artifact { layout="grid" } |##\n}\n|##\nrun: x';
       expect(carriesArtifactTag(sameLine)).toBe(true);
       expect(layoutOfText(sameLine)).toBeNull();
       expect(carriesArtifactTag("##| artifacts\nprose\n|##\nrun: x")).toBe(
          false,
       );
-      expect(isArtifactNoteText("##| artifact { layout=linear }")).toBe(true);
+      expect(isArtifactNoteText('##| artifact { layout="linear" }')).toBe(true);
    });
 
    it("reads an artifact property anywhere among the tag's properties", () => {
       const second =
-         "## dashboard { columns=2 } artifact { layout=linear tiles=[] }";
+         '## dashboard { columns=2 } artifact { layout="linear" tiles=[] }';
       expect(isArtifactNoteText(second)).toBe(true);
       expect(layoutOfText(`${second}\nrun: x`)).toBe("linear");
       expect(
          layoutOfText(
-            "##| dashboard { columns=2 }\n  artifact { layout=linear tiles=[] }\n|##\nrun: x",
+            '##| dashboard { columns=2 }\n  artifact { layout="linear" tiles=[] }\n|##\nrun: x',
          ),
       ).toBe("linear");
       expect(
-         layoutOfText("## 2024_q1 {} artifact { layout=linear tiles=[] }"),
+         layoutOfText('## 2024_q1 {} artifact { layout="linear" tiles=[] }'),
       ).toBe("linear");
       expect(isArtifactNoteText('## dashboard { title="artifact" }')).toBe(
          false,
@@ -113,12 +120,12 @@ describe("notebook predicates", () => {
    });
 
    it("follows Malloy's route rule: a sigil glued to a word is a route, not a tag", () => {
-      expect(isArtifactNoteText("##artifact { layout=linear }")).toBe(false);
-      expect(isArtifactNoteText("##|artifact { layout=linear }")).toBe(false);
+      expect(isArtifactNoteText('##artifact { layout="linear" }')).toBe(false);
+      expect(isArtifactNoteText('##|artifact { layout="linear" }')).toBe(false);
       expect(
-         carriesArtifactTag("##|artifact { layout=grid }\n|##\nrun: x"),
+         carriesArtifactTag('##|artifact { layout="grid" }\n|##\nrun: x'),
       ).toBe(false);
-      expect(carriesArtifactTag("##artifact { layout=grid }\nrun: x")).toBe(
+      expect(carriesArtifactTag('##artifact { layout="grid" }\nrun: x')).toBe(
          false,
       );
    });
@@ -126,7 +133,7 @@ describe("notebook predicates", () => {
    it("locates the artifact note by its line, and only the ## form", () => {
       const notes = [
          note('##" above\n', 0),
-         note("## artifact { layout=linear }\n", 1),
+         note('## artifact { layout="linear" }\n', 1),
          note('##" below\n', 3),
       ];
       expect(artifactNoteLine(notes)).toBe(1);
@@ -225,15 +232,22 @@ describe("served notebooks (worker path)", () => {
       }
    }
 
+   /** The load a reload of the package runs, over the files as they are now. */
+   const reload = (cfg: ReturnType<typeof duckdbMalloyConfig>) =>
+      Package.create("env", "pkg", tempDir, cfg.malloyConfig);
+
    it("is a served notebook only with an artifact note, and stays a model", async () => {
       manifest();
       write(
          "notebooks/tagged.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       write("notebooks/untagged.malloy", BASE);
       // The retired cell format: a linear tag with no tiles is no report.
-      write("notebooks/cells.malloy", `## artifact { layout=linear }\n${BASE}`);
+      write(
+         "notebooks/cells.malloy",
+         `## artifact { layout="linear" }\n${BASE}`,
+      );
       await withPackage(async (pkg) => {
          expect(pkg.isServedReport("notebooks/cells.malloy")).toBe(false);
          expect(pkg.getModel("notebooks/cells.malloy")!.isNotebook()).toBe(
@@ -276,7 +290,7 @@ describe("served notebooks (worker path)", () => {
       manifest();
       write(
          "notebooks/second.malloy",
-         `## dashboard { columns=2 } artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## dashboard { columns=2 } artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       write(
          "notebooks/titled.malloy",
@@ -295,12 +309,12 @@ describe("served notebooks (worker path)", () => {
       manifest();
       write(
          "notebooks/nb.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       write("notebooks/cells.malloy", `## artifact {}\n${BASE}`);
       write("notebooks/plain.malloy", BASE);
       write("other.malloy", BASE);
-      await withPackage(async (pkg) => {
+      await withPackage(async (pkg, cfg) => {
          // A file written as cells is no report, so it lists as the model it is.
          expect((await pkg.listModels()).map((m) => m.path).sort()).toEqual([
             "notebooks/cells.malloy",
@@ -308,8 +322,8 @@ describe("served notebooks (worker path)", () => {
             "other.malloy",
          ]);
          write("index.malloy", `import "other.malloy"\nexport { base }\n`);
-         await pkg.reloadAllModels({});
-         expect((await pkg.listModels()).map((m) => m.path)).toEqual([
+         const reloaded = await reload(cfg);
+         expect((await reloaded.listModels()).map((m) => m.path)).toEqual([
             "index.malloy",
          ]);
       });
@@ -320,9 +334,9 @@ describe("served notebooks (worker path)", () => {
       write("notebooks/gains.malloy", BASE);
       write(
          "notebooks/loses.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
-      await withPackage(async (pkg) => {
+      await withPackage(async (pkg, cfg) => {
          expect(pkg.getModel("notebooks/gains.malloy")!.isNotebook()).toBe(
             false,
          );
@@ -331,34 +345,31 @@ describe("served notebooks (worker path)", () => {
          );
          write(
             "notebooks/gains.malloy",
-            `## artifact { layout=linear tiles=[] }\n${BASE}`,
+            `## artifact { layout="linear" tiles=[] }\n${BASE}`,
          );
          write("notebooks/loses.malloy", BASE);
-         await pkg.reloadAllModels({});
-         expect(pkg.getModel("notebooks/gains.malloy")!.isNotebook()).toBe(
+         const reloaded = await reload(cfg);
+         expect(reloaded.getModel("notebooks/gains.malloy")!.isNotebook()).toBe(
             true,
          );
-         expect(pkg.getModel("notebooks/loses.malloy")!.isNotebook()).toBe(
+         expect(reloaded.getModel("notebooks/loses.malloy")!.isNotebook()).toBe(
             false,
          );
       });
    });
 
-   it("answers the notebook GET for a served notebook whose only statement is a definition", async () => {
+   it("attaches one definition cell to a linear report whose only statement is a definition", async () => {
       manifest();
       write(
          "notebooks/nb.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       await withPackage(async (pkg) => {
-         const raw = await pkg.getModel("notebooks/nb.malloy")!.getNotebook();
-         expect(raw).toMatchObject({
-            type: "notebook",
-            format: "malloy",
-            notebookCells: [
-               { type: "code", kind: "definition", text: BASE.trimEnd() },
-            ],
-         });
+         expect(
+            attachedCells(pkg.getModel("notebooks/nb.malloy")),
+         ).toMatchObject([
+            { type: "code", kind: "definition", text: BASE.trimEnd() },
+         ]);
       });
    });
 
@@ -369,16 +380,21 @@ describe("served notebooks (worker path)", () => {
          `## artifact { tiles=["base -> v"] }\n` +
             `source: base is duckdb.sql("select 1 as id") extend { view: v is { group_by: id } }\n`,
       );
-      await withPackage(async (pkg) => {
-         expect(listDashboards(pkg, "env").map((d) => d.path)).toEqual([
+      await withPackage(async (pkg, cfg) => {
+         expect(gridReports(pkg).map((d) => d.path)).toEqual([
             "dashboards/x.malloy",
          ]);
+         // A bind keeps the dashboard the load served; the load refuses the
+         // broken text.
          write(
             "dashboards/x.malloy",
             `##|"\n## artifact kinds\n|##\nsource: oops is\n`,
          );
-         await pkg.reloadAllModels({});
-         expect(listDashboards(pkg, "env")).toEqual([]);
+         expect(await pkg.reloadAllModels({})).toBe(false);
+         expect(gridReports(pkg).map((d) => d.path)).toEqual([
+            "dashboards/x.malloy",
+         ]);
+         await expectRefused(reload(cfg), /x\.malloy/);
       });
    });
 
@@ -386,26 +402,25 @@ describe("served notebooks (worker path)", () => {
       manifest();
       write(
          "notebooks/a_titled.malloy",
-         `##" Prose above\n## artifact { layout=linear tiles=[] title="Explicit" }\n${BASE}`,
+         `##" Prose above\n## artifact { layout="linear" tiles=[] title="Explicit" }\n${BASE}`,
       );
       write(
          "notebooks/b_described.malloy",
-         `##" First line\n##" second line\n## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `##" First line\n##" second line\n## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       write(
          "notebooks/c_heading.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       write(
          "notebooks/d_bare.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n${BASE}`,
       );
       await withPackage(async (pkg) => {
          pkg.getModel("notebooks/c_heading.malloy")!.setNotebookCells([
             { type: "markdown", text: "# Heading title\nbody" },
          ]);
-         const listed = await listNotebooks(pkg, "env");
-         const by = (p: string) => listed.find((n) => n.path === p)!;
+         const by = (p: string) => listingOf(pkg, p);
          expect(await by("notebooks/a_titled.malloy")).toMatchObject({
             title: "Explicit",
             description: "Prose above",
@@ -428,10 +443,10 @@ describe("served notebooks (worker path)", () => {
       manifest();
       write(
          "notebooks/nb.malloy",
-         `## artifact { layout=linear tiles=[] title="T" }\n##(markdown) a markdown cell, not a description\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] title="T" }\n##(markdown) a markdown cell, not a description\n${BASE}`,
       );
       await withPackage(async (pkg) => {
-         const [nb] = await listNotebooks(pkg, "env");
+         const nb = listingOf(pkg, "notebooks/nb.malloy");
          expect(nb.title).toBe("T");
          expect(nb.description).toBeUndefined();
       });
@@ -445,7 +460,7 @@ describe("served notebooks (worker path)", () => {
             `source: base is duckdb.sql("select 1 as id") extend { view: v is { group_by: id } }\n`,
       );
       await withPackage(async (pkg) => {
-         const dashboards = await listDashboards(pkg, "env");
+         const dashboards = gridReports(pkg);
          expect(dashboards.map((d) => d.description)).toEqual([
             "Above the tag",
          ]);
@@ -469,7 +484,7 @@ describe("served notebooks (worker path)", () => {
       );
       await withPackage(async (pkg) => {
          const by = async (name: string) =>
-            (await getDashboard(pkg, "env", name))!;
+            (await pkg.getReport(`dashboards/${name}.malloy`))!;
          expect(await by("legacy")).toMatchObject({
             title: "Legacy title",
             description: "Legacy body",
@@ -489,10 +504,10 @@ describe("served notebooks (worker path)", () => {
       manifest();
       write(
          "notebooks/nb.malloy",
-         `## artifact { layout=linear tiles=[] }\n##(markdown) a markdown cell\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\n##(markdown) a markdown cell\n${BASE}`,
       );
       await withPackage(async (pkg) => {
-         const [nb] = await listNotebooks(pkg, "env");
+         const nb = listingOf(pkg, "notebooks/nb.malloy");
          expect(nb.description).toBeUndefined();
          expect(nb.title).toBeUndefined();
       });
@@ -505,7 +520,7 @@ describe("served notebooks (worker path)", () => {
          manifest({ explores: ["notebooks/nb.malloy"] });
          write(
             "notebooks/nb.malloy",
-            `## artifact { layout=linear tiles=[] }\n${BASE}`,
+            `## artifact { layout="linear" tiles=[] }\n${BASE}`,
          );
          await withPackage(async (pkg) => {
             expect(pkg.getInvalidExplores().map((p) => p.entry)).toEqual([
@@ -515,41 +530,62 @@ describe("served notebooks (worker path)", () => {
       });
    });
 
-   it("lists a notebook that failed to compile with its error, after a reload", async () => {
+   it("keeps listing a notebook whose table a recompile finds dropped, from its last good model", async () => {
       manifest();
+      write("notebooks/t.csv", "id\n1\n");
       write(
          "notebooks/nb.malloy",
-         `## artifact { layout=linear tiles=[] }\n${BASE}`,
+         `## artifact { layout="linear" tiles=[] }\nsource: nb is duckdb.table('notebooks/t.csv')\n`,
       );
       await withPackage(async (pkg) => {
-         write(
-            "notebooks/nb.malloy",
-            `## artifact { layout=linear tiles=[] }\n##|"\n## artifact kinds\n|##\nsource: oops is\n`,
-         );
-         await pkg.reloadAllModels({});
-         const listed = await listNotebooks(pkg, "env");
+         const before = pkg.getModel("notebooks/nb.malloy");
+         fs.rmSync(path.join(tempDir, "notebooks/t.csv"));
+         // This process still holds the table's schema, so the recompile's
+         // failure is the pool's outcome, as a worker that rereads it gives.
+         const original = PackageLoadPool.prototype.loadPackage;
+         const loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockImplementation(async function (this: PackageLoadPool, request) {
+            const outcome = await original.call(this, request);
+            return {
+               ...outcome,
+               models: outcome.models.map((m) =>
+                  m.modelPath === "notebooks/nb.malloy"
+                     ? {
+                          ...m,
+                          compilationError: {
+                             name: "Error",
+                             message: "Not found: Table notebooks/t.csv",
+                          },
+                       }
+                     : m,
+               ),
+            };
+         });
+         try {
+            expect(await pkg.reloadAllModels({})).toBe(true);
+         } finally {
+            loads.mockRestore();
+         }
+         expect(pkg.getModel("notebooks/nb.malloy")).toBe(before);
+         const listed = linearReports(pkg);
          expect(listed.map((n) => n.path)).toEqual(["notebooks/nb.malloy"]);
-         expect(listed[0].error).toBeTruthy();
+         expect(listed[0].error).toBeFalsy();
          expect(pkg.getReportLayout("notebooks/nb.malloy")).toBe("linear");
-      });
-   });
-
-   it("does not take a broken file for a notebook on a block body's prose alone", async () => {
-      manifest();
-      write("notebooks/nb.malloy", BASE);
-      await withPackage(async (pkg) => {
-         write(
-            "notebooks/nb.malloy",
-            `##|"\n## artifact kinds\n|##\nsource: oops is\n`,
-         );
-         await pkg.reloadAllModels({});
-         expect(await listNotebooks(pkg, "env")).toEqual([]);
+         expect(
+            (pkg.getPackageMetadata().warnings ?? []).some(
+               (w) =>
+                  w.code === "model-recompile-failed" &&
+                  w.model === "notebooks/nb.malloy",
+            ),
+         ).toBe(true);
       });
    });
 
    it("records the compiled text on the in-process load path", async () => {
       manifest();
-      const text = `## artifact { layout=linear tiles=[] }\n${BASE}`;
+      const text = `## artifact { layout="linear" tiles=[] }\n${BASE}`;
       write("notebooks/nb.malloy", text);
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
@@ -570,10 +606,7 @@ describe("served notebooks (worker path)", () => {
             },
          );
          expect(model.getCompiledSourceText()).toBe(text);
-         expect(await model.getNotebook()).toMatchObject({
-            format: "malloy",
-            notebookCells: [],
-         });
+         expect(attachedCells(model)).toEqual([]);
       } finally {
          await duckdb.close();
       }

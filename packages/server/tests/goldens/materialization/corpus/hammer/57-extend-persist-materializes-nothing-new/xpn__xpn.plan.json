@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "xpn.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"daily_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily_with_avg\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "xpn.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"daily_with_avg_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily_with_avg"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -15,7 +35,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/xpn/xpn.malloy": "persist",
       "daily_with_avg@<hammer>/xpn/xpn.malloy": "persist"
@@ -62,8 +81,7 @@
     "sources": {
       "daily@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
-          "name": "daily_tbl",
-          "storage": "lake"
+          "name": "daily_tbl"
         },
         "columns": [
           {
@@ -87,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xpn_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "bbd710d6e522f2ecb13f6cc756060a32752660ce8839ed176ebbd7b0729c51c7",
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
@@ -94,8 +118,7 @@
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
-          "name": "daily_with_avg_tbl",
-          "storage": "lake"
+          "name": "daily_with_avg_tbl"
         },
         "columns": [
           {
@@ -119,6 +142,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xpn_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "a488ac5a2b6eb1a61248c5c7a8343146ebecc0ddf02bd092ae29fd8203ba5e21",
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",

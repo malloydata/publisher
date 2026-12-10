@@ -3,7 +3,7 @@
 
 /**
  * A host-computed build manifest, fetched and split by tier
- * ({@link fetchManifestEntries}, {@link splitManifestEntries}): colocated
+ * ({@link fetchManifestEntries}, {@link splitManifestEntries}): database
  * entries become the same-connection `tableName` substitution, `storage=`
  * entries are kept whole for their serve bindings. Read by environment.ts when
  * it binds a package's manifest, and by the manifest committer.
@@ -13,9 +13,12 @@
  * which the serve path does per query.
  */
 
+import { isFreshnessFallback } from "../domain/freshness";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
+import { isUsableTableName as quotingIsUsableTableName } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
@@ -23,24 +26,80 @@ import { logger } from "../../../logger";
 import {
    FreshnessManifest,
    isLegacyFailedEntry,
-   type KeyUniqueness,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 
 type WireBuildManifest = components["schemas"]["BuildManifest"];
 
 /**
- * A fetched build manifest, split by tier. A storage-materialized entry (one
- * carrying `storageDestinationName`) lives on another connection and is served
- * through the virtual-source transform, so it must never enter the
- * same-connection `tableName` substitution.
+ * A fetched build manifest, split by tier. An entry in a storage destination
+ * (an extract's, which names its destination) lives on another connection and
+ * is bound by the extract binder, so it must never enter the same-connection
+ * `tableName` substitution.
  */
 export interface FetchedManifest {
-   /** Colocated entries: same-connection `tableName` substitution. */
+   /** Database entries: same-connection `tableName` substitution. */
    tableNameManifest: FreshnessManifest;
-   /** `storage=` entries by sourceEntityId, kept whole for serve bindings. */
-   storageEntries: Record<string, ManifestEntry>;
+   /**
+    * Entries in a storage destination by sourceEntityId, kept whole for the
+    * extract bindings: an extract's generations are bound, any other is
+    * declined at bind.
+    */
+   extractEntries: Record<string, ManifestEntry>;
+   /**
+    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
+    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
+    * entries that were not fetched from a manifest.
+    */
+   digest?: string;
 }
+
+/**
+ * A manifest location that holds no usable build manifest: nothing is there
+ * (`not_found`), or what is there does not parse or is not a manifest
+ * (`invalid`). The caller named it, so retrying unchanged fails the same way;
+ * every other failure (a timeout, refused credentials, a network error) is
+ * the server's to settle.
+ */
+export class ManifestUnusableError extends Error {
+   constructor(
+      readonly problem: "not_found" | "invalid",
+      message: string,
+      options?: { cause?: unknown },
+   ) {
+      super(message, options);
+      this.name = "ManifestUnusableError";
+   }
+}
+
+/**
+ * Whether a read failed because nothing is at the location: a missing file
+ * or directory, or an object store's 404 (no such object or bucket). An
+ * object store that refuses access answers 403 even for a missing object
+ * when the caller may not list the bucket, so a refusal is not read as one.
+ */
+export function isManifestNotFound(error: unknown): boolean {
+   if (typeof error !== "object" || error === null) return false;
+   const e = error as {
+      code?: unknown;
+      name?: unknown;
+      $metadata?: { httpStatusCode?: unknown };
+   };
+   return (
+      e.code === "ENOENT" ||
+      e.code === "ENOTDIR" ||
+      // @google-cloud/storage's ApiError
+      e.code === 404 ||
+      // @aws-sdk/client-s3
+      e.name === "NoSuchKey" ||
+      e.name === "NoSuchBucket" ||
+      e.$metadata?.httpStatusCode === 404
+   );
+}
+
+const isJsonObject = (value: unknown): value is Record<string, unknown> =>
+   typeof value === "object" && value !== null && !Array.isArray(value);
 
 // Lazily created; both use the ambient credential chain, as the package
 // downloader does.
@@ -59,13 +118,18 @@ function parseBucketUri(
    return { bucket: rest.slice(0, slash), key: rest.slice(slash + 1) };
 }
 
-/** Read the raw bytes of a manifest URI (gs://, s3://, file://, or local path). */
-async function readManifestBytes(uri: string): Promise<string> {
+/**
+ * Read the raw bytes of a manifest URI (gs://, s3://, file://, or local
+ * path), as the object stores them: what the digest covers. GCS's
+ * `download()` decompresses an object stored with `Content-Encoding: gzip`,
+ * so for one the digest covers the decompressed bytes.
+ */
+async function readManifestBytes(uri: string): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
       gcsClient ??= new Storage();
       const [contents] = await gcsClient.bucket(bucket).file(key).download();
-      return contents.toString("utf8");
+      return contents;
    }
    if (uri.startsWith("s3://")) {
       const { bucket, key } = parseBucketUri(uri, "s3://");
@@ -76,89 +140,202 @@ async function readManifestBytes(uri: string): Promise<string> {
       if (!res.Body) {
          throw new Error(`Empty S3 response for manifest URI: ${uri}`);
       }
-      return res.Body.transformToString();
+      return res.Body.transformToByteArray();
    }
    if (uri.startsWith("file://")) {
-      return fs.readFile(fileURLToPath(uri), "utf8");
+      return fs.readFile(fileURLToPath(uri));
    }
    // Bare local path. The URI is operator config, not end-user input, and only
    // physicalTableName strings are extracted from the file, so CodeQL's
    // js/path-injection alert here is a false positive.
-   return fs.readFile(uri, "utf8");
+   return fs.readFile(uri);
 }
 
 /**
  * Fetch and parse the host-computed build manifest at `uri`, split by tier
  * (see {@link splitManifestEntries}). Does not filter on freshness; the serve
- * path does that per query. Throws if the URI can't be read or parsed.
+ * path does that per query. Throws if the URI can't be read or parsed: a
+ * {@link ManifestUnusableError} when nothing is there, or what is there is
+ * not a JSON object whose `entries`, if any, is an object.
  */
 export async function fetchManifestEntries(
    uri: string,
 ): Promise<FetchedManifest> {
-   const raw = await readManifestBytes(uri);
-
-   let parsed: WireBuildManifest;
+   let bytes: Uint8Array;
    try {
-      parsed = JSON.parse(raw) as WireBuildManifest;
+      bytes = await readManifestBytes(uri);
    } catch (err) {
-      throw new Error(
+      if (isManifestNotFound(err)) {
+         throw new ManifestUnusableError(
+            "not_found",
+            `No build manifest at ${uri}`,
+            { cause: err },
+         );
+      }
+      if ((err as { code?: unknown } | null)?.code === "EISDIR") {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest location ${uri} is a directory, not a file`,
+            { cause: err },
+         );
+      }
+      throw err;
+   }
+
+   // Decoded strictly: bytes that are not UTF-8 would decode to other text
+   // (U+FFFD), so the manifest bound would not be the bytes the digest
+   // covers. A leading byte-order mark is dropped from the text, and stays
+   // in the digest.
+   let raw: string;
+   try {
+      raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+         bytes,
+      );
+   } catch (err) {
+      throw new ManifestUnusableError(
+         "invalid",
+         `The build manifest at ${uri} is not UTF-8 text`,
+         { cause: err },
+      );
+   }
+   if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+   let parsed: unknown;
+   try {
+      parsed = JSON.parse(raw);
+   } catch (err) {
+      throw new ManifestUnusableError(
+         "invalid",
          `Failed to parse build manifest at ${uri}: ${
             err instanceof Error ? err.message : String(err)
          }`,
+         { cause: err },
       );
    }
+   if (!isJsonObject(parsed)) {
+      throw new ManifestUnusableError(
+         "invalid",
+         `The build manifest at ${uri} is not a JSON object`,
+      );
+   }
+   const entries = (parsed as WireBuildManifest).entries;
+   if (entries !== undefined && entries !== null && !isJsonObject(entries)) {
+      throw new ManifestUnusableError(
+         "invalid",
+         `The build manifest at ${uri} has an "entries" that is not an object`,
+      );
+   }
+   // A window that is not a positive whole number of seconds, or a fallback
+   // outside live and stale_ok (the retired `fail` included), is refused,
+   // never dropped or read as another value.
+   for (const [id, entry] of Object.entries(entries ?? {})) {
+      const window = (entry as { freshnessWindowSeconds?: unknown } | null)
+         ?.freshnessWindowSeconds;
+      if (
+         window !== undefined &&
+         window !== null &&
+         !(
+            typeof window === "number" &&
+            Number.isSafeInteger(window) &&
+            window > 0
+         )
+      ) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
+         );
+      }
+      const fallback = (entry as { freshnessFallback?: unknown } | null)
+         ?.freshnessFallback;
+      if (
+         fallback !== undefined &&
+         fallback !== null &&
+         !isFreshnessFallback(fallback)
+      ) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "stale_ok"` +
+               (fallback === "fail" ? ' ("fail" is no longer supported)' : ""),
+         );
+      }
+   }
 
-   return splitManifestEntries(parsed.entries ?? {}, uri);
+   return {
+      ...splitManifestEntries(entries ?? {}, uri),
+      digest: createHash("sha256").update(bytes).digest("hex"),
+   };
 }
 
 /**
- * Split a manifest entry map by tier into {@link FetchedManifest}. A colocated
+ * Whether a table name a host or the run store supplies (a manifest entry,
+ * a build instruction, a reference, a ledger entry) is one this server puts
+ * in SQL, in whatever dialect its connection turns out to be: the one
+ * predicate for the build route and the bind, so neither accepts a name the
+ * other refuses. A quoted name has real writers: an author's own
+ * `manifestLocation` manifest, whose entries no `name=` rule checks, and the
+ * manifests of Publisher v0.0.229 to v0.2.4. The control plane never sends
+ * one. See {@link quotingIsUsableTableName}.
+ */
+export function isUsableTableName(name: string): boolean {
+   return quotingIsUsableTableName(name);
+}
+
+/**
+ * Split a manifest entry map by tier into {@link FetchedManifest}. A database
  * entry's wire `physicalTableName` becomes the runtime's `tableName`, keeping
  * the freshness fields (gated per query) and `connectionName` (for
- * dialect-specific quoting). Pure; `source` labels the skip log.
+ * dialect-specific quoting). Pure; `source` labels the skip log, which
+ * `quiet` leaves out for a split that only compares and binds nothing.
  */
 export function splitManifestEntries(
    entries: Record<string, ManifestEntry>,
    source: string,
-   // Where the entries came from. Only Publisher's own store is read for a
-   // key check record (withRollupKeyRecords); a host's manifest is never
-   // trusted with one.
-   from: "store" | "host" = "host",
+   { quiet = false }: { quiet?: boolean } = {},
 ): FetchedManifest {
-   const readKeyUniqueness = from === "store";
    const tableNameManifest: FreshnessManifest = {};
-   const storageEntries: Record<string, ManifestEntry> = {};
+   const extractEntries: Record<string, ManifestEntry> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       // An older manifest can record a failed source with the name of a table
       // never created; binding it would serve the prior generation as fresh.
       // Removable together with `ManifestEntry.error`.
       if (isLegacyFailedEntry(entry)) {
-         logger.warn("Manifest entry records a failed source; skipping", {
-            source,
-            sourceEntityId,
-         });
+         if (!quiet) {
+            logger.warn("Manifest entry records a failed source; skipping", {
+               sourceName: source,
+               sourceEntityId,
+            });
+         }
          continue;
       }
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
-         logger.warn("Manifest entry has no physicalTableName; skipping", {
-            source,
-            sourceEntityId,
-         });
+         if (!quiet) {
+            logger.warn("Manifest entry has no physicalTableName; skipping", {
+               sourceName: source,
+               sourceEntityId,
+            });
+         }
          continue;
       }
-      if (entry.storageDestinationName) {
-         // The internal key record only from the local store
-         // (withRollupKeyRecords); a host's entry never brings one.
+      // A name this server would not put in SQL (isUsableTableName): a
+      // backslash or control character, quotes that do not form whole quoted
+      // parts, or an empty part. A quoted name that parses (an author's own manifestLocation
+      // manifest, or a legacy one) is kept.
+      if (!isUsableTableName(physicalTableName)) {
+         if (!quiet) {
+            logger.warn(
+               "Manifest entry names a table this server cannot read safely (a backslash or control character, quotes that do not parse, or an empty part); skipping, so its source answers live",
+               { sourceName: source, sourceEntityId },
+            );
+         }
+         continue;
+      }
+      if (entryDestination(entry)) {
+         // A key check is read off the table's contract when it is bound
+         // (package_materialization.ts), never off a record an entry carries.
          const { keyUniqueness: _unread, ...plain } = entry as ManifestEntry & {
             keyUniqueness?: unknown;
          };
-         const keyUniqueness = readKeyUniqueness
-            ? keyUniquenessOnEntry(entry)
-            : undefined;
-         storageEntries[sourceEntityId] = keyUniqueness
-            ? ({ ...plain, keyUniqueness } as ManifestEntry)
-            : plain;
+         extractEntries[sourceEntityId] = plain;
          continue;
       }
       tableNameManifest[sourceEntityId] = {
@@ -169,35 +346,15 @@ export function splitManifestEntries(
          freshnessFallback: entry.freshnessFallback,
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),
-         // Set only by a bind from the local store (withRollupKeyRecords);
-         // a host's manifest never carries it.
-         ...(readKeyUniqueness && keyUniquenessOnEntry(entry)
-            ? { keyUniqueness: keyUniquenessOnEntry(entry) }
-            : {}),
+         ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+         // Every incremental entry's: which build of its table it describes
+         // (`advancedBy`, `seededBy`, `advances`), what an extension over it
+         // compares with the build it last read (incremental_upstream.ts).
+         ...(entry.ledger ? { ledger: entry.ledger } : {}),
+         ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
+         ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
+         ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
       };
    }
-   return { tableNameManifest, storageEntries };
-}
-
-/** The internal rollup key record a local-store entry may carry. */
-function keyUniquenessOnEntry(entry: ManifestEntry): KeyUniqueness | undefined {
-   const k = (entry as { keyUniqueness?: Partial<KeyUniqueness> })
-      .keyUniqueness;
-   if (!k) return undefined;
-   const own =
-      typeof k.keyColumn === "string" && typeof k.unique === "boolean"
-         ? { keyColumn: k.keyColumn, unique: k.unique }
-         : undefined;
-   const parentKeys =
-      k.parentKeys && typeof k.parentKeys === "object"
-         ? Object.fromEntries(
-              Object.entries(k.parentKeys).filter(
-                 ([, unique]) => typeof unique === "boolean",
-              ),
-           )
-         : {};
-   const anyParent = Object.keys(parentKeys).length > 0;
-   return own || anyParent
-      ? { ...(own ?? {}), ...(anyParent ? { parentKeys } : {}) }
-      : undefined;
+   return { tableNameManifest, extractEntries };
 }

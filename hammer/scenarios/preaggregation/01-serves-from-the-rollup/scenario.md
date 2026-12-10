@@ -10,14 +10,14 @@ SPDX-License-Identifier: MIT
 
 # A rollup is created where its author says, and answers the query from there
 
-`#@ preaggregate` synthesizes a rollup as its own `#@ persist` source and rewrites the
-base into `compose(rollup, base)`. Two promises follow, and they hold independently.
+`#(rollup)` synthesizes a rollup as its own stored source, which a query at its grain
+reads in place of the base. Two promises follow, and they hold independently.
 
-**A rollup is created in the namespace it was given.** `namespace=` on the annotation
-names it; absent that, the rollup inherits the namespace of its base's own
-`#@ persist name=`, because a rollup of X belongs beside X. Only the container is
-author-controlled — the table name stays derived, so the resolver and the content
-address can rely on it. Both routes are exercised here, on one source, because a grain
+**A rollup is created in the namespace it was given.** The container of `name=` on the
+annotation names it; absent that, the rollup inherits the namespace of its base's own
+`#@ persist name=`, because a rollup of X belongs beside X. The leaf starts the
+table's name, and the rest stays derived, so the resolver and the content address can
+rely on it. Both routes are exercised here, on one source, because a grain
 is a table: two grains can be created in two places, and each must take the namespace
 named for it rather than whichever the model happened to mention first.
 
@@ -27,7 +27,7 @@ regression here invisible in the rows. The proof is staleness — once the rollu
 built, changing the underlying data and asking again must return the answer that was
 stored.
 
-Colocated on Postgres, where the catalog can be asked which schema actually received
+Database on Postgres, where the catalog can be asked which schema actually received
 the table. A dialect that requires qualification cannot create an unqualified rollup at
 all; Postgres accepts either, which is what makes it able to tell the two apart.
 
@@ -61,10 +61,10 @@ source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
   measure:
-    #@ preaggregate grain="region" namespace="rollups"
+    #(rollup) grain=["region"] name="rollups.by_region"
     regional is amount.sum()
   measure:
-    #@ preaggregate grain="category"
+    #(rollup) grain=["category"]
     total is amount.sum()
 }
 ```
@@ -169,10 +169,8 @@ Both promises were broken at once before this scenario existed. The synthesized 
 carried a bare `#@ persist`, so the build self-assigned an unqualified name: harmless on
 DuckDB and Postgres, which put it in the default schema, and fatal on BigQuery, which
 rejects an unqualified `CREATE` outright — pre-aggregation could not build there at all.
-Nothing in `#@ preaggregate` or `#@ persist` offered a way to supply a dataset, which is
-what `namespace=` now does.
+Nothing in the rollup annotation or `#@ persist` offered a way to supply a dataset, which is
+what the container of a rollup's `name=` now does.
 
-The placement half is why this runs colocated rather than into a storage destination: a
-synthesized rollup is written to the source warehouse today regardless of the base's
-`storage=`, so that is where the table can be found. Letting a rollup follow its base
-into a `storage=` destination is separate work.
+The placement half runs in the source warehouse, where a synthesized rollup is
+written, so that is where the table can be found.

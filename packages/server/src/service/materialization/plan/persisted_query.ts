@@ -7,6 +7,10 @@
  *     #@ persist
  *     query: top_carriers is flights -> { group_by: carrier; aggregate: n }
  *
+ * `#(materialize)` there declares the same thing (`materialize_result.ts`):
+ * the query is read with the `#@ persist` line its note stands for, and its
+ * findings carry the `materialize-query-*` codes.
+ *
  * Malloy's own persistence planner walks sources only, so a named query never
  * reaches its build plan. Every reader here keys a declaration by the file that
  * declares the query (its `location.url`) and the query's name there, and reads
@@ -20,14 +24,26 @@
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
+   sigilLineOpens,
    PERSIST_QUERY_INVALID_CODE,
+   PERSIST_QUERY_UNPARSEABLE_CODE,
+   MATERIALIZE_QUERY_NOT_BUILT_CODE,
    persistAnnotationFindings,
+   persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
+   type RefusalKey,
 } from "../../annotation_reader";
 import { ownLevelNotes, type AnnotationNote } from "../../annotations";
 import { declares, readNotes, readNotesIfAny } from "./declaration";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
+import {
+   bothSpellingsProblem,
+   INCREMENTAL_KEYS,
+   materializeNotes,
+   readMaterializeResult,
+   type ResultProblem,
+} from "./materialize_result";
 
 /** The package warning for a persisted query that is not built, or not served. */
 export const PERSIST_QUERY_NOT_BUILT = "persist-query-not-built";
@@ -44,10 +60,19 @@ export interface DeclaredPersistQuery {
    notes: AnnotationNote[];
    /** Why its `#@ persist` line does not parse, when it does not. */
    unparseable?: string;
+   /**
+    * `materialize` when the query is declared with `#(materialize)`: then
+    * `notes` hold the one `#@ persist` line it stands for, when it is valid.
+    */
+   spelling?: "materialize";
+   /** Why a `#(materialize)` declaration is invalid. */
+   materializeProblems?: ResultProblem[];
 }
 
-/** A `#@ persist` line, told from its text when it cannot be parsed. */
-const PERSIST_LINE = /^\s*#@\s*persist\b/;
+/** How a declaration is spelled in a message. */
+export function spellingText(spelling: "materialize" | undefined): string {
+   return spelling === "materialize" ? "#(materialize)" : "#@ persist";
+}
 
 /**
  * Why `#@` notes do not parse, or undefined when they do. A line that reads
@@ -66,9 +91,12 @@ export function unparseableNotes(
    }
 }
 
-/** Whether any of `notes` is written as a `#@ persist` line. */
+/**
+ * Whether any of `notes` is written as a `#@ persist` line, told from its
+ * text when it cannot be parsed.
+ */
 export function writesPersistLine(notes: readonly { text: string }[]): boolean {
-   return notes.some((n) => PERSIST_LINE.test(n.text));
+   return notes.some((n) => sigilLineOpens(n.text, "@", "persist"));
 }
 
 /** What the readers use of a compiled `NamedQueryDef`. */
@@ -83,7 +111,7 @@ interface NamedQueryLike {
 
 /**
  * The named queries in a compiled model whose own statement declares
- * `#@ persist`, read as Malloy reads the line (presence, any spelling a parser
+ * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it (presence, any spelling a parser
  * accepts, an `@env.` line included). With `declaredHere`, only those whose
  * declaring file it admits; every query is listed once, under the name its
  * declaring file gives it. Fail-open: an unreadable entry is skipped.
@@ -102,17 +130,17 @@ export function declaredPersistQueries(
       if (typeof url !== "string") continue;
       if (declaredHere && !declaredHere(url)) continue;
       const name = typeof def.name === "string" ? def.name : key;
-      const notes = ownLevelNotes(def.annotations).filter(
-         (n) => routeOfNote(n.text) === "@",
-      );
-      if (notes.length === 0) continue;
+      const own = ownLevelNotes(def.annotations);
+      const notes = own.filter((n) => routeOfNote(n.text) === "@");
+      const materialize = materializeNotes(own);
+      if (notes.length === 0 && materialize.length === 0) continue;
       // A `#@ persist` line that does not parse is an invalid declaration,
       // reported by the planner, never dropped silently.
       const unparseable = writesPersistLine(notes)
          ? unparseableNotes(notes)
          : undefined;
       let persisted = unparseable !== undefined;
-      if (!persisted) {
+      if (!persisted && notes.length > 0) {
          try {
             persisted = declares(
                new Annotations({ blockNotes: notes }),
@@ -123,8 +151,32 @@ export function declaredPersistQueries(
             continue;
          }
       }
-      if (!persisted) continue;
       const id = `${name}@${url}`;
+      if (materialize.length > 0) {
+         const read = readMaterializeResult(materialize, "query");
+         const problems = persisted
+            ? [bothSpellingsProblem("query")]
+            : "problems" in read
+              ? read.problems
+              : [];
+         if (!out.has(id)) {
+            out.set(id, {
+               name,
+               declaringURL: url,
+               def,
+               notes:
+                  "persistLine" in read && problems.length === 0
+                     ? [{ ...materialize[0], text: read.persistLine }]
+                     : materialize,
+               spelling: "materialize",
+               ...(problems.length > 0
+                  ? { materializeProblems: problems }
+                  : {}),
+            });
+         }
+         continue;
+      }
+      if (!persisted) continue;
       if (!out.has(id)) {
          out.set(id, {
             name,
@@ -147,7 +199,8 @@ export function persistQueryKeyFindings(
    model: string,
 ): PackageAnnotationFinding[] {
    // A line that does not parse has no keys to read; the planner reports it.
-   if (query.unparseable !== undefined) return [];
+   // A `#(materialize)` declaration's keys are among its problems.
+   if (query.unparseable !== undefined || query.spelling) return [];
    try {
       return persistAnnotationFindings(
          new Annotations({ blockNotes: query.notes }),
@@ -160,30 +213,46 @@ export function persistQueryKeyFindings(
    }
 }
 
-/** `#@ persist` keys that make a build incremental: a result rebuilds whole. */
-export const INCREMENTAL_KEYS = ["watermark", "merge_key"] as const;
-
 /**
  * Why a persisted query's `#@ persist` declaration is invalid, beyond its
- * keys ({@link persistQueryKeyFindings}): a line that does not parse or reads
- * `@env.`, an incremental key (a query's result is rebuilt whole), a
- * `storage=` that names nothing, or an unusable `name=`. Empty when valid.
+ * keys ({@link persistQueryKeyFindings}), each with its code: a line that does
+ * not parse, one that reads `@env.`, an incremental declaration (a query's
+ * result is rebuilt whole, so `refresh="incremental"` and the incremental
+ * keys are refused alike), a `storage=` that names nothing, or an unusable
+ * `name=`. Empty when valid.
  */
-export function persistQueryProblems(query: DeclaredPersistQuery): string[] {
+export function persistQueryProblems(
+   query: DeclaredPersistQuery,
+): { problem: string; code: string }[] {
+   if (query.spelling === "materialize") return query.materializeProblems ?? [];
    if (query.unparseable !== undefined) {
-      return [`its \`#@\` line does not parse (${query.unparseable})`];
+      return [
+         {
+            problem: `its \`#@\` line does not parse (${query.unparseable})`,
+            code: PERSIST_QUERY_UNPARSEABLE_CODE,
+         },
+      ];
    }
+   const invalid = (problem: string) => ({
+      problem,
+      code: PERSIST_QUERY_INVALID_CODE,
+   });
    const problems = persistDeclarationProblems(
       new Annotations({ blockNotes: query.notes }),
    );
-   if (problems.length > 0) return problems;
+   if (problems.length > 0) return problems.map(invalid);
    const tag = readNotesIfAny(query.notes, "@");
-   const incremental = INCREMENTAL_KEYS.filter(
-      (k) => tag?.has("persist", k) || tag?.has(k),
-   );
+   const incremental = [
+      ...(tag?.text("refresh") === "incremental"
+         ? ['refresh="incremental"']
+         : []),
+      ...INCREMENTAL_KEYS.filter((k) => tag?.has(k)),
+   ];
    return incremental.length > 0
       ? [
-           `a query's result is rebuilt whole, so it takes no incremental key (${incremental.join(", ")})`,
+           invalid(
+              `a query's result is rebuilt whole, so it takes no incremental key (${incremental.join(", ")})`,
+           ),
         ]
       : [];
 }
@@ -193,46 +262,64 @@ export function persistQueryInvalidFindings(
    query: DeclaredPersistQuery,
    model: string,
 ): PackageAnnotationFinding[] {
-   return persistQueryProblems(query).map((problem) => ({
-      route: "@",
-      tier: "malformed",
-      code: PERSIST_QUERY_INVALID_CODE,
-      message: `#@ persist on query "${query.name}" is invalid: ${problem}`,
+   // A keyed `#@ persist` line is `persist-retired-key` alone
+   // (persistQueryKeyFindings): what its keys say is not judged again.
+   if (
+      query.spelling === undefined &&
+      query.unparseable === undefined &&
+      persistKeysRetiredFindings(
+         new Annotations({ blockNotes: query.notes }),
+         "query",
+      ).length > 0
+   ) {
+      return [];
+   }
+   return persistQueryProblems(query).map(({ problem, code }) => ({
+      route: query.spelling ?? "@",
+      outcome: "malformed",
+      code,
+      message: `${spellingText(query.spelling)} on query "${query.name}" is invalid: ${problem}`,
       subject: query.name,
       model,
    }));
 }
 
 /** The workaround a not-built persisted query's warning names. */
-function workaround(name: string): string {
+function workaround(name: string, spelling?: "materialize"): string {
    return (
       `To store its result, persist a source over it instead ` +
-      `(\`#@ persist\` on \`source: ${name}_result is ${name}\`) and query ` +
+      `(\`${spellingText(spelling)}\` on \`source: ${name}_result is ${name}\`) and query ` +
       `that source.`
    );
 }
 
 /**
  * A persisted query that is not built, as a package finding (unservable: the
- * query is answered live). `reason` says why; absent, the feature is off.
+ * query is answered live) carrying its refusal record. `reason` says why;
+ * absent, the feature is off.
  */
 export function persistQueryNotBuiltFinding(
    name: string,
    model: string,
+   refused: RefusalKey,
    reason?: string,
+   spelling?: "materialize",
 ): PackageAnnotationFinding {
+   const on = `${spellingText(spelling)} on query "${name}"`;
    return {
-      route: "@",
-      tier: "unservable",
-      code: PERSIST_QUERY_NOT_BUILT,
+      route: spelling ?? "@",
+      outcome: "unservable",
+      code: spelling
+         ? MATERIALIZE_QUERY_NOT_BUILT_CODE
+         : PERSIST_QUERY_NOT_BUILT,
       message:
          reason === undefined
-            ? `#@ persist on query "${name}" is not built: persisted named ` +
-              `queries are built only with PUBLISHER_MATERIALIZE on, so the ` +
-              `query is answered live. ${workaround(name)}`
-            : `#@ persist on query "${name}" is not built, so the query is ` +
-              `answered live: ${reason}. ${workaround(name)}`,
+            ? `${on} is not built, so the query is ` +
+              `answered live. ${workaround(name, spelling)}`
+            : `${on} is not built, so the query is ` +
+              `answered live: ${reason}. ${workaround(name, spelling)}`,
       subject: name,
       model,
+      refused,
    };
 }

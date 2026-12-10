@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { type LogMessage, MalloyError, URLReader } from "@malloydata/malloy";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -224,6 +225,33 @@ function filePathOf(url: URL | string): string {
 }
 
 /**
+ * `filePath`'s path in the package at `packageRoot`, with `/` separators:
+ * against the root as spelled, else from both realpaths (a link, or the
+ * root's own realpath, as the package's reader accepts). Undefined when it
+ * is not inside.
+ */
+export function packageRelativePath(
+   packageRoot: string,
+   filePath: string,
+): string | undefined {
+   const inside = (rel: string) =>
+      rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
+         ? rel.split(path.sep).join("/")
+         : undefined;
+   const lexical = inside(
+      path.relative(path.resolve(packageRoot), path.resolve(filePath)),
+   );
+   if (lexical !== undefined) return lexical;
+   try {
+      return inside(
+         path.relative(fs.realpathSync(packageRoot), fs.realpathSync(filePath)),
+      );
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Refused before the filesystem is asked about the target when it is outside
  * the package lexically, against both spellings of the root, so the refusal
  * takes the same work whether or not the target exists.
@@ -430,10 +458,13 @@ export function compiledTextReader(
    packageRoot?: string,
 ): (url: string) => string | undefined {
    let allowed: Set<string> | undefined;
+   const recorded = compiledTextsOf(modelDef);
    return (url) => {
       allowed ??= compiledFileUrls(modelDef);
       const href = hrefOf(url);
       if (href === undefined || !allowed.has(href)) return undefined;
+      const kept = recorded?.get(href);
+      if (kept !== undefined) return kept;
       try {
          return packageRoot !== undefined
             ? readPackageURLSync(packageRoot, href)
@@ -442,6 +473,58 @@ export function compiledTextReader(
          return undefined;
       }
    };
+}
+
+/**
+ * The texts each compiled model was compiled from, by its `modelDef`: what
+ * the model serves, whatever its files hold now. A package keeps serving its
+ * last good model when a reload or a save fails to compile, and what is
+ * compiled over that model (a rollup's or a persisted view's query variant)
+ * reads these, not the broken files on disk.
+ */
+const compiledTexts = new WeakMap<object, ReadonlyMap<string, string>>();
+
+/**
+ * Record the texts `modelDef` compiled from: each file `digests` names (by
+ * URL, the sha256 of the text the compile read), read again from the
+ * package and kept only when every one still hashes to its digest, so a
+ * file saved again since the compile is never mistaken for what it read.
+ * Returns whether they were recorded.
+ */
+export function recordCompiledTexts(
+   packageRoot: string,
+   modelDef: unknown,
+   digests: ReadonlyMap<string, string>,
+): boolean {
+   if (!modelDef || typeof modelDef !== "object" || digests.size === 0) {
+      return false;
+   }
+   const texts = new Map<string, string>();
+   for (const [url, digest] of digests) {
+      const href = hrefOf(url);
+      if (href === undefined) return false;
+      let text: string;
+      try {
+         text = readPackageURLSync(packageRoot, href);
+      } catch {
+         return false;
+      }
+      if (createHash("sha256").update(text).digest("hex") !== digest) {
+         return false;
+      }
+      texts.set(href, text);
+   }
+   compiledTexts.set(modelDef, texts);
+   return true;
+}
+
+/** The texts {@link recordCompiledTexts} kept for `modelDef`, by href. */
+export function compiledTextsOf(
+   modelDef: unknown,
+): ReadonlyMap<string, string> | undefined {
+   return modelDef && typeof modelDef === "object"
+      ? compiledTexts.get(modelDef)
+      : undefined;
 }
 
 /** The URL reader for the models of the package at `packageRoot`; see {@link readPackageURL}. */

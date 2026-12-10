@@ -26,20 +26,17 @@ type Reason = ServedCopyProblem["reason"];
 /** One problem per reason, as the served copy reports it. */
 const PROBLEMS = {
    compile_failed: { reason: "compile_failed", detail: "line 1: boom" },
-   cross_connection_unbuilt: { reason: "cross_connection_unbuilt" },
    column_types: { reason: "column_types", sourceName: "s" },
    no_declaration: { reason: "no_declaration", sourceName: "s" },
-   range_not_found: { reason: "range_not_found", sourceName: "s" },
    definition_not_parsed: { reason: "definition_not_parsed", sourceName: "s" },
+   refinement_left_as_written: {
+      reason: "refinement_left_as_written",
+      sourceName: "s",
+   },
    pair_join_not_found: { reason: "pair_join_not_found", sourceName: "s" },
    pair_not_compiled: { reason: "pair_not_compiled", sourceName: "s" },
    fields_not_carried: { reason: "fields_not_carried", sourceName: "s" },
    read_terms_not_kept: { reason: "read_terms_not_kept", sourceName: "s" },
-   cross_connection_join: {
-      reason: "cross_connection_join",
-      sourceName: "s",
-      join: "j",
-   },
    inline_join_kept: {
       reason: "inline_join_kept",
       sourceName: "s",
@@ -53,6 +50,11 @@ const PROBLEMS = {
       leaks: ["`s` carries [pii] but exposes `j.email`."],
       coverage: ["`j.email` is not classified."],
    },
+   sql_embed_bare: {
+      reason: "sql_embed_bare",
+      sourceName: "s",
+      detail: "`u` on `duckdb`",
+   },
 } satisfies { [R in Reason]: ServedCopyProblem & { reason: R } };
 
 const WARNINGS: Record<
@@ -65,14 +67,6 @@ const WARNINGS: Record<
          subject: null,
          message:
             "This model's served copy does not compile, so its stored sources answer live.",
-      },
-   ],
-   cross_connection_unbuilt: [
-      {
-         code: "served-copy-not-served",
-         subject: null,
-         message:
-            "This model's served copy re-roots a source onto its storage destination, which moves a join of it across connections, and the join cannot be left out; the copy compiles once both sides are built into one destination, and serves live until then.",
       },
    ],
    column_types: [
@@ -91,7 +85,7 @@ const WARNINGS: Record<
             "This source's declaration was not found in the compiled model, so the served copy leaves it as written and it answers live.",
       },
    ],
-   range_not_found: [
+   definition_not_parsed: [
       {
          code: "served-copy-not-served",
          subject: "s",
@@ -99,12 +93,12 @@ const WARNINGS: Record<
             "This source's declaration could not be re-rooted on its table, so the served copy leaves it as written and it answers live.",
       },
    ],
-   definition_not_parsed: [
+   refinement_left_as_written: [
       {
          code: "served-copy-not-served",
          subject: "s",
          message:
-            "This source's declaration could not be re-rooted on its table, so the served copy leaves it as written and it answers live.",
+            "This source is declared by refinement alone (`<base> extend { … }`), so its stored table holds its base chain's rows, and that chain applies something a read of the table would not: a `where:` or row-level gate that filters rows, an `#(authorize)` lock that decides who may query, or a base the served copy could not serve from its own table. So the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where the served copy reads it, otherwise live). Declare it as a query (`<base> -> { select: * } extend { … }`), or move a filter into its own `extend`, to serve it from its table.",
       },
    ],
    pair_join_not_found: [
@@ -139,14 +133,6 @@ const WARNINGS: Record<
             "This source filters by a given in a place its stored table cannot keep, or is filtered and reached here only through a join, so the served copy leaves it as written rather than answer every caller alike.",
       },
    ],
-   cross_connection_join: [
-      {
-         code: "served-copy-not-served",
-         subject: "s",
-         message:
-            "This source is stored in a destination its join `j` cannot reach: the joined source reads another connection. Queries that use the join are answered live; the others read the stored table. To serve them too, inline the join (inline=), materialize the joined source into the same destination, or keep this source colocated.",
-      },
-   ],
    inline_join_kept: [
       {
          code: "served-copy-not-served",
@@ -176,6 +162,14 @@ const WARNINGS: Record<
          message: "`j.email` is not classified.",
       },
    ],
+   sql_embed_bare: [
+      {
+         code: "served-copy-not-served",
+         subject: "s",
+         message:
+            "This source is embedded whole by a `.sql()` source's `%{}` (`u` on `duckdb`), which Malloy allows only of a source it can compile to SQL, and its stored table is not one. The served copy leaves this source as written, so its queries are answered live, and the model's other stored sources still serve. To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the source's fields, not its SQL's): the copy then reads its table.",
+      },
+   ],
 };
 
 function warningsFor(problems: ServedCopyProblem[]) {
@@ -190,22 +184,21 @@ function warningsFor(problems: ServedCopyProblem[]) {
 }
 
 describe("the served copy's refusal codes", () => {
-   it("has fourteen reasons", () => {
+   it("has thirteen reasons", () => {
       expect(Object.keys(PROBLEMS)).toEqual([
          "compile_failed",
-         "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
-         "range_not_found",
          "definition_not_parsed",
+         "refinement_left_as_written",
          "pair_join_not_found",
          "pair_not_compiled",
          "fields_not_carried",
          "read_terms_not_kept",
-         "cross_connection_join",
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
+         "sql_embed_bare",
       ]);
    });
 
@@ -240,6 +233,29 @@ describe("the served copy's refusal codes", () => {
       }
    });
 
+   it("carries each reason as the warning's reason field, not only in prose", () => {
+      for (const problem of Object.values(PROBLEMS)) {
+         const [w] = warningsFor([problem]);
+         expect(w.reason).toBe(problem.reason);
+      }
+   });
+
+   it("names the columns a column_types problem carries, with their types", () => {
+      // F-07: the warning said only that some column differed.
+      expect(
+         warningsFor([
+            {
+               reason: "column_types",
+               sourceName: "s",
+               detail:
+                  "column `v` (declared `string[]`) is not in the stored table",
+            },
+         ]).map((w) => w.message),
+      ).toEqual([
+         "This source's stored column types differ from the types the model declares, or one cannot be declared on its table, so the served copy leaves it as written and it answers live: column `v` (declared `string[]`) is not in the stored table.",
+      ]);
+   });
+
    it("words a compile failure that names a source as that source's kept blocks", () => {
       // An extension table that does not compile over its kept blocks: the
       // copy is compiled again with its own blocks only.
@@ -262,20 +278,6 @@ describe("the served copy's refusal codes", () => {
             message:
                "This source's table does not compile with its kept blocks, so the served copy re-roots it with its own blocks only, or leaves it as written.",
          },
-      ]);
-   });
-
-   it("advises inlining a cross-connection join only when it is not inlined and kept", () => {
-      const both = warningsFor([
-         PROBLEMS.inline_join_kept,
-         PROBLEMS.cross_connection_join,
-      ]);
-      expect(both.map((w) => w.message)).toEqual([
-         WARNINGS.inline_join_kept[0].message,
-         WARNINGS.cross_connection_join[0].message.replace(
-            "inline the join (inline=), materialize the joined source into the same destination, or keep this source colocated.",
-            "fix what keeps the inlined join from being answered from its stored columns (the warning on this join says what), materialize the joined source into the same destination, or keep this source colocated.",
-         ),
       ]);
    });
 });

@@ -3,6 +3,12 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { BadRequestError } from "../errors";
+import { logger } from "../logger";
+import { DUCKDB_FATAL_ERROR, fatalErrorType } from "./duckdb_fatal";
+import {
+   introspectionCallInParse,
+   introspectionNameIn,
+} from "./duckdb_introspection";
 
 /**
  * Raw SQL on a managed DuckLake connection (`Connection.managed`) runs only when
@@ -12,7 +18,7 @@ import { BadRequestError } from "../errors";
  * `sql()` sources the compiler already places inside a subquery. It is not a read
  * boundary: a SELECT still reads whatever the session's secrets, catalog role and
  * filesystem reach, so the storage secret's `SCOPE` is what keeps it to
- * the catalog's prefix.
+ * the prefixes of the schemas the view may read.
  *
  * Classified by DuckDB's own parser, the same engine the statement runs on:
  * `json_serialize_sql` serializes SELECT statements only, and answers one entry
@@ -21,7 +27,16 @@ import { BadRequestError } from "../errors";
  */
 let parser: Promise<DuckDBInstance> | undefined;
 
-async function parserInstance(): Promise<DuckDBInstance> {
+// Defined beside the string-literal helpers that must write around it.
+import { DUCKDB_STATEMENT_SEPARATOR } from "./quoting";
+export { DUCKDB_STATEMENT_SEPARATOR };
+
+/** Whether the connector would split `sql` into more than one statement. */
+export function containsStatementSeparator(sql: string): boolean {
+   return sql.includes(DUCKDB_STATEMENT_SEPARATOR);
+}
+
+function parserInstance(): Promise<DuckDBInstance> {
    if (!parser) {
       parser = DuckDBInstance.create(":memory:", {
          threads: "1",
@@ -34,11 +49,92 @@ async function parserInstance(): Promise<DuckDBInstance> {
    return parser;
 }
 
+/**
+ * Drop the cached parser after a fatal DuckDB error so the next parse builds a
+ * new one. It never marks liveness: this parses caller SQL, and one bad
+ * statement must not restart the pod.
+ */
+function resetParserOnFatal(
+   error: unknown,
+   instance: Promise<DuckDBInstance>,
+): void {
+   if (!(error instanceof Error) || !DUCKDB_FATAL_ERROR.test(error.message)) {
+      return;
+   }
+   // Concurrent parses on the same dead instance reset and log it once.
+   if (parser !== instance) return;
+   parser = undefined;
+   // Never closed here: closeSync under a parse still inside connect() frees the database under a threadpool worker (exit 139), and the instance holds no thread.
+   logger.warn("The SQL parser's DuckDB instance was invalidated; resetting", {
+      code: "duckdb_parser_invalidated",
+      fatalType: fatalErrorType(error),
+   });
+}
+
+/**
+ * DuckDB's own parse of `sql`, by `json_serialize_sql`: the statements when
+ * all are SELECT, else the error and its type (`parser` for SQL that does not
+ * parse, `not implemented` for a statement kind it does not serialize).
+ */
+export async function serializeSQL(sql: string): Promise<{
+   error?: boolean;
+   errorType?: string;
+   errorMessage?: string;
+   statements?: unknown[];
+}> {
+   const instance = parserInstance();
+   const connection = await (await instance).connect();
+   try {
+      const prepared = await connection.prepare(
+         "SELECT json_serialize_sql($1::VARCHAR) AS j",
+      );
+      prepared.bindVarchar(1, sql);
+      const rows = await (await prepared.run()).getRowObjectsJson();
+      const parsed = JSON.parse(String(rows[0]?.j)) as {
+         error?: boolean;
+         error_type?: string;
+         error_message?: string;
+         statements?: unknown[];
+      };
+      return {
+         error: parsed.error,
+         errorType: parsed.error_type,
+         errorMessage: parsed.error_message,
+         statements: parsed.statements,
+      };
+   } catch (error) {
+      resetParserOnFatal(error, instance);
+      throw error;
+   } finally {
+      connection.closeSync();
+   }
+}
+
+/**
+ * How many statements DuckDB's own parser reads in `sql` (of any kind), or
+ * undefined when it does not parse.
+ */
+export async function countStatements(
+   sql: string,
+): Promise<number | undefined> {
+   const instance = parserInstance();
+   const connection = await (await instance).connect();
+   try {
+      return (await connection.extractStatements(sql)).count;
+   } catch (error) {
+      resetParserOnFatal(error, instance);
+      return undefined;
+   } finally {
+      connection.closeSync();
+   }
+}
+
 /** How many SELECT statements `sql` holds, or why it is not only SELECTs. */
 export async function classifySelect(
    sql: string,
 ): Promise<{ selects: number } | { refused: string }> {
-   const connection = await (await parserInstance()).connect();
+   const instance = parserInstance();
+   const connection = await (await instance).connect();
    try {
       const prepared = await connection.prepare(
          "SELECT json_serialize_sql($1::VARCHAR) AS j",
@@ -54,18 +150,53 @@ export async function classifySelect(
          return { refused: parsed.error_message ?? "it could not be parsed" };
       }
       return { selects: parsed.statements?.length ?? 0 };
+   } catch (error) {
+      resetParserOnFatal(error, instance);
+      throw error;
    } finally {
       connection.closeSync();
    }
 }
 
-/** Throws a 400 unless `sql` is exactly one SELECT. */
+/**
+ * Throws a 400 unless `sql` is exactly one SELECT that names no refused name
+ * (duckdb_introspection.ts): an introspection function or view, a DuckLake
+ * metadata catalog, a name the lockdown gate refuses, or an attached
+ * database's Postgres system schema.
+ *
+ * The text is judged as the connector will run it: SQL that spells the
+ * connector's statement separator ({@link DUCKDB_STATEMENT_SEPARATOR}) is
+ * refused outright, because the connector would run what follows it as a
+ * separate statement that DuckDB's parser, here, reads as a comment.
+ */
 export async function assertSingleSelect(
    connectionName: string,
    sql: string,
+   kind:
+      | "managed database"
+      | "locked-down DuckDB connection" = "managed database",
 ): Promise<void> {
+   if (containsStatementSeparator(sql)) {
+      throw new BadRequestError(
+         `'${connectionName}' is a ${kind}: raw SQL on it runs only as a single SELECT, ` +
+            `and it contains the DuckDB connector's statement separator comment, ` +
+            `which the connector splits into separate statements wherever it appears ` +
+            `(in a comment or a string literal too).`,
+      );
+   }
    const verdict = await classifySelect(sql);
-   if ("selects" in verdict && verdict.selects === 1) return;
+   if ("selects" in verdict && verdict.selects === 1) {
+      const name =
+         introspectionNameIn(sql) ??
+         introspectionCallInParse((await serializeSQL(sql)).statements);
+      if (name === undefined) return;
+      throw new BadRequestError(
+         `'${connectionName}' is a ${kind}: raw SQL on it may not name '${name}', ` +
+            `because Publisher's DuckDB connections do not expose catalog and ` +
+            `settings introspection, logging, profiling, SQL run from text, ` +
+            `or an attached database beyond its tables, to SQL.`,
+      );
+   }
    const why =
       "refused" in verdict
          ? "it is not a SELECT"
@@ -73,6 +204,6 @@ export async function assertSingleSelect(
            ? "it holds no statement"
            : `it holds ${verdict.selects} statements`;
    throw new BadRequestError(
-      `'${connectionName}' is a managed database: raw SQL on it runs only as a single SELECT, and ${why}.`,
+      `'${connectionName}' is a ${kind}: raw SQL on it runs only as a single SELECT, and ${why}.`,
    );
 }

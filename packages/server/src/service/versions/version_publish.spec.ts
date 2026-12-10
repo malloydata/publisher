@@ -4,7 +4,6 @@
 import { Mutex } from "async-mutex";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import type { VersionPromotionMode } from "../../config";
 import {
@@ -13,12 +12,14 @@ import {
    type PackageVersionErrorReason,
 } from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
-import { initializeSchema } from "../../storage/duckdb/schema";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import {
+   openTempStorage,
+   disposeTempStorage,
+} from "../../test_helpers/temp_storage";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -40,7 +41,6 @@ let store: VersionStore;
 let log: string[];
 let failLoadFor: Set<string>;
 let watchMounted: boolean;
-let descriptions: (string | null | undefined)[];
 let packageLock: Mutex;
 /** Loads of these versions wait, inside their version's lock, until released. */
 let heldLoads: Map<string, Promise<void>>;
@@ -81,28 +81,6 @@ function host(): VersionHost<Loaded> {
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: (packageName) =>
          log.push(`retire unversioned ${packageName}`),
-      ensurePackageRecord: async (packageName, description) => {
-         descriptions.push(description);
-         const existing = await repo.getPackageByName(ENV_ID, packageName);
-         if (!existing) {
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               manifestPath: "",
-               description: description ?? undefined,
-            });
-            return true;
-         }
-         if (description !== undefined) {
-            await repo.updatePackage(existing.id, { description });
-         }
-         return false;
-      },
-      removePackageRecord: async (packageName) => {
-         log.push(`remove record ${packageName}`);
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    };
 }
 
@@ -175,33 +153,22 @@ const versionDirs = () =>
       : [];
 
 beforeEach(async () => {
-   root = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), "version-publish-")),
-   );
-   envPath = path.join(root, "env");
+   ({ root, envPath, db, repo } = await openTempStorage("version-publish-", {
+      id: ENV_ID,
+      name: "env",
+   }));
    sourcesPath = path.join(root, "sources");
-   fs.mkdirSync(envPath);
-   db = new DuckDBConnection(":memory:");
-   await db.initialize();
-   await initializeSchema(db);
-   await db.run(
-      "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, 'env', ?, now(), now())",
-      [ENV_ID, envPath],
-   );
-   repo = createDuckDBRepository(db);
    store = new VersionStore(envPath);
    log = [];
    failLoadFor = new Set();
    watchMounted = false;
-   descriptions = [];
    packageLock = new Mutex();
    heldLoads = new Map();
    loadsWaiting = [];
 });
 
 afterEach(async () => {
-   await db.close();
-   fs.rmSync(root, { recursive: true, force: true });
+   await disposeTempStorage({ db, root });
 });
 
 describe("VersionService.publish", () => {
@@ -224,11 +191,10 @@ describe("VersionService.publish", () => {
          description: "first cut",
          manifestPath: "gs://m/1.json",
          sourceLocation: path.join(sourcesPath, "v1"),
-         archiveStatus: "unarchive",
+         archived: false,
       });
       expect(await latest()).toBe("1.0.0");
-      // The row is made with no description, which is set once committed.
-      expect(descriptions).toEqual([undefined, "Sales package"]);
+      // The row is written with the version, description included.
       expect((await repo.getPackageByName(ENV_ID, PKG))!.description).toBe(
          "Sales package",
       );
@@ -258,13 +224,58 @@ describe("VersionService.publish", () => {
       expect(error).toBeInstanceOf(BadRequestError);
       expect(fs.readdirSync(path.join(envPath, PKG))).toEqual(["old.malloy"]);
       expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
-      // The package row this publish created goes with it.
+      // No package row: it is written only with a committed version.
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
-      expect(log).toEqual([
-         "load sales@1.0.0",
-         "release sales@1.0.0",
-         "remove record sales",
-      ]);
+      expect(log).toEqual(["load sales@1.0.0", "release sales@1.0.0"]);
+   });
+
+   it("a description never brings back a package a racing delete removed", async () => {
+      // A further version publishes without the package lock a package delete
+      // takes, so a delete can land right after its commit. Nothing written
+      // after the commit may create the deleted row again.
+      const svc = service();
+      await publish(svc, source("v1", { version: "1.0.0" }));
+      const commit = repo.commitPublish.bind(repo);
+      repo.commitPublish = (async (...args: Parameters<typeof commit>) => {
+         const committed = await commit(...args);
+         if (args[0].versionId === "2.0.0") {
+            const row = await repo.getPackageByName(ENV_ID, PKG);
+            await repo.deletePackage(row!.id);
+         }
+         return committed;
+      }) as typeof commit;
+      try {
+         await publish(svc, source("v2", { version: "2.0.0" }), {
+            description: "Sales package",
+         });
+      } finally {
+         repo.commitPublish = commit;
+      }
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
+   });
+
+   it("a failure after the version commits cannot keep the old package description beside the new version", async () => {
+      // A crash between the commit and a separate description write left the
+      // new version committed with the old description (F11). The write that
+      // fails here stands for that crash: either both land or neither does.
+      const svc = service();
+      await publish(svc, source("v1", { version: "1.0.0" }), {
+         description: "old description",
+      });
+      repo.setPackageDescription = async () => {
+         throw new Error("crashed after the commit");
+      };
+      await publish(svc, source("v2", { version: "2.0.0" }), {
+         description: "new description",
+      }).catch(() => undefined);
+      const committed = (await repo.getVersion(ENV_ID, PKG, "2.0.0")) !== null;
+      const description = (await repo.getPackageByName(ENV_ID, PKG))!
+         .description;
+      expect(description).toBe(
+         committed ? "new description" : "old description",
+      );
+      expect(committed).toBe(true);
    });
 
    it("refuses a version that does not compile, and the versions already published keep serving", async () => {
@@ -282,11 +293,11 @@ describe("VersionService.publish", () => {
    it("refuses a tree without a version, before anything is placed", async () => {
       await expectReason(
          publish(service(), source("nov", { name: "sales" })),
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectReason(
          publish(service(), source("bad", { version: "one" })),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       expect(versionDirs()).toEqual([]);
    });
@@ -447,7 +458,7 @@ describe("VersionService.publish of a version already published", () => {
       const v1 = source("v1", { version: "1.0.0" });
       await publish(svc, v1);
       await publish(svc, source("v2", { version: "2.0.0" }));
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       await expectReason(publish(svc, v1), "VERSION_ARCHIVED");
    });
 
@@ -514,7 +525,7 @@ describe("VersionService.getLoaded", () => {
       fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
       fs.writeFileSync(path.join(location, "model.malloy"), "edited");
       await expect(service().getLoaded(PKG, "1.0.0")).rejects.toThrow(
-         /missing and could not be fetched again/,
+         /no longer holds what was published/,
       );
    });
 

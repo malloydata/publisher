@@ -8,22 +8,15 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Freshness gate on the storage tier — enforced, uniform with in-warehouse
+# Freshness gate on a stored table — enforced per fallback
 
-`storage=` is a placement choice, orthogonal to freshness: the DuckLake serve path
-honors `{window, fallback}` the SAME way the colocated serve does (see
-`freshness-window-in-warehouse`). When a bound entry is stale past its window, the
-query's pin decides per `fallback`: `stale_ok` keeps reading the table, and `live`
-leaves it out, so the served copy keeps the source as written and the query is
-answered live — the same pin that leaves a stale colocated entry out of the build
-manifest. This scenario drives
-both outcomes on the storage tier: `stale_ok` keeps serving the (stale) lake table;
-`live` recomputes from the source warehouse. Drop `storage=` (a colocated build)
-and the freshness behavior is identical — placement is orthogonal to freshness.
+A bound table honors `{window, fallback}`. When a bound entry is stale past its
+window, the query's pin decides per `fallback`: `stale_ok` keeps reading the
+table, and `live` leaves it out of the build manifest, so the query is answered
+live. This scenario drives both outcomes: `stale_ok` keeps serving the (stale)
+stored table; `live` recomputes from the source warehouse.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.fr_orders
 
@@ -40,7 +33,7 @@ and the freshness behavior is identical — placement is orthogonal to freshness
 
 source: orders is orders_pg.table('public.fr_orders')
 
-#@ persist name="fr_daily" storage=lake
+#(materialize) name="fr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -49,7 +42,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query base
 
@@ -66,7 +59,7 @@ Expect:
 
 ## Mutate orders_pg.fr_orders
 
-Change the source so a live recompute (`1150`) differs from the lake snapshot.
+Change the source so a live recompute (`1150`) differs from the stored snapshot.
 
 | order_id:int | order_date:date | amount:num |
 | ------------ | --------------- | ---------- |
@@ -75,11 +68,11 @@ Change the source so a live recompute (`1150`) differs from the lake snapshot.
 ## Bind fr (asof=2000-01-01T00:00:00Z, fresh=1, fallback=stale_ok)
 
 Bind the entry stale-past-window (`dataAsOf` = year 2000, 1s window) with
-`stale_ok` — keep serving the stale lake table.
+`stale_ok` — keep serving the stale stored table.
 
 ## Query base (again)
 
-Still `150` ⇒ `stale_ok` serves the stale lake table (does not recompute).
+Still `150` ⇒ `stale_ok` serves the stale stored table (does not recompute).
 
 Expect:
 
@@ -94,8 +87,8 @@ Same stale entry, now `fallback=live` — the query's pin leaves the table out.
 
 ## Query base (again)
 
-Live ⇒ `1150`. The storage serve honored the window and recomputed from the source
-warehouse — the same outcome the in-warehouse path gives (`freshness-window-in-warehouse`).
+Live ⇒ `1150`. The serve honored the window and recomputed from the source
+warehouse.
 
 Expect:
 

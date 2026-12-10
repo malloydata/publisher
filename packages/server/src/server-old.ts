@@ -16,12 +16,12 @@
  *   the `environments`-keyed payload.
  */
 
+import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
 import { DatabaseController } from "./controller/database.controller";
 import { MaterializationController } from "./controller/materialization.controller";
-import { LegacyReportController } from "./controller/legacy_report.controller";
 import { ModelController } from "./controller/model.controller";
 import {
    PackageController,
@@ -29,21 +29,25 @@ import {
 } from "./controller/package.controller";
 import { QueryController } from "./controller/query.controller";
 import { BadRequestError } from "./errors";
+import { parseNonNegativeIntParam } from "./query_param_utils";
 import { logger, redactSensitive } from "./logger";
 import { accessIdentityOf } from "./service/access_record";
-import { notebookCellHandlers } from "./routes/deprecated";
 import {
    apiRoute,
+   disconnectSignal,
    recordGateRefusal,
    wildcardParam,
 } from "./routes/json_route";
 import type { QuerySlots } from "./query_concurrency";
 import { normalizeQueryArray } from "./query_param_utils";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    queryVersionRefOf,
    assertNoCollectionReload,
+   assertNoDropTables,
+   limitParam,
    versionRefOf,
 } from "./route_params";
 import { processStorageDestinationsOrThrow } from "./service/connection_config";
@@ -98,7 +102,6 @@ export function registerLegacyRoutes(
       materializationController,
       querySlots,
    } = controllers;
-   const legacyReportController = new LegacyReportController(environmentStore);
    // ── projects (== environments) ──────────────────────────────────────────
    app.get(
       `${LEGACY_API_PREFIX}/projects`,
@@ -140,7 +143,11 @@ export function registerLegacyRoutes(
    app.patch(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // As /api/v0: only the environment the URL names.
+         const environment = await environmentStore.updateEnvironment(
+            req.params.projectName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );
@@ -163,6 +170,19 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/connections`,
       apiRoute((req) =>
          connectionController.listConnections(req.params.projectName),
+      ),
+   );
+   // A proxy's extract describe, which db-publisher's connectionUri (the
+   // `/projects` form) reaches here.
+   app.post(
+      `${conn}/extractDescribe`,
+      querySlots.middleware,
+      apiRoute((req) =>
+         connectionController.describeExtract(
+            req.params.projectName,
+            req.params.connectionName,
+            req.body,
+         ),
       ),
    );
    app.get(
@@ -248,6 +268,30 @@ export function registerLegacyRoutes(
                req.params.schemaName,
                req.params.tablePath,
                packageName(req),
+               undefined,
+               { include: includeParam(req, TABLE_INCLUDES) },
+            ),
+         ),
+      );
+      // The stats route, on the path a `publisher` proxy connection
+      // whose connectionUri is a `/projects/...` one forwards to.
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.projectName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               undefined,
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
+               },
             ),
          ),
       );
@@ -444,41 +488,6 @@ export function registerLegacyRoutes(
       }),
    );
 
-   // ── notebooks ───────────────────────────────────────────────────────────
-   app.get(
-      `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/notebooks`,
-      apiRoute(async (req) => {
-         return legacyReportController.listNotebooks(
-            req.params.projectName,
-            req.params.packageName,
-            versionRefOf(req),
-         );
-      }),
-   );
-
-   // Before the general getNotebook wildcard, so it does not swallow `/cells/{i}`.
-   app.get(
-      `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/notebooks/*/cells/:cellIndex`,
-      ...notebookCellHandlers(legacyReportController, {
-         environmentParam: "projectName",
-         legacy: true,
-         querySlots,
-      }),
-   );
-
-   app.get(
-      `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/notebooks/*?`,
-      apiRoute(async (req) => {
-         const notebookPath = wildcardParam(req);
-         return legacyReportController.getNotebook(
-            req.params.projectName,
-            req.params.packageName,
-            notebookPath,
-            versionRefOf(req),
-         );
-      }),
-   );
-
    // ── databases ───────────────────────────────────────────────────────────
    app.get(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/databases`,
@@ -510,12 +519,8 @@ export function registerLegacyRoutes(
    app.get(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/materializations`,
       apiRoute(async (req) => {
-         const limit = req.query.limit
-            ? parseInt(req.query.limit as string, 10)
-            : undefined;
-         const offset = req.query.offset
-            ? parseInt(req.query.offset as string, 10)
-            : undefined;
+         const limit = limitParam(req);
+         const offset = parseNonNegativeIntParam(req.query.offset);
          const builds = await materializationController.listMaterializations(
             req.params.projectName,
             req.params.packageName,
@@ -559,12 +564,11 @@ export function registerLegacyRoutes(
    app.delete(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/materializations/:materializationId`,
       apiRoute(async (req, res) => {
-         const dropTables = booleanParam(req, "dropTables");
+         assertNoDropTables(req);
          await materializationController.deleteMaterialization(
             req.params.projectName,
             req.params.packageName,
             req.params.materializationId,
-            { dropTables },
          );
          res.status(204).send();
       }),

@@ -7,7 +7,6 @@ import {
    type Connection,
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyConfig,
    Model as MalloyModel,
    modelDefToModelInfo,
    Runtime,
@@ -39,15 +38,10 @@ import { QueryPrivileges } from "./model_query_request";
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
 
-/**
- * Install PERSIST_STORAGE_MODE=`mode` for this test, before its model is built;
- * every other setting is at its default.
- */
-function setStorageMode(mode: string): void {
+/** Install the default settings for this test, before its model is built. */
+function useDefaultSettings(): void {
    restoreSettings?.();
-   restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: mode },
-   }).restore;
+   restoreSettings = installSettings({}).restore;
 }
 
 afterEach(() => {
@@ -356,7 +350,7 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
    it(
       "builds the served copy's QueryModel once, not per query",
       async () => {
-         setStorageMode("on");
+         useDefaultSettings();
          const text = `source: qm_orders is duckdb.sql("SELECT 10 AS amount") extend {
   measure: total is amount.sum()
 }
@@ -392,18 +386,13 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
                modelDef,
                modelInfo: modelDefToModelInfo(modelDef),
             });
-            const serveConfig = new MalloyConfig({ connections: {} });
-            serveConfig.wrapConnections(
-               () => new FixedConnectionMap(connMap, "duckdb"),
-            );
-            model.setServeDestinationConfig(() => serveConfig);
             model.setServedCopyContext(dir, connMap);
             model.setServeBindings([
                {
                   kind: "persist",
-                  tier: "storage",
+                  tier: "database",
                   sourceName: "qm_orders",
-                  destinationName: "duckdb",
+                  connectionName: "duckdb",
                   virtualHandle: "qm_orders_h",
                   tablePath: "qm_orders_mz",
                   schema: [{ name: "amount", type: "BIGINT" }],

@@ -1,12 +1,19 @@
 {
   "bind": {
     "buildErrors": {},
-    "built": [],
-    "verdicts": [],
+    "built": [
+      {
+        "name": "daily_orders",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [
+      "daily_orders:serves"
+    ],
     "warnings": [
       {
-        "code": "persist-not-built",
-        "message": "#@ persist source \"daily_orders\" is not built, so it is answered live: it declares refresh=\"incremental\", which is not supported on dialect \"duckdb\". Incremental refresh reads a bounded watermark range out of the source and applies it transactionally, so it is enabled only where the publisher has proven both: postgres, snowflake, standardsql (BigQuery). Use refresh=\"full\" to build it; the supported set widens in a later release.",
+        "code": "incremental-no-merge-key",
+        "message": "is refresh=\"incremental\" with no merge_key=, so each refresh REPLACES the watermark range it just computed. Two consequences worth checking: (a) a row that is later restated with an ADVANCED watermark value appears twice rather than replacing its predecessor, since the older row sits below the new range — declare merge_key= with the row's identity dimensions if that happens; (b) if the destination table is not partitioned or clustered on \"order_date\", the range DELETE may re-read the whole table on every run.",
         "subject": "daily_orders"
       }
     ]
@@ -41,7 +48,15 @@
       "equalToLive": true,
       "malloy": "run: daily_orders -> { aggregate: n is count() }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "daily_orders",
+            "tableId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2"
+          }
+        ],
         "notConsidered": [],
         "query": {
           "filteredBy": [],
@@ -50,60 +65,21 @@
           "sourceName": "daily_orders"
         },
         "servedBy": {
-          "kind": "live"
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
+          "tableSql": "sha256:0876d5130fc61a6d",
+          "tier": "database",
+          "via": "served_copy"
         },
         "warnings": []
       },
       "query": "count daily_orders",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "ca78588a9c998079",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:count()"
-          ],
-          "source": "daily_orders",
-          "stages": 1
-        },
-        "source": "daily_orders"
-      },
-      "equalToLive": true,
-      "malloy": "run: daily_orders -> { aggregate: n is count() }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [],
-          "measures": [],
-          "sourceName": "daily_orders"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "count daily_orders",
-      "servedBy": "live",
-      "servedFrom": null,
+      "servedBy": "materialized",
+      "servedFrom": "database",
       "switch": "on"
     }
   ]

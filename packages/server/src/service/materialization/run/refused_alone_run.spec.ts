@@ -3,7 +3,6 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { unrecordedAudit } from "../../access_record";
 import type {
@@ -11,16 +10,18 @@ import type {
    ResourceRepository,
 } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
-import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
-import { initializeSchema } from "../../../storage/duckdb/schema";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { Environment } from "../../environment";
-import type { EnvironmentStore } from "../../environment_store";
 import { parsePackageName } from "../../identity";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { MaterializationService } from "./materialization_service";
 import { BuildPlanUnavailableError } from "../../../errors";
+import {
+   openTempStorage,
+   disposeTempStorage,
+} from "../../../test_helpers/temp_storage";
+import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 
 /**
  * One source's VALID annotation Publisher cannot build refuses that source
@@ -42,9 +43,9 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'a')) AS t(k, who)")`,
-   // Valid, but DuckDB cannot refresh incrementally: refused alone.
+   // Valid, but a window field cannot be refreshed incrementally: refused alone.
    '#@ persist refresh="incremental" watermark="k"',
-   "source: inc is base -> { group_by: k, who }",
+   "source: inc is base -> { group_by: k, who; calculate: prev is lag(k) }",
    "#@ persist",
    "source: summary is base -> { group_by: who; aggregate: n is count() }",
    "",
@@ -63,38 +64,29 @@ describe("a run beside a source refused alone", () => {
       restoreSettings = installSettings({
          env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
       }).restore;
-      root = fs.realpathSync(
-         fs.mkdtempSync(path.join(os.tmpdir(), "refused-alone-run-")),
-      );
-      envPath = path.join(root, "env");
-      fs.mkdirSync(envPath);
+      ({ root, envPath, db, repo } = await openTempStorage(
+         "refused-alone-run-",
+         {
+            id: ENV_ID,
+            name: ENV,
+         },
+      ));
       writePackageFiles(
          path.join(envPath, "pa"),
          { "model.malloy": MODEL },
          { manifest: { name: "pa", description: "fixture" } },
       );
-      db = new DuckDBConnection(":memory:");
-      await db.initialize();
-      await initializeSchema(db);
-      await db.run(
-         "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, ?, ?, now(), now())",
-         [ENV_ID, ENV, envPath],
-      );
-      repo = createDuckDBRepository(db);
       env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
       await env.addPackage("pa");
-      const store = {
-         storageManager: { getRepository: () => repo },
-         getEnvironment: async () => env,
-         getLoadedEnvironments: () => [env],
-      } as unknown as EnvironmentStore;
-      service = new MaterializationService(store);
+      service = serviceOverEnvironment(
+         () => repo,
+         () => env,
+      );
    });
 
    afterEach(async () => {
       await env.closeAllConnections().catch(() => undefined);
-      await db.close();
-      fs.rmSync(root, { recursive: true, force: true });
+      await disposeTempStorage({ db, root });
       restoreSettings();
    });
 
@@ -152,7 +144,7 @@ describe("a run beside a source refused alone", () => {
          autoRunTableName(ENV, "pa", "summary", { modelPath: "model.malloy" }),
       ]);
       expect(await rows("run: inc -> { select: k, who; order_by: k }")).toEqual(
-         await rows("run: base -> { select: k, who; order_by: k }"),
+         await rows("run: base -> { group_by: k, who; order_by: k }"),
       );
    });
 
@@ -186,57 +178,5 @@ describe("a run beside a source refused alone", () => {
       expect(run.error).toContain("no watermark=");
       expect(run.error).toContain("[persist-invalid]");
       expect(await tables()).toEqual([]);
-   });
-
-   it("under PERSIST_COLLISION_ENFORCE=false, builds neither source an author's name= puts on one table, and the rest", async () => {
-      const { restore } = installSettings({
-         env: {
-            PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PERSIST_COLLISION_ENFORCE: "false",
-         },
-      });
-      try {
-         fs.writeFileSync(
-            path.join(envPath, "pa", "model.malloy"),
-            [
-               "##! experimental.persistence",
-               `source: base is warehouse.sql("SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS t(k, who)")`,
-               '#@ persist name="dup"',
-               "source: one is base -> { group_by: who }",
-               '#@ persist name="dup"',
-               "source: two is base -> { group_by: k }",
-               "#@ persist",
-               "source: summary is base -> { group_by: who; aggregate: n is count() }",
-               "",
-            ].join("\n"),
-         );
-         await env.getPackage(parsePackageName("pa"), true);
-         const run = await build();
-         expect(run.status).toBe("MANIFEST_FILE_READY");
-         // Nothing at dup: neither overwrote the other.
-         expect(await tables()).toEqual([
-            autoRunTableName(ENV, "pa", "summary", {
-               modelPath: "model.malloy",
-            }),
-         ]);
-         const refused = Object.values(
-            (
-               run.metadata as {
-                  refusedSources?: Record<
-                     string,
-                     { name: string; reason: string }
-                  >;
-               }
-            )?.refusedSources ?? {},
-         )
-            .map((r) => [r.name, r.reason])
-            .sort();
-         expect(refused).toEqual([
-            ["one", "table_name_collision"],
-            ["two", "table_name_collision"],
-         ]);
-      } finally {
-         restore();
-      }
    });
 });

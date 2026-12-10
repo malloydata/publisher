@@ -18,9 +18,6 @@ alone and answered live; only a valid one Publisher cannot build is.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-- PUBLISHER_PACKAGE_VERSIONING: off
 
 ## Data orders_pg.pcs_orders
 
@@ -34,7 +31,7 @@ alone and answered live; only a valid one Publisher cannot build is.
 ```malloy
 ##! experimental.persistence
 
-#(materialize) name="pcs_orders" storage=lake partition="org_id"
+#(materialize) name="pcs_orders_t" partition="org_id"
 source: orders is orders_pg.sql('SELECT order_id, org_id, amount FROM public.pcs_orders')
 ```
 
@@ -45,7 +42,7 @@ stored.
 
 ## Republish refused pcs
 
-cites: #(materialize) no longer reads `partition=`; remove it
+cites: `partition=` is no longer read on `#(materialize)`; remove it
 
 ## Build refused pcs
 

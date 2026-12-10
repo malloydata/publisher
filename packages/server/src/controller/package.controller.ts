@@ -1,27 +1,26 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
    type ReloadTrigger,
 } from "../package_state_metrics";
 import { components } from "../api";
-import { normalizeModelPath } from "../constants";
 import {
    getVersionPromotionMode,
    isPackageInlineFieldsEnabled,
-   isVersioningEnabled,
 } from "../config";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
    BadRequestError,
-   FrozenConfigError,
    internalErrorToHttpError,
    DryRunCapacityError,
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanUnavailableError,
+   VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
 import type { RetrievalService } from "../retrieval/service";
@@ -29,6 +28,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import { formatPublishRejections } from "../service/publish_checks";
+import { refuseUnderSimulation } from "../service/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -59,26 +59,52 @@ export type ReloadedPackage = {
    metadata: ApiPackage;
    operational: ReturnType<Package["getOperationalFields"]>;
    mode: PackageReloadMode;
+   /** Each materialized item after the reload; undefined when there is none. */
+   materializationSummary?: ApiPackage["materializationSummary"];
 };
 
+/** A reloaded copy's materialization summary, as its response carries it. */
+function reloadedSummary(pkg: Package): {
+   materializationSummary?: ApiPackage["materializationSummary"];
+} {
+   const summary = pkg.materialization().materializationSummary();
+   return summary ? { materializationSummary: summary } : {};
+}
+
 /**
- * Which path a reload took. `in-place` recompiles the tree already on disk and
+ * Which path a reload took. `recompiled` recompiles the tree already on disk and
  * leaves it alone; `reinstalled` re-fetches from the package's install location,
  * which overwrites on-disk edits. `unchanged` answers for a published version,
  * which is immutable: nothing is recompiled or re-fetched.
  */
-export type PackageReloadMode = "in-place" | "reinstalled" | "unchanged";
+export type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
 
 /**
- * Say, on a publish from a location with package versioning off, that the
- * package is installed in place as before versions, and that versions will be
- * required. PackageController says it once per package (see
- * warnedVersioningOff), so a package republished routinely does not repeat it.
+ * The environment's version rules, or a 503 naming it. A publish from a
+ * location is always a version, so an environment with none bound (its row
+ * not written yet, or its write failed) refuses it rather than installing in
+ * place.
  */
-export function warnVersioningOff(packageName: string): void {
-   logger.warn(
-      `Package versioning is off, so package ${packageName} is installed in place, replacing the previous publish, as before versions. Versions will be required in a future release: set PUBLISHER_PACKAGE_VERSIONING=on and give publisher.json a semantic "version" (such as "1.0.0") to publish immutable versions.`,
-      { packageName },
+function requireVersionRules<T>(
+   environmentName: string,
+   versions: T | null,
+): T {
+   if (!versions) throw new VersionRegistryUnboundError(environmentName);
+   return versions;
+}
+
+/**
+ * The refusal of a `PATCH …/packages/{pkg}` that names a new `location` for a
+ * package with no versions (one an earlier release installed in place, or a
+ * directory registered without a location). Installing new content from a
+ * location is a publish, and a publish is always an immutable version, so the
+ * PATCH no longer installs over the unversioned slot: 409
+ * PACKAGE_NOT_VERSIONED, naming the publish that replaces it.
+ */
+function reinstallInPlaceRefused(packageName: string): PackageVersionError {
+   return new PackageVersionError(
+      "PACKAGE_NOT_VERSIONED",
+      `Package ${packageName} has no published versions, and a PATCH no longer installs a new location over it in place. Publish the location as a version instead: give its publisher.json a semantic \`version\` and POST …/packages with {"name": "${packageName}", "location": "<location>"}. Its first publish replaces the unversioned package; to re-fetch the location it was installed from, reload it.`,
    );
 }
 
@@ -116,8 +142,6 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
-   /** Packages (`env/pkg`) already warned that versioning is off, this run. */
-   private warnedVersioningOff = new Set<string>();
    /** Packages with versions (`env/pkg`) already warned that their PATCH is deprecated, this run. */
    private warnedPackagePatch = new Set<string>();
 
@@ -157,8 +181,12 @@ export class PackageController {
          // read that another reload could race.
          metadata = {
             ...reloaded.metadata,
+            reloadMode: reloaded.mode,
             servedRevision: reloaded.operational.servedRevision,
             sourceContentSha: reloaded.operational.sourceContentSha,
+            ...(reloaded.materializationSummary && {
+               materializationSummary: reloaded.materializationSummary,
+            }),
          };
       } else {
          const environment = await this.environmentStore.getEnvironment(
@@ -309,20 +337,21 @@ export class PackageController {
       );
       // A connection edit re-derives the plan; never hand out the old one.
       await pkg.whenBuildPlanCurrent();
+      // Nor one that refuses a source for a container created since: a host
+      // instructs its builds from this plan, so it could never build it.
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      // Bounded: past BUILD_PLAN_REFRESH_WAIT_MS, a 503 with Retry-After,
+      // as for a connection edit's re-derivation.
+      await environment.replanIfContainersAppeared(pkg, { bounded: true });
       if (pkg.isBuildPlanUnavailable()) {
          throw new BuildPlanUnavailableError(
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
          );
       }
-      return (
-         pkg.getBuildPlan() ?? {
-            graphs: [],
-            sources: {},
-            refusedSources: {},
-            omittedSources: [],
-            omittedFiles: [],
-         }
-      );
+      return pkg.getServedBuildPlan();
    }
 
    /**
@@ -389,7 +418,7 @@ export class PackageController {
 
    /**
     * Reload a package and report which path ran: a reinstall overwrites
-    * on-disk edits and an in-place reload does not, so a caller surfacing the
+    * on-disk edits and a recompile does not, so a caller surfacing the
     * reload must be able to say which happened.
     */
    public async reloadPackage(
@@ -407,7 +436,7 @@ export class PackageController {
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failure");
+         recordPackageReload(trigger, "failed");
          throw error;
       }
    }
@@ -442,6 +471,7 @@ export class PackageController {
             metadata: await environment.describePackage(version),
             operational: version.getOperationalFields(),
             mode: "unchanged",
+            ...reloadedSummary(version),
          };
       }
 
@@ -473,7 +503,6 @@ export class PackageController {
                   location,
                   stagingPath,
                ),
-            undefined,
             {
                update: {
                   location,
@@ -487,24 +516,30 @@ export class PackageController {
             metadata: reinstalled.getPackageMetadata(),
             operational: reinstalled.getOperationalFields(),
             mode: "reinstalled",
+            ...reloadedSummary(reinstalled),
          };
       }
+      // An explicit reload reads its tables' columns as the warehouse holds
+      // them now; a watch-mode reload keeps the cached ones.
       const _package = await environment.getPackage(
          parsePackageName(packageName),
          true,
+         { refreshSchemas: true },
       );
       return {
          metadata: _package.getPackageMetadata(),
          operational: _package.getOperationalFields(),
-         mode: "in-place",
+         mode: "recompiled",
+         ...reloadedSummary(_package),
       };
    }
 
    /**
     * `POST …/packages?dryRun=true`: what a publish of the tree at `location`
     * would answer, with nothing installed. A 200 is the package as it would
-    * load, with the `location` it came from and, with versioning on, the
-    * `versionId` it would publish as. It carries no `latestVersion` or
+    * load, with the `location` it came from, the `versionId` it would
+    * publish as, and its build plan, serve verdicts and materialization
+    * summary. It carries no `latestVersion` or
     * `status`: those describe the package being served, which a dry run does
     * not change. Refused on a frozen server like a publish, since it still
     * downloads and loads the caller's content.
@@ -513,9 +548,11 @@ export class PackageController {
       environmentName: string,
       body: ApiPackage,
    ): Promise<ApiPackage> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "publishing a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -530,11 +567,9 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
-      const versioned = Boolean(
-         environment.getVersionService() && isVersioningEnabled(),
-      );
+      requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      if (versioned) versionedPublishFields(body);
+      versionedPublishFields(body);
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -550,18 +585,28 @@ export class PackageController {
             {
                validate: (loaded) => formatPublishRejections(loaded),
                // A versioned publish refuses a tree with no valid version.
-               readVersion: versioned,
+               readVersion: true,
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
-                  const serveVerdicts = await pkg.previewServeVerdicts();
-                  const buildPlan = pkg.getBuildPlan();
+                  const mz = pkg.materialization();
+                  const serveVerdicts = await mz.previewServeVerdicts();
+                  const buildPlan =
+                     pkg.getBuildPlan() && pkg.getServedBuildPlan();
+                  // Each item as a publish would leave it, over the same
+                  // verdicts: the staged copy binds nothing, so none reads
+                  // as built or served from a table.
+                  const materializationSummary = mz.materializationSummary(
+                     undefined,
+                     serveVerdicts,
+                  );
                   return {
                      ...pkg.getPackageMetadata(),
                      location: bodyLocation,
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
+                     ...(materializationSummary && { materializationSummary }),
                   };
                },
             },
@@ -581,13 +626,23 @@ export class PackageController {
    }
 
    async addPackage(environmentName: string, body: ApiPackage) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
       const packageName = body.name;
+      // A manifest the request names would be bound (an install applies it
+      // under its lock, past the guard updatePackage applies), so it is
+      // refused before anything is downloaded. A reload re-applies the
+      // manifest the package already names, which binds nothing under
+      // simulation and so is not refused.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("publishing a package with a manifestLocation");
+      }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -610,16 +665,12 @@ export class PackageController {
       // surface. (At startup/reload we fail safe and only warn — see
       // Package.loadViaWorker.) The rollback differs by path so a rejected
       // publish never destroys user content:
-      //   - location, versioning on: a published version. Its tree was
-      //     downloaded into a fresh folder and the checks run before it is
-      //     recorded, so a failure removes only that download.
-      //   - location, versioning off: the tree was just downloaded into a
-      //     fresh canonical, so validation runs inside installPackage's swap
-      //     window and a failure wipes that download (the existing rollback)
-      //     — nothing pre-existing to lose.
-      //   - no-location: addPackage registered a *pre-existing* user directory,
-      //     so we validate after the fact and `unloadPackage` (evict from
-      //     memory, keep the files) rather than delete it.
+      //   - location: a published version. Its tree was downloaded into a
+      //     fresh folder and the checks run before it is recorded, so a
+      //     failure removes only that download.
+      //   - no-location: addPackage registers a *pre-existing* user
+      //     directory. The checks run on the loaded package before it is
+      //     served, so a refusal never serves it and never touches the files.
       let result;
       try {
          if (body.location) {
@@ -634,55 +685,22 @@ export class PackageController {
                   bodyLocation,
                   stagingPath,
                );
-            // Versioning on: the tree is published as the immutable version
-            // its publisher.json declares, and one that declares none is
-            // refused (400).
-            if (versions && isVersioningEnabled()) {
-               return await this.publishVersion(
-                  versions,
-                  packageName,
-                  download,
-                  bodyLocation,
-                  body,
-               );
-            }
-            // Versioning off (PUBLISHER_PACKAGE_VERSIONING=off): installed in
-            // place, as every publish from a location was before versions,
-            // whatever its publisher.json declares. Versions already published
-            // are not replaced.
-            if (versions && (await versions.isVersioned(packageName))) {
-               throw new PackageVersionError(
-                  "PACKAGE_IS_VERSIONED",
-                  `Package ${packageName} has published versions, which are immutable, and package versioning is off, so this publish would replace them. Set PUBLISHER_PACKAGE_VERSIONING=on to publish a new version.`,
-               );
-            }
-            const warnKey = `${environmentName}/${packageName}`;
-            if (!this.warnedVersioningOff.has(warnKey)) {
-               this.warnedVersioningOff.add(warnKey);
-               warnVersioningOff(packageName);
-            }
-            result = await environment.installPackage(
+            // The tree is published as the immutable version its
+            // publisher.json declares, and one that declares none is refused
+            // (400). Never installed in place: an environment whose version
+            // rules are not bound refuses it (503).
+            return await this.publishVersion(
+               requireVersionRules(environmentName, versions),
                packageName,
                download,
-               (pkg) => formatPublishRejections(pkg),
-               // Record the location and bind the manifest under the install's
-               // own lock; the downloaded publisher.json carries neither.
-               // Without the location a later PATCH to it could not be told
-               // from new content; without the manifest the package would
-               // serve live until the drift check reloaded it.
-               {
-                  update: {
-                     location: bodyLocation,
-                     // A null or empty value has nothing to revert and would
-                     // only recompile a second time.
-                     ...(body.manifestLocation
-                        ? { manifestLocation: body.manifestLocation }
-                        : {}),
-                  },
-               },
+               bodyLocation,
+               body,
             );
          } else {
-            result = await environment.addPackage(packageName);
+            result = await environment.addPackage(packageName, {
+               refreshSchemas: true,
+               validate: (pkg) => formatPublishRejections(pkg),
+            });
          }
       } catch (error) {
          // A 5xx is an operator's problem the caller may never show one, so
@@ -708,16 +726,6 @@ export class PackageController {
       // Should never happen; fail loudly rather than skip validation below.
       if (!result) {
          throw new Error(`Failed to create package ${packageName}`);
-      }
-
-      if (!body.location) {
-         const invalidMsg = formatPublishRejections(result);
-         if (invalidMsg) {
-            await environment.unloadPackage(packageName).catch(() => {
-               /* best-effort; the package is not persisted below */
-            });
-            throw new BadRequestError(invalidMsg);
-         }
       }
 
       await this.environmentStore.addPackageToDatabase(
@@ -747,14 +755,17 @@ export class PackageController {
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
          validate: (pkg) => formatPublishRejections(pkg),
+         refreshSchemas: true,
       });
       return published.loaded;
    }
 
    public async deletePackage(environmentName: string, packageName: string) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a package",
+      );
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -765,11 +776,13 @@ export class PackageController {
       let recordsRemoved = false;
       const result = await environment.deletePackage(packageName, {
          removeRecords: async () => {
-            await this.environmentStore.deletePackageFromDatabase(
-               environmentName,
-               packageName,
-            );
+            const deleted =
+               await this.environmentStore.deletePackageFromDatabase(
+                  environmentName,
+                  packageName,
+               );
             recordsRemoved = true;
+            return deleted;
          },
       });
       if (!recordsRemoved) {
@@ -790,8 +803,15 @@ export class PackageController {
       // Deprecated, and kept working for callers that predate versions: count
       // every request, whatever it answers.
       recordDeprecatedUsage("package_patch");
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a package",
+      );
+      // Before any field applies: a versioned package's description would
+      // otherwise be written ahead of the refused bind.
+      if (body.manifestLocation) {
+         refuseUnderSimulation("binding a package's manifest");
       }
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
@@ -817,60 +837,32 @@ export class PackageController {
       // A `location` equal to the installed one is a metadata update (e.g. an
       // orchestrator's rebind after a materialization build), not a
       // reinstall: content does not change under one URI. To re-fetch, reload.
+      // Any other location is refused. A non-string location (null) names
+      // nothing to fetch.
       //
       // Decide against the copy resident once nothing is loading: mid-install
       // the resident copy is about to be replaced, so deciding against it
-      // could double-install an in-flight location or treat a failed install
-      // as installed. A non-string location (null) names nothing to fetch.
+      // could take an in-flight install of the same location for a new one.
+      // A package not resident here (after a restart, say) is loaded first,
+      // whatever the PATCH carries, so it is judged by the location it
+      // records and the update below finds it; a name that is no package
+      // answers 404 rather than being installed.
       await environment.awaitPackageLoads(packageName);
-      const installedFrom = environment
-         .peekPackage(packageName)
-         ?.getPackageMetadata().location;
-      const reinstall =
+      const target =
+         environment.peekPackage(packageName) ??
+         (await environment.getPackage(parsePackageName(packageName), false));
+      if (
          typeof body.location === "string" &&
          body.location !== "" &&
-         body.location !== installedFrom;
-      // A change a reload would discard is refused (see admitPatch), judged
-      // under the package lock against the metadata the apply sees: for a
-      // reinstall, the tree it fetches, whose publisher.json is what a reload
-      // keeps, and the package it replaces.
-      let result: ApiPackage;
-      if (reinstall) {
-         // Download to staging without the lock, then swap under it. Explores
-         // are validated inside the swap window so a rejection rolls back to
-         // the previous tree. The rest of the body is applied in the same lock
-         // hold; a bad policy there 400s with the new tree in place.
-         const bodyLocation = body.location as string;
-         const installed = await environment.installPackage(
-            packageName,
-            (stagingPath) =>
-               this.downloadInto(
-                  environmentName,
-                  packageName,
-                  bodyLocation,
-                  stagingPath,
-               ),
-            (pkg) =>
-               formatPublishRejections(
-                  pkg,
-                  body.explores?.map(normalizeModelPath),
-               ),
-            {
-               update: body,
-               admit: (update, fetched, previous) =>
-                  admitPatch(packageName, update, fetched, {
-                     location: bodyLocation,
-                     previous,
-                  }),
-            },
-         );
-         result = installed.getPackageMetadata();
-      } else {
-         result = await environment.updatePackage(packageName, body, {
-            admit: (update, resident) =>
-               admitPatch(packageName, update, resident),
-         });
+         body.location !== target.getPackageMetadata().location
+      ) {
+         throw reinstallInPlaceRefused(packageName);
       }
+      // A change a reload would discard is refused (see admitPatch), judged
+      // under the package lock against the metadata the update applies to.
+      const result = await environment.updatePackage(packageName, body, {
+         admit: (update, resident) => admitPatch(packageName, update, resident),
+      });
       await this.environmentStore.addPackageToDatabase(
          environmentName,
          packageName,

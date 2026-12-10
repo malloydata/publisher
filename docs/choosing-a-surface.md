@@ -26,7 +26,7 @@ The one-line version:
   - **Grid**: you are monitoring. One grid behind a shared filter row, read at a glance.
 - **HTML data app.** You are shipping a product. Custom page, total control, built with AI.
 
-A report's layout is one property in its tag (`layout=linear` or `layout=grid`), not a choice of
+A report's layout is one property in its tag (`layout="linear"` or `layout="grid"`), not a choice of
 document type: both layouts get the same filters, drill, builder, lint and API, and switching one to the
 other is a one-property edit in the Console builder or the file. So the real decision is report or data
 app; the layout can change later at no cost.
@@ -116,7 +116,7 @@ error handling. Guide: [html-data-apps.md](html-data-apps.md). Try
 - Given-scoped filtering and query caps apply as usual, because the page asks the same endpoints every
   other surface asks. **`#(access_filter)` is the exception, and it follows from the author-code property
   rather than from the endpoint:** because the page controls its own requests, it can send
-  `x-publisher-bypass-authorize` carrying the configured `PUBLISHER_BYPASS_AUTHORIZE_SECRET` and skip gate
+  `x-publisher-bypass-authorize` carrying the configured `PUBLISHER_AUTHORIZE_BYPASS_SECRET` and skip gate
   evaluation, on any deployment that has set that secret and does not strip the header at its edge
   ([authorize.md](authorize.md#authorize-bypass-for-trusted-data-management-callers),
   [authorize-bypass-deployment.md](authorize-bypass-deployment.md)). Sending a custom header takes
@@ -140,7 +140,7 @@ it is an HTML data app.
 
 1. **Does it need custom design, branding, or interactions beyond renderer tags?** → **HTML data app**.
 2. **Otherwise it is a report.** Prose between the numbers, an order the reader should follow →
-   **`layout=linear`**. A recurring, at-a-glance view behind shared filters → **`layout=grid`**.
+   **`layout="linear"`**. A recurring, at-a-glance view behind shared filters → **`layout="grid"`**.
 3. **Is the host an application of your own?** The supported paths are an HTML data app dropped in with
    `Publisher.embed`, or the [REST and MCP APIs](api-overview.md). A React host can also render the
    Console's own components directly, `<Report>` included, but that is an internal building block whose

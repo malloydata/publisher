@@ -12,6 +12,8 @@ It cannot just be dropped: `--init` is also what makes the server read
 `publisher.config.json` rather than the database, so a config edit does not
 take without it. Both halves are pinned here.
 """
+import io
+import contextlib
 import json
 import pathlib
 import sys
@@ -235,6 +237,24 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         self.assertIn("do not report discoverability findings", line)
         self.assertNotIn("semantic index", line)
 
+    def test_lexical_with_a_withheld_key_is_not_called_a_missing_provider(self):
+        status, line = self.warm([{"embeddingIndex": {
+            "status": "lexical", "reason": "credential-withheld"}}])
+        self.assertEqual(status, "lexical")
+        self.assertNotIn("no embedding provider", line)
+        self.assertIn("holds no key for now", line)
+        self.assertIn("re-run", line)
+
+    def test_lexical_after_a_failed_rebuild_names_the_failure_and_the_retry(self):
+        status, line = self.warm([{"embeddingIndex": {
+            "status": "lexical", "reason": "cooldown",
+            "lastError": {"message": "429 from provider",
+                          "retryAt": "2026-12-06T10:00:00Z"}}}])
+        self.assertEqual(status, "lexical")
+        self.assertNotIn("no embedding provider", line)
+        self.assertIn("429 from provider", line)
+        self.assertIn("2026-12-06T10:00:00Z", line)
+
     def test_error_is_terminal_and_prints_the_reason_and_the_message(self):
         status, line = self.warm([{"embeddingIndex": {
             "status": "error", "reason": "provider-error",
@@ -266,6 +286,24 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
 
 
 class ServerCmd(unittest.TestCase):
+    def test_a_model_query_is_not_cut_at_the_default_1000_rows(self):
+        # The flag is query.defaultRowLimit's derived name, and the value is
+        # query.maxRows's default, past which the server refuses the query.
+        src = pathlib.Path(__file__).resolve().parents[3] / "packages" / "server" / "src"
+        if not (src / "constants.ts").is_file():
+            self.skipTest("not in a clone of the Publisher repository")
+        import re
+        consts = (src / "constants.ts").read_text()
+        max_rows = int(re.search(r"DEFAULT_MAX_QUERY_ROWS = ([\d_]+)", consts)[1].replace("_", ""))
+        self.assertIn('key: "query.defaultRowLimit"', (src / "settings" / "registry" / "query.ts").read_text())
+        self.assertEqual(serve.HARNESS_ROW_LIMIT, max_rows)
+        cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False)
+        self.assertEqual(cmd[cmd.index("--query-default-row-limit") + 1], str(max_rows))
+        # An older release is given the variable every release reads instead.
+        old = serve.server_cmd(serve.npx_launch("0.11.0"), pathlib.Path("/root"), 4811, 4040,
+                               seed=False, derived=False)
+        self.assertNotIn("--query-default-row-limit", old)
+
     def test_seeding_passes_init(self):
         cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040,
                                seed=True)
@@ -286,16 +324,33 @@ class ServerCmd(unittest.TestCase):
             with self.subTest(seed=seed):
                 cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811,
                                        4040, seed=seed)
-                self.assertEqual(cmd[cmd.index("--server_root") + 1], "/root")
+                self.assertEqual(cmd[cmd.index("--root") + 1], "/root")
                 self.assertEqual(cmd[cmd.index("--port") + 1], "4811")
-                self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
+                self.assertEqual(cmd[cmd.index("--mcp-port") + 1], "4040")
+
+    def test_without_a_clone_the_pinned_release_runs_through_npx(self):
+        cmd = serve.server_cmd(serve.npx_launch("0.12.5"), pathlib.Path("/root"),
+                               4811, 4040, seed=False)
+        self.assertEqual(cmd[:3], ["npx", "-y", "@malloy-publisher/server@0.12.5"])
+        self.assertIn("--no-mcp-config-file-enabled", cmd)
+        self.assertEqual(serve.npx_launch(None)[2], "@malloy-publisher/server@latest")
+
+    def test_a_release_before_the_derived_names_gets_the_names_it_reads(self):
+        self.assertFalse(serve.derived_names("0.12.2"))
+        self.assertTrue(serve.derived_names("0.12.3"))
+        self.assertTrue(serve.derived_names(None))
+        cmd = serve.server_cmd(serve.npx_launch("0.11.0"), pathlib.Path("/root"), 4811, 4040,
+                               seed=False, derived=False)
+        self.assertIn("--no-mcp-config", cmd)
+        self.assertEqual(cmd[cmd.index("--server_root") + 1], "/root")
+        self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
 
     def test_a_second_server_gets_its_own_mcp_port(self):
         # Two Publishers on one machine (the model under test and the truth
         # server) collide on the default MCP port otherwise.
         cmd = serve.server_cmd(SERVER, pathlib.Path("/r2"), 4812, 4102,
                                seed=False)
-        self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4102")
+        self.assertEqual(cmd[cmd.index("--mcp-port") + 1], "4102")
 
 
 def a_set(toml: str, truth_package: bool = True) -> pathlib.Path:
@@ -328,6 +383,24 @@ class Roles(unittest.TestCase):
         self.assertEqual(got, {"frozenConfig": False, "environments": [
             {"name": "examples", "connections": [], "packages": [
                 {"name": "storefront", "location": str((d / "pkg").resolve())}]}]})
+
+    def test_the_model_role_takes_its_connections_and_destinations_from_the_environment_file(self):
+        env = {"connections": [{"name": "lake", "type": "ducklake", "managed": True}],
+               "storageDestinations": [{"name": "lake", "type": "ducklake"}]}
+        d = a_set(TOML.replace('mcp_port = 4040', 'mcp_port = 4040\nenvironment_file = "env.json"'))
+        (d / "env.json").write_text(json.dumps(env))
+        (e,) = serve.role_config(serve.config.load(d), "model")["environments"]
+        self.assertEqual((e["connections"], e["storageDestinations"]),
+                         (env["connections"], env["storageDestinations"]))
+        # Never the truth server's: it serves only the history package.
+        (t,) = serve.role_config(serve.config.load(d), "truth")["environments"]
+        self.assertEqual(t["connections"], [])
+        self.assertNotIn("storageDestinations", t)
+        # A key it does not know is refused, not dropped.
+        (d / "env.json").write_text(json.dumps({"storageDestination": []}))
+        with self.assertRaises(SystemExit) as e:
+            serve.role_config(serve.config.load(d), "model")
+        self.assertIn("got ['storageDestination']", str(e.exception))
 
     def test_the_truth_role_serves_only_the_truth_package(self):
         # This is the heredoc the tour README used to have people paste.
@@ -448,6 +521,27 @@ class Roles(unittest.TestCase):
         self.assertIn(str(pathlib.Path("no/such/server").resolve()),
                       str(e.exception))
 
+    def test_a_server_that_reports_init_failed_is_a_failed_start(self):
+        """Its port can answer while storage failed; its own signal decides."""
+        d = a_set(TOML)
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        (root / "publisher.log").write_text("PUBLISHER_INIT_FAILED from an earlier start\n")
+        pub = pathlib.Path(tempfile.mkdtemp(prefix="serve-pub-"))
+        (pub / "dist").mkdir()
+        (pub / "dist" / "server.mjs").write_text("")
+        says = [sys.executable, "-c",
+                "import time; print('PUBLISHER_INIT_FAILED error=lock', flush=True); time.sleep(30)"]
+        out = io.StringIO()
+        with mock.patch.object(serve, "listening", return_value=False), \
+             mock.patch.object(serve, "alive", return_value=True), \
+             mock.patch.object(serve, "server_cmd", return_value=says), \
+             contextlib.redirect_stdout(out):
+            code = serve.main(["--role", "model", "--set", str(d), "--server-root", str(root),
+                               "--publisher-dir", str(pub), "--wait", "5",
+                               "--no-warm-retrieval"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("failed to initialise", out.getvalue())
+
     def test_a_start_that_never_answers_is_stopped_and_the_config_restored(self):
         """A timeout ends like a crash: nothing left running, the old config back."""
         d = a_set(TOML)
@@ -493,7 +587,8 @@ class Roles(unittest.TestCase):
                         "--server-root", str(root), "--publisher-dir", str(pub),
                         "--wait", "1", "--no-warm-retrieval",
                         "--watch-env", "evals"])
-        self.assertEqual(seen.get("PUBLISHER_WATCH"), "evals")
+        self.assertEqual(seen.get("PUBLISHER_WATCH_ENVIRONMENTS"), "evals")
+        self.assertEqual(seen.get("PUBLISHER_ROOT"), str(root.resolve()))
 
 
 
@@ -526,6 +621,40 @@ class WarmByDefault(unittest.TestCase):
     def test_the_truth_server_is_never_warmed(self):
         """Nothing ranks on it; the answerer never reaches it."""
         self.assertFalse(serve.warm_by_default("truth", False, {"EMBEDDING_API_KEY": "k"}))
+
+
+
+
+class EmbeddingKeyNames(unittest.TestCase):
+    def test_either_name_counts(self):
+        self.assertTrue(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": "k"}))
+        self.assertTrue(serve.has_embedding_key({"EMBEDDING_API_KEY": "k"}))
+        self.assertFalse(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": " "}))
+
+
+class OldNode(unittest.TestCase):
+    """A server that exits on an old Node says which Node, and which it needs."""
+
+    def test_the_versions_are_named(self):
+        log = ("PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=v20.19.6\n"
+               "Malloy Publisher supports Node.js 24 and newer\n")
+        msg = serve.old_node(log)
+        self.assertIn("needs Node >=24", msg)
+        self.assertIn("v20.19.6", msg)
+
+    def test_any_other_exit_is_not_blamed_on_node(self):
+        self.assertIsNone(serve.old_node("Error: listen EADDRINUSE :::4851\n"))
+
+
+class ServerEnv(unittest.TestCase):
+    def test_the_logs_store_is_off_on_every_harness_server(self):
+        # Even when the caller's shell turned it on.
+        for derived in (True, False):
+            env = serve.server_env({"PUBLISHER_LOGS_ENABLED": "true"},
+                                   pathlib.Path("/r"), derived)
+            self.assertEqual(env["PUBLISHER_LOGS_ENABLED"], "false")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), True)["PUBLISHER_ROOT"], "/r")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), False)["SERVER_ROOT"], "/r")
 
 
 if __name__ == "__main__":

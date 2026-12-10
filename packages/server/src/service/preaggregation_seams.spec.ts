@@ -5,11 +5,12 @@
 // planned and reported with their provenance) and the SERVE path (a covered query
 // routes through the composite and still answers correctly).
 //
-// preaggregation_synthesis.spec.ts already proves the mechanism against
-// hand-written models. What only a real package can show is that the seams fire
+// The rollup leg's own specs (plan/rollup_plan*.spec.ts) prove the mechanism
+// against hand-written models. What only a real package can show is that the seams fire
 // at all — that a rollup reaches the wire plan under the author's model path, and
 // that routing a live query through the synthesized model does not change the
 // answer.
+import { contractFor } from "../test_helpers/contract_fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "./access_record";
 import * as fs from "fs/promises";
@@ -23,10 +24,12 @@ import {
 } from "../test_helpers/metrics_harness";
 import { AccessDeniedError } from "../errors";
 import { Environment } from "./environment";
+import type { Model } from "./model";
 import type { Package } from "./package";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { governorOf } from "../test_helpers/governor";
 import { parsePackageName } from "./identity";
+import { rollupEntityIds } from "../test_helpers/rollup_entity_ids";
 
 let rootDir: string;
 let envPath: string;
@@ -55,10 +58,10 @@ source: orders is duckdb.sql("""
   ) AS t(amount, category, order_time)
 """) extend {
   dimension: order_day is order_time.day
-  #@ preaggregate grain="category"
-  #@ preaggregate grain="order_day"
+  #(rollup) grain=["category"]
+  #(rollup) grain=["order_day"]
   measure: total is amount.sum()
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: order_count is count()
 }
 `;
@@ -66,7 +69,7 @@ source: orders is duckdb.sql("""
 // The same model with the annotations stripped — same data, same measures, no
 // rollups. Derived from MODEL rather than written out so the two cannot drift,
 // which is what makes it a usable control for "routing changes no answer".
-const MODEL_UNANNOTATED = MODEL.replace(/^\s*#@ preaggregate.*\n/gm, "");
+const MODEL_UNANNOTATED = MODEL.replace(/^\s*#\(rollup\).*\n/gm, "");
 
 async function loadPackageFiles(
    files: Record<string, string>,
@@ -110,6 +113,28 @@ async function runGatedQuery(
    );
 }
 
+/**
+ * Run `query` on `model` and say whether it routed to a rollup bound to a
+ * table that does not exist: such a read fails and, since a rollup only
+ * accelerates, is retried live (`live_fallback`, the rollup `READ_FAILED`);
+ * a query that never routed answers with `servedFrom` null.
+ */
+async function routedToMissingRollup(
+   model: { runQuery: Model["runQuery"] },
+   query: string,
+): Promise<boolean> {
+   const result = await model.runQuery(unrecordedAudit(), { query });
+   const failedRollup = (result.path?.considered ?? []).some(
+      (c) => c.kind === "rollup" && c.reason === "READ_FAILED",
+   );
+   if (result.servedFrom === "live_fallback") {
+      expect(failedRollup).toBe(true);
+      return true;
+   }
+   expect(result.servedFrom).toBeNull();
+   return false;
+}
+
 function planSources(pkg: Package) {
    return Object.values(pkg.getBuildPlan()?.sources ?? {});
 }
@@ -119,7 +144,7 @@ describe("the build-plan seam", () => {
       "plans nothing for a model that declares no rollup",
       async () => {
          // The seam runs for every model, so the case that keeps it honest is a
-         // model it must leave alone: no `#@ preaggregate` and no `#@ persist`
+         // model it must leave alone: no `#(rollup)` and no `#@ persist`
          // means no plan at all, rather than an empty rollup invented for it.
          const pkg = await loadPackage(MODEL_UNANNOTATED);
          expect(planSources(pkg)).toEqual([]);
@@ -138,7 +163,7 @@ describe("the build-plan seam", () => {
          // two measures land in one table and one GROUP BY.
          expect(sources).toHaveLength(2);
          for (const source of sources) {
-            expect(source.origin).toBe("preaggregate");
+            expect(source.origin).toBe("rollup");
             // A rollup is declared by no file, so it reports the model holding
             // the annotations it came from — where an author would go to change it.
             expect(source.modelPath).toBe("model.malloy");
@@ -171,7 +196,7 @@ describe("the build-plan seam", () => {
          // exists to prevent — so this is the case that keeps them honest.
          const pkg = await loadPackage(`##! experimental.composite_sources
 source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -192,7 +217,7 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
          const pkg = await loadPackage(`source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
@@ -210,7 +235,7 @@ source: raw is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""")
 
 #@ persist name="orders_t"
 source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.sum() } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `);
@@ -223,9 +248,9 @@ source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.s
          expect(sources).toHaveLength(2);
          expect(byOrigin.get("persist")?.name).toBe("orders");
          expect(byOrigin.get("persist")?.preaggregate ?? null).toBeNull();
-         expect(
-            byOrigin.get("preaggregate")?.preaggregate?.baseSourceName,
-         ).toBe("orders");
+         expect(byOrigin.get("rollup")?.preaggregate?.baseSourceName).toBe(
+            "orders",
+         );
       },
       { timeout: 60000 },
    );
@@ -245,14 +270,14 @@ source: raw is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""")
 
 #@ persist name="orders_t"
 source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.sum() } extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `);
          const sources = planSources(pkg);
          const authored = sources.find((s) => s.origin === "persist");
-         const synthesized = sources.find((s) => s.origin === "preaggregate");
-         const ids = pkg.getPreaggregateEntityIds();
+         const synthesized = sources.find((s) => s.origin === "rollup");
+         const ids = rollupEntityIds(pkg);
          expect(ids.size).toBe(1);
          expect(ids.has(synthesized!.sourceEntityId!)).toBe(true);
          expect(ids.has(authored!.sourceEntityId!)).toBe(false);
@@ -427,7 +452,7 @@ source: regions is duckdb.sql("""
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -436,29 +461,28 @@ export { orders }
 `,
          });
          // One content address for both models' rollups: one table.
-         const rollupIds = [...pkg.getPreaggregateEntityIds()];
+         const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
-         // Bound to a table that does not exist, so a routed query fails
-         // naming it, and a live one would quietly answer from the base.
-         pkg.bindColocatedServeManifest(
-            Object.fromEntries(
+         // Bound to a table that does not exist, so a routed query's read
+         // fails and is retried live, and a live one never touches it.
+         await pkg.materialization().bindCompiled({
+            database: Object.fromEntries(
                rollupIds.map((id) => [
                   id,
                   {
                      tableName: "no_such_rollup_table",
+                     contract: contractFor(),
                      connectionName: "duckdb",
                   },
                ]),
             ),
-         );
+         });
          const query =
             "run: orders -> { group_by: category; aggregate: total; order_by: category }";
          // With an index.malloy, only it is queryable: the curated surface.
          const model = pkg.getModel("index.malloy");
          expect(model).toBeDefined();
-         await expect(
-            model!.runQuery(unrecordedAudit(), { query }),
-         ).rejects.toThrow(/no_such_rollup_table/);
+         expect(await routedToMissingRollup(model!, query)).toBe(true);
       },
       { timeout: 60000 },
    );
@@ -476,7 +500,7 @@ export { orders }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -485,24 +509,26 @@ source: notes is duckdb.sql("SELECT 1 AS id")
 export { notes }
 `,
          });
-         const rollupIds = [...pkg.getPreaggregateEntityIds()];
+         const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
-         pkg.bindColocatedServeManifest(
-            Object.fromEntries(
+         await pkg.materialization().bindCompiled({
+            database: Object.fromEntries(
                rollupIds.map((id) => [
                   id,
                   {
                      tableName: "no_such_rollup_table",
+                     contract: contractFor(),
                      connectionName: "duckdb",
                   },
                ]),
             ),
-         );
-         await expect(
-            pkg.getModel("report.malloy")!.runQuery(unrecordedAudit(), {
-               query: "run: orders -> { group_by: category; aggregate: total; order_by: category }",
-            }),
-         ).rejects.toThrow(/no_such_rollup_table/);
+         });
+         expect(
+            await routedToMissingRollup(
+               pkg.getModel("report.malloy")!,
+               "run: orders -> { group_by: category; aggregate: total; order_by: category }",
+            ),
+         ).toBe(true);
       },
       { timeout: 60000 },
    );
@@ -522,14 +548,14 @@ source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
   where: amount >= $MIN_AMOUNT
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `);
-         expect(pkg.getPreaggregateEntityIds().size).toBe(0);
+         expect(rollupEntityIds(pkg).size).toBe(0);
          expect(
             (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code),
-         ).toContain("preaggregate-reads-given");
+         ).toContain("rollup-not-built");
          const model = pkg.getModel("model.malloy");
          const { compactResult } = await model!.runQuery(unrecordedAudit(), {
             query: "run: orders -> { group_by: category; aggregate: total; order_by: category }",
@@ -561,7 +587,7 @@ source: orders is duckdb.sql("""
          // substitute nothing in the author's model — and handing it over is not
          // merely useless: Malloy refuses a non-empty `buildManifest` against a
          // model without `##! experimental.persistence`, which a model that only
-         // declares `#@ preaggregate` has no reason to carry (the companion
+         // declares `#(rollup)` has no reason to carry (the companion
          // declares its own flags). A bound manifest therefore turned every query
          // served from the author's model into a 400.
          //
@@ -574,7 +600,7 @@ source: orders is duckdb.sql("""
          const pkg = await loadPackage(`source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 
@@ -584,23 +610,24 @@ source: regions is duckdb.sql("""
   measure: region_count is count()
 }
 `);
-         const rollupIds = [...pkg.getPreaggregateEntityIds()];
+         const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
          // Deliberately a table that does not exist: if the entry ever reaches
          // the author's model this test fails loudly rather than passing on a
          // substitution that happened to work.
-         pkg.bindColocatedServeManifest(
-            Object.fromEntries(
+         await pkg.materialization().bindCompiled({
+            database: Object.fromEntries(
                rollupIds.map((id) => [
                   id,
                   {
                      tableName: "no_such_rollup_table",
+                     contract: contractFor(),
                      connectionName: "duckdb",
                   },
                ]),
             ),
-         );
-         expect(pkg.hasBoundTableNameManifest()).toBe(true);
+         });
+         expect(pkg.materialization().hasBoundTableNameManifest()).toBe(true);
          expect(
             await run(
                pkg,
@@ -628,7 +655,7 @@ describe("an aggregate the rollup stores no partial for", () => {
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 1), (20, 'A', 1), (30, 'B', 2)) AS t(amount, category, qty)
 """) extend {
-  #@ preaggregate grain="category, qty"
+  #(rollup) grain=["category", "qty"]
   measure: total is amount.sum()
 }
 `;
@@ -695,12 +722,19 @@ source: orders is duckdb.sql("""
       "is served from the base even when the rollup is built",
       async () => {
          // Bound to a table that does not exist: a query that routed would
-         // fail loudly, so an answer proves it never touched the rollup.
+         // fail its read and say `live_fallback`, so `servedFrom` null proves
+         // it never touched the rollup.
          const pkg = await loadPackage(ROWS_MODEL);
-         bindMissingRollupTables(pkg);
+         await bindMissingRollupTables(pkg);
          expect(
             await rows(pkg, "run: orders -> { aggregate: n is count() }"),
          ).toEqual([{ n: 3 }]);
+         expect(
+            await routedToMissingRollup(
+               pkg.getModel("model.malloy")!,
+               "run: orders -> { aggregate: n is count() }",
+            ),
+         ).toBe(false);
       },
       { timeout: 60000 },
    );
@@ -711,30 +745,34 @@ source: orders is duckdb.sql("""
          // The other side of the same binding: the check must not refuse what
          // a rollup answers, or the fix is a silent loss of acceleration.
          const pkg = await loadPackage(ROWS_MODEL);
-         bindMissingRollupTables(pkg);
-         await expect(
-            rows(
-               pkg,
+         await bindMissingRollupTables(pkg);
+         expect(
+            await routedToMissingRollup(
+               pkg.getModel("model.malloy")!,
                "run: orders -> { group_by: category; aggregate: total, half is total / 2 }",
             ),
-         ).rejects.toThrow(/no_such_rollup_table/);
+         ).toBe(true);
       },
       { timeout: 60000 },
    );
 });
 
-/** Bind every rollup to a table that does not exist, so routing is observable. */
-function bindMissingRollupTables(pkg: Package) {
-   const rollupIds = [...pkg.getPreaggregateEntityIds()];
+/** Bind every rollup to a table that does not exist, so routing is observable ({@link routedToMissingRollup}). */
+async function bindMissingRollupTables(pkg: Package) {
+   const rollupIds = [...rollupEntityIds(pkg)];
    expect(rollupIds.length).toBeGreaterThan(0);
-   pkg.bindColocatedServeManifest(
-      Object.fromEntries(
+   await pkg.materialization().bindCompiled({
+      database: Object.fromEntries(
          rollupIds.map((id) => [
             id,
-            { tableName: "no_such_rollup_table", connectionName: "duckdb" },
+            {
+               tableName: "no_such_rollup_table",
+               connectionName: "duckdb",
+               contract: contractFor(),
+            },
          ]),
       ),
-   );
+   });
 }
 
 // ---------------------------------------------------------------------------
@@ -759,7 +797,7 @@ source: orders is duckdb.sql("""
     (30, 'B', 1)
   ) AS t(amount, category, org_id)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -768,15 +806,14 @@ source: orders is duckdb.sql("""
       "plans no rollup over the gated source, and says so",
       async () => {
          // A frozen rollup pre-aggregates ACROSS org_id, so it could not be
-         // filtered by org_id afterwards at all. The rollup leg, which reads
-         // v1 `#@ preaggregate` lines under the cutover, never plans one over
-         // a gated base whose gate reads a column outside the grain, and the
+         // filtered by org_id afterwards at all. The rollup leg never plans
+         // one over a gated base whose gate reads a column outside the grain, and the
          // package warns that the measure is served live.
          const pkg = await loadPackage(GATED);
          expect(planSources(pkg)).toHaveLength(0);
          expect(
             (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code),
-         ).toContain("preaggregate-access-filter");
+         ).toContain("rollup-not-built");
       },
       { timeout: 60000 },
    );
@@ -897,7 +934,7 @@ source: orders is duckdb.sql("""
     (30, 'B', 1)
   ) AS t(amount, category, org_id)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -933,23 +970,40 @@ source: orders is duckdb.sql("""
    );
 
    it(
-      "plans no rollup for an authorize-only entry point, so nothing routes or is metered",
+      "plans the rollup of a source's own authorize lock (G3), and with no table built nothing routes or is metered",
       async () => {
          const harness = await startMetricsHarness();
          resetMaterializationTelemetryForTesting();
          try {
             const pkg = await loadPackage(SOURCE_AUTHORIZE_GATED);
-            // A lock-only gate stops the rollup leg exactly as a row filter
-            // does: no rollup is planned over the gated source.
-            expect(planSources(pkg)).toHaveLength(0);
-            await runGatedQuery(
-               pkg,
-               "run: orders -> { group_by: category; aggregate: total; order_by: category }",
-               { ROLE: ["finance"] },
-            );
+            // The source's own lock is kept on the rollup (G3), as a row
+            // filter of its own is: the rollup is planned, and the lock is
+            // grafted and re-proven when it is read. Nothing is built here.
+            expect(planSources(pkg)).toHaveLength(1);
             expect(
-               await harness.collectCounter("publisher_query_route_total", {}),
+               await runGatedQuery(
+                  pkg,
+                  "run: orders -> { group_by: category; aggregate: total; order_by: category }",
+                  { ROLE: ["finance"] },
+               ),
+            ).toEqual([
+               { category: "A", total: 30 },
+               { category: "B", total: 30 },
+            ]);
+            // The rollup leg is tried past the lock now, and with no table
+            // it answers nothing: live answers.
+            expect(
+               await harness.collectCounter("publisher_query_route_total", {
+                  leg: "rollup",
+                  outcome: "used",
+               }),
             ).toBe(0);
+            expect(
+               await harness.collectCounter("publisher_query_route_total", {
+                  leg: "live",
+                  outcome: "used",
+               }),
+            ).toBe(1);
          } finally {
             resetMaterializationTelemetryForTesting();
             await harness.shutdown();
@@ -1002,7 +1056,7 @@ import { GROUPS } from "base.malloy"
 source: ungated is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'A')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -1069,7 +1123,7 @@ source: orders is duckdb.sql("""
   ) AS t(amount, category, org_id)
 """) extend {
   join_one: author_org is orgs on org_id = author_org.org_id
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -1102,7 +1156,7 @@ source: orders is duckdb.sql("""
          expect(
             await harness.collectCounter("publisher_query_route_total", {
                outcome: "skipped",
-               reason: "CONTRACT",
+               reason: "ROW_LEVEL_GATE",
             }),
          ).toBe(0);
       },
@@ -1121,7 +1175,7 @@ source: orders is duckdb.sql("""
          expect(
             await harness.collectCounter("publisher_query_route_total", {
                outcome: "skipped",
-               reason: "CONTRACT",
+               reason: "ROW_LEVEL_GATE",
             }),
          ).toBe(0);
          expect(
@@ -1137,7 +1191,7 @@ source: orders is duckdb.sql("""
          expect(
             await harness.collectCounter("publisher_query_route_total", {
                outcome: "skipped",
-               reason: "CONTRACT",
+               reason: "ROW_LEVEL_GATE",
             }),
          ).toBe(1);
       },

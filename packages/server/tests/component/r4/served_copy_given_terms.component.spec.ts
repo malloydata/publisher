@@ -19,7 +19,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -41,7 +40,7 @@ given: ORG :: string is 'acme'
 
 source: ev is duckdb.table('ev')
 
-#@ persist name="trailing" storage="lake"
+#@ persist
 source: trailing is ev -> {
   group_by: org, d
   aggregate: total is amt.sum()
@@ -49,7 +48,7 @@ source: trailing is ev -> {
   where: org = $ORG
 }
 
-#@ persist name="in_parens" storage="lake"
+#@ persist
 source: in_parens is (ev -> {
   group_by: org, d
   aggregate: total is amt.sum()
@@ -57,7 +56,7 @@ source: in_parens is (ev -> {
   where: org = $ORG
 })
 
-#@ persist name="parens_then_extend" storage="lake"
+#@ persist
 source: parens_then_extend is (ev -> {
   group_by: org, d
   aggregate: total is amt.sum()
@@ -73,12 +72,12 @@ given: ORG :: string is 'acme'
 
 source: ev is duckdb.table('ev')
 
-#(materialize) storage="lake"
+#(materialize)
 source: head_extend is (ev extend { where: org = $ORG }) extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: trailing_where is ev extend {
   where: org = $ORG
   measure: total is amt.sum()
@@ -109,18 +108,11 @@ async function expectEachCallerLive(
 }
 
 describe("R4: a given-reading where: is applied per caller in the served copy", () => {
-   let restore: () => void;
-   beforeAll(() => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
-   });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   describe("#@ persist storage=", () => {
+   describe("#@ persist", () => {
       let fixture: R4Fixture;
       beforeAll(async () => {
          fixture = await buildScenario({

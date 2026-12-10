@@ -2,6 +2,62 @@
 
 # Running a run, concretely
 
+## Which run to reach for
+
+Running the whole set for every idea is the slow, expensive habit this section
+replaces. Three sizes of run, from cheapest to most expensive, and a query
+replay beside them for speed:
+
+1. **Retrieval replay** (`eval.py replay`, `reference/retrieval-replay.md`).
+   No answering agent and no judge: each case's `searchTargets` go to
+   `get_context` and the fields that come back are scored. Minutes, almost no
+   cost. Reach for it when diagnosis says the field never came back
+   (`get_context/retrieval` in `skill:eval-diagnose`). A replay says nothing
+   about the answer, so it never accepts an edit on its own.
+2. **Targeted run** on a slice (`--slice <name>` or `--tag <t>` on
+   `run_baseline.py`, `diagnose.py` and `flip_table.py`). Ten to twenty cases
+   that share the failure being fixed, plus a few passing cases with the same
+   tags. Work it like a unit test: watch the targeted cases fail first, make
+   the fix, watch them pass. This is how the acceptance check
+   (`reference/acceptance-check.md`) picks its cases, under its existing rules.
+   Serve the fix as an experiment (`eval.py experiment start <name>`, then
+   `--experiment <name>` on the run) so the main package and its record stay
+   as they are, and `eval.py accept` checks the rules.
+3. **Full run**: the whole set. Nightly, or when a package version is
+   published. It is the record of how that version scored, and the stored
+   baseline a targeted run is compared against (`--baseline record`). Batch
+   several targeted fixes into one full run rather than running the set after
+   each. `eval.py routine --kind quality` is the full run with everything
+   around it: check, verify, run, diagnose, package and history, stopping at
+   the first step that fails. `--kind speed` is the same for a query replay. `reference/team-workflow.md` is the day-to-day
+   version of this section.
+
+**Query replay** (`eval.py query-replay --from <run>`,
+`reference/query-performance.md`). No agent and no judge: the queries behind a
+run's passing answers are re-run and timed, and their rows hashed. Reach for it
+to time the model, to accept a materialization edit, and for acceptance step 3
+on any edit (stored queries still run and return the same rows).
+
+A slice is a name in the set's `slices.json` (`scripts/slices.py` in
+`skill:eval-answer` lists them). Editing `slices.json` never moves `datasetSha`,
+so it voids no stored run and no calibrated band. A run that used one records
+the qids it resolved to in `run.json` as `slice`.
+
+To compare a targeted run with the same cases of a stored full run:
+
+```bash
+python3 skills/eval-loop/scripts/flip_table.py --a <full-run> --b <targeted-run> \
+  --set <set> --slice <name>
+```
+
+Without `--slice`, two runs over different cases are refused.
+
+`eval.py runs --set <set>` lists every run of the set with its kind, package
+version and score. `eval.py versions --set <set>` gives one row per package
+version: whether it is `latest` or archived, its most recent full run, and what
+that run fixed and broke against the previous version's, and under it the
+version's most recent query replay.
+
 ## Running one, concretely
 
 `scripts/run_baseline.py` does steps 3 and 7 and the whole of **Per question**:
@@ -51,12 +107,24 @@ eval.py check --set <set>
 #    --warm-retrieval also waits for the embedding index to settle and exits 3
 #    if it does not reach `ready`: while the index builds, get_context returns
 #    `retrieval: "indexing"` with no sources, so without the wait the first
-#    cases would record empty answers as retrieval misses.
-#    Semantic retrieval needs EMBEDDING_API_KEY in the server's environment
+#    cases would record empty answers as retrieval misses. run_baseline.py's
+#    own gate waits too, for as long as `retrieval_progress.embedded` rises,
+#    and fails only after two minutes with no progress. It stops at once on
+#    `retrieval_reason: "no-credential"` (the Publisher has no key) and on a
+#    `lexical` answer with a reason: `credential-withheld` (its credential
+#    file has no key for now) or `vectors-rebuild-failed` (building the
+#    vectors with a new key failed). A `lexical` answer with
+#    `vectors-rebuilding` is waited on, as `indexing` is.
+#    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment
 #    (the Publisher does not read OPENAI_API_KEY). The script warns when it is
-#    unset; without it the status is `lexical` and every ranking is lexical.
-#    A key the provider rejects shows as status `error`; the warm-up prints
-#    its `reason` and `lastError.message`.
+#    unset; without it the status is `lexical` with no `reason`, and every
+#    ranking is lexical. A `lexical` with a `reason` is not that: the
+#    server has a provider and the key is the problem. `credential-withheld`
+#    means its credential file holds no key for now. `cooldown` means
+#    building the vectors with a new key failed, and is tried again at
+#    `lastError.retryAt`. A key the provider rejects on a first build shows
+#    as status `error`. The warm-up prints the `reason` and
+#    `lastError.message` in every case.
 eval.py serve model --set <set> --warm-retrieval \
   [--allow-proxy]   # required for a `publisher`-type (proxied) connection
 eval.py serve truth --set <set> [--allow-proxy]
@@ -77,8 +145,8 @@ eval.py verify --set <set> [--model <package>]
 
 # 2b. ONLY on a set whose keys are still provisional -- an imported one is,
 #     throughout, by design. Nothing else in this toolchain writes
-#     golden.status, so without this the set scores 0 of 0 forever and
-#     run_baseline refuses to start. It promotes only what re-derived cleanly
+#     golden.status, so without this the set scores 0 of 0 forever (run_baseline
+#     warns, and runs). It promotes only what re-derived cleanly
 #     AND carries a second derivation, and prints the reason for every golden
 #     it left alone. `--refresh` is NOT this: it rewrites a drifted value and
 #     never touches a status.
@@ -144,7 +212,7 @@ Three layers, in this order, and the order is what makes it readable:
 4. **DEEP DIVE.** A run directory is JSONL, which is a record and not a
    report, so this layer is the two commands that turn it into something you
    read: `build_run_package.py` (a Malloy model over the run's CSVs,
-   `notebooks/eval_run.malloy` for the aggregate tables, and an in-package HTML app for
+   `run_report.malloy` for the aggregate tables, and an in-package HTML app for
    the case matrix and its per-case drawer), registered on a Publisher that
    is already running, with no restart. `eval.py package` builds it,
    registers it on the TRUTH server, and prints both URLs; the package holds
@@ -169,7 +237,12 @@ CHANGE an attempt's `final_query` -- a fix to the query capture is exactly such
 a change -- so the re-executed prediction is keyed on the query and is re-run
 whenever the derived query differs from the cached one. That needs the server
 up; without it the judge is told the prediction was not re-executed rather than
-being handed rows from the previous query. `--from <run>
+being handed rows from the previous query. Narrowing a rebuild in place
+(`--only`, a slice or tag, `--limit`) names the cases to re-judge: every case
+with a transcript is still re-derived, the others keep their saved verdicts,
+and run.json's status, voided lists and costs still describe the whole run.
+Another stage's events in the ledger, such as eval-diagnose's `issue` events,
+are kept. `--from <run>
 --out <new>` does the same into a NEW run directory -- the answers copied, the
 judge fresh, the old verdicts untouched -- which is what a golden repair or a
 rubric change calls for. Use them after a scoring or schema change; re-running
@@ -188,3 +261,17 @@ Two failure modes worth pre-empting, because both produce a clean-looking run:
 - **Check the served revision is the one you edited.** Publisher serves a
   snapshot copy, so a model fix can be absent from the run that is supposed to
   measure it. Query the changed measure once before spending an arm on it.
+
+## Tracing on open-source Publisher
+
+Open-source Publisher has no trace lookup. `PUBLISHER_MCP_TRACE=retrieval`
+is set by `serve.py` and makes Publisher write one "Retrieval trace" line per
+ranked call to its log (stage counts and timings, not the ranked results).
+Nothing reads that line yet: there is no trace store and no trace tool, so
+`traceId` is null on every local attempt. This
+does not block a scored run, because attribution never depended on it:
+`rankedSummary` is copied onto the `tool_call` event at capture, precisely so
+the evidence survives without a store. So do not refuse a local run for want
+of tracing -- an earlier version of this rule did, and it refused every local
+run there has ever been. Refuse one whose `tool_call` events carry no
+`rankedSummary`, which is what attribution actually reads.

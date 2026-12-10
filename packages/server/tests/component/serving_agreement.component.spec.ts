@@ -3,11 +3,11 @@
 
 // End-to-end serving behaviour the per-surface tests missed, each found by
 // walking a real package through publish, build, bind and query: a rollup on a
-// source an `index.malloy` re-exports, an inherited `#@ preaggregate`, serving
-// after a connection edit, and the verdicts, path report, preview and package
-// warnings agreeing about one package.
+// source an `index.malloy` re-exports, an inherited `#(rollup)`, serving
+// after a connection edit, and the verdicts and path report agreeing about
+// one package.
+import { contractFor } from "../../src/test_helpers/contract_fixture";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -19,7 +19,7 @@ import { QueryPrivileges } from "../../src/service/model_query_request";
 import type { Package } from "../../src/service/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { recordConnectionsAsForTests } from "../../src/service/connection_type";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
 
 let rootDir: string;
 let envPath: string;
@@ -28,7 +28,6 @@ let restoreSettings: () => void;
 beforeEach(async () => {
    restoreSettings = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
       },
    }).restore;
@@ -89,14 +88,14 @@ const ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
 
-/** Build every planned rollup (one table per address) and bind it colocated. */
+/** Build every planned rollup (one table per address) and bind it database. */
 async function buildRollups(pkg: Package): Promise<string> {
-   const ids = [...pkg.getPreaggregateEntityIds()];
+   const ids = [...rollupEntityIds(pkg)];
    expect(ids).toHaveLength(1);
    const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
       (s) => s.sourceEntityId === ids[0],
@@ -108,9 +107,16 @@ async function buildRollups(pkg: Package): Promise<string> {
    await connection.runSQL(
       `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
    );
-   pkg.bindColocatedServeManifest({
-      [ids[0]]: { tableName: "built_rollup", connectionName: "duckdb" },
-   } as never);
+   // As every server bind commits, with what read admission looks up.
+   await pkg.materialization().bindCompiled({
+      database: {
+         [ids[0]]: {
+            tableName: "built_rollup",
+            connectionName: "duckdb",
+            contract: contractFor(),
+         },
+      } as never,
+   });
    return ids[0];
 }
 
@@ -135,16 +141,29 @@ describe("a rollup on a source an index.malloy re-exports", () => {
          expect(JSON.stringify(result)).toContain("built_rollup");
          expect(result.path?.servedBy).toEqual({
             kind: "rollup",
+            origin: "rollup",
+            tier: "database",
             tableId: rollupId,
+            mode: "local",
+            measuredOn: "table",
+            tableSql: expect.any(String),
          });
          expect(result.path?.considered).toEqual([
-            { tableId: rollupId, kind: "rollup", outcome: "used" },
+            {
+               tableId: rollupId,
+               kind: "rollup",
+               origin: "rollup",
+               sourceName: "orders",
+               grain: ["category"],
+               outcome: "used",
+            },
          ]);
       }
       // The verdict agrees with the path report.
       const verdicts = pkg
-         .getServeVerdicts()
-         .filter((v) => v.origin === "preaggregate");
+         .materialization()
+         .serveVerdicts()
+         .filter((v) => v.origin === "rollup");
       expect(verdicts.length).toBeGreaterThan(0);
       expect(verdicts.every((v) => v.verdict === "serves")).toBe(true);
    });
@@ -154,7 +173,7 @@ const INHERITED_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 
@@ -162,27 +181,21 @@ source: orders is duckdb.sql("""
 source: daily is orders -> { group_by: category; aggregate: total }
 `;
 
-describe("a #@ preaggregate measure reused in a persisted query", () => {
+describe("a #(rollup) measure reused in a persisted query", () => {
    it("loads: the query's output column inherits the annotation and is not validated as misplaced", async () => {
       const { pkg } = await loadPackage({
          "model.malloy": INHERITED_MODEL,
          "index.malloy": 'import "model.malloy"\nexport { orders, daily }\n',
       });
-      expect(pkg.getModel("model.malloy")?.preaggregateViolations()).toEqual(
-         [],
-      );
-      expect(pkg.getModel("index.malloy")?.preaggregateViolations()).toEqual(
-         [],
-      );
-      expect(pkg.formatInvalidPreaggregatePolicy()).toBe("");
-      expect(planEntry(pkg, "daily").origin).not.toBe("preaggregate");
+      // It loaded: the gate refused nothing.
+      expect(planEntry(pkg, "daily").origin).not.toBe("rollup");
    });
 
    it("still refuses an annotation written on a dimension, named once, by the file that declares it", async () => {
       const refusal = await loadPackage({
          "model.malloy": `${INHERITED_MODEL}
 source: misplaced is orders extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   dimension: big is amount > 15
 }
 `,
@@ -192,15 +205,26 @@ source: misplaced is orders extend {
          (error: unknown) =>
             error instanceof Error ? error.message : String(error),
       );
-      expect(refusal).toContain("model.malloy: `big` on `misplaced`");
+      expect(refusal).toContain(
+         'model.malloy: #(rollup) is on "big" of source "misplaced", which is not a measure',
+      );
+      expect(refusal).toContain("[rollup-not-a-measure]");
       expect(refusal).not.toContain("index.malloy:");
-      expect(refusal?.match(/carries `#@ preaggregate`/g)).toHaveLength(1);
+      expect(refusal?.match(/which is not a measure/g)).toHaveLength(1);
    });
 });
 
-/** An environment DuckDB connection; its setupSQL is part of its digest. */
-function duck(setupSQL: string) {
-   return { name: "duck", type: "duckdb", duckdbConnection: { setupSQL } };
+/**
+ * An environment DuckDB connection whose digest is `fingerprint`: an edit to
+ * it is an edit that changes the data the connection reaches.
+ */
+function duck(fingerprint: string) {
+   return {
+      name: "duck",
+      type: "duckdb",
+      fingerprint,
+      duckdbConnection: { setupSQL: "SELECT 1" },
+   };
 }
 
 const DUCK_MODEL = `##! experimental.persistence
@@ -215,16 +239,22 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
       "duck",
    )) as DuckDBConnection;
    await connection.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`);
-   pkg.bindColocatedServeManifest({
-      [entry.sourceEntityId]: { tableName: table, connectionName: "duck" },
-   } as never);
+   await pkg.materialization().bindCompiled({
+      database: {
+         [entry.sourceEntityId]: {
+            tableName: table,
+            connectionName: "duck",
+            contract: contractFor(),
+         },
+      } as never,
+   });
    return entry.sourceEntityId;
 }
 
 describe("serving after a connection edit and a rebuild", () => {
    it("serves from the table built under the new address", async () => {
       const { env, pkg } = await loadPackage({ "model.malloy": DUCK_MODEL }, [
-         duck("SELECT 1"),
+         duck("data-1"),
       ]);
       const before = await buildDaily(pkg, "built_before");
       const first = await run(
@@ -237,10 +267,10 @@ describe("serving after a connection edit and a rebuild", () => {
       );
       expect(JSON.stringify(first)).toContain("built_before");
 
-      // The edit moves the address: setupSQL is part of the connection digest.
+      // The edit moves the address: the fingerprint is the connection's digest.
       await env.update({
          name: "testEnv",
-         connections: [duck("SELECT 2")],
+         connections: [duck("data-2")],
       } as never);
       await pkg.whenBuildPlanCurrent();
       const after = await buildDaily(pkg, "built_after");
@@ -255,11 +285,19 @@ describe("serving after a connection edit and a rebuild", () => {
       expect(JSON.stringify(second)).toContain("built_after");
       expect(second.path?.servedBy).toEqual({
          kind: "materialized",
+         origin: "persist",
+         tier: "database",
          tableId: after,
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_after"),
       });
       expect(
-         pkg.getServeVerdicts().find((v) => v.sourceName === "daily"),
+         pkg
+            .materialization()
+            .serveVerdicts()
+            .find((v) => v.sourceName === "daily"),
       ).toMatchObject({ verdict: "serves" });
    });
 });
@@ -274,14 +312,14 @@ source: orders is duckdb.sql("""
   ) AS t(id, region, amount, amount_txt)
 """) extend {
   primary_key: id
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 
 #@ persist name="daily_c"
 source: daily_c is orders -> { group_by: region; aggregate: t is amount.sum() }
 
-#@ persist name="daily_s" storage="lake"
+#@ persist name="daily_s"
 source: daily_s is orders -> {
   group_by: region
   aggregate: t is amount.sum(), n is count()
@@ -289,7 +327,7 @@ source: daily_s is orders -> {
   view: by_region is { group_by: region; aggregate: tt is t.sum() }
 }
 
-// Its own lock: read past it from the shared table (G3, as colocated).
+// Its own lock: read past it from the shared table (G3, as database).
 #(authorize) 'admin' in $ROLES
 source: daily_s_locked is daily_s extend { dimension: r2 is region }
 
@@ -297,47 +335,25 @@ source: daily_s_locked is daily_s extend { dimension: r2 is region }
 source: gated_orders is orders extend {}
 
 // A row filter it inherits: refused on every tier.
-#@ persist name="daily_s_secure" storage="lake"
+#@ persist name="daily_s_secure"
 source: daily_s_secure is gated_orders -> {
   group_by: region
   aggregate: t is amount.sum(), m is amount.max()
 } extend {
   dimension: r2 is region
 }
-
-#@ persist name="txt_s" storage="lake"
-source: txt_s is orders -> {
-  select: id, region, amount_num is sql_number("\${amount_txt}")
-}
 `;
 
 const AGREEMENT_INDEX = `import "model.malloy"
-export { orders, daily_c, daily_s, daily_s_locked, daily_s_secure, txt_s }
+export { orders, daily_c, daily_s, daily_s_locked, daily_s_secure }
 `;
 
-/**
- * A destination DuckDB whose catalog is named `lake`, as a storage binding's
- * table path (`lake.main.<table>`) addresses it.
- */
-function lakeDestination(dir: string): {
-   lake: DuckDBConnection;
-   config: MalloyConfig;
-} {
-   const lake = new DuckDBConnection("lake", path.join(dir, "lake.duckdb"));
-   const config = new MalloyConfig({ connections: {} });
-   config.wrapConnections(
-      () => new FixedConnectionMap(new Map([["lake", lake]]), "lake"),
-   );
-   return { lake, config };
-}
-
-/** Build every planned table: colocated in `duckdb`, `storage=` in `lake`. */
-async function buildAll(pkg: Package, lake: DuckDBConnection): Promise<void> {
+/** Build every planned table in `duckdb` and bind it, as a build records it. */
+async function buildAll(pkg: Package): Promise<void> {
    const warehouse = (await pkg.getMalloyConnection(
       "duckdb",
    )) as DuckDBConnection;
-   const colocated: Record<string, Record<string, unknown>> = {};
-   const stored: Record<string, Record<string, unknown>> = {};
+   const database: Record<string, Record<string, unknown>> = {};
    const seen = new Set<string>();
    // One table per address, recorded under the source that declares it (an
    // extension inherits `#@ persist` and shares its base's table), as a build
@@ -351,56 +367,27 @@ async function buildAll(pkg: Package, lake: DuckDBConnection): Promise<void> {
       if (seen.has(entry.sourceEntityId)) continue;
       seen.add(entry.sourceEntityId);
       const table = `t_${entry.sourceEntityId.slice(0, 12)}`;
-      const storage = entry.annotationFields?.storage;
-      if (storage) {
-         await lake.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`);
-         const described = await lake.runSQL(`DESCRIBE ${table}`);
-         stored[entry.sourceEntityId] = {
-            sourceEntityId: entry.sourceEntityId,
-            sourceName: entry.name,
-            physicalTableName: table,
-            storageDestinationName: storage,
-            ...(entry.origin === "preaggregate"
-               ? { origin: "preaggregate" }
-               : {}),
-            schema: (
-               described.rows as { column_name: string; column_type: string }[]
-            ).map((r) => ({ name: r.column_name, type: r.column_type })),
-         };
-      } else {
-         await warehouse.runSQL(
-            `CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`,
-         );
-         colocated[entry.sourceEntityId] = {
-            tableName: table,
-            connectionName: "duckdb",
-         };
-      }
+      await warehouse.runSQL(
+         `CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`,
+      );
+      database[entry.sourceEntityId] = {
+         tableName: table,
+         contract: contractFor(),
+         connectionName: "duckdb",
+      };
    }
-   pkg.bindColocatedServeManifest(colocated as never);
-   pkg.bindStorageServeBindings(stored as never);
+   await pkg.materialization().bindCompiled({ database: database as never });
 }
 
-describe("the verdicts, path report, preview and warnings agree on one package", () => {
-   // `buildAll` builds the `storage=` tables from the sandbox by hand, which
-   // no real build can, so the sandbox stands in for a warehouse here.
-   let restoreTypes: () => void;
-   beforeEach(() => {
-      restoreTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
-   });
-   afterEach(() => restoreTypes());
-
+describe("the verdicts and path report agree on one package", () => {
    it("says the same thing about every materialized source on every surface", async () => {
       const { pkg } = await loadPackage({
          "model.malloy": AGREEMENT_MODEL,
          "index.malloy": AGREEMENT_INDEX,
       });
-      const { lake, config } = lakeDestination(rootDir);
-      pkg.setServeDestinationConfig(() => config);
-      const preview = await pkg.previewServeVerdicts();
-      await buildAll(pkg, lake);
+      await buildAll(pkg);
 
-      const verdicts = pkg.getServeVerdicts();
+      const verdicts = pkg.materialization().serveVerdicts();
       const verdictOf = (name: string) => {
          const found = verdicts.filter(
             (v) => v.sourceName === name && v.origin === "persist",
@@ -411,29 +398,25 @@ describe("the verdicts, path report, preview and warnings agree on one package",
       const query = (text: string, givens?: Record<string, unknown>) =>
          run(pkg, "index.malloy", text, { givens });
 
-      // Colocated: serves, and the path report names its table.
+      // Database: serves, and the path report names its table.
       expect(verdictOf("daily_c").verdict).toBe("serves");
       const c = await query(
          "run: daily_c -> { group_by: region; aggregate: x is t.sum() }",
       );
       expect(c.path?.servedBy.kind).toBe("materialized");
 
-      // storage=: serves, from storage, with its view too; the dry-run
-      // preview said so before anything was built.
+      // With a view: serves, and its view is served from the table.
       expect(verdictOf("daily_s")).toMatchObject({
          verdict: "serves",
-         tier: "storage",
+         tier: "database",
       });
       const s = await query("run: daily_s -> by_region");
-      expect(s.servedFrom).toBe("storage");
+      expect(s.servedFrom).toBe("database");
       expect(s.path?.servedBy.kind).toBe("materialized");
-      expect(preview.find((v) => v.sourceName === "daily_s")?.views).toEqual([
-         { view: "by_region", verdict: "serves" },
-      ]);
 
       // The rollup on the re-exported base: serves, and the path report
       // names the rollup.
-      const rollups = verdicts.filter((v) => v.origin === "preaggregate");
+      const rollups = verdicts.filter((v) => v.origin === "rollup");
       expect(rollups.length).toBeGreaterThan(0);
       expect(rollups.every((v) => v.verdict === "serves")).toBe(true);
       const r = await query(
@@ -442,16 +425,21 @@ describe("the verdicts, path report, preview and warnings agree on one package",
       expect(r.path?.servedBy.kind).toBe("rollup");
 
       // The locked extension shares its base's table and is read past its
-      // own lock, from storage, as a colocated one is (G3).
-      expect(verdictOf("daily_s_locked")).toMatchObject({
-         verdict: "serves",
-         tier: "storage",
-      });
+      // own lock (G3). E1: it only
+      // inherits #@ persist, so it has no verdict of its own and is served
+      // through daily_s's table.
+      expect(verdicts.filter((v) => v.sourceName === "daily_s_locked")).toEqual(
+         [],
+      );
       const locked = await query(
          "run: daily_s_locked -> { group_by: r2; aggregate: x is t.sum() }",
          { ROLES: ["admin"] },
       );
-      expect(locked.servedFrom).toBe("storage");
+      expect(locked.servedFrom).toBe("database");
+      expect(locked.path?.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: planEntry(pkg, "daily_s").sourceEntityId,
+      });
 
       // A source that inherits a row filter is refused on every tier. Its
       // verdict says live because the gate refused it, and no table of it
@@ -465,18 +453,6 @@ describe("the verdicts, path report, preview and warnings agree on one package",
          { ROLES: ["east"] },
       );
       expect(g.path?.servedBy.kind).toBe("live");
-      expect(g.servedFrom).not.toBe("storage");
-
-      // A mistyped column: the package warns about it, the source still
-      // serves, and a query reading that column is answered live.
-      const warnings = pkg.getPackageMetadata().warnings ?? [];
-      expect(
-         warnings.filter((w) => w.code === "storage-column-type-mismatch"),
-      ).toMatchObject([{ subject: "txt_s" }]);
-      expect(verdictOf("txt_s").verdict).toBe("serves");
-      const tOk = await query("run: txt_s -> { group_by: region }");
-      expect(tOk.servedFrom).toBe("storage");
-      const tLive = await query("run: txt_s -> { group_by: amount_num }");
-      expect(tLive.servedFrom).not.toBe("storage");
+      expect(g.servedFrom).not.toBe("database");
    });
 });

@@ -1,0 +1,937 @@
+{
+  "judge": {
+    "columns": [
+      {
+        "name": "id",
+        "originType": "int4",
+        "duckdbType": "BIGINT",
+        "strings": []
+      },
+      {
+        "name": "tags",
+        "originType": "text[]",
+        "duckdbType": "VARCHAR[]",
+        "strings": [
+          {
+            "path": "tags[]",
+            "comparison": {
+              "kind": "bytewise"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "rec",
+        "originType": "STRUCT<a INT64, Label STRING>",
+        "duckdbType": "STRUCT(\"a\" BIGINT, \"Label\" VARCHAR)",
+        "strings": [
+          {
+            "path": "rec.Label",
+            "comparison": {
+              "kind": "order",
+              "collation": "en_US"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "geo",
+        "originType": "GEOGRAPHY",
+        "strings": []
+      },
+      {
+        "name": "blob",
+        "originType": "bytea",
+        "strings": []
+      },
+      {
+        "name": "nested",
+        "originType": "STRUCT<g GEOGRAPHY>",
+        "strings": []
+      },
+      {
+        "name": "arr",
+        "originType": "ARRAY<GEOGRAPHY>",
+        "strings": []
+      },
+      {
+        "name": "total",
+        "originType": "numeric",
+        "strings": []
+      },
+      {
+        "name": "wide",
+        "originType": "numeric",
+        "strings": []
+      },
+      {
+        "name": "ci",
+        "originType": "citext",
+        "strings": [
+          {
+            "path": "ci",
+            "comparison": {
+              "kind": "equality",
+              "reason": "is citext"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "acked",
+        "originType": "citext",
+        "duckdbType": "VARCHAR",
+        "strings": [
+          {
+            "path": "acked",
+            "comparison": {
+              "kind": "equality",
+              "reason": "is citext"
+            },
+            "acknowledged": true
+          }
+        ]
+      },
+      {
+        "name": "computed",
+        "originType": "text",
+        "strings": [
+          {
+            "path": "computed",
+            "comparison": {
+              "kind": "unknown",
+              "reason": "computed"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "padded",
+        "originType": "character(3)",
+        "strings": [
+          {
+            "path": "padded",
+            "comparison": {
+              "kind": "equality",
+              "reason": "ignores trailing spaces"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "padded_list",
+        "originType": "character(3)[]",
+        "strings": [
+          {
+            "path": "padded_list[]",
+            "comparison": {
+              "kind": "equality",
+              "reason": "ignores trailing spaces"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "lost",
+        "originType": "character(3)",
+        "strings": [
+          {
+            "path": "lost",
+            "comparison": {
+              "kind": "equality",
+              "reason": "and nondeterministic"
+            },
+            "acknowledged": false
+          }
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "geo"
+        },
+        "message": "q.geo is GEOGRAPHY on origin; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "n",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "geo",
+                "expression": "location::\"STRING\""
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "blob"
+        },
+        "message": "q.blob is bytea on origin; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly",
+        "fix": []
+      },
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "nested.g"
+        },
+        "message": "q.nested.g is GEOGRAPHY on origin; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "adds the member as its own column, nested_g; it does not remove nested, which still refuses the extract until it is taken out of the query",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "nested_g",
+                "expression": "nested.g::\"STRING\""
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "arr[]"
+        },
+        "message": "q.arr[] is GEOGRAPHY on origin; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (::\"STRING\"), or leave arr out of the query; m",
+        "fix": []
+      },
+      {
+        "code": "extract-numeric-unconstrained",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "total"
+        },
+        "message": "q.total is sum() of a numeric on origin; no DECIMAL of a fixed scale is sure to hold it",
+        "why": "an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "rounds to 9 decimal places at the origin; pick the scale the values need",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "total",
+                "expression": "amount.sum()::\"numeric(38,9)\""
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-numeric-unconstrained",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "wide"
+        },
+        "message": "q.wide is wide on origin; no DECIMAL of a fixed scale is sure to hold it",
+        "why": "an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "keeps",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "wide",
+                "expression": "big.sum()::\"numeric(38,4)\""
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-collation-unacknowledged",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "ci"
+        },
+        "message": "q.ci is citext on origin, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on ci to accept that",
+        "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+            "edits": [
+              {
+                "kind": "set_column_compare",
+                "queryName": "q",
+                "column": "ci",
+                "value": "exact"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-collation-unacknowledged",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "computed"
+        },
+        "message": "could not determine how q.computed compares on origin (computed); declare #(column) compare=\"exact\" on computed if it may compare exactly",
+        "why": "if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+            "edits": [
+              {
+                "kind": "set_column_compare",
+                "queryName": "q",
+                "column": "computed",
+                "value": "exact"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-collation-unacknowledged",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "padded"
+        },
+        "message": "q.padded ignores trailing spaces on origin, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast padded to text and declare #(column) compare=\"exact\" on it, the one fix offered, to accept that",
+        "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "drops",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "padded",
+                "expression": "padded::\"text\""
+              },
+              {
+                "kind": "set_column_compare",
+                "queryName": "q",
+                "column": "padded",
+                "value": "exact"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-collation-unacknowledged",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "padded_list[]"
+        },
+        "message": "q.padded_list[] ignores trailing spaces on origin, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. No edit can cast a member inside a list or record: cast its values to text in the origin's SQL, or leave padded_list out of the query",
+        "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+        "fix": []
+      },
+      {
+        "code": "extract-collation-unacknowledged",
+        "severity": "error",
+        "location": {
+          "file": "m.malloy",
+          "queryName": "q",
+          "column": "lost"
+        },
+        "message": "q.lost and nondeterministic on origin, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on lost to accept that",
+        "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "matches lost",
+            "edits": [
+              {
+                "kind": "set_column_compare",
+                "queryName": "q",
+                "column": "lost",
+                "value": "exact"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "notices": [
+      {
+        "code": "extract-collation-order",
+        "message": "q.rec.Label orders by en_US on origin; its stored copy compares exactly, in codepoint order",
+        "why": "equality is unchanged; order_by, min, max and range filters over it can differ",
+        "queryName": "q",
+        "path": "rec.Label"
+      }
+    ]
+  },
+  "judgeView": {
+    "columns": [
+      {
+        "name": "id",
+        "originType": "int4",
+        "duckdbType": "BIGINT",
+        "strings": []
+      },
+      {
+        "name": "tags",
+        "originType": "text[]",
+        "duckdbType": "VARCHAR[]",
+        "strings": [
+          {
+            "path": "tags[]",
+            "comparison": {
+              "kind": "bytewise"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "rec",
+        "originType": "STRUCT<a INT64, Label STRING>",
+        "duckdbType": "STRUCT(\"a\" BIGINT, \"Label\" VARCHAR)",
+        "strings": [
+          {
+            "path": "rec.Label",
+            "comparison": {
+              "kind": "order",
+              "collation": "en_US"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "geo",
+        "originType": "GEOGRAPHY",
+        "strings": []
+      }
+    ],
+    "findings": [
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "sourceName": "s",
+          "viewName": "v",
+          "column": "geo"
+        },
+        "message": "s -> v.geo is GEOGRAPHY on origin; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "n",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "sourceName": "s",
+                "viewName": "v",
+                "column": "geo",
+                "expression": "location::\"STRING\""
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "notices": [
+      {
+        "code": "extract-collation-order",
+        "message": "s -> v.rec.Label orders by en_US on origin; its stored copy compares exactly, in codepoint order",
+        "why": "equality is unchanged; order_by, min, max and range filters over it can differ",
+        "sourceName": "s",
+        "viewName": "v",
+        "path": "rec.Label"
+      }
+    ]
+  },
+  "postgres": {
+    "described": {
+      "columns": [
+        {
+          "name": "id",
+          "originType": "integer",
+          "duckdbType": "BIGINT",
+          "strings": []
+        },
+        {
+          "name": "amount",
+          "originType": "numeric",
+          "duckdbType": "DECIMAL(12,2)",
+          "strings": []
+        },
+        {
+          "name": "name",
+          "originType": "text",
+          "duckdbType": "VARCHAR",
+          "strings": [
+            {
+              "path": "name",
+              "comparison": {
+                "kind": "order",
+                "collation": "the database default (en_US.UTF-8)"
+              },
+              "acknowledged": true
+            }
+          ]
+        },
+        {
+          "name": "code",
+          "originType": "character(3)",
+          "strings": [
+            {
+              "path": "code",
+              "comparison": {
+                "kind": "equality",
+                "reason": "is character(3), which ignores trailing spaces when it compares"
+              },
+              "acknowledged": false
+            }
+          ]
+        },
+        {
+          "name": "ci",
+          "originType": "citext",
+          "strings": [
+            {
+              "path": "ci",
+              "comparison": {
+                "kind": "equality",
+                "reason": "is citext, which compares case-insensitively"
+              },
+              "acknowledged": false
+            }
+          ]
+        },
+        {
+          "name": "total",
+          "originType": "numeric",
+          "duckdbType": "DECIMAL(38,2)",
+          "strings": []
+        },
+        {
+          "name": "avg_x",
+          "originType": "numeric",
+          "strings": []
+        },
+        {
+          "name": "f4",
+          "originType": "real",
+          "strings": []
+        },
+        {
+          "name": "label",
+          "originType": "text",
+          "strings": [
+            {
+              "path": "label",
+              "comparison": {
+                "kind": "unknown",
+                "reason": "it is computed, not a plain projection of a table column, and its collation cannot be read without running the query"
+              },
+              "acknowledged": false
+            }
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "code": "extract-collation-unacknowledged",
+          "severity": "error",
+          "location": {
+            "queryName": "q",
+            "column": "code"
+          },
+          "message": "q.code is character(3), which ignores trailing spaces when it compares on pg, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast code to text and declare #(column) compare=\"exact\" on it, the one fix offered, to accept that",
+          "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+          "fix": [
+            {
+              "requiresConfirmation": true,
+              "note": "casts to text, which drops the trailing spaces, and declares the column compare=\"exact\": equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ') that matched at the origin no longer matches in the copy; the copy orders by bytes where the origin orders by bytes, as the copy does (Malloy cannot write a COLLATE in the cast)",
+              "edits": [
+                {
+                  "kind": "set_query_column",
+                  "queryName": "q",
+                  "column": "code",
+                  "expression": "code::\"text\""
+                },
+                {
+                  "kind": "set_column_compare",
+                  "queryName": "q",
+                  "column": "code",
+                  "value": "exact"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "code": "extract-collation-unacknowledged",
+          "severity": "error",
+          "location": {
+            "queryName": "q",
+            "column": "ci"
+          },
+          "message": "q.ci is citext, which compares case-insensitively on pg, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on ci to accept that",
+          "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+          "fix": [
+            {
+              "requiresConfirmation": true,
+              "note": "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+              "edits": [
+                {
+                  "kind": "set_column_compare",
+                  "queryName": "q",
+                  "column": "ci",
+                  "value": "exact"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "code": "extract-numeric-unconstrained",
+          "severity": "error",
+          "location": {
+            "queryName": "q",
+            "column": "avg_x"
+          },
+          "message": "q.avg_x is avg() of an expression on pg; no DECIMAL of a fixed scale is sure to hold it",
+          "why": "an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column",
+          "fix": [
+            {
+              "requiresConfirmation": true,
+              "note": "rounds to 9 decimal places at the origin; pick the scale the values need",
+              "edits": [
+                {
+                  "kind": "set_query_column",
+                  "queryName": "q",
+                  "column": "avg_x",
+                  "expression": "amount.avg()::\"numeric(38,9)\""
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "location": {
+            "queryName": "q",
+            "column": "f4"
+          },
+          "message": "q.f4 is real on pg; no DuckDB type holds it exactly",
+          "why": "an extract must hold every value exactly",
+          "fix": [
+            {
+              "requiresConfirmation": true,
+              "note": "widens to float8: the extract holds the double nearest each value, so 0.1 reads 0.10000000149011612",
+              "edits": [
+                {
+                  "kind": "set_query_column",
+                  "queryName": "q",
+                  "column": "f4",
+                  "expression": "f4::\"float8\""
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "code": "extract-collation-unacknowledged",
+          "severity": "error",
+          "location": {
+            "queryName": "q",
+            "column": "label"
+          },
+          "message": "could not determine how q.label compares on pg (it is computed, not a plain projection of a table column, and its collation cannot be read without running the query); declare #(column) compare=\"exact\" on label if it may compare exactly",
+          "why": "if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted",
+          "fix": [
+            {
+              "requiresConfirmation": true,
+              "note": "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+              "edits": [
+                {
+                  "kind": "set_column_compare",
+                  "queryName": "q",
+                  "column": "label",
+                  "value": "exact"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "notices": []
+    },
+    "statements": [
+      "connect",
+      "BEGIN READ ONLY",
+      "SET LOCAL statement_timeout = <ms>",
+      "SET LOCAL lock_timeout = <ms>",
+      "Parse SELECT * FROM (SELECT base.id, base.amount FROM public.t AS base) AS extract_describe | Describe | Sync",
+      "SELECT attname, atttypid::int AS atttypid, atttypmod, attcollation::int AS attcollation FROM pg_attribute WHERE attrelid = $1::oid AND attnum = $2::int2 [5000,1]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [23,-1]",
+      "SELECT attname, atttypid::int AS atttypid, atttypmod, attcollation::int AS attcollation FROM pg_attribute WHERE attrelid = $1::oid AND attnum = $2::int2 [5000,2]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [1700,786438]",
+      "SELECT attname, atttypid::int AS atttypid, atttypmod, attcollation::int AS attcollation FROM pg_attribute WHERE attrelid = $1::oid AND attnum = $2::int2 [5000,3]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [25,-1]",
+      "SELECT c.collname AS name, c.collisdeterministic AS det, c.collcollate AS cc, c.collprovider AS prov, d.datcollate AS dbc, to_jsonb(d) ->> 'datlocprovider' AS dbp FROM pg_collation c, pg_database d WHERE c.oid = $1::oid AND d.datname = current_database() [100]",
+      "SELECT attname, atttypid::int AS atttypid, atttypmod, attcollation::int AS attcollation FROM pg_attribute WHERE attrelid = $1::oid AND attnum = $2::int2 [5000,4]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [1042,7]",
+      "SELECT c.collname AS name, c.collisdeterministic AS det, c.collcollate AS cc, c.collprovider AS prov, d.datcollate AS dbc, to_jsonb(d) ->> 'datlocprovider' AS dbp FROM pg_collation c, pg_database d WHERE c.oid = $1::oid AND d.datname = current_database() [950]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [90001,-1]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [1700,-1]",
+      "SAVEPOINT extract_operand",
+      "Parse SELECT \"amount\" FROM \"public\".\"t\" | Describe | Sync",
+      "RELEASE SAVEPOINT extract_operand",
+      "SELECT attname, atttypid::int AS atttypid, atttypmod, attcollation::int AS attcollation FROM pg_attribute WHERE attrelid = $1::oid AND attnum = $2::int2 [5000,2]",
+      "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [700,-1]",
+      "ROLLBACK",
+      "end"
+    ]
+  },
+  "postgresNotOneSelect": {
+    "described": {
+      "columns": [],
+      "notices": [],
+      "findings": [
+        {
+          "code": "extract-origin-unreachable",
+          "severity": "error",
+          "location": {
+            "queryName": "q"
+          },
+          "message": "pg could not describe q: the extract query is not one SELECT: syntax error",
+          "why": "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+          "fix": []
+        }
+      ]
+    },
+    "statements": [
+      "connect",
+      "BEGIN READ ONLY",
+      "SET LOCAL statement_timeout = <ms>",
+      "SET LOCAL lock_timeout = <ms>",
+      "Parse SELECT * FROM (SELECT base.id, base.amount FROM public.t AS base) AS extract_describe | Describe | Sync",
+      "ROLLBACK",
+      "end"
+    ]
+  },
+  "bigquery": {
+    "columns": [
+      {
+        "name": "n",
+        "originType": "INT64",
+        "duckdbType": "BIGINT",
+        "strings": []
+      },
+      {
+        "name": "amount",
+        "originType": "NUMERIC",
+        "duckdbType": "DECIMAL(10,2)",
+        "strings": []
+      },
+      {
+        "name": "big",
+        "originType": "BIGNUMERIC",
+        "strings": []
+      },
+      {
+        "name": "ci",
+        "originType": "STRING",
+        "strings": [
+          {
+            "path": "ci",
+            "comparison": {
+              "kind": "equality",
+              "reason": "compares under the collation und:ci"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "s",
+        "originType": "STRING",
+        "duckdbType": "VARCHAR",
+        "strings": [
+          {
+            "path": "s",
+            "comparison": {
+              "kind": "bytewise"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "items",
+        "originType": "ARRAY<STRUCT<order STRING, Qty INT64>>",
+        "duckdbType": "STRUCT(\"order\" VARCHAR, \"Qty\" BIGINT)[]",
+        "strings": [
+          {
+            "path": "items[].order",
+            "comparison": {
+              "kind": "bytewise"
+            },
+            "acknowledged": false
+          }
+        ]
+      },
+      {
+        "name": "geo",
+        "originType": "GEOGRAPHY",
+        "strings": []
+      }
+    ],
+    "findings": [
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "queryName": "q",
+          "column": "big"
+        },
+        "message": "q.big is BIGNUMERIC on bq; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "rounds to 9 decimal places at the origin",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "big",
+                "expression": "big::\"NUMERIC\""
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-collation-unacknowledged",
+        "severity": "error",
+        "location": {
+          "queryName": "q",
+          "column": "ci"
+        },
+        "message": "q.ci compares under the collation und:ci on bq, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on ci to accept that",
+        "why": "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+            "edits": [
+              {
+                "kind": "set_column_compare",
+                "queryName": "q",
+                "column": "ci",
+                "value": "exact"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "code": "extract-type-unmapped",
+        "severity": "error",
+        "location": {
+          "queryName": "q",
+          "column": "geo"
+        },
+        "message": "q.geo is GEOGRAPHY on bq; no DuckDB type holds it exactly",
+        "why": "an extract must hold every value exactly",
+        "fix": [
+          {
+            "requiresConfirmation": true,
+            "note": "the extract holds the cast's values, not the original type",
+            "edits": [
+              {
+                "kind": "set_query_column",
+                "queryName": "q",
+                "column": "geo",
+                "expression": "geo::\"STRING\""
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "notices": []
+  },
+  "unsupported": {
+    "columns": [],
+    "notices": [],
+    "findings": [
+      {
+        "code": "extract-origin-unsupported",
+        "severity": "error",
+        "location": {
+          "queryName": "q"
+        },
+        "message": "my is a mysql connection, which an extract cannot read from",
+        "why": "an extract's columns are described from its origin, which this dialect cannot do yet",
+        "fix": []
+      }
+    ]
+  },
+  "unreachable": {
+    "columns": [],
+    "notices": [],
+    "findings": [
+      {
+        "code": "extract-origin-unreachable",
+        "severity": "error",
+        "location": {},
+        "message": "pg2 could not describe the extract query: the connection holds no Postgres client",
+        "why": "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+        "fix": []
+      }
+    ]
+  }
+}

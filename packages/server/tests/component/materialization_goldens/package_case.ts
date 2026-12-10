@@ -8,7 +8,7 @@
  * `Package.create` in the load worker, the package's own build plan and
  * bindings), its plan compiled again on this thread to read the internals,
  * every planned table built and bound, and a fixed query set run live, then
- * served with the materialize switch off and on.
+ * served.
  *
  * It writes up to four goldens under `<area>/<case>`:
  *
@@ -29,14 +29,12 @@ import type { GivenValue } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
-import { servedCopyAlias } from "../../../src/service/materialization/serve/served_copy_config";
 import {
    rowDifference,
    type Row,
 } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
-   LAKE,
    type loadFixture,
    type Outcome,
    PackageCaseLoadError,
@@ -73,8 +71,8 @@ export interface GoldenCase {
    entry: string;
    queries: GoldenQuery[];
    /**
-    * Settings beyond the harness's (`PERSIST_STORAGE_MODE=on` and the
-    * materialize switch), such as `PUBLISHER_MATERIALIZE_GATED_SOURCES`.
+    * Settings beyond the harness's, such as
+    * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION`.
     * A case with any loads in a load pool of its own.
     */
    env?: Record<string, string>;
@@ -86,14 +84,12 @@ export type CaseGoldens = Record<
    string | undefined
 >;
 
-const SWITCHES: Switch[] = ["off", "on"];
+const SWITCHES: Switch[] = ["on"];
 
-/** Install the case's settings with the materialize switch as given; returns the restore. */
-function settingsFor(c: GoldenCase, materialize: Switch): () => void {
+/** Install the case's settings; returns the restore. */
+function settingsFor(c: GoldenCase): () => void {
    return installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: materialize === "on" ? "true" : "false",
          ...c.env,
       },
    }).restore;
@@ -107,7 +103,6 @@ function firstLine(normalizer: Normalizer, error: string): string {
 /** Load, plan, build, bind and query one case, and render its goldens. */
 export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
    const normalizer = new Normalizer();
-   normalizer.addAlias(servedCopyAlias(LAKE), LAKE);
    const buildFiles = new GeneratedFiles();
    const servedFiles = new GeneratedFiles();
    let plan: Record<string, unknown> = {};
@@ -121,7 +116,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             model: q.model ?? c.entry,
             givens: q.givens as Record<string, GivenValue> | undefined,
          })),
-         settings: (pass) => settingsFor(c, pass ?? "on"),
+         settings: () => settingsFor(c),
          passes: SWITCHES,
          // A load worker reads its settings at spawn: a case with settings
          // of its own plans in a pool made under them, and the next case's
@@ -202,7 +197,9 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
          verdicts: fixture.verdicts,
          warnings: fixture.warnings,
       },
-      queries: run.served.flatMap((p) => p.results),
+      queries: run.served
+         .flatMap((p) => p.results)
+         .map((q) => fingerprintTableSql(normalizer, q)),
    };
    return {
       "plan.json": normalizer.json(plan),
@@ -217,6 +214,28 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
          normalizer,
          `${c.title}: files generated while serving`,
       ),
+   };
+}
+
+/**
+ * A served query with its path's `servedBy.tableSql` as a fingerprint, as the
+ * plan golden keeps its SQL: the build SQL's text is the build golden's, so a
+ * change in how the compiler formats SQL does not churn every serve golden.
+ */
+function fingerprintTableSql(normalizer: Normalizer, query: unknown): unknown {
+   const path = (query as { path?: unknown } | undefined)?.path as
+      | { servedBy?: { tableSql?: unknown } & Record<string, unknown> }
+      | undefined;
+   if (path?.servedBy?.tableSql === undefined) return query;
+   return {
+      ...(query as Record<string, unknown>),
+      path: {
+         ...path,
+         servedBy: {
+            ...path.servedBy,
+            tableSql: sqlFingerprint(normalizer, path.servedBy.tableSql),
+         },
+      },
    };
 }
 

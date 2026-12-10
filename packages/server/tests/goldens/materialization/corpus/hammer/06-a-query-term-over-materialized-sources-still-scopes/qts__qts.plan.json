@@ -1,27 +1,43 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "qts.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"qts_orders_all\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders_all"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"vis_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "qts.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"qts_vis_all\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "vis_all"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
           "orders_all@<hammer>/qts/qts.malloy": [],
-          "vis_all@<hammer>/qts/qts.malloy": [],
-          "visible_orders@<hammer>/qts/qts.malloy": []
+          "vis_all@<hammer>/qts/qts.malloy": []
         },
         "order": [
           "orders_all@<hammer>/qts/qts.malloy",
-          "visible_orders@<hammer>/qts/qts.malloy",
           "vis_all@<hammer>/qts/qts.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "orders_all@<hammer>/qts/qts.malloy": "persist",
-      "vis_all@<hammer>/qts/qts.malloy": "persist",
-      "visible_orders@<hammer>/qts/qts.malloy": "persist"
+      "vis_all@<hammer>/qts/qts.malloy": "persist"
     },
     "materializePlans": {},
     "rollupPlans": {},
@@ -33,16 +49,11 @@
       "vis_all@<hammer>/qts/qts.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "visible_orders@<hammer>/qts/qts.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
       "orders_all@<hammer>/qts/qts.malloy": "qts.malloy",
-      "vis_all@<hammer>/qts/qts.malloy": "qts.malloy",
-      "visible_orders@<hammer>/qts/qts.malloy": "qts.malloy"
+      "vis_all@<hammer>/qts/qts.malloy": "qts.malloy"
     }
   },
   "rollupsKeepingGates": [],
@@ -58,10 +69,6 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "visible_orders@<hammer>/qts/qts.malloy"
-            },
-            {
-              "dependsOn": [],
               "sourceID": "vis_all@<hammer>/qts/qts.malloy"
             }
           ]
@@ -74,8 +81,7 @@
     "sources": {
       "orders_all@<hammer>/qts/qts.malloy": {
         "annotationFields": {
-          "name": "qts_orders_all",
-          "storage": "lake"
+          "name": "qts_orders_all"
         },
         "columns": [
           {
@@ -118,8 +124,7 @@
       },
       "vis_all@<hammer>/qts/qts.malloy": {
         "annotationFields": {
-          "name": "qts_vis_all",
-          "storage": "lake"
+          "name": "qts_vis_all"
         },
         "columns": [
           {
@@ -152,70 +157,6 @@
             "code": "org_id = $ORG_ID",
             "givens": [
               "ORG_ID"
-            ]
-          }
-        ]
-      },
-      "visible_orders@<hammer>/qts/qts.malloy": {
-        "annotationFields": {
-          "name": "qts_orders_all",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "amount",
-            "type": "number"
-          },
-          {
-            "name": "list_id",
-            "type": "number"
-          },
-          {
-            "name": "order_id",
-            "type": "number"
-          },
-          {
-            "name": "org_id",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "joinedTerms": [
-          {
-            "alias": "vis",
-            "source": "vis_all",
-            "terms": [
-              {
-                "code": "org_id = $ORG_ID",
-                "givens": [
-                  "ORG_ID"
-                ]
-              }
-            ]
-          }
-        ],
-        "modelPath": "qts.malloy",
-        "name": "visible_orders",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "refresh": null,
-        "sourceEntityId": "cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777",
-        "sourceID": "visible_orders@<hammer>/qts/qts.malloy",
-        "sql": "sha256:cbcfddef425b157c",
-        "strippedTerms": [
-          {
-            "code": "org_id = $ORG_ID",
-            "givens": [
-              "ORG_ID"
-            ]
-          },
-          {
-            "code": "vis.user_id = $USER_ID",
-            "givens": [
-              "USER_ID"
             ]
           }
         ]

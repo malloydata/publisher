@@ -98,9 +98,11 @@ export interface ModelQueryRequest {
    includeHiddenFilesAndSources?: boolean;
    /** Aborted when the client goes away: cancels the query at the driver. */
    clientSignal?: AbortSignal;
+   /** Overrides PUBLISHER_QUERY_TIMEOUT_MS for this query. */
+   timeoutMs?: number;
 }
 
-/** Run a query under PUBLISHER_QUERY_TIMEOUT_MS and read the render tags it carries. */
+/** Run a query under its timeout (PUBLISHER_QUERY_TIMEOUT_MS unless the request names one) and read the render tags it carries. */
 export async function runModelQuery(
    audit: QueryAudit,
    pkg: Package,
@@ -129,7 +131,7 @@ export async function runModelQuery(
                   request.includeHiddenFilesAndSources,
             }),
          ),
-      getQueryTimeoutMs(),
+      request.timeoutMs ?? getQueryTimeoutMs(),
       request.clientSignal,
    );
    // Render-tag validation reads the FULL Malloy result: the tags live in its

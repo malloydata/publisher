@@ -77,6 +77,17 @@ export async function readPreparedQuery(runnable: {
 }
 
 /**
+ * The source a runnable's compiled query reads (its `structRef`, by alias
+ * else name): what a `queryName` run is gated and tagged by. Throws when the
+ * query cannot be prepared.
+ */
+export async function runTargetSourceOf(runnable: {
+   getPreparedQuery(): Promise<unknown>;
+}): Promise<string | undefined> {
+   return structRefName((await readPreparedQuery(runnable)).structRef);
+}
+
+/**
  * `_query.givenUsage` of a prepared query: the ids of the givens the query
  * reads, through the fields and joins it uses and their defaults, and not
  * through a field it leaves unread. Undefined when the prepared query carries
@@ -156,14 +167,24 @@ export function probeFilterList<T>(view: PreparedQueryView): T[] | undefined {
 }
 
 /**
+ * Whether a field usage entry's `uniqueKeyRequirement` may name an aggregate:
+ * Malloy writes `true` there, and `false` or nothing means none. Any other
+ * value is a shape this does not know, so a caller reads it as unreadable
+ * rather than as no aggregate.
+ */
+function requiresUniqueKey(requirement: unknown): boolean {
+   return requirement !== undefined && requirement !== false;
+}
+
+/**
  * The join paths a prepared query aggregates at a join's own grain: each
  * `expandedFieldUsage` entry (in every segment of its pipeline, nested ones
  * included) that carries a `uniqueKeyRequirement`, which Malloy records where
  * it needs a symmetric aggregate (`j.x.sum()`, `j.count()`, a measure that
  * reads one) and nowhere else. A path is relative to the segment's source;
  * the empty path is the source's own grain. `unreadable` is set when an entry
- * carries a requirement on a path that is not a list of names, so a caller
- * fails closed.
+ * carries a requirement that is not a boolean, or one on a path that is not a
+ * list of names, so a caller fails closed.
  */
 export function joinGrainAggregatePaths(view: PreparedQueryView): {
    paths: string[][];
@@ -184,8 +205,9 @@ export function joinGrainAggregatePaths(view: PreparedQueryView): {
             path?: unknown;
             uniqueKeyRequirement?: unknown;
          }[]) {
-            if (!u || u.uniqueKeyRequirement === undefined) continue;
+            if (!u || !requiresUniqueKey(u.uniqueKeyRequirement)) continue;
             if (
+               u.uniqueKeyRequirement !== true ||
                !Array.isArray(u.path) ||
                u.path.some((p) => typeof p !== "string")
             ) {
@@ -313,7 +335,7 @@ function holds(
 }
 
 /** An aggregate the expression itself computes over rows. */
-function computesAggregate(e: unknown): boolean {
+export function computesAggregate(e: unknown): boolean {
    return holds(
       e,
       (n) =>
@@ -750,8 +772,8 @@ export function aggregateOutsideJoin(
          path?: unknown;
          uniqueKeyRequirement?: unknown;
       }[]) {
-         if (!u || u.uniqueKeyRequirement === undefined) continue;
-         if (!Array.isArray(u.path)) {
+         if (!u || !requiresUniqueKey(u.uniqueKeyRequirement)) continue;
+         if (u.uniqueKeyRequirement !== true || !Array.isArray(u.path)) {
             unreadable = true;
             continue;
          }

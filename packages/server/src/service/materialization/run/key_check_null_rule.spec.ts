@@ -9,8 +9,8 @@
  *
  *  - ignored: an inlined join_one's check and a rollup's own key check. A
  *    NULL key meets no joining row, so it cannot inflate the join.
- *  - fails: a pair table's per-level check, a query source's primary key
- *    check, and a stored table's key check (raw SQL on the destination).
+ *  - fails: a pair table's per-level check and a query source's primary key
+ *    check.
  */
 
 import { materializePlansIn } from "../../../test_helpers/materialization_test_fixtures";
@@ -36,10 +36,14 @@ import {
 } from "../plan/build_file_generator";
 import { type MaterializePlan } from "../domain/table_plans";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
-import { parentKeyCheckQuery, rollupKeyCheckQuery } from "../plan/rollup_plan";
+import {
+   grainJoinKeyCheckQuery,
+   parentKeyCheckQuery,
+   rollupKeyCheckQuery,
+} from "../plan/rollup_plan";
 import { rollupBaseAlias } from "../text/read_text";
 import type { RollupVariantPlan } from "../domain/table_plans";
-import { storedKeyCheckSql } from "../text/key_check_text";
+import { keyCheckPipeline } from "../text/key_check_text";
 
 const duckdb = new DuckDBConnection("key_checks", ":memory:");
 afterAll(() => duckdb.close());
@@ -105,30 +109,13 @@ async function verdicts(run: (keys: Keys) => Promise<boolean>) {
    return out;
 }
 
-describe("a stored table's key check (raw SQL on the destination)", () => {
-   it("is this SQL", () => {
-      expect(storedKeyCheckSql('"lake"."t"', 'k"ey')).toBe(
-         'SELECT "k""ey" FROM "lake"."t" GROUP BY "k""ey" HAVING COUNT(*) > 1 OR "k""ey" IS NULL LIMIT 1',
-      );
-   });
-
-   it("fails on a NULL key", async () => {
-      expect(
-         await verdicts(async (keys) => {
-            const sql = storedKeyCheckSql(`(${rowsOf(keys)})`, "k");
-            return (await duckdb.runSQL(sql)).rows.length > 0;
-         }),
-      ).toEqual(FAILS_ON_NULL);
-   });
-});
-
 describe("a rollup's own key check", () => {
    const plan = {
       grainDimensions: ["k"],
       baseDeclaredName: "base",
    } as unknown as RollupVariantPlan;
 
-   it("is this Malloy, only for a one-dimension grain, colocated or stored", () => {
+   it("is this Malloy, only for a one-dimension grain", () => {
       expect(rollupKeyCheckQuery(plan)).toBe(`run: base__rollup_base -> {
   where: k != null
   group_by: k
@@ -139,9 +126,6 @@ describe("a rollup's own key check", () => {
       expect(
          rollupKeyCheckQuery({ ...plan, grainDimensions: ["k", "j"] }),
       ).toBeUndefined();
-      expect(rollupKeyCheckQuery({ ...plan, storage: "lake" } as never)).toBe(
-         rollupKeyCheckQuery(plan),
-      );
    });
 
    it("ignores a NULL key", async () => {
@@ -178,12 +162,37 @@ describe("a query source's primary key check", () => {
    });
 });
 
+describe("a rollup's grain join key check", () => {
+   it("is this Malloy, over the joined source by name", () => {
+      expect(grainJoinKeyCheckQuery("accounts", "account_id"))
+         .toBe(`run: accounts -> {
+  where: account_id != null
+  group_by: account_id
+  aggregate: key_rows__check is count()
+  having: key_rows__check > 1
+  limit: 1
+}`);
+   });
+
+   it("ignores a NULL key, which meets no base row", async () => {
+      expect(
+         await verdicts((keys) =>
+            runMalloyCheck(
+               "joined",
+               keys,
+               grainJoinKeyCheckQuery("joined", "k"),
+            ),
+         ),
+      ).toEqual(IGNORES_NULL);
+   });
+});
+
 describe("an inlined join_one's check and a pair table's key check", () => {
    const packages = tempBuildPlanPackages();
    let restore: () => void = () => {};
    beforeEach(() => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
    });
    afterEach(async () => {
@@ -207,13 +216,13 @@ describe("an inlined join_one's check and a pair table's key check", () => {
                uniquenessChecks: [
                   {
                      join: "regions",
-                     keyColumn: "code",
+                     keyColumns: ["code"],
                      queryName: "orders__mat__unique__regions",
                      joinedSourceID: "regions@file:///pkg/m.malloy",
                   },
                   {
                      join: "",
-                     keyColumn: "id",
+                     keyColumns: ["id"],
                      queryName: "orders__mat__pair_key",
                      joinedSourceID: "orders@file:///pkg/m.malloy",
                      pairLevel: 0,
@@ -266,7 +275,7 @@ query: orders__mat__pair_key is orders__mat__pair_key__source -> {
             checkFinds(
                `source: regions is duckdb.sql("""${rowsOf(keys)}""") extend { primary_key: k }
 source: orders_raw is duckdb.sql("""SELECT 1 AS id, 1 AS region""")
-#(materialize) name="orders_all" inline=["regions"] storage="lake"
+#(materialize) name="orders_all" inline=["regions"]
 source: orders is orders_raw extend {
   join_one: regions with region
 }
@@ -283,7 +292,7 @@ source: orders is orders_raw extend {
             checkFinds(
                `source: lines is duckdb.sql("""SELECT 1 AS line_id, 1 AS order_id""") extend { primary_key: line_id }
 source: orders_raw is duckdb.sql("""SELECT k AS id FROM (${rowsOf(keys)})""")
-#(materialize) name="orders_all" storage="lake" inline=["lines"]
+#(materialize) name="orders_all" inline=["lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -293,5 +302,48 @@ source: orders is orders_raw extend {
             ),
          ),
       ).toEqual(FAILS_ON_NULL);
+   });
+});
+
+describe("an inlined join_one's check of a key of several columns", () => {
+   /** Whether the tuple check over these `(a, b)` rows returns a row. */
+   async function tupleFinds(rows: string): Promise<boolean> {
+      const url = "file:///checks/t.malloy";
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(
+            new Map([
+               [
+                  url,
+                  `source: joined is key_checks.sql("""SELECT * FROM (VALUES ${rows}) AS t(a, b)""")\nrun: ${keyCheckPipeline("inline_join_one", "joined", ["a", "b"])}\n`,
+               ],
+            ]),
+         ),
+         connections: new FixedConnectionMap(
+            new Map([["key_checks", duckdb]]),
+            "key_checks",
+         ),
+      });
+      const result = await runtime
+         .loadModel(new URL(url))
+         .loadFinalQuery()
+         .run();
+      return result.data.rowCount > 0;
+   }
+
+   it("passes distinct combinations, a repeated column alone included", async () => {
+      expect(await tupleFinds("(1, 'x'), (1, 'y'), (2, 'x')")).toBe(false);
+   });
+
+   it("fails a repeated combination with no NULL", async () => {
+      expect(await tupleFinds("(1, 'x'), (1, 'x'), (2, 'x')")).toBe(true);
+   });
+
+   it("ignores a combination with a NULL in any column, repeated or not", async () => {
+      // `(1, NULL)` twice and `(NULL, 'x')` twice meet no source row.
+      expect(
+         await tupleFinds(
+            "(1, NULL), (1, NULL), (NULL, 'x'), (NULL, 'x'), (2, 'x')",
+         ),
+      ).toBe(false);
    });
 });

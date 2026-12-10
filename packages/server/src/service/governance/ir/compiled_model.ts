@@ -16,11 +16,36 @@
  * Pure: reads only what it is handed.
  */
 
+import type { PersistSource } from "@malloydata/malloy";
+
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
 ): T["_modelDef"] {
    return model._modelDef;
+}
+
+/** How many query-shaped sources up {@link upstreamQueryStages} reads. */
+const MAX_UPSTREAM_QUERIES = 50;
+
+/**
+ * The stages of each query-shaped source a compiled query-shaped source's
+ * query reads, nearest first, at any depth: the query of the source its
+ * `->` starts from, that source's own, and so on. A `#(materialize)` build
+ * is a select over the author's source, whose own query is the first of
+ * these. Empty for a source that is not query-shaped.
+ */
+export function upstreamQueryStages(def: unknown): unknown[] {
+   const stages: unknown[] = [];
+   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   let upstream: any = (def as any)?.query?.structRef;
+   for (let depth = 0; depth < MAX_UPSTREAM_QUERIES; depth++) {
+      const query = upstream?.query;
+      if (query === null || typeof query !== "object") break;
+      stages.push(...(Array.isArray(query.pipeline) ? query.pipeline : []));
+      upstream = query.structRef;
+   }
+   return stages;
 }
 
 /** {@link modelDefOf}, or undefined for no model, or one that holds none. */
@@ -37,11 +62,51 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
    return source._sourceDef;
 }
 
+/**
+ * The compiled model's `PersistSource` view of the query-shaped source
+ * `sourceID` declares, read in that model's compile (its notes, positions
+ * and node intact); undefined when the model cannot resolve it or it is not
+ * query-shaped.
+ */
+export function persistSourceOf(
+   model: unknown,
+   sourceID: string,
+): PersistSource | undefined {
+   try {
+      return (
+         model as { _persistSourceFor?: (id: string) => PersistSource }
+      )._persistSourceFor?.(sourceID);
+   } catch {
+      return undefined;
+   }
+}
+
 /** A persist source's compiled explore (its fields as Malloy presents them). */
 export function exploreOf<T extends { _explore: unknown }>(
    source: T,
 ): T["_explore"] {
    return source._explore;
+}
+
+/**
+ * A persist source's output columns, by name (its `as` name when it has one),
+ * IR type and numeric subtype (`numberType`, for a number), in order: what
+ * its table holds.
+ */
+export function outputColumnsOf(source: {
+   _explore: { structDef: unknown };
+}): [string | undefined, string | undefined, string | undefined][] {
+   const fields =
+      (source._explore.structDef as { fields?: unknown[] }).fields ?? [];
+   return fields.map((f) => {
+      const field = f as {
+         name?: string;
+         as?: string;
+         type?: string;
+         numberType?: string;
+      };
+      return [field.as ?? field.name, field.type, field.numberType];
+   });
 }
 
 /** The `ModelDef` of the model a persist source was planned in, if it holds one. */
@@ -53,8 +118,7 @@ export function plannedModelDefOf(source: {
 
 /**
  * A compiled field's access modifier when it is not public, or undefined. Fails
- * closed, as `isHidden` in preaggregation_synthesis.ts does: a modifier it does
- * not know reads as private. The one reader of `accessModifier` for P3: the
+ * closed: a modifier it does not know reads as private. The one reader of `accessModifier` for P3: the
  * plan, the build copy's selectable set and the bind guard's access proof.
  */
 export function hiddenAccess(field: {
@@ -104,4 +168,172 @@ export function queryTimezoneOf(structDef: unknown): string | undefined {
       if (typeof stage?.queryTimezone === "string") tz = stage.queryTimezone;
    }
    return typeof tz === "string" && tz !== "" ? tz : undefined;
+}
+
+/**
+ * Whether two query time zones are one: unset is `'UTC'`, Malloy's default,
+ * which compiles to the same SQL. Only that spelling: an alias such as
+ * `'Etc/UTC'` is another zone, since a dialect may not know it (MySQL without
+ * its time zone tables converts it to NULL).
+ */
+export function sameZone(
+   a: string | undefined,
+   b: string | undefined,
+): boolean {
+   const utc = (z: string | undefined) => (z === "UTC" ? undefined : z);
+   return utc(a) === utc(b);
+}
+
+/**
+ * The one zone a query-shaped source's query computes every timestamp
+ * truncation it outputs in: each stage's own `timezone:`, and, for a stage
+ * that sets none, the zone of the base the query runs on, written inline (as
+ * Malloy compiles a query-shaped source, carrying the zone it inherits).
+ * Only over a base that is not itself query-shaped, so each truncation is
+ * computed by one of these stages: a base's query may pass through a
+ * truncation it computed in its own zone. Undefined when the base is
+ * query-shaped or not inline, or the zones are not all one.
+ */
+export function queryStageZone(
+   def: unknown,
+): { zone: string | undefined } | undefined {
+   const query = (
+      def as { query?: { structRef?: unknown; pipeline?: unknown } } | undefined
+   )?.query;
+   const stages = Array.isArray(query?.pipeline) ? query.pipeline : [];
+   if (stages.length === 0) return undefined;
+   const zoneOf = (x: unknown) => {
+      const z = (x as { queryTimezone?: unknown } | null)?.queryTimezone;
+      return typeof z === "string" && z !== "" ? z : undefined;
+   };
+   const base = query?.structRef as
+      | { query?: unknown; type?: unknown }
+      | null
+      | undefined;
+   if (
+      base === null ||
+      typeof base !== "object" ||
+      base.query !== undefined ||
+      base.type === "query_source"
+   ) {
+      return undefined;
+   }
+   const own = stages.map(zoneOf);
+   const zones = own.filter((z) => z !== undefined) as (string | undefined)[];
+   if (own.some((z) => z === undefined)) zones.push(zoneOf(base));
+   const [first, ...rest] = zones;
+   return rest.every((z) => sameZone(z, first)) ? { zone: first } : undefined;
+}
+
+/**
+ * The timestamp truncations a query-shaped source outputs that its query
+ * computed in a zone other than the default (a stage's own `timezone:`, or
+ * one the query inherits from the source it runs on), by name: each holds
+ * the value truncated there, which a truncation again in another zone
+ * changes. When {@link queryStageZone} cannot name the zone, every one is
+ * listed. Empty for a source that is not query-shaped, or whose query
+ * computes in the default zone.
+ */
+export function stageZonedTruncations(def: unknown): Set<string> {
+   const d = def as
+      | {
+           query?: unknown;
+           fields?: {
+              name?: unknown;
+              as?: unknown;
+              type?: unknown;
+              e?: unknown;
+              timeframe?: unknown;
+           }[];
+        }
+      | undefined;
+   if (d?.query === undefined) return new Set();
+   if (queryTimezoneOf(d) === undefined && !anyTimezone(d.query)) {
+      return new Set();
+   }
+   const stage = queryStageZone(d);
+   if (stage !== undefined && sameZone(stage.zone, undefined)) {
+      return new Set();
+   }
+   return new Set(
+      (d.fields ?? [])
+         .filter(
+            (f) =>
+               typeof f.timeframe === "string" &&
+               f.e === undefined &&
+               (f.type === "timestamp" || f.type === "timestamptz"),
+         )
+         .map((f) => String(f.as ?? f.name)),
+   );
+}
+
+/** Whether any part of a compiled query sets a `queryTimezone`. */
+function anyTimezone(node: unknown, depth = 0): boolean {
+   if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH) {
+      return depth > MAX_WALK_DEPTH;
+   }
+   return Object.entries(node).some(([k, v]) =>
+      k === "queryTimezone"
+         ? typeof v === "string" && v !== ""
+         : anyTimezone(v, depth + 1),
+   );
+}
+
+/** Max IR depth to walk; deep enough for real sources, a hang backstop. */
+const MAX_WALK_DEPTH = 200;
+
+/**
+ * Whether a slice of compiled IR reads a given, by EITHER a `{node:'given'}`
+ * reference or a non-empty `givenUsage` summary, so a compiler that prunes one
+ * of the two signals cannot make a given read clean. Throws past a depth
+ * bound, which every caller treats as a read.
+ */
+export function readsAGiven(
+   node: unknown,
+   seen: WeakSet<object> = new WeakSet(),
+   depth = 0,
+): boolean {
+   if (depth > MAX_WALK_DEPTH) {
+      throw new Error("given walk exceeded max depth");
+   }
+   if (node === null || typeof node !== "object") return false;
+   if (seen.has(node as object)) return false;
+   seen.add(node as object);
+
+   if (Array.isArray(node)) {
+      return node.some((item) => readsAGiven(item, seen, depth + 1));
+   }
+   const record = node as Record<string, unknown>;
+   if (record.node === "given" || record.node === "givenReference") return true;
+   if (record.givenRef !== undefined) return true;
+   const summary = record.refSummary as { givenUsage?: unknown[] } | undefined;
+   if (summary?.givenUsage && summary.givenUsage.length > 0) return true;
+   if (Array.isArray(record.givenUsage) && record.givenUsage.length > 0) {
+      return true;
+   }
+   return Object.values(record).some((v) => readsAGiven(v, seen, depth + 1));
+}
+
+/**
+ * The verbatim text of each of a compiled source's `where:` terms that reads
+ * a given ({@link readsAGiven}), sorted: what a routed compile that writes
+ * them again must carry, compared with live's by text. Undefined when the
+ * filter list, or a given-reading term's text, cannot be read (fail closed).
+ */
+export function givenWhereCodes(def: unknown): string[] | undefined {
+   const list = (def as { filterList?: unknown } | undefined)?.filterList;
+   if (list === undefined) return [];
+   if (!Array.isArray(list)) return undefined;
+   const codes: string[] = [];
+   try {
+      for (const term of list) {
+         if (!readsAGiven(term)) continue;
+         const code = (term as { code?: unknown } | null)?.code;
+         if (typeof code !== "string" || code === "") return undefined;
+         codes.push(code);
+      }
+   } catch {
+      return undefined;
+   }
+   return codes.sort();
 }

@@ -6,6 +6,7 @@ import type { IncrementalLedgerEntry } from "../DatabaseInterface";
 import { DuckDBConnection } from "./DuckDBConnection";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { initializeSchema } from "./schema";
+import { forgetMigrationLedger } from "../../test_helpers/pre_ledger_store";
 
 /**
  * Against a real in-memory DuckDB rather than a stubbed connection: the parts of
@@ -89,6 +90,21 @@ describe("IncrementalLedgerRepository", () => {
       expect(read!.advancedByMaterializationId).toBe("run-1");
       expect(read!.advancedAt).toBeInstanceOf(Date);
       expect(read!.createdAt).toBeInstanceOf(Date);
+   });
+
+   it("stores the rule that placed a boundary, and reads a row without one as none", async () => {
+      const { repo, db } = await freshRepo();
+      const table = { connectionName: CONN, physicalTableName: TABLE };
+      await repo.upsert(entry({ markRule: "zoneless_clock_minus_12h" }));
+      expect((await repo.get(ENV, table))!.markRule).toBe(
+         "zoneless_clock_minus_12h",
+      );
+      // A row an earlier release wrote names no rule: reported as unknown.
+      await db.run("UPDATE incremental_ledger SET mark_rule = NULL");
+      expect((await repo.get(ENV, table))!.markRule).toBeUndefined();
+      // An advance under this release records its rule again.
+      await repo.upsert(entry({ markRule: "newest_value" }));
+      expect((await repo.get(ENV, table))!.markRule).toBe("newest_value");
    });
 
    it("advances in place: one row per table, never a second boundary", async () => {
@@ -256,28 +272,14 @@ describe("IncrementalLedgerRepository", () => {
       ).not.toBeNull();
    });
 
-   it("cascades by package and by environment", async () => {
+   it("cascades by environment", async () => {
       // Distinct tables per row, since the package name no longer separates them.
+      // A package's rows go with its delete (VersionRepository.deletePackage).
       const { repo } = await freshRepo();
-      await repo.upsert(entry());
       await repo.upsert(
          entry({ packageName: "pkg-b", physicalTableName: "analytics.b" }),
       );
       await repo.upsert(entry({ environmentId: "env-2" }));
-
-      await repo.deleteByPackage(ENV, PKG);
-      expect(
-         await repo.get(ENV, {
-            connectionName: CONN,
-            physicalTableName: TABLE,
-         }),
-      ).toBeNull();
-      expect(
-         await repo.get(ENV, {
-            connectionName: CONN,
-            physicalTableName: "analytics.b",
-         }),
-      ).not.toBeNull();
 
       await repo.deleteByEnvironmentId(ENV);
       expect(
@@ -340,6 +342,7 @@ describe("IncrementalLedgerRepository", () => {
       it("replaces a package-keyed ledger, and the new key then holds", async () => {
          const { repo, db } = await freshRepo();
          await db.run("DROP TABLE incremental_ledger");
+         await forgetMigrationLedger(db);
          await db.run(LEGACY_DDL);
          // Two rows for ONE table, which is exactly what the old key permitted
          // and what made a shared table re-seed after every publish.
@@ -404,6 +407,7 @@ describe("IncrementalLedgerRepository", () => {
       it("replaces a store-blind ledger, and two stores then coexist", async () => {
          const { repo, db } = await freshRepo();
          await db.run("DROP TABLE incremental_ledger");
+         await forgetMigrationLedger(db);
          await db.run(STORE_BLIND_DDL);
          const now = new Date().toISOString();
          await db.run(
@@ -424,7 +428,7 @@ describe("IncrementalLedgerRepository", () => {
             }),
          ).toBeNull();
 
-         // And the point of the new key: one source persisted colocated and
+         // And the point of the new key: one source persisted in the database tier and
          // another persisted into a destination under the same name are two
          // different tables. Under the old key these shared a row and both seeded
          // forever, each overwriting the other on the way out.

@@ -35,6 +35,9 @@ import {
    ResponseUnserializableError,
    ServiceUnavailableError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   DuckLakeCatalogUnavailableError,
+   DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
 import { fakeOf } from "../test_helpers/store_fakes";
@@ -73,6 +76,7 @@ describe("classifyToolError", () => {
       expect(details).toEqual({
          message:
             "The database connection for env/pkg is down: the database could not be reached, so the query never ran.",
+         reason: "CONNECTION_FAILED",
          suggestions: [
             "The query and the model are fine. Do not rewrite them.",
             "Retry once. If it fails again, report that the database connection is down rather than changing the query.",
@@ -93,6 +97,7 @@ describe("classifyToolError", () => {
       expect(details).toEqual({
          message:
             "The database rejected the connection's credentials for env/pkg. The query never ran.",
+         reason: "CONNECTION_AUTH_FAILED",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way until the credentials are fixed.",
             "Report that the connection's user, password, key or token needs updating.",
@@ -110,11 +115,26 @@ describe("classifyToolError", () => {
       expect(details).toEqual({
          message:
             'No connection named "bq_demo" found in config. The model for env/pkg uses a connection this environment does not have, so the query never ran.',
+         reason: "CONNECTION_NOT_FOUND",
          suggestions: [
             "The query is fine. Do not rewrite it, and do not retry: it fails the same way until the connection exists.",
             "Report that the environment is missing this connection; it was likely deleted or renamed.",
          ],
       });
+   });
+
+   it("keeps the environment's connection names out of the agent's query error", () => {
+      const details = classifyToolError(
+         "executeQuery",
+         "env/pkg",
+         new UnconfiguredConnectionError("bq_demo", {
+            known: ["warehouse", "finance_pg"],
+         }),
+      );
+      expect(details.message).toStartWith(
+         'No connection named "bq_demo" found in config. The model',
+      );
+      expect(details.message).not.toContain("finance_pg");
    });
 
    it("names an unknown environment and the environments that exist", () => {
@@ -185,6 +205,42 @@ describe("classifyToolError", () => {
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
    });
 
+   it("homes each DuckDB instance refusal as fixed advice with its reason, never as an internal error", () => {
+      const draining = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceReplacingError(),
+      );
+      expect(draining.reason).toBe("CONNECTION_REPLACING");
+      expect(draining.message).toContain("temporarily unavailable");
+      expect(JSON.stringify(draining.suggestions)).toContain("Retry in a few");
+
+      const unrecoverable = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceUnrecoverableError(),
+      );
+      expect(unrecoverable.reason).toBe("CONNECTION_UNRECOVERABLE");
+      expect(unrecoverable.message).toContain("server restart");
+      expect(JSON.stringify(unrecoverable.suggestions)).toContain(
+         "retry it in a loop",
+      );
+      const lost = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckLakeCatalogUnavailableError("lake"),
+      );
+      expect(lost.reason).toBe("CONNECTION_REPLACING");
+      expect(lost.message).toContain("is not attached on its DuckDB instance");
+      expect(JSON.stringify(lost.suggestions)).toContain("Retry in a few");
+      for (const details of [draining, unrecoverable, lost]) {
+         expect(details.message).not.toContain("unexpected internal error");
+         expect(JSON.stringify(details.suggestions)).not.toContain(
+            "Malloy file",
+         );
+      }
+   });
+
    it("keeps Malloy advice for a raw engine error", () => {
       // The regression guard for executeQuery. A bad query throws MalloyError,
       // NOT ModelCompilationError: the engine's error reaches the tool's catch
@@ -223,7 +279,7 @@ describe("classifyToolError", () => {
       // message pattern replaces the generic suggestion list outright, so the
       // marker is the authorize advice, not "Malloy file".
       expect(advice(AccessDeniedError.forSource("orders"))).toContain(
-         "restricted by an authorize gate",
+         "restricted by a gate (#(authorize) or #(access_filter))",
       );
       expect(advice(new BadRequestError("Invalid query request."))).toContain(
          "Malloy file",
@@ -401,12 +457,23 @@ describe("getModelForQuery setup failures", () => {
       [
          "an authorize denial",
          new AccessDeniedError("denied"),
-         getMalloyErrorDetails(LOAD, modelId, new AccessDeniedError("denied")),
+         {
+            ...getMalloyErrorDetails(
+               LOAD,
+               modelId,
+               new AccessDeniedError("denied"),
+            ),
+            reason: "ACCESS_DENIED",
+         },
       ],
       [
          "back-pressure",
          new ServiceUnavailableError("busy"),
-         { message: "busy", suggestions: [...BACK_PRESSURE_SUGGESTIONS] },
+         {
+            message: "busy",
+            reason: "ADMISSION_REFUSED",
+            suggestions: [...BACK_PRESSURE_SUGGESTIONS],
+         },
       ],
    ];
 

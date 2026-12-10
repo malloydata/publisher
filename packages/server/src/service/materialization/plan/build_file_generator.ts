@@ -5,10 +5,9 @@
  * The text of the `#(materialize)` build companion: each planned source's
  * generated build source, its pair and key-check queries, the level files an
  * extension chain sits in, and the names the generated files declare. What
- * is planned is `materialize_plan.ts`'s; the build copy, the stored chain and
- * the read-time terms are each their own module (`materialize_build_copy.ts`,
- * `materialize_stored_chain.ts`, `materialize_read_time.ts`). The design they
- * share follows.
+ * is planned is `materialize_plan.ts`'s; the build copy and the read-time
+ * terms are each their own module (`materialize_build_copy.ts`,
+ * `materialize_read_time.ts`). The design they share follows.
  *
  * `#(materialize)` desugars as the plan defines it: for a source `src`
  * annotated `#(materialize)`, Publisher writes a generated build source,
@@ -27,11 +26,15 @@
  * author's names and an outside reader sees `order_month`, not a suffixed
  * column. The served copy (the re-root rewriter) drops a stored computed
  * dimension's definition, so the column stands in for it, and carries the
- * dimension's annotations onto the served `type:` declaration. Measures, views
+ * dimension's annotations onto the served `type:` declaration. The one
+ * exception: a computed dimension of the source's own whose name equals a
+ * column's once case is ignored is not stored, since a destination that
+ * ignores case cannot hold both, and the served copy computes it at read
+ * (`materialize_plan.ts`, `withoutCaseFoldedDuplicates`). Measures, views
  * and joins are not stored: the served copy keeps them as written, re-bound
  * over the stored columns.
  *
- * Hidden fields (P3). A query cannot select a `private`
+ * Hidden fields. A query cannot select a `private`
  * or `internal` field, so the source's own and its inherited `internal`
  * fields are built from a copy of its file with its own access modifiers
  * lifted ({@link buildCopyText}), and stored under their own names, each
@@ -41,19 +44,16 @@
  * an `except:`ed field. The served copy writes the modifiers again, so a
  * caller cannot select a stored hidden column.
  *
- * The table: named after the author's source (`src`), or the declaration's
- * `name=`. `src__mat` is only the generated build source's internal name in
- * the companion model. Without a `name=`, a `storage=` source's table defaults
- * to the source's own name (the destination is Publisher's, and the existing
- * collision checks refuse two sources on one table). A colocated source (no
- * `storage=`) is built into its own warehouse and needs a `name=`
- * ({@link COLOCATED_NEEDS_NAME}): its default could be the very table it
- * reads. The served copy re-roots it on that table, on its own connection,
- * as it re-roots a `storage=` source on its destination, and a v1 colocated
- * `#@ persist` table the same way
- * (`tests/component/r4/served_copy_colocated.component.spec.ts`). Only a
- * legacy `.malloynb` cell still reads a table through Malloy's compiler
- * manifest (`ModelServing.manifestIfPersistent`).
+ * The table: the declaration's `name=`, or, without one, a readable name of
+ * Publisher's own, `<package>__<file>__<source>__p<8 hex>` (with `__v<version>`
+ * under `scope: "version"`), in the source's own database, never the table
+ * the source reads.
+ * `src__mat` is only the generated build source's internal name in the
+ * companion model. In the source's own database only BigQuery, where a table
+ * needs a dataset, needs a `name=` that names one (`needs_qualified_name`).
+ * The served copy re-roots it on that table, on its own connection, and a v1
+ * database `#@ persist` table the same way
+ * (`tests/component/r4/served_copy_database.component.spec.ts`).
  *
  * Joins. A join is a reference by default: it is not stored,
  * the served copy keeps it as written, and it reads the joined source (its own
@@ -64,13 +64,13 @@
  * joined source), and the joined source's own exposed dimensions as
  * `j__<field>` columns, which the served copy answers `j.<field>` from with no
  * join at read (served_copy.ts, `InlinedJoin`).
- * An inlined join is checked unique before a build (P8): the plan carries a
+ * An inlined join is checked unique before a build: the plan carries a
  * generated group-by over the joined source on the join's key, and a build
  * whose check finds a key matched twice fails, naming the join. An auto-run
  * skips it only when the joined table provably has not changed since it
  * passed (run/inline_uniqueness.ts).
  *
- * `inline=["j"]` on a join_many (P5) stores a pair table: one row per
+ * `inline=["j"]` on a join_many stores a pair table: one row per
  * row of live's LEFT JOIN through the join, as `select:` through it reads them,
  * so a parent with no child keeps one row with null child columns. The build
  * is a `group_by:` of the source's own stored columns and the joined source's
@@ -92,8 +92,7 @@
  * checks ({@link pairKeyChecks}): a level above the leaf on every build, the
  * leaf by a check that never fails the build and is recorded beside the
  * table. Without a passing record, and for an aggregate written in the query
- * rather than in a measure, the served copy declines (`pair_flat_query.ts`,
- * known limitation 40).
+ * rather than in a measure, the served copy declines (`pair_flat_query.ts`).
  *
  * What reads through the join_many on the source itself is not stored (a
  * dimension through it has one value per pair, not per parent): the served
@@ -107,7 +106,7 @@
  * with one row flag per level above the leaf ({@link pairLevelRowColumn}), and
  * more than one inlined join_many as blocks of one table, one block per path,
  * marked by {@link PAIR_LANE_COLUMN} ({@link pairBlocksSource}); the served
- * copy reads one block per query (served_copy_serve.ts). A path through a
+ * copy reads one block per query (served_copy_pairs.ts). A path through a
  * join_one is refused: live aggregates past it by the joined row's key,
  * however many parents share the row, which no stored row reproduces.
  *
@@ -124,7 +123,7 @@
  *   `#@ persist` lines removed, so a source that also carries its own
  *   `#@ persist` is refused rather than stored twice.
  *
- * Caller-dependent dimensions (P9). A dimension whose value depends on what
+ * Caller-dependent dimensions. A dimension whose value depends on what
  * the caller sets is left out of the build and computed at read by the served
  * copy, which keeps its definition (only stored dimensions' definitions are
  * dropped), over its inputs, which are stored: one that reads a given, the
@@ -170,7 +169,7 @@
  * term refuses the source. A dimension whose value depends on the current time
  * is not stored: the served copy keeps its definition and computes it at read.
  *
- * Given-reading `where:` terms (P2). A `where:` that reads a given is left
+ * Given-reading `where:` terms. A `where:` that reads a given is left
  * out of the build and re-applied at read, so the table holds every caller's
  * rows and each read filters to its own. The build cannot simply select from
  * the source, which applies every `where:` it has, so the generator writes a
@@ -191,7 +190,7 @@
  * once where the compiler says it is; and a source whose build reads a
  * `#@ persist` source (the copy would plan that source a second time).
  *
- * Extension tables (P10). A materialized source whose nearest materialized
+ * Extension tables. A materialized source whose nearest materialized
  * ancestor is planned in the same file, reached through `extend` and renames
  * only, builds over that ancestor's build source, so Malloy's planner orders
  * the two builds and the extension's table is computed from its parent's
@@ -202,19 +201,17 @@
  * sources then sit in level files (`<model>.<n>.materialize-level.malloy`),
  * one per depth of the chain, which the companion imports, since a build
  * copy imports its parent's level and the companion cannot be imported by
- * what it imports. Only a pair on one tier (both colocated, or both in one
- * `storage=` destination) with no incremental keys chains. A colocated
- * extension's build reads its parent's build source, which Malloy's planner
- * resolves to the parent's table through the build manifest. A `storage=`
- * extension's warehouse cannot read its parent's stored table, so its build
- * runs in the destination from a text of its own ({@link storedChainText},
- * {@link extensionOverStoredModel}): the parent's build source declared as
- * the virtual source of its stored table, then the declarations from the
- * parent to the extension as the build copy writes them, and nothing else of
- * the file, which the plan compiles against a stand-in for the destination
- * before it chains. An extension that does not chain, or whose chained build
- * does not compile, builds over the raw chain: the same rows, from the
- * warehouse.
+ * what it imports. An extension's build reads its parent's build source,
+ * which Malloy's planner resolves to the parent's table through the build
+ * manifest. An extension that does not chain is refused, never built over
+ * the raw chain.
+ *
+ * Across files, an extension whose parent another file declares (and its
+ * file imports directly) builds over the parent's build source too: its
+ * build copy imports a copy of the parent's file with the parent re-rooted,
+ * and the companion compiles the parent file's own companion beside it, so
+ * the parent's build source is the same build (`materialize_compile.ts`,
+ * `crossFileParents`).
  *
  * A declaration that is not built is reported as a package warning
  * (`materialize-not-built`), so an author sees why, and the source serves live.
@@ -222,13 +219,17 @@
  * Every name and value in the generated text goes through `malloy_text`.
  */
 
+import { parseSourceID } from "../../source_id";
 import {
-   splitSourceID,
    type MaterializePlan,
    type MaterializeColumn,
    type MaterializePair,
    type MaterializePairBlocks,
    type InlineUniquenessCheck,
+   pairLeafPath,
+   pairKeyColumns,
+   pairLevelRowColumn,
+   singleKeyColumn,
 } from "../domain/table_plans";
 import type { GivenReadTerm } from "../domain/read_time_terms";
 import type { ownLevelNotes } from "../../annotations";
@@ -239,7 +240,7 @@ import {
    stringLiteral,
 } from "../../malloy_text";
 import { buildQueryWindows } from "./rolling_window";
-import { keyCheckPipeline } from "../text/key_check_text";
+import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 
 /** The route `#(materialize)` is on. */
 export const MATERIALIZE_ROUTE = "materialize";
@@ -262,6 +263,7 @@ export const CARRIED_KEYS = [
    "refresh",
    "watermark",
    "merge_key",
+   "lookback",
 ] as const;
 
 /**
@@ -271,32 +273,12 @@ export const CARRIED_KEYS = [
 export const PAIR_PARENT_ROW = "__parent_row";
 
 /**
- * The row flag of a level between the source and the leaf of a path of more
- * than one hop: `__child_row` for the path's first join, `__child_row_2` for
- * its second, and so on. True on one row per distinct row of that level (the
- * keys from the source down to it), a childless row's null-extended row
- * included; past a block's own last hop, true on every row.
- */
-export function pairLevelRowColumn(level: number): string {
-   return level === 1 ? "__child_row" : `__child_row_${level}`;
-}
-
-/**
  * A table that stores more than one inlined path (one block per path) marks
  * each row with its block's number in this column.
  */
 export const PAIR_LANE_COLUMN = "__pair_lane";
 
-/**
- * An incremental pair table's watermark column: per parent, the greatest of
- * the declared watermark fields over the parent's row and every child row, so
- * a child added to (or restated under) a stored parent moves its parent's
- * watermark, and every row of one parent carries the same value (see
- * {@link pairIncremental}).
- */
-export const PAIR_WATERMARK = "__pair_watermark";
-
-/** The given-reading terms (P2) among a plan's read-time terms. */
+/** The given-reading terms among a plan's read-time terms. */
 export function givenReadTerms(
    plan: Pick<MaterializePlan, "readTimeTerms">,
 ): GivenReadTerm[] {
@@ -325,6 +307,10 @@ export interface FieldLike {
    name?: unknown;
    as?: unknown;
    type?: unknown;
+   /** A `sql native` field's warehouse type. */
+   rawType?: unknown;
+   /** An array's element type. */
+   elementTypeDef?: unknown;
    e?: unknown;
    expressionType?: unknown;
    accessModifier?: unknown;
@@ -347,17 +333,35 @@ function typedNull(type: string): string {
 
 /** One generated build source's `#@ persist` line. */
 function persistLine(plan: MaterializePlan): string {
+   return persistLineOf(plan.persist, plan.mergeKeys);
+}
+
+/** The `#@ persist` line carrying `persist`'s keys, each by its key path, and `mergeKeys` as `merge_key=`. */
+export function persistLineOf(
+   persist: Readonly<Record<string, string>>,
+   mergeKeys?: readonly string[],
+): string {
    // Key paths are CARRIED_KEYS and PLAIN_PROPERTY-checked group properties,
-   // so they are bare-safe; every value is quoted. A fixed order: the carried
-   // keys as listed, then group properties by path.
+   // so they are bare-safe; every value is quoted, and `merge_key=` is a
+   // list. A fixed order: the carried keys as listed, then group properties
+   // by path.
    const rank = (key: string) => {
       const at = (CARRIED_KEYS as readonly string[]).indexOf(key);
       return at >= 0 ? at : CARRIED_KEYS.length;
    };
+   const values: [string, string][] = Object.entries(persist).map(
+      ([key, value]) => [key, annotationValue(value)],
+   );
+   if (mergeKeys !== undefined) {
+      values.push([
+         "merge_key",
+         `[${mergeKeys.map(annotationValue).join(", ")}]`,
+      ]);
+   }
    // malloy-text: each key is a CARRIED_KEYS or PLAIN_PROPERTY-checked bare path, each value annotationValue
-   const keys = Object.entries(plan.persist)
+   const keys = values
       .sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, value]) => `${key}=${annotationValue(value)}`)
+      .map(([key, value]) => `${key}=${value}`)
       .join(" ");
    return keys ? `#@ persist ${keys}` : "#@ persist";
 }
@@ -373,7 +377,7 @@ function selectItem(c: MaterializeColumn): string {
  * A generated build source's body: a `select:` of every stored column, or a
  * pair table's build over them ({@link pairBody}).
  */
-export function buildSourceBody(plan: MaterializePlan): string {
+function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
    // written again from its parts: no literal, so the address never moves.
@@ -396,21 +400,6 @@ function emitBuildSource(plan: MaterializePlan): string {
    const body = buildSourceBody(plan);
    const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))} -> {`;
    return `${persistLine(plan)}\n${head}\n${body}\n}${readTime}`;
-}
-
-/**
- * The stored key column of each level of a pair's path, the source's first:
- * the source's primary key, then each joined source's key as stored
- * (`items__item_id`, `items__options__option_id`).
- */
-export function pairKeyColumns(pair: MaterializePair): string[] {
-   const names = [pair.join];
-   const keys = [pair.parentKey, `${pair.join}__${pair.childKey}`];
-   for (const hop of pair.hops ?? []) {
-      names.push(hop.join);
-      keys.push(`${names.join("__")}__${hop.key}`);
-   }
-   return keys;
 }
 
 /**
@@ -447,7 +436,7 @@ function pairBody(pair: MaterializePair, columns: string): string {
    return `  group_by:
 ${columns}
   calculate:
-${flags}${pair.watermark ? `\n    ${pairWatermarkCalculation(pair.watermark, parent)}` : ""}
+${flags}
   order_by: ${parent}`;
 }
 
@@ -482,19 +471,11 @@ function pairBlocksSource(
       const listed = items.join(",\n");
       // malloy-text: pairFlags writes every name through identifier
       const flags = pairFlags(pair, blocks.levels);
-      // An incremental table's block writes its own parents' greatest
-      // watermark; the query over the union takes the greatest across blocks.
-      const watermark = blocks.watermark
-         ? `\n    ${pairWatermarkCalculation(
-              { ...blocks.watermark, column: PAIR_BLOCK_WATERMARK },
-              parent,
-           )}`
-         : "";
       return `%{ ${identifier(importAlias(plan))} -> {
   group_by:
 ${listed}
   calculate:
-${flags}${watermark}
+${flags}
   order_by: ${parent}
 } }`;
    };
@@ -504,61 +485,12 @@ ${flags}${watermark}
             `SELECT * FROM (${block(pair, lane)}) AS ${PAIR_LANE_COLUMN}_${lane}`,
       )
       .join("\nUNION ALL\n");
-   const sql = `${identifier(blocks.connection)}.sql("""\n${union}\n""")`;
-   if (!blocks.watermark) return sql;
-   // Every column the blocks write: distinct rows already (each block's are,
-   // and the block column tells blocks apart). The block watermark is kept:
-   // Malloy's window reads an output field.
-   const stored = [
-      ...plan.columns.map((c) => c.column),
-      blocks.laneColumn,
-      plan.pair?.parentRowColumn ?? PAIR_PARENT_ROW,
-      ...Array.from({ length: blocks.levels - 1 }, (_, k) =>
-         pairLevelRowColumn(k + 1),
-      ),
-      PAIR_BLOCK_WATERMARK,
-   ];
-   const parent = identifier(blocks.blocks[0].parentKey);
-   return `${sql} -> {
-  group_by:
-${stored.map((c) => `    ${identifier(c)}`).join(",\n")}
-  calculate:
-    ${identifier(blocks.watermark.column)} is max_window(${identifier(PAIR_BLOCK_WATERMARK)}) { partition_by: ${parent} }
-  order_by: ${parent}
-}`;
-}
-
-/**
- * An incremental table of several blocks: each block's own greatest watermark
- * per parent, which the build takes the greatest of across blocks into
- * {@link PAIR_WATERMARK}. Stored beside it, and read by nothing.
- */
-export const PAIR_BLOCK_WATERMARK = "__pair_watermark_block";
-
-/**
- * An incremental pair table's watermark (see {@link pairIncremental}): the
- * greatest non-null value of its parts across the parent's rows. Malloy's
- * `greatest` is null when any argument is, on every dialect, so each argument
- * is one part with the others as its fallbacks: null only when every part is.
- */
-function pairWatermarkCalculation(
-   watermark: NonNullable<MaterializePair["watermark"]>,
-   parent: string,
-): string {
-   const parts = watermark.parts.map(identifier);
-   const each = parts.map((p) =>
-      parts.length === 1
-         ? p
-         : `coalesce(${[p, ...parts.filter((q) => q !== p)].join(", ")})`,
-   );
-   const value = each.length === 1 ? each[0] : `greatest(${each.join(", ")})`;
-   // malloy-text: every name through identifier
-   return `${identifier(watermark.column)} is max_window(${value}) { partition_by: ${parent} }`;
+   return `${identifier(blocks.connection)}.sql("""\n${union}\n""")`;
 }
 
 /**
  * The key checks of a pair table, run before each build like an inlined
- * join_one's (P8): the source's primary key, and the key of each level between
+ * join_one's: the source's primary key, and the key of each level between
  * it and the leaf (a path of join_manys), must be unique and never null. A
  * level's row flag marks one row per distinct key down to that level, so two
  * rows of one key (or two null keys) share one flagged row, where live
@@ -586,7 +518,7 @@ export function pairKeyChecks(
    const out: InlineUniquenessCheck[] = [
       {
          join: "",
-         keyColumn: pair.parentKey,
+         keyColumns: [pair.parentKey],
          queryName: `${build}__pair_key`,
          joinedSourceID: sourceID,
          pairLevel: 0,
@@ -610,22 +542,20 @@ export function pairKeyChecks(
       levels.forEach((l, k) => {
          out.push({
             join: l.names.join("."),
-            keyColumn: l.key,
+            keyColumns: [l.key],
             queryName: `${build}__pair_key__${l.names.join("__")}`,
             joinedSourceID: l.sourceID,
             pairLevel: k + 1,
             ...on,
          });
       });
-      const hops = p.hops ?? [];
-      const last = hops[hops.length - 1];
-      const leafNames = [p.join, ...hops.map((h) => h.join)];
+      const leaf = pairLeafPath(p);
       out.push({
-         join: leafNames.join("."),
-         keyColumn: last?.key ?? p.childKey,
-         queryName: `${build}__pair_leaf_key__${leafNames.join("__")}`,
-         joinedSourceID: last?.sourceID ?? p.childSourceID,
-         pairLevel: leafNames.length,
+         join: leaf.names.join("."),
+         keyColumns: [leaf.keyColumn],
+         queryName: `${build}__pair_leaf_key__${leaf.names.join("__")}`,
+         joinedSourceID: leaf.sourceID,
+         pairLevel: leaf.names.length,
          recordOnly: true,
          ...on,
       });
@@ -634,15 +564,32 @@ export function pairKeyChecks(
 }
 
 /**
- * One inlined join's uniqueness check (P8): the joined source's keys that
+ * One inlined join's uniqueness check: the joined source's keys that
  * occur more than once. A build runs it first and fails on any row. A pair
  * table's key check ({@link pairKeyChecks}) also returns a null key.
  */
 function emitUniquenessCheck(check: InlineUniquenessCheck): string {
-   const kind =
-      check.pairLevel !== undefined ? "pair_level" : "inline_join_one";
+   const alias = checkAlias(check);
+   const pipeline =
+      check.pairLevel !== undefined
+         ? keyCheckPipeline("pair_level", alias, singleKeyColumn(check))
+         : keyCheckPipeline("inline_join_one", alias, check.keyColumns);
    // malloy-text: keyCheckPipeline writes its names through identifier
-   return `query: ${identifier(check.queryName)} is ${keyCheckPipeline(kind, checkAlias(check), check.keyColumn)}`;
+   return `query: ${identifier(check.queryName)} is ${pipeline}`;
+}
+
+/**
+ * A plan's key type probe ({@link MaterializePlan.keyTypeProbe}): both
+ * sides of each bigint key, selected over the source the build reads, so a
+ * build can describe the native type each compares in.
+ */
+function emitKeyTypeProbe(plan: MaterializePlan): string[] {
+   const probe = plan.keyTypeProbe;
+   if (!probe) return [];
+   // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
+   return [
+      `query: ${identifier(probe.queryName)} is ${keyTypeProbePipeline(importAlias(plan), probe.keys)}`,
+   ];
 }
 
 /**
@@ -661,7 +608,7 @@ function checkImport(
    importPathForFile: ((url: string) => string | undefined) | undefined,
    buildCopyPaths: ReadonlyMap<string, string>,
 ): string {
-   const joined = splitSourceID(check.joinedSourceID);
+   const joined = parseSourceID(check.joinedSourceID);
    const own = check.pairLevel === 0 && check.joinedSourceID === plan.sourceID;
    const path = own
       ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
@@ -675,7 +622,7 @@ function checkAlias(check: InlineUniquenessCheck): string {
 }
 
 /** The alias a generated file imports an author source under. */
-export function importAlias(plan: MaterializePlan): string {
+function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
 
@@ -683,7 +630,7 @@ export function importAlias(plan: MaterializePlan): string {
  * The author's source a generated name stands for, among `plans`, or
  * undefined for a name no generated file declares: a build source is its
  * author's source; the alias an extension table's build reads its base by
- * (P10) is on its parent's table, since its build copy re-roots the parent on
+ * is on its parent's table, since its build copy re-roots the parent on
  * the parent's build source, so it is the parent.
  */
 export function generatedNameOwner(
@@ -709,6 +656,7 @@ export function generatedNamesOf(plan: MaterializePlan): string[] {
    return [
       plan.buildSourceName,
       importAlias(plan),
+      ...(plan.keyTypeProbe ? [plan.keyTypeProbe.queryName] : []),
       ...(plan.uniquenessChecks ?? []).flatMap((check) => [
          check.queryName,
          checkAlias(check),
@@ -716,7 +664,7 @@ export function generatedNamesOf(plan: MaterializePlan): string[] {
    ];
 }
 
-/** Ends a level file's name: one depth of a chain's generated sources (P10). */
+/** Ends a level file's name: one depth of a chain's generated sources. */
 const MATERIALIZE_LEVEL_SUFFIX = ".materialize-level.malloy";
 
 /** The level file of `level`'s generated sources, beside the author's model. */
@@ -725,9 +673,9 @@ export function levelFileName(modelFileName: string, level: number): string {
 }
 
 /**
- * Each plan's depth in its chain of extension tables (P10), by sourceID: 0
+ * Each plan's depth in its chain of extension tables, by sourceID: 0
  * for one built over the raw chain, its parent's plus one otherwise. A plan
- * whose parent is not among `plans` is depth 0 (see {@link settledChains}).
+ * whose parent is not among `plans` is depth 0 (its copy then refuses it).
  */
 export function chainLevels(
    plans: readonly MaterializePlan[],
@@ -749,20 +697,6 @@ export function chainLevels(
    return levels;
 }
 
-/**
- * `plans` with every `buildsOver` whose parent is no longer planned removed,
- * to a fixpoint: a parent refused after planning leaves its extension to
- * build over the raw chain.
- */
-export function settledChains(
-   plans: readonly MaterializePlan[],
-): MaterializePlan[] {
-   const ids = new Set(plans.map((p) => p.sourceID));
-   return plans.map((p) =>
-      p.buildsOver && !ids.has(p.buildsOver.sourceID) ? withoutParent(p) : p,
-   );
-}
-
 /** A plan built over the raw chain instead of its parent's build source. */
 export function withoutParent(plan: MaterializePlan): MaterializePlan {
    if (!plan.buildsOver) return plan;
@@ -778,15 +712,15 @@ export function withoutParent(plan: MaterializePlan): MaterializePlan {
  * from the file that declares it, by its declared name, when
  * `importPathForFile` resolves that file (it may be imported into the author's
  * model under another name). The experimental flag lives here, so the
- * author's file needs none (D3).
+ * author's file needs none.
  *
  * A plan with a build copy, `buildCopyPaths` by sourceID (given-reading terms
- * taken out, P2; built over its parent's build source, P10; or its own access
- * modifiers lifted, P3), is imported from that copy; one with given-reading
+ * taken out; built over its parent's build source; or its own access
+ * modifiers lifted), is imported from that copy; one with given-reading
  * terms also imports the givens they read,
  * which the re-written `where:` needs in scope: each from the file that
  * declares it (`from`), or the author's model. A model with no such plan
- * generates exactly the text it did before P2.
+ * generates the author's text unchanged.
  */
 export function generateBuildFile(
    plans: MaterializePlan[],
@@ -839,6 +773,7 @@ ${imports.join("\n")}
 ${plans
    .flatMap((plan) => [
       emitBuildSource(plan),
+      ...emitKeyTypeProbe(plan),
       ...(plan.uniquenessChecks ?? []).map(emitUniquenessCheck),
    ])
    .join("\n\n")}
@@ -850,7 +785,7 @@ interface GeneratedBuildFiles {
    /** The companion: compiled, and its build targets are every generated source. */
    entry: string;
    /**
-    * Level files by file name (P10), each holding one depth of a chain's
+    * Level files by file name, each holding one depth of a chain's
     * generated sources; the companion imports them. Empty with no chain, when
     * the companion is exactly {@link generateBuildFile}'s.
     */
@@ -858,14 +793,14 @@ interface GeneratedBuildFiles {
 }
 
 /**
- * {@link generateBuildFile}, with the extension tables of P10. A build copy
+ * {@link generateBuildFile}, with its extension tables. A build copy
  * that re-roots a parent imports the parent's build source, and the
  * companion imports the extension's base from that copy, so the parent's
  * build source cannot sit in the companion (the import would cycle): each
  * depth of a chain gets a level file of its own, written as
  * {@link generateBuildFile} writes a companion (without the uniqueness
- * checks), and the companion imports every generated source from its level
- * and holds the checks. Without a chain, the companion is exactly the text
+ * checks), and the companion imports every generated source and key type
+ * probe from its level and holds the checks. Without a chain, the companion is exactly the text
  * {@link generateBuildFile} writes.
  */
 export function generateBuildFiles(
@@ -902,8 +837,12 @@ export function generateBuildFiles(
       );
       if (text === undefined) continue;
       files.set(name, text);
+      const names = group.flatMap((p) => [
+         p.buildSourceName,
+         ...(p.keyTypeProbe ? [p.keyTypeProbe.queryName] : []),
+      ]);
       imports.push(
-         `import { ${group.map((p) => identifier(p.buildSourceName)).join(", ")} } from ${stringLiteral(name)}`,
+         `import { ${names.map(identifier).join(", ")} } from ${stringLiteral(name)}`,
       );
    }
    const checks = plans.flatMap((plan) => plan.uniquenessChecks ?? []);

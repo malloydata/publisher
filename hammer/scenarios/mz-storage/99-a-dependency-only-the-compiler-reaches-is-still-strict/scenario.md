@@ -10,21 +10,18 @@ SPDX-License-Identifier: MIT
 
 # A dependency only the compiler reaches is still strict
 
-`daily` is a colocated persist source whose own `extend {}` joins the persisted
-`counts`; `rollup` is a `storage=` source over `daily` that reads
+`daily` is a database persist source whose own `extend {}` joins the persisted
+`counts`; `rollup` is a persist source over `daily` that reads
 `c.order_count` through that join. The walk over the model stops at `daily`,
 so it never names `counts`. The compiler does: `rollup`'s SQL inlines
 `counts` whenever no manifest holds it.
 
-Under `strictUpstreams`, with `daily` supplied by reference and `counts`
-supplied by nothing, that inlining is a recompute of a pinned table — exactly
-what strict exists to refuse. The refusal must come from what the compiler
-actually reaches, not from what the walk names. Non-strict, the build
-recomputes and the entry says which upstream and why.
+With `daily` supplied by reference and `counts` supplied by nothing, that
+inlining is a recompute of a pinned table, which no build does. The refusal
+must come from what the compiler actually reaches, not from what the walk
+names, and it holds with or without `strictUpstreams`.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.dcr_orders
 
@@ -55,7 +52,7 @@ source: daily is orders -> {
   join_one: c is counts on order_date = c.order_date
 }
 
-#@ persist name="dcr_rollup" storage=lake
+#@ persist name="dcr_rollup"
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -65,7 +62,7 @@ source: rollup is daily -> {
 
 ## Publish
 
-expect binding: rollup -> lake
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -80,20 +77,20 @@ Expect:
 | --------------- | ---------- |
 | 350             | 3          |
 
-## Build refused (orchestrated, strict, pkg=dcr)
+## Build refused (orchestrated, pkg=dcr)
 
 `daily` by reference, `counts` by nothing: the build would inline `counts`.
 
-- rollup -> dcr_rollup__g2 @ lake
+- rollup -> dcr_rollup__g2
   reference: daily
 
 cites: counts
 
-## Build (orchestrated, pkg=dcr)
+## Build refused (orchestrated, pkg=dcr)
 
-Non-strict: the same instruction recomputes `counts` and says so.
+Without strict: the same instruction is refused the same way.
 
-- rollup -> dcr_rollup__g2 @ lake (recomputed)
+- rollup -> dcr_rollup__g2
   reference: daily
 
 cites: counts

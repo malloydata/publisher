@@ -53,20 +53,42 @@ export function lazyInstrument<T>(create: () => T): () => T {
 }
 
 /**
- * Set inside work no caller asked for whose metrics would count a caller's
- * request twice: the v1 cutover's shadow comparison, which runs a query a
- * caller already ran ({@link withoutMetrics}).
+ * Set inside work whose metrics would describe something that does not
+ * exist: simulated materialization's build and bind, over tables never
+ * created ({@link withoutMetrics}).
  */
 const metricsSuppressed = new AsyncLocalStorage<true>();
 
 /**
  * Run `fn` with every counter and histogram from this module recording
- * nothing, through everything it awaits. For a second run of a request a
- * caller already made (the shadow comparison): its security, governance,
- * routing and query metrics were counted by the run that answered.
+ * nothing, through everything it awaits. For simulated materialization
+ * (`simulateBuild`, `Environment.bindSimulation`), whose builds, refusals,
+ * binds and served-copy outcomes are of tables that do not exist. Anything
+ * long-lived made inside it that delivers later work in its constructor's
+ * context (a Worker, on Node) is made through {@link withMetrics}.
  */
 export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
    return metricsSuppressed.run(true, fn);
+}
+
+/**
+ * Run `fn` outside any {@link withoutMetrics} scope, and return what it
+ * returns. For a long-lived thing that may first be made inside one: a
+ * Worker, whose every later message Node delivers in the async context it
+ * was constructed in (Bun delivers none), so one constructed in a suppressed
+ * scope would leave every later job it serves unmetered.
+ *
+ * For synchronous construction only: an async body would run, with
+ * everything it awaits, unsuppressed, so a `fn` that may return a promise
+ * (a union with one included) is a type error.
+ */
+export function withMetrics<T>(
+   // Non-distributive, and over any member: a union holding a promise
+   // (`number | Promise<number>`) is refused too.
+   fn: () => T &
+      ([Extract<T, PromiseLike<unknown>>] extends [never] ? unknown : never),
+): T {
+   return metricsSuppressed.exit(fn);
 }
 
 /** Whether the current async context records no metrics. */

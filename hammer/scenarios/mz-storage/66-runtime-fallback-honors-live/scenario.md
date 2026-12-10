@@ -8,11 +8,11 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A binding declaring `fallback=live` degrades to live when the store fails mid-query
+# A store that fails under a bound source degrades to live, not to an error
 
 The freshness contract's `fallback` is honoured when a query pins the tables it
 may read. It was not honoured at RUN time: once a query routed
-to storage, a missing or unreadable table surfaced as an error even for a binding
+to a stored table, a missing or unreadable table surfaced as an error even for a binding
 that had explicitly declared `fallback=live`.
 
 That makes the store a hard dependency the moment a query routes, for sources
@@ -22,11 +22,11 @@ is still pointing at.
 
 This builds a source, binds it with `fallback=live`, proves it serves from the
 snapshot, then drops the physical table out-of-band and queries again. The answer
-must come back live and correct, not as an error.
+must come back live and correct, not as an error. A table that is gone answers
+live whatever the binding's `freshnessFallback` says, `stale_ok` included, so
+rebinding with `stale_ok` changes nothing.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.rtf_orders
 
@@ -42,7 +42,7 @@ must come back live and correct, not as an error.
 
 source: orders is orders_pg.table('public.rtf_orders')
 
-#@ persist name="rtf_daily" storage=lake
+#(materialize) name="rtf_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -51,7 +51,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Bind rtf (fallback=live)
 
@@ -91,14 +91,14 @@ Expect:
 | ---------- | ----- |
 | 2026-01-01 | 150   |
 
-## Operator lake
+## Operator orders_pg
 
 An operator drops the physical table out-of-band — a reclaimed generation a
 replica is still bound to. The binding is untouched, so the next query still
 routes to a table that is no longer there.
 
 ```sql
-DROP TABLE IF EXISTS lake.rtf_daily;
+DROP TABLE IF EXISTS public.rtf_daily;
 ```
 
 ## Query daily (again)
@@ -114,14 +114,21 @@ Expect:
 | ---------- | ----- |
 | 2026-01-01 | 1150  |
 
-## Bind rtf (fallback=fail)
+## Bind rtf (fallback=stale_ok)
 
-The other half of the contract. The same broken store, but the host now declares
-the tier mandatory for this source.
+The other half. The same broken store, but the host now declares a fallback
+under which a stored read that fails at run time returns its error rather than
+answering live.
 
-## Query daily (again, refused)
+## Query daily (again)
 
-`fail` means exactly that: a source marked fail-closed must not be quietly
-answered from somewhere else. The error surfaces even though a live answer was
-available a moment ago — the difference is the declared policy, not the state of
-the store.
+A bind reads every bound table against the column contract its build recorded,
+and a table it cannot read is not served from; its sources answer live,
+whatever their `freshnessFallback`. A table that is gone is therefore answered
+live under `stale_ok` too, rather than failing: 1150 is the correct live answer.
+
+Expect:
+
+| order_date | total |
+| ---------- | ----- |
+| 2026-01-01 | 1150  |

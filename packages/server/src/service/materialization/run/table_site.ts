@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Where a materialized table's marks are read, and a leftover view dropped:
- * the source's own connection for a colocated table, or a session attached
- * read-write to its storage destination for a stored one. Used by the
- * ownership check and mark (table_ownership.ts), the drop's guards
- * (reclaimer.ts) and the leftover `name=` view cleanup
- * (leftover_name_views.ts). Each call opens and closes its own destination
- * session; a colocated site runs on the connection it is given.
+ * Where a materialized table's marks are read: the source's own connection
+ * for a database table, or a session attached read-write to its storage
+ * destination for a stored one. Used by the ownership check and mark
+ * (table_ownership.ts) and the drop's guards (reclaimer.ts). Each call
+ * opens and closes its own destination
+ * session; a database site runs on the connection it is given.
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -17,6 +16,7 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
+import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
 import { pathSegments } from "./table_mark_sql";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -34,14 +34,18 @@ function rowsOf(result: unknown): Record<string, unknown>[] {
    return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
 }
 
-/** A colocated table's site: the source's own connection. */
-export function colocatedTableSite(
+/** A database table's site: the source's own connection. */
+export function databaseTableSite(
    connection: Pick<MalloyConnection, "runSQL" | "dialectName">,
    runOptions: Record<string, unknown> = {},
 ): TableSite {
    return {
       dialect: connection.dialectName,
       segments: pathSegments,
+      // Runs the ownership mark (`COMMENT ON TABLE`) as well as the probe,
+      // which reads a row per place one name resolves: a `rowLimit` would
+      // wrap the mark in a SELECT on Trino and Presto.
+      // eslint-disable-next-line no-restricted-syntax
       run: async (sql) => rowsOf(await connection.runSQL(sql, runOptions)),
    };
 }
@@ -60,21 +64,32 @@ export function storageTableSite(
       dialect: STORAGE_DIALECT,
       segments: (name) =>
          pathSegments(storageTablePath(destinationName, name, schema)),
+      // The mark and the probe, as on a database site; the session reads
+      // whole (createIsolatedBuildSession).
+      // eslint-disable-next-line no-restricted-syntax
       run: async (sql) => rowsOf(await session.runSQL(sql)),
    };
 }
 
 /** What reaching a table's site needs from the run or the sweep. */
 export interface TableSiteContext {
-   /** The source connection a colocated table lives on, or undefined. */
+   /** The source connection a database table lives on, or undefined. */
    connectionFor(
       connectionName: string,
    ): Promise<MalloyConnection | undefined> | MalloyConnection | undefined;
    /** A destination's config, or undefined when it is no longer configured. */
    destinationFor(destinationName: string): ApiConnection | undefined;
    environmentPath: string;
-   /** Options every colocated statement carries (query metadata). */
+   /** Options every database statement carries (query metadata). */
    runOptions?(connectionName: string): Record<string, unknown>;
+   /**
+    * A connection's config, which says whether it is a managed DuckLake
+    * catalog: a write at its site runs on a read-write session
+    * ({@link onWritableConnection}). Absent, every site is the connection.
+    */
+   apiConnectionFor?(connectionName: string): ApiConnection;
+   /** The storage destinations a managed connection's write may take credentials from (managed_build.ts). */
+   storageDestinations?(): readonly ApiConnection[];
 }
 
 /**
@@ -87,6 +102,13 @@ export async function atTableSite<T>(
    target: { connectionName: string; storageDestinationName?: string },
    context: TableSiteContext,
    fn: (site: TableSite) => Promise<T>,
+   options: {
+      /**
+       * `fn` writes (an ownership mark): on a managed DuckLake connection,
+       * whose serve attach is read-only, it runs on a read-write session.
+       */
+      write?: boolean;
+   } = {},
 ): Promise<T | undefined> {
    const destinationName = target.storageDestinationName;
    if (destinationName) {
@@ -111,10 +133,19 @@ export async function atTableSite<T>(
    }
    const connection = await context.connectionFor(target.connectionName);
    if (!connection) return undefined;
-   return fn(
-      colocatedTableSite(
-         connection,
-         context.runOptions?.(target.connectionName),
-      ),
+   const runOptions = context.runOptions?.(target.connectionName);
+   const apiConnectionFor = context.apiConnectionFor;
+   if (!options.write || !apiConnectionFor) {
+      return fn(databaseTableSite(connection, runOptions));
+   }
+   return onWritableConnection(
+      {
+         getApiConnection: (name) => apiConnectionFor(name),
+         getEnvironmentPath: () => context.environmentPath,
+         listStorageDestinations: () => context.storageDestinations?.() ?? [],
+      },
+      target.connectionName,
+      connection,
+      (writable) => fn(databaseTableSite(writable, runOptions)),
    );
 }

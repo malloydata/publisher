@@ -6,7 +6,14 @@
 // before the call below; it precedes everything this process chooses to do.
 import { assertSupportedNodeVersion } from "./node_version_check";
 import { printHelpIfAsked } from "./cli_args";
-import { Settings, SettingsError } from "./settings";
+import { externalEnv, Settings, SettingsError } from "./settings";
+import {
+   CHECK_COULD_NOT_RUN,
+   checkErrorLine,
+   checkRequested,
+   githubErrorCommand,
+} from "./check_signals";
+import { initFailedLine, redactSecrets } from "./redaction";
 
 // Exits non-zero on an unsupported Node before argument parsing, storage init
 // or any listener; otherwise the failure surfaces only as an unexplained 500
@@ -34,12 +41,25 @@ if (failures.length > 0) {
    }
    const message = new SettingsError(failures).message;
    process.stderr.write(
-      `${message}\nPUBLISHER_INIT_FAILED error=${JSON.stringify(message)}\n`,
+      `${redactSecrets(message, "operator")}\n${initFailedLine(message)}`,
    );
+   // Check mode could not check: its own line and code, so CI tells a broken
+   // setup from broken models.
+   if (checkRequested(argv, () => loaded.get("check"))) {
+      process.stderr.write(checkErrorLine(message));
+      // The ::error annotation check mode prints for every other failure.
+      if (externalEnv("GITHUB_ACTIONS") === "true") {
+         process.stdout.write(githubErrorCommand(message));
+      }
+      process.exit(CHECK_COULD_NOT_RUN);
+   }
    process.exit(1);
 }
 
 const { logger } = await import("./logger");
+// A dependency's unhandled rejection is logged, not fatal; see the function.
+const { installProcessSafetyHandlers } = await import("./process_safety");
+installProcessSafetyHandlers();
 for (const warning of loaded.warnings) {
    logger.warn(warning.message);
 }
@@ -47,6 +67,30 @@ for (const warning of loaded.warnings) {
 // One line naming each setting given and where it came from; secrets show as (set).
 const { settingsLine } = await import("./settings/reference");
 logger.info(settingsLine(loaded));
+
+if (loaded.get("check")) {
+   // Check mode: load and compile every package the config names into a
+   // temporary root, print what is wrong, and exit; nothing binds,
+   // so which APIs the config serves does not matter. See check.ts.
+   const { runCheck } = await import("./check");
+   process.exit(await runCheck(loaded));
+}
+
+// Simulated materialization authors watched packages: a frozen server, or one
+// watching nothing, has nothing it could author, so it does not start. Whether
+// each watched environment exists is checked once the environments load,
+// before the readiness line (main_server.ts).
+const { simulationStartupRefusal } = await import("./service/simulation");
+const simulationRefusal = simulationStartupRefusal({
+   simulate: loaded.get("materialize.simulate"),
+   frozenConfig: loaded.get("frozenConfig"),
+   watchEnvironments: loaded.get("watchEnvironments"),
+});
+if (simulationRefusal !== undefined) {
+   logger.error(simulationRefusal);
+   process.stderr.write(initFailedLine(simulationRefusal));
+   process.exit(1);
+}
 
 // Checked before either server's module loads, so a contradiction fails startup
 // before anything binds or opens storage. Imported here, after the version check,
@@ -63,4 +107,10 @@ if (apis.servingApiEnabled) {
    await startMainServer(loaded);
 } else {
    await import("./admin_server");
+}
+
+// Counted once the server's telemetry is up, which loading it starts.
+const { recordDeprecatedUsage } = await import("./deprecated_usage_metrics");
+for (const name of loaded.deprecatedNames) {
+   recordDeprecatedUsage(`config:${name}`);
 }

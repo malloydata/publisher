@@ -1,18 +1,23 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { PackageVersionError, refuseVersionDelete } from "../../errors";
+import {
+   PackageNotFoundError,
+   PackageVersionError,
+   refuseVersionDelete,
+} from "../../errors";
 import {
    NewVersion,
    PromoteRule,
    Version,
-   VersionArchiveStatus,
+   VersionRestoreStatus,
 } from "../DatabaseInterface";
 import {
    DuckDBConnection,
    isUniqueViolation,
    TransactionQueries,
 } from "./DuckDBConnection";
+import { newId } from "./rows";
 
 type Row = Record<string, unknown>;
 
@@ -40,6 +45,12 @@ export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(json_extract_
  */
 export const RUNNING_VERSION_RUN =
    "version IS NOT NULL AND status IN ('PENDING', 'MANIFEST_ROWS_READY')";
+
+/**
+ * The run records a publish of a version id clears (see commitPublish), as a
+ * WHERE clause over `environment_id`, `package_name` and `version`.
+ */
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
 
 /**
  * The `versions` registry: one row per published version, plus the package's
@@ -91,20 +102,61 @@ export class VersionRepository {
       return row ? mapRow(row) : null;
    }
 
+   /** Whether commitPublish of `versionId` would delete any run record. */
+   async hasRunRecordsClearedByPublish(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         `SELECT 1 AS one FROM materializations WHERE ${CLEARED_BY_PUBLISH} LIMIT 1`,
+         [environmentId, packageName, versionId],
+      );
+      return row !== null;
+   }
+
    async commitPublish(
       version: NewVersion,
       promote: PromoteRule,
+      options: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+      } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
       return this.db.transaction(async (tx) => {
+         const now = new Date().toISOString();
+         if (options.createPackage) {
+            // A package's first version: its row is written with it, never
+            // before it, so no crash leaves a package with no version.
+            await tx.run(
+               `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
+                SELECT ?, ?, ?, NULL, '', '{}', ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
+               [
+                  newId(),
+                  environmentId,
+                  packageName,
+                  now,
+                  now,
+                  environmentId,
+                  packageName,
+               ],
+            );
+         }
+         if (options.packageDescription !== undefined) {
+            await tx.run(
+               "UPDATE packages SET description = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
+               [options.packageDescription, now, environmentId, packageName],
+            );
+         }
          const current = await readLatest(tx, environmentId, packageName);
          const promoted = current !== versionId && promote(current);
-         const now = new Date().toISOString();
          let row: Row | null;
          try {
             row = await tx.get<Row>(
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?)
                 RETURNING *`,
                [
                   versionId,
@@ -114,6 +166,7 @@ export class VersionRepository {
                   version.contentHash,
                   version.sourceLocation,
                   version.manifestPath,
+                  version.hostOwned === true,
                   promoted ? now : null,
                   version.description,
                   now,
@@ -137,7 +190,7 @@ export class VersionRepository {
          // version runs against the new one. A run still going keeps its
          // record (RUNNING_VERSION_RUN).
          await tx.run(
-            `DELETE FROM materializations WHERE environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`,
+            `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
          if (promoted) {
@@ -192,11 +245,11 @@ export class VersionRepository {
       });
    }
 
-   async setArchiveStatus(
+   async setArchived(
       environmentId: string,
       packageName: string,
       versionId: string,
-      status: VersionArchiveStatus,
+      archived: boolean,
    ): Promise<Version> {
       return this.db.transaction(async (tx) => {
          const target = await tx.get<Row>(
@@ -204,8 +257,10 @@ export class VersionRepository {
             [environmentId, packageName, versionId],
          );
          if (!target) throw versionNotFound(packageName, versionId);
-         if (target.archive_status === status) return mapRow(target);
-         if (status === "archive") {
+         if ((target.archive_status === "archive") === archived) {
+            return mapRow(target);
+         }
+         if (archived) {
             const current = await readLatest(tx, environmentId, packageName);
             if (current === versionId) {
                throw new PackageVersionError(
@@ -228,8 +283,8 @@ export class VersionRepository {
          const row = await tx.get<Row>(
             `UPDATE versions SET archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
             [
-               status,
-               status === "archive" ? now : null,
+               archived ? "archive" : "unarchive",
+               archived ? now : null,
                now,
                environmentId,
                packageName,
@@ -246,13 +301,25 @@ export class VersionRepository {
     * (VERSION_IS_LATEST) nor its last version in service while archived ones
     * remain (VERSION_IS_LAST_ACTIVE). `wasLast` says it was the package's
     * only version; the package itself goes separately
-    * (deletePackageIfNoVersions), once no publish of it is in flight.
+    * (deletePackageIfNoVersions), once no publish of it is in flight, unless
+    * `removePackageIfLast` is given: then a last version's delete also deletes
+    * the package's rows, and runs `within`, in this same transaction, so a
+    * crash leaves the version and its package both or neither, never a package
+    * row with no versions.
     */
    async delete(
       environmentId: string,
       packageName: string,
       versionId: string,
-   ): Promise<{ version: Version; wasLast: boolean }> {
+      removePackageIfLast?: {
+         within?: (tx: TransactionQueries) => Promise<void>;
+         allowed?: () => boolean;
+      },
+   ): Promise<{
+      version: Version;
+      wasLast: boolean;
+      packageRemoved?: boolean;
+   }> {
       return this.db.transaction(async (tx) => {
          const target = await tx.get<Row>(
             `SELECT * FROM versions WHERE ${KEY}`,
@@ -281,6 +348,18 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
+         // `allowed` is asked last, after the version's row is gone and with
+         // no statement between it and the package's: a publish that started
+         // meanwhile keeps the package.
+         if (
+            wasLast &&
+            removePackageIfLast &&
+            (removePackageIfLast.allowed?.() ?? true)
+         ) {
+            await deletePackageRows(tx, environmentId, packageName);
+            await removePackageIfLast.within?.(tx);
+            return { version: mapRow(target), wasLast, packageRemoved: true };
+         }
          return { version: mapRow(target), wasLast };
       });
    }
@@ -292,11 +371,12 @@ export class VersionRepository {
     * `scope: version` (auto-runs), which those versions' reclaim drops and
     * then deletes, and any run of a version still going
     * (RUNNING_VERSION_RUN). False, and nothing deleted, when it has a
-    * version again.
+    * version again. `within` runs on the same transaction, after the deletes.
     */
    async deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
    ): Promise<boolean> {
       return this.db.transaction(async (tx) => {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
@@ -305,19 +385,54 @@ export class VersionRepository {
             [environmentId, packageName],
          );
          if (Number(left?.n ?? 0) > 0) return false;
-         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
-            environmentId,
-            packageName,
-         ]);
+         await deletePackageRows(tx, environmentId, packageName);
+         // In the same commit: what the caller keyed by this package
+         // (retrieval's rows) goes with the row, or stays with it.
+         await within?.(tx);
+         return true;
+      });
+   }
+
+   /**
+    * Delete a package: its row, its versions, its ledger and its runs. Kept,
+    * as deletePackageIfNoVersions keeps them: its versions' own auto-runs,
+    * which their reclaim drops and then deletes, and any run still going. The
+    * ledger is forgotten by the package tag on each boundary, which names
+    * whoever last advanced it, so a table shared across versions keeps its
+    * boundary if another version wrote it last (at most one seed). One
+    * transaction, so a publish of a further version, which does not take the
+    * package lock a package delete holds, commits either before it (and its
+    * version goes too) or after it (and is refused with a 404: the package has
+    * no row). A crash leaves all of it or none. Returns the version ids it
+    * deleted: what the transaction saw, a version that committed just before
+    * it included. `within` runs on the same transaction, after the deletes.
+    */
+   async deletePackage(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<string[]> {
+      return this.db.transaction(async (tx) => {
+         const pkg = await tx.get<{ environment_id: string; name: string }>(
+            "SELECT environment_id, name FROM packages WHERE id = ?",
+            [id],
+         );
+         if (!pkg) return [];
+         const byPackage = "WHERE environment_id = ? AND package_name = ?";
+         const key = [pkg.environment_id, pkg.name];
+         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
-            [environmentId, packageName],
+            key,
          );
-         await tx.run(
-            "DELETE FROM packages WHERE environment_id = ? AND name = ?",
-            [environmentId, packageName],
+         const deleted = await tx.all<{ version_id: string }>(
+            `DELETE FROM versions ${byPackage} RETURNING version_id`,
+            key,
          );
-         return true;
+         await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         // Last, in the same commit: what the caller keyed by this package
+         // (retrieval's rows) goes with the row, or stays with it.
+         await within?.(tx);
+         return deleted.map((r) => r.version_id);
       });
    }
 
@@ -327,8 +442,11 @@ export class VersionRepository {
       versionId: string,
       manifestPath: string | null,
    ): Promise<Version> {
+      // The mark is set only by a bind that bound (markHostOwned). A row the
+      // backfill never reached keeps what it read as: host-owned when it
+      // named a manifest (the old value, which SET reads).
       const row = await this.db.get<Row>(
-         `UPDATE versions SET manifest_path = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -341,13 +459,33 @@ export class VersionRepository {
       return mapRow(row);
    }
 
-   async deleteByPackage(
+   async setRestoreStatus(
       environmentId: string,
       packageName: string,
+      versionId: string,
+      status: VersionRestoreStatus | null,
    ): Promise<void> {
       await this.db.run(
-         "DELETE FROM versions WHERE environment_id = ? AND package_name = ?",
-         [environmentId, packageName],
+         `UPDATE versions SET restore_status = ?, updated_at = ? WHERE ${KEY} AND restore_status IS DISTINCT FROM ?`,
+         [
+            status,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+            status,
+         ],
+      );
+   }
+
+   async markHostOwned(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
+         [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
 
@@ -360,8 +498,11 @@ export class VersionRepository {
 
 /**
  * The package's `latest`, read inside a transaction. A version is recorded
- * against an existing package row, so a missing one is a caller bug: throwing
- * rolls the transaction back rather than leaving a version no package owns.
+ * against an existing package row, so a missing one means the package was
+ * deleted while this write waited (a further version's publish does not hold
+ * the package lock a delete takes). Throwing rolls the transaction back rather
+ * than leaving a version no package owns, and answers 404 as the package is
+ * gone, not a 500.
  */
 async function readLatest(
    tx: TransactionQueries,
@@ -373,8 +514,8 @@ async function readLatest(
       [environmentId, packageName],
    );
    if (!pkg) {
-      throw new Error(
-         `Package ${packageName} has no registry row; record the package before its versions.`,
+      throw new PackageNotFoundError(
+         `Package ${packageName} has no registry row: it was deleted while this version was being written. Publish it again.`,
       );
    }
    return pkg.latest_version ?? null;
@@ -425,7 +566,14 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      archiveStatus: row.archive_status as VersionArchiveStatus,
+      // NULL on a row the backfill could not reach: host-owned when it names
+      // a manifest.
+      hostOwned:
+         row.host_owned === true ||
+         (row.host_owned == null && row.manifest_path != null),
+      restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
+      // The column holds `archive` or `unarchive`.
+      archived: row.archive_status === "archive",
       archivedAt: date(row.archived_at),
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),
@@ -435,4 +583,28 @@ function mapRow(row: Row): Version {
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),
    };
+}
+
+/**
+ * A package with no versions left: its ledger, its runs (but its deleted
+ * versions' own auto-runs and any run still going) and its row.
+ */
+async function deletePackageRows(
+   tx: TransactionQueries,
+   environmentId: string,
+   packageName: string,
+): Promise<void> {
+   const byPackage = "WHERE environment_id = ? AND package_name = ?";
+   await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
+      environmentId,
+      packageName,
+   ]);
+   await tx.run(
+      `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
+      [environmentId, packageName],
+   );
+   await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
+      environmentId,
+      packageName,
+   ]);
 }

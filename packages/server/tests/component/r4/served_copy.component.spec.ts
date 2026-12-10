@@ -12,7 +12,6 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { ModelMaterializer } from "@malloydata/malloy";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -34,7 +33,7 @@ const seedSql = [
 const model = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="daily" storage="lake"
+#@ persist
 source: daily is ev -> {
   group_by: region, d
   aggregate: total is amt.sum(), n is count()
@@ -61,7 +60,7 @@ source: weekly is daily -> {
 
 async function expectServedCopy(fixture: R4Fixture, query: R4Query) {
    const run = await fixture.run(query);
-   expect(run.servedFrom).toBe("storage");
+   expect(run.servedFrom).toBe("database");
    expect(run.servedVia).toBe("served_copy");
    expect(rowDifference(run.live, run.served)).toBeUndefined();
    return run;
@@ -87,17 +86,7 @@ const queries: R4Query[] = [
 ];
 
 describe("R4: the served copy answers equal to live", () => {
-   let restore: () => void;
-   beforeAll(() => {
-      restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-         },
-      }).restore;
-   });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -149,9 +138,11 @@ describe("R4: the served copy answers equal to live", () => {
          await servedCopy.compiledModelDef();
          const materializer = (
             servedCopy as unknown as {
-               compiledLanes: Map<number, { materializer: ModelMaterializer }>;
+               lanes: {
+                  kept(lane: number): { materializer: ModelMaterializer };
+               };
             }
-         ).compiledLanes.get(0)!.materializer;
+         ).lanes.kept(0).materializer;
          const compiles = spyOn(materializer, "loadRestrictedQuery");
          const miss = "run: ev -> { group_by: region }";
          for (let i = 0; i < 3; i++) {
@@ -197,9 +188,11 @@ describe("R4: the served copy answers equal to live", () => {
          await servedCopy.compiledModelDef();
          const materializer = (
             servedCopy as unknown as {
-               compiledLanes: Map<number, { materializer: ModelMaterializer }>;
+               lanes: {
+                  kept(lane: number): { materializer: ModelMaterializer };
+               };
             }
-         ).compiledLanes.get(0)!.materializer;
+         ).lanes.kept(0).materializer;
          const compiles = spyOn(materializer, "loadRestrictedQuery");
          await expect(
             servedCopy.loadQuery("run: ev -> { group_by: region }"),

@@ -12,3 +12,18 @@ SELECT
    base."amount" as "amount",
    base."org_id" as "org_id"
 FROM (SELECT org_id, amount FROM public.gpq_rows) as base
+
+-- generated files
+
+-- ==== <hammer>/gpqb/gpqb.malloy
+##! experimental.persistence
+##! experimental { persistence givens }
+given: ORG_ID :: number is 1
+
+source: raw is orders_pg.sql('SELECT org_id, amount FROM public.gpq_rows')
+
+                              
+source: outside is raw -> { select: * } extend { where: org_id = $ORG_ID }
+
+#@ persist name="gpqb_outside"
+source: outside__persist is outside

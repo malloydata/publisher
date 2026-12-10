@@ -16,14 +16,12 @@
  * restated it in UTC; it now leaves it out, so a query reading it answers
  * live, and one that does not (`hour(ts)`, a filter) stays served.
  *
- * Every case, colocated and `storage=`, answers equal to live, served or
- * declined; the inherited-zone ones are served. The other cases press the
+ * Every case answers equal to live, served or declined; the inherited-zone ones are served. The other cases press the
  * per-column zone rule: joins, extensions that set or alias a zone, nests,
  * later stages and wildcards.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -51,10 +49,9 @@ source: ev_ny is duckdb.table('ev') extend {
   dimension: ts_hr is hour(ts), ts_day is ts.day
 }
 `;
-/** The model, colocated (`name=`) or `storage=` in one destination. */
-function modelFor(tier: string) {
-   const at = (n: string) =>
-      tier === "colocated" ? `name="${n}"` : `storage="lake"`;
+/** The model, each stored source a database table of its own name. */
+function modelFor() {
+   const at = (n: string) => `name="${n}"`;
    return `import "base.malloy"
 #(materialize) ${at("mzny_t")}
 source: mzny is ev_base extend {
@@ -252,30 +249,23 @@ const CASES: [string, string, boolean][] = [
    ],
 ];
 
-for (const tier of ["colocated", "storage"]) {
-   describe(`R4: a re-rooted source computes in the author's zone [${tier}]`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": modelFor(tier), "base.malloy": baseModel },
-            seedSql,
-            materialize: true,
-         });
+describe("R4: a re-rooted source computes in the author's zone", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": modelFor(), "base.malloy": baseModel },
+         seedSql,
+         materialize: true,
       });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-      for (const [name, malloy, served] of CASES) {
-         it(`${name}: equal to live${served ? ", served" : ""}`, async () => {
-            const run = await fixture.run({ name, malloy });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            if (served) expect(run.servedVia).toBe("served_copy");
-         });
-      }
    });
-}
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+   for (const [name, malloy, served] of CASES) {
+      it(`${name}: equal to live${served ? ", served" : ""}`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         if (served) expect(run.servedVia).toBe("served_copy");
+      });
+   }
+});

@@ -2,22 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for `#(preaggregate)` (materialization v2, phase 4): with
+ * R4 for `#(rollup)` (materialization v2, phase 4): with
  * PUBLISHER_MATERIALIZE on, a query a rollup reproduces is answered from the
- * rollup's table, colocated or in a storage destination, and equals live; a
- * query it cannot reproduce is answered live with the path report's reason.
- * One scenario per rule: A2 (qualifying measures, join-level aggregates), A3
- * (a rollup over a `storage=` base, #6293), A5 (givens, time zones), A6
- * (fan-out grains).
+ * rollup's table, and equals live; a query it cannot reproduce is answered
+ * live with the path report's reason. One scenario per rule: A2 (qualifying
+ * measures, join-level aggregates), A3 (a rollup over a persisted base,
+ * #6293), A5 (givens, time zones), A6 (fan-out grains).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -41,9 +38,8 @@ const seedSql = [
     ) AS t(order_id, kind, qty)`,
 ];
 
-/** `#(preaggregate)` lines, colocated or into the scenario's destination. */
-function model(placement: string): string {
-   return `##! experimental { givens sql_functions }
+/** `#(rollup)` lines. */
+const MODEL = `##! experimental { givens sql_functions }
 given: MIN_AMOUNT :: number is 0
 
 source: carriers is duckdb.table('carriers_raw') extend { primary_key: code }
@@ -56,28 +52,38 @@ source: orders is duckdb.table('orders_raw') extend {
   dimension:
     order_day is order_time.day
     line_kind is lines.kind
-  #(preaggregate) grain=["category"]${placement}
-  #(preaggregate) grain=["category", "order_day"]${placement}
+  #(rollup) grain=["category"]
+  #(rollup) grain=["category", "order_day"]
   measure: total is amount.sum()
-  #(preaggregate) grain=["category"]${placement}
+  #(rollup) grain=["category"]
   measure: order_count is count()
-  #(preaggregate) grain=["category"]${placement}
+  #(rollup) grain=["category"]
   measure: biggest is amount.max()
-  #(preaggregate) grain=["category"]${placement}
+  #(rollup) grain=["category"]
   measure: east_total is amount.sum() { where: region = 'east' }
-  #(preaggregate) grain=["category"]${placement}
+  #(rollup) grain=["category"]
   measure: per_order is coalesce(amount.sum() / count(), 0)
-  #(preaggregate) grain=["carrier"]${placement}
+  #(rollup) grain=["carrier"]
   measure: fleet is carriers.fleet.sum()
-  #(preaggregate) grain=["carrier", "category"]${placement}
+  #(rollup) grain=["carrier", "category"]
   measure: fleet_by_category is carriers.fleet.sum()
-  #(preaggregate) grain=["category", "line_kind"]${placement}
+  #(rollup) grain=["category", "line_kind"]
   measure: line_total is amount.sum()
-  #(preaggregate) grain=["carrier", "category"]${placement}
+  #(rollup) grain=["carrier", "category"]
   measure: top_fleet is carriers.fleet.max()
-  #(preaggregate) grain=["carrier", "category"]${placement}
+  #(rollup) grain=["carrier", "category"]
   measure: low_fleet is carriers.fleet.min()
+  // No #(rollup) line of their own: each reads only stored measures, or not.
+  measure: avg_order is total / nullif(order_count, 0)
+  # percent
+  measure: avg_order_pct is avg_order * 100
+  measure: line_twice is line_total * 2
+  measure: per_row is total / count()
+  measure: total_share is total / all(total)
+  measure: east_only is total { where: region = 'east' }
+  measure: raw_cnt is total * 0 + sql_number("count(1)")
   view: by_category is { group_by: category; aggregate: total }
+  view: avg_by_category is { group_by: category; aggregate: avg_order }
   # bar_chart
   view: by_day is {
     group_by: order_day
@@ -109,6 +115,7 @@ source: orders_ext is orders extend {
     cat_tag is concat(cat_lower, '!')
     region_lower is lower(region)
   measure: double_total is total * 2
+  measure: ext_count is count()
   view: by_lower is { group_by: cat_lower; aggregate: total }
 }
 source: orders_alias is orders
@@ -128,7 +135,6 @@ source: orders_raw_sql is orders extend {
   dimension: region_sql is sql_string("lower(\${TABLE}.region)")
 }
 `;
-}
 
 /** A served run read the rollup and answered as live did. */
 function expectServedFromRollup(run: R4Run): void {
@@ -233,6 +239,26 @@ const SERVED = [
       "a join-level max grouped by its key alone (row 23)",
       "run: orders -> { group_by: carrier; aggregate: top_fleet }",
    ],
+   [
+      "a declared ratio of stored measures with no line of its own",
+      "run: orders -> { group_by: category; aggregate: avg_order }",
+   ],
+   [
+      "a declared measure over a declared ratio, with notes",
+      "run: orders -> { group_by: category; aggregate: avg_order_pct, total }",
+   ],
+   [
+      "a having: on a declared ratio",
+      "run: orders -> { group_by: category; aggregate: total; having: avg_order > 10 }",
+   ],
+   [
+      "a named view that aggregates a declared ratio",
+      "run: orders -> avg_by_category",
+   ],
+   [
+      "a declared measure over a fan-out measure with its dimension grouped (A6)",
+      "run: orders -> { group_by: category, line_kind; aggregate: line_twice }",
+   ],
    ["a named view (row 11)", "run: orders -> by_category"],
    [
       "a named view with its own ordering and notes (row 11)",
@@ -295,6 +321,10 @@ const SERVED = [
       "run: orders_ext -> { group_by: category; aggregate: total }",
    ],
    ["an extension's own view (rows 11 and 22)", "run: orders_ext -> by_lower"],
+   [
+      "an extension's own measure over a stored measure (row 22)",
+      "run: orders_ext -> { aggregate: double_total }",
+   ],
    [
       "the base's view through an extension (rows 11 and 22)",
       "run: orders_ext -> by_category",
@@ -392,9 +422,34 @@ const LIVE = [
       "GRAIN_TOO_COARSE",
    ],
    [
-      "an extension's own measure (row 22)",
-      "run: orders_ext -> { aggregate: double_total }",
+      "a declared measure that counts rows itself",
+      "run: orders -> { group_by: category; aggregate: per_row }",
       "MISSING_FIELD",
+   ],
+   [
+      "a declared measure ungrouped with all()",
+      "run: orders -> { group_by: category; aggregate: total_share }",
+      "MISSING_FIELD",
+   ],
+   [
+      "a declared measure that filters a stored one",
+      "run: orders -> { group_by: category; aggregate: east_only }",
+      "MISSING_FIELD",
+   ],
+   [
+      "a declared measure over a stored one and raw SQL",
+      "run: orders -> { group_by: category; aggregate: raw_cnt }",
+      "MISSING_FIELD",
+   ],
+   [
+      "an extension's own measure that counts rows itself (row 22)",
+      "run: orders_ext -> { aggregate: ext_count }",
+      "MISSING_FIELD",
+   ],
+   [
+      "a declared measure over a fan-out measure with its dimension dropped (A6)",
+      "run: orders -> { group_by: category; aggregate: line_twice }",
+      "GRAIN_TOO_COARSE",
    ],
    [
       "an extension that filters its rows (row 22)",
@@ -455,108 +510,91 @@ const LIVE = [
  */
 const CASE_TIMEOUT_MS = 30_000;
 
-function scenarioSuite(label: string, placement: string): void {
-   describe(`R4: #(preaggregate) rollups ${label} answer equal to live`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": model(placement) },
-            seedSql,
-            preaggregate: true,
-         });
-      });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-
-      for (const [name, malloy] of SERVED) {
-         it(
-            `serves ${name}`,
-            async () => {
-               expectServedFromRollup(await fixture.run({ name, malloy }));
-            },
-            CASE_TIMEOUT_MS,
-         );
-      }
-      for (const [name, malloy, reason] of LIVE) {
-         it(
-            `answers ${name} live (${reason})`,
-            async () => {
-               const run = await fixture.run({ name, malloy });
-               expectLive(run);
-               fixture.setBindings(fixture.bindings);
-               const { path } = await fixture.runAsIs(malloy);
-               expect(
-                  path?.considered
-                     .filter((c) => c.kind === "rollup")
-                     .map((c) => c.reason),
-               ).toContain(reason);
-            },
-            CASE_TIMEOUT_MS,
-         );
-      }
-
-      it("keeps the rollups' tables off the serve shape and the served copy", () => {
-         // Only the rollup leg reads a rollup's table: the serve shape would
-         // compile (and fail) every query against it.
-         fixture.setBindings(fixture.bindings);
-         const internals = fixture.model as unknown as {
-            storageTables(): { kept: unknown[] };
-            servedCopy: { hasBindings(): boolean };
-         };
-         // A storage= rollup is bound; a colocated one has no binding.
-         expect(fixture.bindings.length > 0).toBe(placement !== "");
-         expect(internals.storageTables().kept).toEqual([]);
-         expect(internals.servedCopy.hasBindings()).toBe(false);
-      });
-
-      it(`reports servedFrom ${placement ? "storage" : "null"} for a rollup answer`, async () => {
-         const run = await fixture.run({
-            name: "servedFrom",
-            malloy: "run: orders -> { group_by: category; aggregate: total }",
-         });
-         expectServedFromRollup(run);
-         // `storage` means a table in a `storage=` destination answered.
-         expect(run.servedFrom).toBe(placement ? "storage" : null);
-      });
-
-      it("routes a query that supplies a given (A5)", async () => {
-         expectServedFromRollup(
-            await fixture.run({
-               name: "given",
-               malloy:
-                  "run: orders -> { group_by: category; aggregate: total; having: total > $MIN_AMOUNT }",
-               givens: { MIN_AMOUNT: 10 },
-            }),
-         );
-      });
-   });
-}
-
-scenarioSuite("built colocated", "");
-scenarioSuite("built into a storage destination", ` storage="${DESTINATION}"`);
-
-describe("R4: a #(preaggregate) rollup over a storage= base (#6293)", () => {
-   let restore: () => void;
+describe("R4: #(rollup) rollups answer equal to live", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": MODEL },
+         seedSql,
+         preaggregate: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   for (const [name, malloy] of SERVED) {
+      it(
+         `serves ${name}`,
+         async () => {
+            expectServedFromRollup(await fixture.run({ name, malloy }));
+         },
+         CASE_TIMEOUT_MS,
+      );
+   }
+   for (const [name, malloy, reason] of LIVE) {
+      it(
+         `answers ${name} live (${reason})`,
+         async () => {
+            const run = await fixture.run({ name, malloy });
+            expectLive(run);
+            fixture.setBindings(fixture.bindings);
+            const { path } = await fixture.runAsIs(malloy);
+            expect(
+               path?.considered
+                  .filter((c) => c.kind === "rollup")
+                  .map((c) => c.reason),
+            ).toContain(reason);
+         },
+         CASE_TIMEOUT_MS,
+      );
+   }
+
+   it("keeps the rollups' tables off the serve shape and the served copy", () => {
+      // Only the rollup leg reads a rollup's table: the serve shape would
+      // compile (and fail) every query against it.
+      fixture.setBindings(fixture.bindings);
+      const internals = fixture.model as unknown as {
+         servedCopy: { hasBindings(): boolean };
+      };
+      // A rollup has no binding.
+      expect(fixture.bindings).toEqual([]);
+      expect(internals.servedCopy.hasBindings()).toBe(false);
+   });
+
+   it("reports servedFrom database for a rollup answer", async () => {
+      const run = await fixture.run({
+         name: "servedFrom",
+         malloy: "run: orders -> { group_by: category; aggregate: total }",
+      });
+      expectServedFromRollup(run);
+      expect(run.servedFrom).toBe("database");
+   });
+
+   it("routes a query that supplies a given (A5)", async () => {
+      expectServedFromRollup(
+         await fixture.run({
+            name: "given",
+            malloy:
+               "run: orders -> { group_by: category; aggregate: total; having: total > $MIN_AMOUNT }",
+            givens: { MIN_AMOUNT: 10 },
+         }),
+      );
+   });
+});
+
+describe("R4: a #(rollup) rollup over a persisted base (#6293)", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.persistence
-#@ persist storage="${DESTINATION}"
+#@ persist
 source: daily is duckdb.table('orders_raw') -> {
   group_by: category, region, d is order_time.day
   aggregate: amount_sum is amount.sum()
 } extend {
-  #(preaggregate) grain=["category"] storage="${DESTINATION}"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `,
@@ -566,7 +604,6 @@ source: daily is duckdb.table('orders_raw') -> {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -584,29 +621,25 @@ source: daily is duckdb.table('orders_raw') -> {
          name: "the base",
          malloy: "run: daily -> { group_by: region; aggregate: total }",
       });
-      expect(run.servedFrom).toBe("storage");
+      expect(run.servedFrom).toBe("database");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
 
-describe("R4: a #(preaggregate) rollup and the model's givens", () => {
+describe("R4: a #(rollup) rollup and the model's givens", () => {
    // The given is declared in a file the model imports whole, so the model's
    // `contents` carries it with no location: a query reading $MIN_AMOUNT
    // compiles against the rollup only because the variant imports the model's
    // givens from the file declaring each (author_imports.ts).
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.givens
 import "givens.malloy"
 
 source: orders is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -619,7 +652,6 @@ given: MIN_AMOUNT :: number is 0
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -646,13 +678,9 @@ given: MIN_AMOUNT :: number is 0
    });
 });
 
-describe("R4: a #(preaggregate) rollup over a source whose rows read a given", () => {
-   let restore: () => void;
+describe("R4: a #(rollup) rollup over a source whose rows read a given", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.givens
@@ -660,8 +688,14 @@ given: REGION :: string is 'east'
 
 source: scoped is duckdb.table('orders_raw') extend {
   where: region = $REGION
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: scoped_total is amount.sum()
+}
+
+// Read no given, so the companion is never empty.
+source: open is duckdb.table('orders_raw') extend {
+  #(rollup) grain=["category"]
+  measure: open_total is amount.sum()
 }
 `,
          },
@@ -670,11 +704,17 @@ source: scoped is duckdb.table('orders_raw') extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("leaves out a rollup whose rows read a given, and answers live", async () => {
+   it("leaves out a rollup whose rows read a given it cannot re-apply, and answers live", async () => {
+      // Its where: reads `region`, which the grain does not keep
+      // (r4/rollup_gaps serves one whose grain does).
+      expect(
+         fixture.rollupRefusals.filter((r) => r.sourceName === "scoped"),
+      ).toEqual([
+         { reason: "given_where_over_unstored_field", sourceName: "scoped" },
+      ]);
       expect(
          Object.keys(fixture.rollupTables).filter((n) =>
             n.startsWith("scoped__rollup__"),
@@ -691,29 +731,25 @@ source: scoped is duckdb.table('orders_raw') extend {
    });
 });
 
-describe("R4: a #(preaggregate) rollup under a gated entry point", () => {
-   let restore: () => void;
+describe("R4: a #(rollup) rollup under a gated entry point", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.givens
 given: REGION :: string is 'east'
 #(access_filter) region = $REGION
 source: orders is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category", "region"]
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 source: open is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 // An ungated base, read through a gated extension.
 source: base is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category", "region"]
+  #(rollup) grain=["category", "region"]
   measure: base_total is amount.sum()
 }
 #(access_filter) region = $REGION
@@ -725,29 +761,28 @@ source: mine is base extend {}
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("answers live, as the gate requires, and says CONTRACT", async () => {
+   it("answers from the rollup past its own gate (G3), each caller's rows, equal to live", async () => {
       const malloy = "run: orders -> { group_by: category; aggregate: total }";
-      const run = await fixture.run({
-         name: "gated",
-         malloy,
-         givens: { REGION: "east" },
-      });
-      expectLive(run);
-      // The gate held: only the east rows are counted.
-      expect(run.live).toEqual(
-         expect.arrayContaining([
-            expect.objectContaining({ category: "A", total: 10 }),
-         ]),
-      );
+      for (const region of ["east", "west"]) {
+         const run = await fixture.run({
+            name: `gated ${region}`,
+            malloy,
+            givens: { REGION: region },
+            truthSql: `SELECT category, CAST(SUM(amount) AS DOUBLE) AS total FROM orders_raw WHERE region = '${region}' GROUP BY 1`,
+         });
+         expectServedFromRollup(run);
+         expect(rowDifference(run.truth ?? [], run.served)).toBeUndefined();
+      }
    });
 
-   it("builds no rollup over the gated source, though its grain keeps the gate's field (row 21)", () => {
+   it("builds the rollup over the source's own gate, its grain keeping the gate's field (G3)", () => {
       const built = Object.keys(fixture.rollupTables);
-      expect(built.filter((n) => n.startsWith("orders__rollup__"))).toEqual([]);
+      expect(
+         built.filter((n) => n.startsWith("orders__rollup__")),
+      ).toHaveLength(1);
       // The ungated sources' rollups are still built.
       expect(built.some((n) => n.startsWith("open__rollup__"))).toBe(true);
       expect(built.some((n) => n.startsWith("base__rollup__"))).toBe(true);
@@ -778,24 +813,20 @@ source: mine is base extend {}
    });
 });
 
-describe("R4: a #(preaggregate) rollup under #(authorize)", () => {
-   let restore: () => void;
+describe("R4: a #(rollup) rollup under #(authorize)", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.givens
 given: ROLE :: string is 'viewer'
 #(authorize) 'admin' = $ROLE
 source: orders is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 source: open is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -805,7 +836,6 @@ source: open is duckdb.table('orders_raw') extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -836,28 +866,24 @@ source: open is duckdb.table('orders_raw') extend {
    });
 });
 
-describe("R4: a #(preaggregate) rollup over a rolling window (S25b)", () => {
-   let restore: () => void;
+describe("R4: a #(rollup) rollup over a rolling window (S25b)", () => {
    let fixture: R4Fixture;
    const query = "run: recent -> { group_by: category; aggregate: total }";
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: recent is duckdb.table('orders_raw') extend {
   where: order_time > now - 40 days
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 source: orders is duckdb.table('orders_raw') extend {
   dimension: is_recent is order_time > now - 40 days
-  #(preaggregate) grain=["category", "is_recent"]
+  #(rollup) grain=["category", "is_recent"]
   measure: total is amount.sum()
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: recent_total is amount.sum() { where: order_time > now - 40 days }
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: all_total is amount.sum()
 }
 `,
@@ -869,7 +895,6 @@ source: orders is duckdb.table('orders_raw') extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -905,7 +930,6 @@ source: orders is duckdb.table('orders_raw') extend {
 });
 
 describe("R4: a join-level max and min over a rollup, with NULLs and empty groups (row 23)", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    // Category C's only carrier matches no carrier row, D's carrier is NULL,
    // and carrier BB's fleet is NULL: each live max or min there is NULL.
@@ -919,20 +943,17 @@ describe("R4: a join-level max and min over a rollup, with NULLs and empty group
        ) AS t(code, fleet)`,
    ];
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: carriers is duckdb.table('carriers_raw') extend { primary_key: code }
 source: orders is duckdb.table('orders_raw') extend {
   primary_key: id
   join_one: carriers with carrier
-  #(preaggregate) grain=["carrier", "category"]
+  #(rollup) grain=["carrier", "category"]
   measure: top_fleet is carriers.fleet.max()
-  #(preaggregate) grain=["carrier", "category"]
+  #(rollup) grain=["carrier", "category"]
   measure: low_fleet is carriers.fleet.min()
-  #(preaggregate) grain=["carrier", "category"]
+  #(rollup) grain=["carrier", "category"]
   measure: spread is coalesce(carriers.fleet.max() - carriers.fleet.min(), -1)
 }
 `,
@@ -942,7 +963,6 @@ source: orders is duckdb.table('orders_raw') extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -985,22 +1005,18 @@ source: orders is duckdb.table('orders_raw') extend {
 });
 
 describe("R4: a persisted view of the name answers before a rollup (R1, row 11)", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
-  #@ persist storage="${DESTINATION}"
+  #@ persist
   view: by_category is { group_by: category; aggregate: total }
   view: by_category_too is { group_by: category; aggregate: total }
-  #@ persist storage="${DESTINATION}"
+  #@ persist
   view: by_category_a is by_category_too + { where: category = 'A' }
   view: by_category_b is by_category + { where: category = 'B' }
 }
@@ -1012,7 +1028,6 @@ source: orders is duckdb.table('orders_raw') extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -1054,18 +1069,14 @@ source: orders is duckdb.table('orders_raw') extend {
 });
 
 describe("R4: a named view whose file changed since the model compiled (row 11)", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: orders is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: east_ is amount.sum() { where: region = 'east' }
   view: by_category is { group_by: category; aggregate: total }
 }
@@ -1076,7 +1087,6 @@ describe("R4: a named view whose file changed since the model compiled (row 11)"
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -1111,18 +1121,14 @@ describe("R4: a named view whose file changed since the model compiled (row 11)"
 });
 
 describe("R4: a refinement view whose file changed since the model compiled (row 11)", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: orders is duckdb.table('orders_raw') extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: east_ is amount.sum() { where: region = 'east' }
   view: base_view is { group_by: category; aggregate: total }
   view: refines_base is base_view + { where: category = 'A' }
@@ -1152,7 +1158,6 @@ describe("R4: a refinement view whose file changed since the model compiled (row
       );
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 

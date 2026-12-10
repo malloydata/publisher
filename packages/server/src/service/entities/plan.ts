@@ -19,11 +19,13 @@
  * resolves the plan, once per file it serves.
  */
 
+import { pathToFileURL } from "node:url";
 import {
    type InfoConnection,
    type LookupConnection,
    Malloy,
    type Model,
+   type PreparedQuery,
 } from "@malloydata/malloy";
 import {
    assertAtMostOneRequiredFilterPerIndexedDimension,
@@ -31,6 +33,7 @@ import {
    collectDimIndexCandidates,
    DimIndexRejectionError,
    type DimIndexCandidate,
+   type DimIndexRejectionReason,
    type Refuse,
    givenTypeMap,
    makeDimIndexLookupKey,
@@ -40,8 +43,14 @@ import {
    computeSqlFingerprint,
    type DimIndexFingerprintInputs,
 } from "./dim_index_entity_id";
+import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
+import { preparedQueryView } from "../governance/ir/prepared_query";
+import {
+   type PersistDigests,
+   persistDigests,
+   recordBuildIds,
+} from "./index_reach_record";
 import { errMessage, packageURLReader } from "../../utils";
-import { marksAgentHidden } from "../annotation_reader";
 import {
    BoundaryDescents,
    type QueryabilityGuard,
@@ -117,6 +126,11 @@ export type ModelEntitiesPlan =
         fingerprintFailures: Guarded<FingerprintFailure>[];
         /** Wall-clock ms the plan took. */
         durationMs: number;
+        /**
+         * Of {@link durationMs}, the ms spent recording each fingerprint's
+         * build IDs (`index_reach_record.ts`).
+         */
+        indexReachMs: number;
      }
    | {
         status: "failed";
@@ -184,13 +198,8 @@ async function plan(
    const compiledModel = file.model;
    const explores = compiledModel.explores;
    const source = file.text;
-   const modelUrl = new URL("file://" + file.absolutePath);
+   const modelUrl = pathToFileURL(file.absolutePath);
    const boundary = new BoundaryDescents(options.provisional);
-   // `##(agent-hidden)` on the model file, in every bracket pair Malloy
-   // routes: `#[agent-hidden]` routes exactly as `#(agent-hidden)` does.
-   const isAgentHiddenTagPresentOnModelFile = compiledModel
-      .getTaglines()
-      .some((t) => marksAgentHidden(t, "file"));
 
    // Every annotation the index refuses, so the load names them all.
    const findings: Guarded<EntitiesFinding>[] = [];
@@ -210,7 +219,6 @@ async function plan(
    const metadata = sourceExtraction.planMetadataFromExplores(
       explores,
       file.relativePath,
-      isAgentHiddenTagPresentOnModelFile,
       modelUrl.href,
       modelGivens,
       modelAuthorize,
@@ -225,9 +233,7 @@ async function plan(
    // removed in Malloy.
    const candidates = collectDimIndexCandidates(
       explores,
-      file.relativePath,
       givenTypeMap(modelGivens),
-      refuse,
       sourceExtraction.joinDescent(
          explores,
          file.relativePath,
@@ -236,14 +242,15 @@ async function plan(
          boundary,
       ),
    );
-   const { fingerprints, failures } = await buildDimIndexFingerprintLookup({
-      compiledModel,
-      candidates,
-      connections: options.connections,
-      modelFilePath: file.relativePath,
-      packageRoot,
-      refuse,
-   });
+   const { fingerprints, failures, indexReachMs } =
+      await buildDimIndexFingerprintLookup({
+         compiledModel,
+         candidates,
+         connections: options.connections,
+         modelFilePath: file.relativePath,
+         packageRoot,
+         refuse,
+      });
 
    const entities = sourceExtraction.planEntitiesFromExplores(
       explores,
@@ -268,11 +275,23 @@ async function plan(
       findings,
       fingerprintFailures: failures,
       durationMs: performance.now() - started,
+      indexReachMs,
    };
 }
 
+/**
+ * Why an index cannot honor an annotation: the reason a finding's
+ * `entities-…` code is made from. `unknown` is an index finding of a kind
+ * this server does not classify.
+ */
+export type EntitiesFindingReason =
+   | DimIndexRejectionReason
+   | "required_filter_missing_dimension"
+   | "required_filter_non_public_dimension"
+   | "unknown";
+
 /** The reason code of an annotation an index cannot honor. */
-function findingReason(error: Error): string {
+function findingReason(error: Error): EntitiesFindingReason {
    if (error instanceof DimIndexRejectionError) return error.reason;
    if (error instanceof RequiredFilterMissingDimensionError)
       return "required_filter_missing_dimension";
@@ -295,6 +314,10 @@ function findingReason(error: Error): string {
  *
  * A fragment that fails to compile is left out, and reported in `failures`:
  * that dimension reports no fingerprint.
+ *
+ * Each fingerprint also carries the build IDs its query compiles through
+ * (`recordedBuildIds`), recorded by a second compile of the same prepared
+ * query after its SQL is hashed, so the fingerprint never depends on it.
  */
 async function buildDimIndexFingerprintLookup(args: {
    compiledModel: Model;
@@ -306,11 +329,17 @@ async function buildDimIndexFingerprintLookup(args: {
 }): Promise<{
    fingerprints: Map<string, DimIndexFingerprintInputs>;
    failures: Guarded<FingerprintFailure>[];
+   indexReachMs: number;
 }> {
    const fingerprints = new Map<string, DimIndexFingerprintInputs>();
    const failures: Guarded<FingerprintFailure>[] = [];
    const { candidates } = args;
-   if (candidates.length === 0) return { fingerprints, failures };
+   let indexReachMs = 0;
+   if (candidates.length === 0) return { fingerprints, failures, indexReachMs };
+   // Read once per file, on the first fingerprint that compiles.
+   let digests: Promise<PersistDigests> | undefined;
+   // One recording per query: dimensions that compile one fragment share it.
+   const recorded = new Map<string, RecordedBuildIds>();
 
    // Build the model's QueryModel once: a compile that only adds a query
    // shares it, rather than building one per fingerprint. It is a function
@@ -354,6 +383,7 @@ async function buildDimIndexFingerprintLookup(args: {
          candidate.gateDimensions,
       );
       let sql: string;
+      let prepared: PreparedQuery;
       try {
          const queryModel = await Malloy.compile({
             urlReader,
@@ -361,9 +391,10 @@ async function buildDimIndexFingerprintLookup(args: {
             source: fragment,
             model: args.compiledModel,
          });
+         prepared = queryModel.preparedQuery;
          // Extraction runs before any manifest is bound, so this SQL names the
          // source's own tables, never materialized ones that churn.
-         sql = queryModel.preparedQuery.preparedResult.sql;
+         sql = prepared.preparedResult.sql;
       } catch (err) {
          const value: FingerprintFailure = {
             sourceName: candidate.sourceName,
@@ -375,13 +406,48 @@ async function buildDimIndexFingerprintLookup(args: {
          );
          continue;
       }
+      const reachStarted = performance.now();
+      let reach = recorded.get(fragment);
+      if (!reach) {
+         reach = await recordReach(prepared, () => {
+            digests ??= readDigests(prepared, args.connections);
+            return digests;
+         });
+         recorded.set(fragment, reach);
+      }
+      indexReachMs += performance.now() - reachStarted;
       fingerprints.set(
          makeDimIndexLookupKey(candidate.sourceName, candidate.fieldName),
          {
             sqlFingerprint: computeSqlFingerprint(sql),
             requiredFilterDimensions: candidate.requiredFilterDimensions,
+            recordedBuildIds: reach,
          },
       );
    }
-   return { fingerprints, failures };
+   return { fingerprints, failures, indexReachMs };
+}
+
+/** The persist digests of the model `prepared` compiled against. */
+async function readDigests(
+   prepared: PreparedQuery,
+   connections: LookupConnection<InfoConnection>,
+): Promise<PersistDigests> {
+   const modelDef = preparedQueryView(prepared).modelDef;
+   if (!modelDef) return { unknown: "unresolved_root" };
+   return persistDigests(modelDef, connections);
+}
+
+/** One fingerprint's recorded lookups. Never throws. */
+async function recordReach(
+   prepared: PreparedQuery,
+   digests: () => Promise<PersistDigests>,
+): Promise<RecordedBuildIds> {
+   try {
+      const read = await digests();
+      if ("unknown" in read) return read;
+      return recordBuildIds(prepared, read.digests);
+   } catch {
+      return { unknown: "threw" };
+   }
 }

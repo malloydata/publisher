@@ -19,7 +19,7 @@ import { saveChanges } from "./helpers/save";
 
 const layout = (reportLayout: "grid" | "linear", title: string, note: string) =>
    `##! experimental.givens
-## artifact { layout=${reportLayout} title="${title}" tiles=["order_items -> sales_by_month", intro { kind=text }] }
+## artifact { layout="${reportLayout}" title="${title}" tiles=["order_items -> sales_by_month", "intro" { kind="text" }] }
 import { order_items } from "../storefront.malloy"
 
 ##|(markdown) intro

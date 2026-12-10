@@ -3,7 +3,7 @@
 
 /**
  * One served-copy golden per reason the served copy leaves a source, or its
- * whole copy, unserved (`ServedCopyProblem["reason"]`, fourteen): the package
+ * whole copy, unserved (`ServedCopyProblem["reason"]`): the package
  * goldens record bind warnings, not each declined source's reason. Each case
  * is the smallest scenario that makes a real served copy report its reason,
  * end to end through the R4 harness; where no author input reaches a reason
@@ -17,7 +17,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
+import * as fs from "fs";
+import * as path from "path";
 import {
    buildScenario,
    disposeScenarios,
@@ -37,16 +38,13 @@ const AREA = "served_copy_reasons";
 
 type Reason =
    | "compile_failed"
-   | "cross_connection_unbuilt"
    | "column_types"
    | "no_declaration"
-   | "range_not_found"
    | "definition_not_parsed"
    | "pair_join_not_found"
    | "pair_not_compiled"
    | "fields_not_carried"
    | "read_terms_not_kept"
-   | "cross_connection_join"
    | "inline_join_kept"
    | "reroot_not_compiled"
    | "classification_not_kept";
@@ -73,17 +71,19 @@ function authorDefs(
    ).modelDef.contents;
 }
 
-/** Retype one stored column of one source's binding, in place. */
-function retype(
-   fixture: R4Fixture,
-   source: string,
-   column: string,
-   type: string,
-): void {
-   const bound = fixture.bindings.filter((b) => b.sourceName === source);
-   expect(bound.map((b) => b.sourceName)).toEqual([source]);
-   (bound[0] as { schema: (typeof bound)[0]["schema"] }).schema =
-      bound[0].schema.map((c) => (c.name === column ? { ...c, type } : c));
+/**
+ * Edit a model file on disk after its compile, keeping every offset: the
+ * served copy reads the author's text from disk, so its copy of a source
+ * then differs from the compile of record, a stand-in for a re-root defect.
+ * (A stored column retyped away from live's type no longer reaches a
+ * compile: it is cast on read or left out.)
+ */
+function editModelText(fixture: R4Fixture, from: string, to: string): void {
+   expect(to.length).toBe(from.length);
+   const file = path.join(fixture.packagePath, "m.malloy");
+   const text = fs.readFileSync(file, "utf8");
+   expect(text.split(from).length).toBe(2);
+   fs.writeFileSync(file, text.replace(from, to));
 }
 
 const EVENTS_SEED = [
@@ -128,7 +128,7 @@ const GIVEN_SEED = [
 /** A `#(materialize)` source over `events`, and a refinement of it. */
 const MATERIALIZED_EVENTS = `source: events is duckdb.table('events')
 
-#(materialize) storage="lake"
+#(materialize)
 source: m is events extend {
   measure: n is count()
 }
@@ -138,7 +138,7 @@ source: m is events extend {
 const PERSISTED_EVENTS = `##! experimental { persistence }
 source: events is duckdb.table('events')
 
-#@ persist name="p" storage="lake"
+#@ persist name="p"
 source: p is events -> { select: org, amount } extend {
   measure: total is amount.sum()
 }
@@ -159,35 +159,11 @@ source: x is m extend {
          seedSql: EVENTS_SEED,
          materialize: true,
       },
-      // `m`'s own text does not read `amount`, so its re-root compiles; the
-      // refinement, kept as written, does not.
-      tamper: (f) => retype(f, "m", "amount", "VARCHAR"),
+      // `m`'s own text is untouched, so its re-root compiles; the
+      // refinement, kept as written, reads a field its text no longer names.
+      tamper: (f) =>
+         editModelText(f, "total is amount.sum()", "total is amouxt.sum()"),
       query: "run: m -> { group_by: org; aggregate: n }",
-   },
-   {
-      reasons: ["cross_connection_unbuilt"],
-      name: "a query statement through a join to an unbuilt source",
-      scenario: {
-         files: {
-            "m.malloy": `source: segments is duckdb.table('segments') extend {
-  primary_key: seg_id
-  measure: seg_miles is miles.sum()
-}
-
-#(materialize) storage="lake"
-source: flights is duckdb.table('flights') extend {
-  primary_key: id
-  join_many: segments on segments.flight_id = id
-  measure: flight_count is count()
-}
-
-run: flights -> { aggregate: segments.seg_miles }
-`,
-         },
-         seedSql: FLIGHTS_SEED,
-         materialize: true,
-      },
-      query: "run: flights -> { aggregate: flight_count }",
    },
    {
       reasons: ["column_types"],
@@ -197,13 +173,21 @@ run: flights -> { aggregate: segments.seg_miles }
             "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored" storage="lake"
-source: s is base -> { select: x }
+#@ persist name="ex_stored"
+source: s is base -> { select: id, x }
 `,
          },
          seedSql: [
             "CREATE TABLE ex AS SELECT * FROM (VALUES (1, MAP {'k': 1}), (2, MAP {'k': 2})) AS t(id, x)",
          ],
+      },
+      // A database build captures no column it cannot declare (the MAP is
+      // left out of its schema); as if a table's binding held only that one.
+      tamper: (f) => {
+         const [binding] = f.bindings.filter((b) => b.sourceName === "s");
+         (binding as { schema: typeof binding.schema }).schema = [
+            { name: "x", type: "MAP(VARCHAR, INTEGER)" },
+         ];
       },
       query: "run: s -> { aggregate: n is count() }",
    },
@@ -219,7 +203,7 @@ source: s is base -> { select: x }
       },
    },
    {
-      reasons: ["range_not_found"],
+      reasons: ["definition_not_parsed"],
       name: "a declaration past the end of its file",
       scenario: {
          files: { "m.malloy": PERSISTED_EVENTS },
@@ -244,13 +228,13 @@ source: s is base -> { select: x }
             "m.malloy": `##! experimental { access_modifiers }
 import "base.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: renamed_hidden is cbase extend {
   rename: amt is amount
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: beside is duckdb.table('orders') extend {
   measure: total is amount.sum()
 }
@@ -274,7 +258,7 @@ source: cbase is duckdb.table('orders') include { internal: org_id; public: * }
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: reads_child_measure is duckdb.table('flights') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -283,7 +267,7 @@ source: reads_child_measure is duckdb.table('flights') extend {
     via_child is segments.seg_miles
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: shared_statement is duckdb.table('flights') extend {
   primary_key: id
   join_many:
@@ -303,14 +287,19 @@ source: shared_statement is duckdb.table('flights') extend {
       name: "fields inherited from a base the re-root replaces",
       scenario: {
          files: {
-            "m.malloy": `import "kept.malloy"
+            // The base's block reads `amt`, which this file declares as a
+            // source: the block would not read the same names here, so it is
+            // not kept.
+            "m.malloy": `import { kept } from "kept.malloy"
 
-#(materialize) storage="lake"
+source: amt is duckdb.table('ev')
+
+#(materialize)
 source: kept_west is kept extend {
   where: org = 'globex'
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: beside is duckdb.table('ev') extend {
   measure: total is amt.sum()
 }
@@ -335,7 +324,7 @@ given: ORG :: string is 'acme'
 
 source: ev is duckdb.table('ev')
 
-#(materialize) storage="lake"
+#(materialize)
 source: trailing_where is ev extend {
   where: org = $ORG
   measure: total is amt.sum()
@@ -366,29 +355,6 @@ source: trailing_where is ev extend {
       },
    },
    {
-      reasons: ["cross_connection_join"],
-      name: "a join to a source stored nowhere",
-      scenario: {
-         files: {
-            "m.malloy": `source: segments is duckdb.table('segments') extend {
-  primary_key: seg_id
-  measure: seg_miles is miles.sum()
-}
-
-#(materialize) storage="lake"
-source: flights is duckdb.table('flights') extend {
-  primary_key: id
-  join_many: segments on segments.flight_id = id
-  measure: flight_count is count()
-}
-`,
-         },
-         seedSql: FLIGHTS_SEED,
-         materialize: true,
-      },
-      query: "run: flights -> { group_by: carrier; aggregate: flight_count }",
-   },
-   {
       reasons: ["inline_join_kept"],
       name: "an inlined join read past one hop",
       scenario: {
@@ -397,13 +363,13 @@ source: flights is duckdb.table('flights') extend {
   primary_key: id
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: carriers is duckdb.table('carriers') extend {
   primary_key: code
   join_one: alliance is alliances with alliance_id
 }
 
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: flights_wide is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
@@ -438,7 +404,7 @@ source: flights_wide is duckdb.table('flights') extend {
          files: {
             "m.malloy": `source: events is duckdb.table('events')
 
-#(materialize) storage="lake"
+#(materialize)
 source: broken is events extend {
   measure: total is amount.sum()
 }
@@ -447,7 +413,8 @@ source: broken is events extend {
          seedSql: EVENTS_SEED,
          materialize: true,
       },
-      tamper: (f) => retype(f, "broken", "amount", "VARCHAR"),
+      tamper: (f) =>
+         editModelText(f, "total is amount.sum()", "total is amouxt.sum()"),
       query: "run: broken -> { group_by: org; aggregate: total }",
    },
 ];
@@ -457,16 +424,8 @@ function goldenPath(c: ReasonCase): string {
 }
 
 const claimed = new Set<string>();
-let restore: () => void;
-
-beforeAll(() => {
-   restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-   }).restore;
-});
 
 afterAll(async () => {
-   restore();
    await disposeScenarios();
 });
 
@@ -477,7 +436,7 @@ describe("served-copy reason goldens", () => {
       // classifies past the compile of record); it is pinned on real
       // compiles in served_copy_classification_ceiling.spec.ts.
       const covered = new Set(CASES.flatMap((c) => c.reasons));
-      expect(covered.size).toBe(13);
+      expect(covered.size).toBe(10);
       expect(covered.has("classification_not_kept")).toBe(false);
    });
 

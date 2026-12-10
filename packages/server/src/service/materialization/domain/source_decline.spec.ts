@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+   byActionability,
    SOURCE_DECLINE_REASONS,
    servedCopyOutcomes,
    servesInPart,
@@ -19,26 +20,26 @@ describe("the decline reasons", () => {
          "build_plan_unavailable",
          "refused",
          "missing_table",
+         "unquotable_name",
+         "connection_mismatch",
          "compile_failed",
-         "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
-         "range_not_found",
          "definition_not_parsed",
+         "refinement_left_as_written",
          "pair_join_not_found",
          "pair_not_compiled",
          "fields_not_carried",
          "read_terms_not_kept",
-         "cross_connection_join",
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
+         "sql_embed_bare",
       ]);
    });
 
-   it("serves in part only for a join read as written or left out", () => {
+   it("serves in part only for an inlined join read as written", () => {
       expect(SOURCE_DECLINE_REASONS.filter(servesInPart)).toEqual([
-         "cross_connection_join",
          "inline_join_kept",
       ]);
    });
@@ -64,14 +65,13 @@ describe("servedCopyOutcomes", () => {
 
    it("counts a source served in part as partial only while it is still re-rooted", () => {
       const problems = [
-         { sourceID: "a@f", reason: "cross_connection_join" as const },
          { sourceID: "a@f", reason: "inline_join_kept" as const },
       ];
       expect(servedCopyOutcomes(problems, new Set(["a@f"]))).toEqual([
-         { outcome: "partial", reason: "cross_connection_join" },
+         { outcome: "partial", reason: "inline_join_kept" },
       ]);
       expect(servedCopyOutcomes(problems, new Set())).toEqual([
-         { outcome: "declined", reason: "cross_connection_join" },
+         { outcome: "declined", reason: "inline_join_kept" },
       ]);
    });
 
@@ -117,6 +117,25 @@ describe("servedCopyOutcomes", () => {
          { outcome: "declined", reason: "compile_failed" },
          { outcome: "declined", reason: "compile_failed" },
          { outcome: "partial", reason: "inline_join_kept" },
+      ]);
+   });
+});
+
+describe("byActionability", () => {
+   it("orders reasons most actionable first, without repeats, unknown last", () => {
+      expect(
+         byActionability([
+            "fields_not_carried",
+            "some_new_reason",
+            "sql_embed_bare",
+            "fields_not_carried",
+            "compile_failed",
+         ]),
+      ).toEqual([
+         "sql_embed_bare",
+         "fields_not_carried",
+         "compile_failed",
+         "some_new_reason",
       ]);
    });
 });

@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "snb.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"snb_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "snb.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"snb_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/snb/snb.malloy": "persist",
       "rollup@<hammer>/snb/snb.malloy": "persist"
@@ -66,8 +85,7 @@
     "sources": {
       "daily@<hammer>/snb/snb.malloy": {
         "annotationFields": {
-          "name": "snb_daily",
-          "storage": "lake"
+          "name": "snb_daily"
         },
         "columns": [
           {
@@ -87,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.snb_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "432945af4a72e0facd92c4998840b95f47d3ad1963211977be51bf52921314d5",
         "sourceID": "daily@<hammer>/snb/snb.malloy",
@@ -94,8 +118,7 @@
       },
       "rollup@<hammer>/snb/snb.malloy": {
         "annotationFields": {
-          "name": "snb_rollup",
-          "storage": "lake"
+          "name": "snb_rollup"
         },
         "columns": [
           {
@@ -111,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.snb_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "8f067150c16e8a60bcd4fb8d4db1a38763cdf8254bc941872e56f2a680971e9f",
         "sourceID": "rollup@<hammer>/snb/snb.malloy",

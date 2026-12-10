@@ -1,7 +1,37 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"accounts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pvj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pvj_accounts_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "accounts"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"grants\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pvj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pvj_grants_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "grants"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"opps\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pvj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pvj_opps_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "opps"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -19,7 +49,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "accounts@<hammer>/pvj/pvj.malloy": "persist",
       "grants@<hammer>/pvj/pvj.malloy": "persist",
@@ -78,8 +107,7 @@
     "sources": {
       "accounts@<hammer>/pvj/pvj.malloy": {
         "annotationFields": {
-          "name": "pvj_accounts",
-          "storage": "lake"
+          "name": "pvj_accounts_t"
         },
         "columns": [
           {
@@ -114,8 +142,7 @@
       },
       "grants@<hammer>/pvj/pvj.malloy": {
         "annotationFields": {
-          "name": "pvj_grants",
-          "storage": "lake"
+          "name": "pvj_grants_t"
         },
         "columns": [
           {
@@ -155,8 +182,7 @@
       },
       "opps@<hammer>/pvj/pvj.malloy": {
         "annotationFields": {
-          "name": "pvj_opps",
-          "storage": "lake"
+          "name": "pvj_opps_t"
         },
         "columns": [
           {
@@ -179,21 +205,6 @@
         "connectionName": "orders_pg",
         "dialect": "duckdb",
         "freshness": null,
-        "joinedTerms": [
-          {
-            "alias": "g",
-            "source": "grants",
-            "terms": [
-              {
-                "code": "org_id = $ORG_ID and user_id = $USER_ID",
-                "givens": [
-                  "ORG_ID",
-                  "USER_ID"
-                ]
-              }
-            ]
-          }
-        ],
         "modelPath": "pvj.malloy",
         "name": "opps",
         "origin": "persist",
@@ -202,15 +213,7 @@
         "refresh": null,
         "sourceEntityId": "74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12",
         "sourceID": "opps@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:bebccedbe55000c0",
-        "strippedTerms": [
-          {
-            "code": "org_id = $ORG_ID",
-            "givens": [
-              "ORG_ID"
-            ]
-          }
-        ]
+        "sql": "sha256:bebccedbe55000c0"
       }
     }
   }

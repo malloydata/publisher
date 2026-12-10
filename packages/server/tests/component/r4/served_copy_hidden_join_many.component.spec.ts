@@ -10,9 +10,9 @@
  * where live lets it (an internal join through its own `extend` or an
  * `include` lifting it, a private one never) and the stored columns never;
  * the author's own fields, measures and views through the hidden join answer
- * from storage with live's rows, childless parents and the parent-only rule
+ * from its table with live's rows, childless parents and the parent-only rule
  * included. The same holds for a path of join_manys and for a table of
- * several blocks (#1681), and under row-level gates with gated serving on.
+ * several blocks (#1681), and under row-level gates.
  *
  * Every refusal is checked three ways: live refuses, the routed query
  * refuses with no hidden value in its error, and the served copy's own
@@ -93,7 +93,7 @@ const pairMeasures = `  measure:
 
 const model = `##! experimental { access_modifiers }
 ${children}
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: hidden_many is duckdb.table('flights') extend {
   primary_key: id
   internal join_many: segments on segments.flight_id = id
@@ -109,7 +109,7 @@ ${pairMeasures}
   }
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: private_many is duckdb.table('flights') extend {
   primary_key: id
   private join_many: segments on segments.flight_id = id
@@ -127,7 +127,7 @@ source: private_many is duckdb.table('flights') extend {
   }
 }
 
-#(materialize) storage="lake" inline=["segments.opts"]
+#(materialize) inline=["segments.opts"]
 source: hidden_hop is duckdb.table('flights') extend {
   primary_key: id
   internal join_many: segments is legs on segments.flight_id = id
@@ -136,7 +136,7 @@ ${pairMeasures}
     extra_sum is segments.opts.extra.sum()
 }
 
-#(materialize) storage="lake" inline=["segments", "crew"]
+#(materialize) inline=["segments", "crew"]
 source: hidden_blocks is duckdb.table('flights') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -146,12 +146,12 @@ ${pairMeasures}
     crew_names is count(crew.crew_name)
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ext_many is hidden_many extend {
   measure: double_seg is seg_total * 2
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: plain is duckdb.table('flights') extend {
   measure: flight_count is count()
 }
@@ -212,7 +212,7 @@ async function compileOnCopy(fixture: R4Fixture, malloy: string) {
    return compiled.materializer.loadRestrictedQuery(malloy).getPreparedQuery();
 }
 
-/** Live answers, and the served copy answers from storage with its rows. */
+/** Live answers, and the served copy answers from its table with its rows. */
 async function expectServed(fixture: R4Fixture, malloy: string) {
    const run = await fixture.run({ name: malloy, malloy });
    expect(run.live.length).toBeGreaterThan(0);
@@ -243,12 +243,8 @@ async function servedAccess(fixture: R4Fixture): Promise<Access> {
 }
 
 describe("R4: an inlined hidden join_many (known limitation 24)", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -256,7 +252,6 @@ describe("R4: an inlined hidden join_many (known limitation 24)", () => {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -290,15 +285,9 @@ describe("R4: an inlined hidden join_many (known limitation 24)", () => {
       );
       // 8 paired segments, one row each for the 2 childless flights.
       expect(rows.map((r) => [r.n, r.parents].map(Number))).toEqual([[10, 6]]);
-      // An extension of a pair source builds over the raw chain and answers
-      // live, as for a public join_many: its own copy would read the join.
-      expect(await fixture.servedCopyProblems()).toEqual([
-         {
-            sourceName: "ext_many",
-            reason: "cross_connection_join",
-            join: "segments",
-         },
-      ]);
+      // Every source re-roots: the join an extension of a pair source reads
+      // stays on the table's own connection.
+      expect(await fixture.servedCopyProblems()).toEqual([]);
    });
 
    it("declares each record under its join's modifier, and its stored columns private", async () => {
@@ -380,7 +369,7 @@ describe("R4: an inlined hidden join_many (known limitation 24)", () => {
       ["a source beside them", "run: plain -> { aggregate: flight_count }"],
    ] as const;
    for (const [name, malloy] of served) {
-      it(`answers ${name} from storage with live's rows`, async () => {
+      it(`answers ${name} from its table with live's rows`, async () => {
          await expectServed(fixture, malloy);
       });
    }
@@ -583,7 +572,7 @@ describe("R4: an inlined hidden join_many (known limitation 24)", () => {
    // The row flags' internal names are `internal` on every pair table (the
    // re-declared measures read them in a later block, where a private name
    // is unreadable), so the served copy's own compile reads one through a
-   // caller's `extend`. The router never answers that from storage (a source
+   // caller's `extend`. The router never answers that from a table (a source
    // a caller builds on a pair table is declined), so the routed query
    // refuses as live does; a flag carries no hidden value either way.
    for (const malloy of [
@@ -619,7 +608,7 @@ given: C :: string
 given: R :: string
 ${children}
 #(access_filter) carrier = $C
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: by_carrier is duckdb.table('flights') extend {
   primary_key: id
   private join_many: segments on segments.flight_id = id
@@ -627,7 +616,7 @@ ${pairMeasures}
 }
 
 #(access_filter) segments.region = $R
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: by_region is duckdb.table('flights') extend {
   primary_key: id
   internal join_many: segments on segments.flight_id = id
@@ -635,16 +624,12 @@ ${pairMeasures}
 }
 `;
 
-describe("R4: row-level gates over a hidden join_many, gated serving on", () => {
+describe("R4: row-level gates over a hidden join_many", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -665,28 +650,29 @@ describe("R4: row-level gates over a hidden join_many, gated serving on", () => 
    });
 
    for (const C of ["AA", "UA", "DL"]) {
-      it(`answers each caller's rows under a parent gate through a private join_many (${C})`, async () => {
+      // A gated table is read with its gate kept.
+      it(`answers each caller's rows from the table under a parent gate through a private join_many (${C})`, async () => {
          const run = await fixture.run({
             name: `parent gate ${C}`,
             malloy:
                "run: by_carrier -> { group_by: carrier; aggregate: flight_count, total_distance, seg_total, seg_n, tag_n }",
             givens: { C },
          });
-         expectPairServedVia(run, PATH_COUNTS);
+         expect(run.servedVia).toBe("served_copy");
          expect(run.served.map((r) => r.carrier)).toEqual([C]);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
 
    for (const R of ["east", "west"]) {
-      it(`answers child measures under a gate that reads an internal join_many (${R})`, async () => {
+      it(`answers child measures from the table under a gate that reads an internal join_many (${R})`, async () => {
          const run = await fixture.run({
             name: `child gate ${R}`,
             malloy:
                "run: by_region -> { group_by: carrier; aggregate: seg_total, seg_n, tag_n }",
             givens: { R },
          });
-         expectPairServedVia(run, PATH_COUNTS);
+         expect(run.servedVia).toBe("served_copy");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
 
@@ -714,12 +700,11 @@ describe("R4: row-level gates over a hidden join_many, gated serving on", () => 
    });
 });
 
-// Colocated (no `storage=`): an extension's build can read its parent's
-// build source in the same warehouse, which for a pair table holds each
-// parent once per child. Built over the raw chain instead, the extension's
-// table holds one row per parent and answers with live's rows, a public or a
-// hidden join_many alike.
-const colocatedModel = `##! experimental { access_modifiers }
+// An extension's build reads its parent's pair
+// table, which holds each parent once per child, read back with its join put
+// back (text/pair_reroot.ts), so the extension's table holds one row per
+// parent and answers with live's rows, a public or a hidden join_many alike.
+const databaseModel = `##! experimental { access_modifiers }
 ${children}
 #(materialize) name="r4h_pub" inline=["segments"]
 source: pub_many is duckdb.table('flights') extend {
@@ -758,15 +743,15 @@ source: private_ext is private_many extend {
 }
 `;
 
-describe("R4: a colocated extension of a pair table, hidden join_many or not", () => {
+describe("R4: a database extension of a pair table, hidden join_many or not", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
-         files: { "m.malloy": colocatedModel },
+         files: { "m.malloy": databaseModel },
          seedSql,
          materialize: true,
       });
@@ -776,12 +761,17 @@ describe("R4: a colocated extension of a pair table, hidden join_many or not", (
       await disposeScenarios();
    });
 
-   it("stores each extension once per parent, over the raw chain", async () => {
+   it("stores each extension once per parent, over its parent's pair table", async () => {
       expect(await fixture.servedCopyProblems()).toEqual([]);
-      for (const ext of ["pub_ext", "hidden_ext", "private_ext"]) {
-         expect(`${ext}:${fixture.buildReads[ext]?.join(",") ?? ""}`).toBe(
-            `${ext}:`,
-         );
+      for (const [ext, parent] of [
+         ["pub_ext", "pub_many"],
+         ["hidden_ext", "hidden_many"],
+         ["private_ext", "private_many"],
+      ]) {
+         expect([ext, fixture.buildReads[ext] ?? []]).toEqual([
+            ext,
+            expect.arrayContaining([parent]),
+         ]);
          const rows = await fixture.duckdb.runSQL(
             `SELECT count(*) AS n FROM ${fixture.physicalTables[ext]}`,
          );

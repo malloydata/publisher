@@ -11,12 +11,17 @@
 
 import bodyParser from "body-parser";
 import express from "express";
-import { registerHealthEndpoints } from "../health";
+import {
+   type LoadProblem,
+   registerHealthEndpoints,
+   type UnrecoverableProblem,
+} from "../health";
 import { httpMetricsMiddleware } from "../instrumentation";
 import { loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
 import { BadRequestError } from "../errors";
+import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
    logRefusal,
@@ -54,10 +59,14 @@ function adminRoute(
       } catch (error) {
          if (error instanceof CatalogAdminError) {
             logRefusal(req, error)(error.status);
+            if (error.headers) res.set(error.headers);
             res.status(error.status).json({
                code: error.status,
-               message: error.message,
+               message: redactSecrets(error.message, "operator"),
                reason: error.reason,
+               ...(error.detail
+                  ? { detail: redactSecretsDeep(error.detail, "operator") }
+                  : {}),
             });
             return;
          }
@@ -66,13 +75,41 @@ function adminRoute(
    };
 }
 
+/** A list's page size: `limit`, an integer from 1 to 1000, default 100. */
+function listLimit(req: express.Request): number {
+   const raw = req.query.limit;
+   const limit = raw === undefined ? 100 : Number(raw);
+   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      throw new CatalogAdminError(
+         400,
+         "INVALID_REQUEST",
+         "'limit' must be an integer from 1 to 1000.",
+      );
+   }
+   return limit;
+}
+
+/** A list's `after`: one cursor, or none. */
+function listAfter(req: express.Request): string | undefined {
+   const raw = req.query.after;
+   if (raw !== undefined && typeof raw !== "string") {
+      throw new CatalogAdminError(
+         400,
+         "INVALID_REQUEST",
+         "'after' must be given once, as the `nextCursor` of the page before.",
+      );
+   }
+   return raw;
+}
+
 export function registerAdminRoutes(
    app: express.Express,
    apiPrefix: string,
    catalogs: CatalogAdmin | null,
 ): void {
    const catalog = `${apiPrefix}/catalogs/:catalogName`;
-   const table = `${catalog}/schemas/:schemaName/tables/:tableName`;
+   const schema = `${catalog}/schemas/:schemaName`;
+   const table = `${schema}/tables/:tableName`;
 
    app.get(
       `${apiPrefix}/catalogs`,
@@ -94,8 +131,31 @@ export function registerAdminRoutes(
          c.updateCatalog(req.params.catalogName, req.body ?? {}),
       ),
    );
+   app.put(
+      schema,
+      adminRoute(catalogs, async (c, req, res) => {
+         const { schema: result, created } = await c.createSchema(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.body,
+            req.get("If-None-Match") === "*",
+         );
+         res.status(created ? 201 : 200).json(result);
+      }),
+   );
+   app.delete(
+      schema,
+      adminRoute(catalogs, async (c, req, res) => {
+         await c.deleteSchema(req.params.catalogName, req.params.schemaName);
+         res.status(204).send();
+      }),
+   );
    app.get(
-      `${catalog}/schemas/:schemaName/tables`,
+      `${catalog}/tables`,
+      adminRoute(catalogs, (c, req) => c.listTables(req.params.catalogName)),
+   );
+   app.get(
+      `${schema}/tables`,
       adminRoute(catalogs, (c, req) =>
          c.listTables(req.params.catalogName, req.params.schemaName),
       ),
@@ -119,8 +179,67 @@ export function registerAdminRoutes(
             req.params.tableName,
             req.body ?? {},
             req.get("If-None-Match") === "*",
+            req.get("Idempotency-Key"),
          );
          res.status(created ? 201 : 200).json(result);
+      }),
+   );
+   app.post(
+      `${table}/loads`,
+      adminRoute(catalogs, async (c, req, res) => {
+         const { load, created } = await c.loadTable(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.body,
+            req.get("Idempotency-Key"),
+         );
+         // Relative, so a gateway that rewrites the path keeps it; a trailing slash moves the base it resolves against.
+         if (created) {
+            res.location(`${req.path.endsWith("/") ? "" : "loads/"}${load.id}`);
+         }
+         res.status(created ? 201 : 200).json(load);
+      }),
+   );
+   app.get(
+      `${table}/loads`,
+      adminRoute(catalogs, (c, req) =>
+         c.listLoads(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            listLimit(req),
+            listAfter(req),
+         ),
+      ),
+   );
+   app.get(
+      `${table}/loads/:loadId`,
+      adminRoute(catalogs, (c, req) =>
+         c.getLoad(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.params.loadId,
+         ),
+      ),
+   );
+   app.post(
+      `${table}/compactions`,
+      adminRoute(catalogs, (c, req) => {
+         if (Object.keys(req.query).length > 0) {
+            throw new CatalogAdminError(
+               400,
+               "INVALID_REQUEST",
+               "The request takes no query parameters.",
+            );
+         }
+         return c.compactTable(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.body,
+         );
       }),
    );
    app.delete(
@@ -136,18 +255,9 @@ export function registerAdminRoutes(
    );
    app.get(
       `${catalog}/snapshots`,
-      adminRoute(catalogs, async (c, req) => {
-         const raw = req.query.limit;
-         const limit = raw === undefined ? 100 : Number(raw);
-         if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
-            throw new CatalogAdminError(
-               400,
-               "INVALID_REQUEST",
-               "'limit' must be an integer from 1 to 1000.",
-            );
-         }
-         return c.listSnapshots(req.params.catalogName, limit);
-      }),
+      adminRoute(catalogs, (c, req) =>
+         c.listSnapshots(req.params.catalogName, listLimit(req)),
+      ),
    );
    app.delete(
       `${catalog}/snapshots`,
@@ -206,14 +316,19 @@ export function registerWatchModeRoutes(
  * `watchMode` is null with serving off, which loads no environments to watch.
  * `metrics` serves `/metrics` when the admin listener is the process's only
  * one; in-process, the main API already serves the same registry.
+ * `loadProblems` is what strict readiness fails on, and `unrecoverable` what
+ * strict liveness fails on; the standalone admin server loads no packages and
+ * passes neither.
  */
 export function createAdminApp(
    catalogs: CatalogAdmin | null,
    watchMode: WatchModeController | null,
    metrics?: express.RequestHandler,
+   loadProblems?: () => readonly LoadProblem[],
+   unrecoverable?: () => readonly UnrecoverableProblem[],
 ): express.Express {
    const adminApp = express();
-   registerHealthEndpoints(adminApp);
+   registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);

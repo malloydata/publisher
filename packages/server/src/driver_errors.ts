@@ -9,6 +9,37 @@
  */
 
 /**
+ * Lower-cased substrings of a message that mark a failure as deterministic: a
+ * defect in the statement or the model, or a grant the connection lacks. Read
+ * before any transient or busy marker, so a defect whose message quotes a name
+ * or echoes SQL containing one (a `timeout` column, a relation named after an
+ * error) is still read as the defect it is.
+ */
+const DETERMINISTIC_MARKERS: readonly string[] = [
+   // Malloy and SQL compile defects.
+   "failed to compile",
+   "compilation error",
+   "syntax error",
+   "parser error",
+   // Postgres data exceptions (SQLSTATE class 22) by their own wording, for
+   // a build that carries the message without the code (a DuckDB passthrough
+   // of a Postgres query).
+   "invalid input syntax for type",
+   "division by zero",
+   "numeric field overflow",
+   "value too long for type",
+   // A grant the connection lacks; no retry acquires it.
+   "permission denied",
+   "access denied",
+];
+
+/** Whether `message` says the failure is deterministic ({@link DETERMINISTIC_MARKERS}). */
+export function hasDeterministicMarker(message: string): boolean {
+   const lower = message.toLowerCase();
+   return DETERMINISTIC_MARKERS.some((m) => lower.includes(m));
+}
+
+/**
  * Node's codes for a socket that could not connect or was cut. Postgres,
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
  *
@@ -222,9 +253,10 @@ const MYSQL_AUTH_CODES = new Set(["ER_ACCESS_DENIED_ERROR"]);
  * for this kind of connection (18452). The server's own message rides along,
  * so the response says which. It is also what tedious raises when the login
  * exchange ends without an acknowledgement, which is still not a server that
- * is down.
+ * is down. EFEDAUTH is a Microsoft Entra sign-in the identity platform
+ * refused, such as a wrong client secret.
  */
-const SQLSERVER_AUTH_CODES = new Set(["ELOGIN"]);
+const SQLSERVER_AUTH_CODES = new Set(["ELOGIN", "EFEDAUTH"]);
 
 /**
  * Snowflake's login failures, as its server reports them in `code`: a wrong
@@ -238,9 +270,9 @@ const SNOWFLAKE_AUTH_CODES = new Set(["390100", "390144", "390195", "390318"]);
  * Whether `error` means the database rejected the connection's credentials.
  *
  * Read from the driver's fields on the error and its `cause` chain: a Postgres
- * SQLSTATE in class 28, mysql2's `ER_ACCESS_DENIED_ERROR`, tedious's `ELOGIN`,
- * a Snowflake login code, or the `BigQueryAuthenticationError` Malloy's
- * BigQuery driver raises for a rejected key or token.
+ * SQLSTATE in class 28, mysql2's `ER_ACCESS_DENIED_ERROR`, tedious's `ELOGIN` or
+ * `EFEDAUTH`, a Snowflake login code, or the `BigQueryAuthenticationError`
+ * Malloy's BigQuery driver raises for a rejected key or token.
  */
 export function isCredentialRejection(error: unknown): boolean {
    for (const current of causeChain(error)) {
@@ -253,6 +285,147 @@ export function isCredentialRejection(error: unknown): boolean {
          if (SNOWFLAKE_AUTH_CODES.has(value)) return true;
       }
       if (current.name === "BigQueryAuthenticationError") return true;
+      // tedious raises a refused Entra sign-in as an AggregateError holding
+      // the EFEDAUTH error and the identity platform's, which mssql keeps on
+      // originalError; the code is on a member, not on the chain.
+      if (current instanceof AggregateError) {
+         for (const member of current.errors) {
+            const memberCode = (member as { code?: unknown } | null)?.code;
+            if (
+               typeof memberCode === "string" &&
+               SQLSERVER_AUTH_CODES.has(memberCode)
+            ) {
+               return true;
+            }
+         }
+      }
    }
    return false;
+}
+
+/**
+ * A file DuckDB could not open because it is not there, as a table whose
+ * data file was deleted under it raises: a local file (`IO Error: Cannot
+ * open file "<path>": No such file or directory`), or an object-store or
+ * HTTP object that answered 404, in the forms httpfs and the Azure
+ * extension report it (`HTTP GET error on '<url>' (HTTP 404 …)`, `Unable to
+ * connect to URL "<url>": 404 (Not Found)`, `BlobNotFound`).
+ */
+const MISSING_FILE = [
+   /IO Error: Cannot open file "[^"]*": No such file or directory/,
+   /HTTP (?:[A-Z]+ )?error (?:on|reading) '(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|https?):\/\/[^']*'[^\n(]*\(HTTP 404\b/i,
+   /Unable to connect to URL "(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|https?):\/\/[^"]*":\s*404\b/i,
+   /'(?:az|azure|abfss):\/\/[^']*'[^\n]*?\b(?:404\b|BlobNotFound|PathNotFound)/i,
+];
+
+/** Whether `error` is DuckDB failing to open a file or object that is not there. */
+export function isMissingFile(error: unknown): boolean {
+   return [...causeChain(error)].some((e) =>
+      MISSING_FILE.some((pattern) => pattern.test(e.message)),
+   );
+}
+
+/**
+ * An object store refusing a read, as DuckDB's httpfs reports it: `HTTP GET
+ * error on '<url>' (HTTP 403 Forbidden)`, `HTTP GET error reading '<url>' in
+ * region '' (HTTP 403 …)` (S3), `HTTP error on '<url>' (HTTP 401 …)` (GCS).
+ * Only 401 and 403 on an object-store or HTTP URL: anything else (a 404, a
+ * 500, a refused socket) is not a refusal of access.
+ */
+const OBJECT_STORE_REFUSAL =
+   /HTTP (?:[A-Z]+ )?error (?:on|reading) '((?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|https?):\/\/[^']*)'[^\n(]*\(HTTP (?:401|403)\b/i;
+
+/**
+ * The same refusal in the forms other DuckDB extensions raise it: the Azure
+ * extension's (`… 'az://…' … 403 …`, `AuthorizationFailure`,
+ * `AuthorizationPermissionMismatch`) and the double-quoted `Unable to
+ * connect to URL "<url>": 403 (Forbidden)`.
+ */
+const OTHER_OBJECT_STORE_REFUSALS = [
+   /Unable to connect to URL "((?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|https?):\/\/[^"]*)":\s*40[13]\b/i,
+   /'((?:az|azure|abfss):\/\/[^']*)'[^\n]*?\b(?:40[13]\b|AuthorizationFailure|AuthorizationPermissionMismatch|AuthenticationFailed)/i,
+   /((?:https?):\/\/[a-z0-9-]+\.(?:blob|dfs)\.core\.windows\.net\/[^\s'"]*)[^\n]*?\b(?:40[13]\b|AuthorizationFailure|AuthorizationPermissionMismatch|AuthenticationFailed)/i,
+];
+
+/**
+ * Whether `error` is an object store refusing to let the database read the
+ * files behind a table (a DuckLake data path, a Parquet or CSV file it
+ * reads): the database ran, and its storage credentials were refused.
+ * Matched on the message, on the error and its `cause` chain, since httpfs
+ * raises it with no code.
+ */
+export function isObjectStoreRefusal(error: unknown): boolean {
+   return objectStoreRefusalUrl(error) !== undefined;
+}
+
+/** The URL an object store refused ({@link isObjectStoreRefusal}), or undefined. */
+export function objectStoreRefusalUrl(error: unknown): string | undefined {
+   for (const current of causeChain(error)) {
+      for (const pattern of [
+         OBJECT_STORE_REFUSAL,
+         ...OTHER_OBJECT_STORE_REFUSALS,
+      ]) {
+         const match = pattern.exec(current.message);
+         if (match) return match[1];
+      }
+   }
+   return undefined;
+}
+
+/** A storage URL as its bucket (or account and container) and object path. */
+function storageLocationOf(
+   url: string,
+): { bucket: string; path: string } | undefined {
+   let u: URL;
+   try {
+      u = new URL(url);
+   } catch {
+      return undefined;
+   }
+   const segments = u.pathname.split("/").filter(Boolean);
+   const scheme = u.protocol.replace(/:$/, "").toLowerCase();
+   const host = u.hostname.toLowerCase();
+   if (["gs", "gcs", "s3", "s3a", "s3n", "r2"].includes(scheme)) {
+      return { bucket: host, path: segments.join("/") };
+   }
+   if (["az", "azure", "abfss"].includes(scheme)) {
+      // abfss://container@account.dfs.core.windows.net/path
+      const container = u.username || segments.shift() || "";
+      return { bucket: container, path: segments.join("/") };
+   }
+   if (host === "storage.googleapis.com" || /^s3[.-]/.test(host)) {
+      const bucket = segments.shift() ?? "";
+      return { bucket, path: segments.join("/") };
+   }
+   const s3 =
+      /^(.+)\.s3[.-][a-z0-9.-]*amazonaws\.com$/.exec(host) ??
+      /^(.+)\.s3\.amazonaws\.com$/.exec(host);
+   if (s3) return { bucket: s3[1], path: segments.join("/") };
+   if (/\.(blob|dfs)\.core\.windows\.net$/.test(host)) {
+      const bucket = segments.shift() ?? "";
+      return { bucket, path: segments.join("/") };
+   }
+   return { bucket: host, path: segments.join("/") };
+}
+
+/**
+ * Whether `url` lies under one of `locations` (a storage destination's or a
+ * DuckLake catalog's data path), across the spellings one location has
+ * (`gs://b/p` and `https://storage.googleapis.com/b/p`, `s3://b/p` and
+ * `https://b.s3.amazonaws.com/p`).
+ */
+export function isUnderStorageLocation(
+   url: string,
+   locations: readonly string[],
+): boolean {
+   const at = storageLocationOf(url);
+   if (!at) return false;
+   return locations.some((location) => {
+      const root = storageLocationOf(location);
+      if (!root || root.bucket !== at.bucket) return false;
+      const prefix = root.path.replace(/\/+$/, "");
+      return (
+         prefix === "" || at.path === prefix || at.path.startsWith(`${prefix}/`)
+      );
+   });
 }

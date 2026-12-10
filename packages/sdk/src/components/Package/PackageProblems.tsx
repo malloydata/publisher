@@ -10,7 +10,7 @@ import {
    Typography,
 } from "@mui/material";
 import { useState } from "react";
-import type { PackageWarningsInner } from "../../client";
+import type { PackageWarning } from "../../client";
 import { MONO_FONT_FAMILY } from "../styles";
 
 /**
@@ -26,21 +26,10 @@ import { MONO_FONT_FAMILY } from "../styles";
 export function PackageProblems({
    warnings,
 }: {
-   warnings: PackageWarningsInner[] | undefined;
+   warnings: PackageWarning[] | undefined;
 }) {
    const [showNotes, setShowNotes] = useState(false);
-   // `persist-source-refused` is a one-release alias that repeats a
-   // `persist-not-built` warning, same message, for API clients; show each
-   // problem once. An older server's `persist-source-refused`, with no
-   // `persist-not-built` beside it, is the only copy and still shows.
-   const notBuilt = new Set(
-      (warnings ?? [])
-         .filter((w) => w.code === "persist-not-built")
-         .map((w) => w.message),
-   );
-   const shown = (warnings ?? []).filter(
-      (w) => w.code !== "persist-source-refused" || !notBuilt.has(w.message),
-   );
+   const shown = warnings ?? [];
    const errors = shown.filter((w) => w.severity === "error");
    const notes = shown.filter((w) => w.severity !== "error");
    if (errors.length === 0 && notes.length === 0) return null;
@@ -78,7 +67,7 @@ export function PackageProblems({
    );
 }
 
-function FindingList({ findings }: { findings: PackageWarningsInner[] }) {
+function FindingList({ findings }: { findings: PackageWarning[] }) {
    return (
       <Stack component="ul" sx={{ m: 0, p: 0, listStyle: "none", gap: 0.75 }}>
          {findings.map((finding, index) => (

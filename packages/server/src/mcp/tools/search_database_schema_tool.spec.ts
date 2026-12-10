@@ -1,7 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { SingleConnectionRuntime } from "@malloydata/malloy";
 
 // Tiers 3, 4 and 5 go through ConnectionController, so they were never driven
 // through the handler at all: the tier-5 defect (returning a DIFFERENT table as
@@ -10,7 +12,15 @@ import { describe, expect, it } from "bun:test";
 const controllerCalls: string[] = [];
 let schemasResult: unknown[] = [];
 let tablesResult: unknown[] = [];
+/** The dialect the controller resolves every connection to. */
+const dialectResult = "standardsql";
 const fakeController = {
+   async listedTablePathShape(_env: string, _conn: string, schemaName: string) {
+      return {
+         dialectName: dialectResult,
+         depth: schemaName.split(".").length + 1,
+      };
+   },
    async listSchemas() {
       controllerCalls.push("listSchemas");
       return schemasResult;
@@ -19,25 +29,71 @@ const fakeController = {
       controllerCalls.push("listTables");
       return tablesResult;
    },
+   async getTable(...args: unknown[]) {
+      controllerCalls.push("getTable");
+      metadataArgs.push(args);
+      if (metadataResult instanceof Error) throw metadataResult;
+      return metadataResult;
+   },
+   async getTableStats(...args: unknown[]) {
+      controllerCalls.push("getTableStats");
+      statsArgs.push(args);
+      return statsResult;
+   },
 } as unknown as ConnectionController;
-import type { ConnectionController } from "../../controller/connection.controller";
+const metadataArgs: unknown[][] = [];
+const statsArgs: unknown[][] = [];
+let metadataResult: unknown = {
+   resource: "sales.customers",
+   source: "{}",
+   method: "catalog",
+   asOf: "2026-11-28T00:00:00.000Z",
+   columns: [
+      { name: "x", type: "int", nativeType: "integer", collation: null },
+   ],
+   defaultCollation: "binary",
+};
+const statsResult = {
+   status: "answered",
+   resource: "sales.customers",
+   method: "catalog",
+   asOf: "2026-11-28T00:00:00.000Z",
+   rowCount: 12,
+   rowCountBand: { low: 10, high: 12 },
+   bytes: 8192,
+   lastModified: null,
+};
+import {
+   type ConnectionController,
+   listedPathDepth,
+} from "../../controller/connection.controller";
 import type { EnvironmentStore } from "../../service/environment_store";
-import { EnvironmentNotFoundError } from "../../errors";
+import {
+   ConnectionError,
+   ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   EnvironmentNotFoundError,
+} from "../../errors";
 import {
    bareTableName,
-   canPasteSource,
-   isPastableTablePath,
    malloySourceSnippet,
+   metadataFailure,
+   pasteableTablePath,
    registerSearchDatabaseSchemaTool,
+   sourcePathOf,
 } from "./search_database_schema_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
+import type { QuerySlots } from "../../query_concurrency";
 
 type Handler = (params: Record<string, unknown>) => Promise<{
    isError?: boolean;
    content: Array<{ resource: { text: string } }>;
 }>;
 
-function captureHandler(store: Partial<EnvironmentStore>): Handler {
+function captureHandler(
+   store: Partial<EnvironmentStore>,
+   querySlots?: QuerySlots,
+): Handler {
    let handler: Handler | undefined;
    const fakeServer = {
       registerTool: (_name: string, _config: unknown, h: Handler) => {
@@ -49,6 +105,7 @@ function captureHandler(store: Partial<EnvironmentStore>): Handler {
       store as EnvironmentStore,
       fakeController,
       testRetrieval(store as EnvironmentStore),
+      querySlots,
    );
    if (!handler) throw new Error("handler was not registered");
    return handler;
@@ -386,6 +443,100 @@ describe("tiers 3, 4 and 5 through the handler", () => {
       expect(admitted).toEqual(["examples"]);
    });
 
+   it("tier 5 adds the columns' collations and the table's stats", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      metadataArgs.length = 0;
+      const payload = parse(
+         await captureHandler(store())({
+            ...base,
+            schemaName: "sales",
+            tableName: "customers",
+         }),
+      );
+      expect(payload.tables[0].columns[0]).toEqual({
+         name: "x",
+         type: "int",
+         nativeType: "integer",
+         collation: null,
+      });
+      expect(payload.tables[0].defaultCollation).toBe("binary");
+      expect(payload.tables[0].stats).toMatchObject({
+         method: "catalog",
+         rowCount: 12,
+         rowCountBand: { low: 10, high: 12 },
+      });
+      // Read for the table the listing resolved, by its resource.
+      expect(metadataArgs[0].slice(1, 4)).toEqual([
+         base.connectionName,
+         "sales",
+         "sales.customers",
+      ]);
+      // Read with the collations included.
+      expect(metadataArgs[0][6]).toEqual({ include: new Set(["collations"]) });
+      // Never counts rows here: the stats route counts on request.
+      expect(statsArgs.at(-1)?.[6]).toEqual({ countRows: false });
+   });
+
+   it("tier 5 holds a query slot for each metadata read", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      const events: string[] = [];
+      const slots = {
+         tryAcquire: (label: string) => {
+            events.push(`acquire ${label}`);
+            return { release: () => events.push("release") };
+         },
+      } as unknown as QuerySlots;
+      await captureHandler(
+         store(),
+         slots,
+      )({
+         ...base,
+         schemaName: "sales",
+         tableName: "customers",
+      });
+      expect(events).toEqual([
+         "acquire mcp:searchDatabaseSchema",
+         "release",
+         "acquire mcp:searchDatabaseSchema",
+         "release",
+      ]);
+   });
+
+   it("tier 5 still answers when the metadata read fails, and says so", async () => {
+      tablesResult = [
+         { resource: "sales.customers", columns: [{ name: "x", type: "int" }] },
+      ];
+      const saved = metadataResult;
+      metadataResult = new Error("catalog unreachable at 10.0.0.5");
+      try {
+         const payload = parse(
+            await captureHandler(store())({
+               ...base,
+               schemaName: "sales",
+               tableName: "customers",
+            }),
+         );
+         expect(payload.tables[0].tableName).toBe("customers");
+         expect(payload.tables[0].columns[0]).toEqual({
+            name: "x",
+            type: "int",
+         });
+         expect(payload.tables[0].defaultCollation).toBeUndefined();
+         expect(payload.tables[0].stats.rowCount).toBe(12);
+         expect(payload.warnings.join(" ")).toContain(
+            "columns' collations of sales.customers did not read",
+         );
+         // A driver's text never reaches the warning.
+         expect(payload.warnings.join(" ")).not.toContain("10.0.0.5");
+      } finally {
+         metadataResult = saved;
+      }
+   });
+
    // The filter runs client-side over a listing, so its case sensitivity is
    // ours, not the warehouse's. Asking for `orders` against `Orders.parquet`
    // used to 404 on precisely the dialects that ignore the tableNames filter,
@@ -480,68 +631,361 @@ describe("the ignored-argument warning", () => {
    });
 });
 
-describe("only pastable table paths get a malloySource", () => {
-   // Verified against the compiler: `table('main.awkward name')` fails with
-   // "Invalid DuckDB table path". Quoting the segment inside the string fixes
-   // it, but that quoting is per dialect, so the field is omitted instead of
-   // emitting a line that will not compile.
-   it("accepts plain dotted paths and clean file paths", () => {
-      expect(isPastableTablePath("main.orders")).toBe(true);
-      expect(isPastableTablePath("memory.main.orders")).toBe(true);
-      expect(isPastableTablePath("data/customers.parquet")).toBe(true);
-      expect(isPastableTablePath("s3://bucket/data/x.parquet")).toBe(true);
+/** The schema a listing gives a dotted path: all but its last segment. */
+const schemaOf = (resource: string) =>
+   resource.includes("/") || !resource.includes(".")
+      ? ""
+      : resource.slice(0, resource.lastIndexOf("."));
+
+describe("a listing's path depth", () => {
+   it("counts the identifiers each listing writes", () => {
+      const depth = (connection: object, schema: string) =>
+         listedPathDepth(connection as never, schema);
+      expect(depth({ type: "postgres" }, "public")).toBe(2);
+      expect(depth({ type: "duckdb" }, "memory.main")).toBe(3);
+      expect(depth({ type: "bigquery" }, "sales")).toBe(2);
+      // Snowflake puts the connection's database in front of a bare schema.
+      expect(depth({ type: "snowflake" }, "SALES")).toBe(3);
+      expect(depth({ type: "snowflake" }, "SALES.SALES")).toBe(3);
+      // Trino and Databricks put a configured catalog in front.
+      expect(
+         depth({ type: "trino", trinoConnection: { catalog: "hive" } }, "hive"),
+      ).toBe(3);
+      expect(depth({ type: "trino" }, "hive")).toBe(2);
+      expect(depth({ type: "trino" }, "hive.hive")).toBe(3);
+      expect(
+         depth(
+            {
+               type: "databricks",
+               databricksConnection: { defaultCatalog: "main" },
+            },
+            "s",
+         ),
+      ).toBe(3);
+      // DuckLake lists a bare schema under the connection's name.
+      expect(depth({ type: "ducklake" }, "sch")).toBe(3);
+      expect(depth({ type: "ducklake" }, "lake.sch")).toBe(3);
+      expect(depth({ type: "motherduck" }, "main")).toBe(2);
+      // A proxied connection relays its remote's listing.
+      expect(depth({ type: "publisher" }, "s")).toBeUndefined();
+   });
+});
+
+describe("a table path is pasted as its dialect reads it", () => {
+   it("takes a path the dialect accepts as written", () => {
+      expect(
+         pasteableTablePath("main.orders", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe("main.orders");
+      expect(
+         pasteableTablePath("memory.main.orders", "memory.main", {
+            dialectName: "duckdb",
+            depth: 3,
+         }),
+      ).toBe("memory.main.orders");
+      expect(
+         pasteableTablePath("data/customers.parquet", "", {
+            dialectName: "duckdb",
+            depth: undefined,
+         }),
+      ).toBe("data/customers.parquet");
+      expect(
+         pasteableTablePath("s3://bucket/data/x.parquet", "", {
+            dialectName: "duckdb",
+            depth: undefined,
+         }),
+      ).toBe("s3://bucket/data/x.parquet");
+      // A leading digit is bare on MySQL; a hyphenated project on BigQuery.
+      expect(
+         pasteableTablePath("mydb.2024_orders", "mydb", {
+            dialectName: "mysql",
+            depth: 2,
+         }),
+      ).toBe("mydb.2024_orders");
+      expect(
+         pasteableTablePath("proj-1.ds.t", "proj-1.ds", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
+      ).toBe("proj-1.ds.t");
    });
 
-   it("rejects a dotted path whose segment needs identifier quoting", () => {
-      for (const bad of [
-         "main.awkward name",
-         "main.o'brien",
-         "main.back`tick",
-         "main.back\\slash",
-         "",
+   // These were omitted, though quoting each segment for the dialect gives a
+   // path Malloy's own table-path validator accepts.
+   it("quotes each segment when the path needs it", () => {
+      // MySQL: as a path's first segment, a digit-led name reads as a number.
+      expect(
+         pasteableTablePath("2024e10.orders", "2024e10", {
+            dialectName: "mysql",
+            depth: 2,
+         }),
+      ).toBe("`2024e10`.`orders`");
+      expect(
+         pasteableTablePath("2024_db.orders", "2024_db", {
+            dialectName: "mysql",
+            depth: 2,
+         }),
+      ).toBe("`2024_db`.`orders`");
+      // BigQuery: a dash after the first segment is not bare on BigQuery.
+      expect(
+         pasteableTablePath("proj.ds.my-table", "proj.ds", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
+      ).toBe("`proj`.`ds`.`my-table`");
+      expect(
+         pasteableTablePath("proj-1.ds.my-table", "proj-1.ds", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
+      ).toBe("`proj-1`.`ds`.`my-table`");
+      expect(
+         pasteableTablePath("main.awkward name", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."awkward name"');
+      expect(
+         pasteableTablePath("main.o'brien", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."o\'brien"');
+      expect(
+         pasteableTablePath("public.my-table", "public", {
+            dialectName: "postgres",
+            depth: 2,
+         }),
+      ).toBe('"public"."my-table"');
+      expect(
+         pasteableTablePath("sales.Order Items", "sales", {
+            dialectName: "standardsql",
+            depth: 2,
+         }),
+      ).toBe("`sales`.`Order Items`");
+      expect(
+         pasteableTablePath("DB.PUBLIC.Order Items", "DB.PUBLIC", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe('"DB"."PUBLIC"."Order Items"');
+   });
+
+   // Snowflake's listing reads a configured database unquoted, so `mydb` is
+   // MYDB, and quoting it as "mydb" would name another database.
+   it("gives none for a Snowflake path whose quoting would change a bare segment's case", () => {
+      expect(
+         pasteableTablePath("mydb.PUBLIC.Order Items", "PUBLIC", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBeUndefined();
+      // A path that needs no quoting is still written as listed.
+      expect(
+         pasteableTablePath("mydb.PUBLIC.ORDERS", "PUBLIC", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe("mydb.PUBLIC.ORDERS");
+   });
+
+   it("gives none for a path the dialect cannot take, even quoted", () => {
+      for (const [bad, dialect] of [
+         ["", "duckdb"],
+         // DuckDB's file-path grammar excludes a space, an apostrophe and a
+         // parenthesis, and a file path is never quoted.
+         ["s3://bucket/o'brien/x.parquet", "duckdb"],
+         ["gs://b/sales data/o.csv", "duckdb"],
+         ["reports/Q1 report.parquet", "duckdb"],
+         ["data/file(1).csv", "duckdb"],
+         ["data/x.parquet", "postgres"],
+         // BigQuery cannot quote a backtick inside an identifier.
+         ["sales.odd`name", "standardsql"],
+         ["main.orders", "no_such_dialect"],
       ]) {
-         expect(isPastableTablePath(bad)).toBe(false);
+         expect(
+            pasteableTablePath(bad, schemaOf(bad), {
+               dialectName: dialect,
+               depth: schemaOf(bad).split(".").length + 1,
+            }),
+         ).toBeUndefined();
       }
    });
 
-   // These were asserted the WRONG way round before. Checked against DuckDB's
-   // file-path grammar in @malloydata/malloy: a space, an apostrophe and a
-   // parenthesis are all outside it, so these emit lines that do not compile.
-   it("rejects a file path containing a character DuckDB's grammar excludes", () => {
-      for (const bad of [
-         "s3://bucket/o'brien/x.parquet",
-         "gs://b/sales data/o.csv",
-         "reports/Q1 report.parquet",
-         "data/file(1).csv",
+   // DuckDB's validator also takes its file-path grammar without a `/`, so
+   // these pass as written, but DuckDB cannot read them as a table.
+   it("quotes a DuckDB segment that is not a bare identifier, though the file grammar takes it", () => {
+      expect(
+         pasteableTablePath("main.my-table", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."my-table"');
+      expect(
+         pasteableTablePath("main.1abc", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."1abc"');
+      expect(
+         pasteableTablePath("main.$x", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBe('"main"."$x"');
+   });
+
+   // A path with as many parts as the listing writes identifiers is one
+   // identifier a part, whatever names repeat: a Snowflake database and
+   // schema of one name, a Trino catalog and schema of one name.
+   it("reads a path of the listing's depth one identifier a part", () => {
+      expect(
+         pasteableTablePath("SALES.SALES.ORDERS", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe("SALES.SALES.ORDERS");
+      expect(
+         pasteableTablePath("hive.hive.orders", "hive", {
+            dialectName: "trino",
+            depth: 3,
+         }),
+      ).toBe("hive.hive.orders");
+      expect(
+         pasteableTablePath("SALES.SALES.Order Items", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe('"SALES"."SALES"."Order Items"');
+      expect(
+         pasteableTablePath("hive.hive.my-table", "hive", {
+            dialectName: "trino",
+            depth: 3,
+         }),
+      ).toBe('"hive"."hive"."my-table"');
+      // DuckLake's `<connection>.<schema>.<table>` for a bare schema.
+      expect(
+         pasteableTablePath("lake.sch.t", "sch", {
+            dialectName: "duckdb",
+            depth: listedPathDepth({ type: "ducklake" } as never, "sch"),
+         }),
+      ).toBe("lake.sch.t");
+      // A schema name of more than `<catalog>.<schema>` holds a dot in a
+      // name, so where it splits is not known.
+      for (const resource of [
+         "memory.my.schema.odd name",
+         "memory.my.schema.t",
       ]) {
-         expect(isPastableTablePath(bad)).toBe(false);
+         expect(
+            pasteableTablePath(resource, "memory.my.schema", {
+               dialectName: "duckdb",
+               depth: listedPathDepth(
+                  { type: "duckdb" } as never,
+                  "memory.my.schema",
+               ),
+            }),
+         ).toBeUndefined();
       }
+      // Fewer parts than the listing writes: not one of its paths.
+      expect(
+         pasteableTablePath("ORDERS", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBeUndefined();
    });
 
-   // Conservative on purpose: these compile on SOME dialects (a hyphen on
-   // BigQuery and DuckDB, a leading digit on MySQL and Databricks) and not on
-   // others. Malloy does not export getDialect, so rather than approximate ten
-   // grammars, only what every dialect accepts gets a pasteable line.
-   it("rejects segments that only some dialects would accept", () => {
-      expect(isPastableTablePath("public.my-table")).toBe(false);
-      expect(isPastableTablePath("mydb.2024_orders")).toBe(false);
+   // More parts than the listing writes: a name holds a dot, and the table is
+   // everything after the schema, when that is found exactly once.
+   it("keeps a dot inside a table name as one quoted segment", () => {
+      expect(
+         pasteableTablePath("memory.main.Order.Items X", "memory.main", {
+            dialectName: "duckdb",
+            depth: 3,
+         }),
+      ).toBe('"memory"."main"."Order.Items X"');
+      expect(
+         pasteableTablePath("proj.sales.Order.Items", "proj.sales", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
+      ).toBe("`proj`.`sales`.`Order.Items`");
+      // The schema's name at two boundaries leaves them unknown: no line
+      // rather than a wrong one, bare parts or not.
+      expect(
+         pasteableTablePath("SALES.SALES.A.B", "SALES", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("main.main.x", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("main.Order.main.x y", "main", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBeUndefined();
+      // Found once, but with a prefix the listing does not write.
+      expect(
+         pasteableTablePath("x.y.sales.a.b", "sales", {
+            dialectName: "postgres",
+            depth: 2,
+         }),
+      ).toBeUndefined();
+      // A schema the path does not hold leaves the boundaries unknown.
+      expect(
+         pasteableTablePath("main.Order.Items X", "other", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBeUndefined();
    });
 
-   // A bare data-file name has no slash, so it took the dotted branch and
-   // passed. DuckDB resolves `orders.parquet` as schema `orders`, table
-   // `parquet`, because its validator tries identifiers before file paths.
-   it("rejects a bare data-file name, which DuckDB reads as schema.table", () => {
-      expect(isPastableTablePath("orders.parquet")).toBe(false);
-      expect(isPastableTablePath("customers.csv")).toBe(false);
-      // With a directory it IS the file grammar, and is fine.
-      expect(isPastableTablePath("data/orders.parquet")).toBe(true);
+   // DuckDB resolves `orders.parquet` as schema `orders`, table `parquet`,
+   // because its validator tries identifiers before file paths.
+   it("gives none for a bare data-file name, which DuckDB reads as schema.table", () => {
+      expect(
+         pasteableTablePath("orders.parquet", "orders", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("customers.csv", "customers", {
+            dialectName: "duckdb",
+            depth: 2,
+         }),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("data/orders.parquet", "", {
+            dialectName: "duckdb",
+            depth: undefined,
+         }),
+      ).toBe("data/orders.parquet");
    });
 
    // The field and the warning explaining its absence must share a predicate,
    // or one reason for omitting it goes unexplained.
    it("treats a nameless table as unpastable, not just an odd path", () => {
-      expect(canPasteSource({ tableName: "", resource: "a/b/" })).toBe(false);
-      expect(canPasteSource({ tableName: "t", resource: "main.t" })).toBe(true);
+      expect(
+         sourcePathOf(
+            { tableName: "", schemaName: "", resource: "a/b/" },
+            { dialectName: "duckdb", depth: undefined },
+         ),
+      ).toBeUndefined();
+      expect(
+         sourcePathOf(
+            { tableName: "t", schemaName: "main", resource: "main.t" },
+            { dialectName: "duckdb", depth: 2 },
+         ),
+      ).toBe("main.t");
    });
 });
 
@@ -562,7 +1006,7 @@ describe("the unpastable warning actually reaches both tiers", () => {
 
    it("warns on the listing tier", async () => {
       tablesResult = [
-         { resource: "sales.odd name", columns: [{ name: "x", type: "int" }] },
+         { resource: "sales.odd`name", columns: [{ name: "x", type: "int" }] },
       ];
       const payload = parse(
          await captureHandler(storeFor())({ ...base, schemaName: "sales" }),
@@ -573,17 +1017,95 @@ describe("the unpastable warning actually reaches both tiers", () => {
 
    it("warns on the single-table tier too", async () => {
       tablesResult = [
-         { resource: "sales.odd name", columns: [{ name: "x", type: "int" }] },
+         { resource: "sales.odd`name", columns: [{ name: "x", type: "int" }] },
       ];
       const payload = parse(
          await captureHandler(storeFor())({
             ...base,
             schemaName: "sales",
-            tableName: "odd name",
+            tableName: "odd`name",
          }),
       );
       expect(payload.tables[0].malloySource).toBeUndefined();
       expect(payload.warnings?.join(" ")).toContain("malloySource is omitted");
+   });
+});
+
+describe("a DuckDB source line reads its table", () => {
+   let connection: DuckDBConnection;
+   beforeAll(async () => {
+      connection = new DuckDBConnection("duckdb", ":memory:");
+      for (const name of [
+         "orders",
+         "my-table",
+         "1abc",
+         "$x",
+         "awkward name",
+         "Order.Items X",
+      ]) {
+         await connection.runSQL(
+            `create table main."${name}" as select 1 as id`,
+         );
+      }
+   });
+   afterAll(async () => {
+      await connection.close();
+   });
+
+   it.each([
+      ["memory.main.orders", "orders", "memory.main.orders"],
+      ["memory.main.my-table", "my-table", '"memory"."main"."my-table"'],
+      ["memory.main.1abc", "1abc", '"memory"."main"."1abc"'],
+      ["memory.main.$x", "$x", '"memory"."main"."$x"'],
+      [
+         "memory.main.awkward name",
+         "awkward name",
+         '"memory"."main"."awkward name"',
+      ],
+      [
+         "memory.main.Order.Items X",
+         "Items X",
+         '"memory"."main"."Order.Items X"',
+      ],
+   ])("%p", async (resource, tableName, path) => {
+      const sourcePath = sourcePathOf(
+         { tableName, schemaName: "memory.main", resource },
+         { dialectName: "duckdb", depth: 3 },
+      );
+      expect(sourcePath).toBe(path);
+      const line = malloySourceSnippet("duckdb", sourcePath!, tableName);
+      const runtime = new SingleConnectionRuntime({ connection });
+      const rows = await runtime
+         .loadQuery(`${line}\nrun: \`${tableName}\` -> { select: id }`)
+         .run();
+      expect(rows.data.toObject()).toEqual([{ id: 1 }]);
+   });
+});
+
+describe("a quoted path reaches the listing", () => {
+   it("gives a table whose name needs quoting a source line, with no warning", async () => {
+      tablesResult = [
+         { resource: "sales.odd name", columns: [{ name: "x", type: "int" }] },
+      ];
+      const payload = parse(
+         await captureHandler({
+            getEnvironment: async () =>
+               ({
+                  assertCanAdmitQuery: () => {},
+                  listApiConnections: () => CONNECTIONS,
+                  listPackages: async () => [{ name: "p" }],
+               }) as never,
+         })({
+            environmentName: "e",
+            connectionName: "warehouse",
+            schemaName: "sales",
+         }),
+      );
+      expect(payload.tables[0].tablePath).toBe("sales.odd name");
+      expect(payload.tables[0].malloySource).toBe(
+         "source: `odd name` is `warehouse`.table('`sales`.`odd name`') extend { }",
+      );
+      expect(payload.warnings ?? []).toEqual([]);
    });
 });
 
@@ -617,5 +1139,20 @@ describe("the warning covers BOTH reasons malloySource is withheld", () => {
       );
       expect(payload.tables[0].malloySource).toBeUndefined();
       expect(payload.warnings?.join(" ")).toContain("malloySource is omitted");
+   });
+});
+
+describe("metadataFailure", () => {
+   it("quotes a caller-safe connection error, and generalizes one that is not", () => {
+      expect(
+         metadataFailure(
+            new ConnectionPoolExhaustedError("The pool has no free session."),
+         ),
+      ).toBe("The pool has no free session.");
+      const draining = new DuckDBInstanceReplacingError();
+      expect(metadataFailure(draining)).toBe(draining.message);
+      expect(
+         metadataFailure(new ConnectionError("host db.internal:5432")),
+      ).toBe("the catalog read failed");
    });
 });

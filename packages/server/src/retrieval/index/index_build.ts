@@ -21,10 +21,7 @@
  */
 
 import type { ChatModel, EmbeddingModel } from "../llm/types";
-import {
-   DEFAULT_FCJ_SETTINGS,
-   type FcjSettings,
-} from "../../service/package_retrieval_settings";
+import type { FcjSettings } from "../../service/package_retrieval_settings";
 import type { PackageLookup } from "../../service/environment_ports";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
@@ -48,14 +45,10 @@ import {
    resolveDocParts,
    type DocParts,
 } from "./doc_parts";
-import { getDimensionValueSettings, getEgressPreset } from "../config";
+import { getDimensionValueSettings } from "../config";
 import { KeywordIndex } from "./keyword";
+import { QUESTIONS_INSTRUCTIONS } from "../llm/prompts/questions";
 import {
-   promptShowsValues,
-   questionsInstructions,
-} from "../llm/prompts/questions";
-import {
-   QUESTION_LINE_MAX_VALUES,
    QUESTIONS_PER_NODE,
    resolveQuestions,
    wantsQuestions,
@@ -72,6 +65,12 @@ import {
    type VectorProgress,
    type VectorRow,
 } from "./vectors";
+
+/**
+ * Joined copies a field of an unserved source gets on the served sources
+ * that reach it (catalog.ts, `unservedCopies`), shortest path first.
+ */
+const UNSERVED_COPIES = 3;
 
 /** What the build did, for the load log and the index-status endpoint. */
 interface FcjBuildReport {
@@ -146,44 +145,6 @@ interface FcjLlm {
    questionsInstructions?: string;
 }
 
-/**
- * The values each dimension's question line shows (the `values` wording): the
- * list its doc gives, then, with `storedValues`, its most frequent stored
- * values, distinct, at most QUESTION_LINE_MAX_VALUES. Dimensions with neither
- * are absent. Stored values are data, so the build passes `storedValues` only
- * under the `full` egress preset; a doc's list is model text and always shown.
- */
-function questionLineValues(
-   index: ValueIndex,
-   parts: ReadonlyMap<string, DocParts>,
-   storedValues = true,
-): Map<string, string[]> {
-   const stored = new Map<string, Array<{ value: string; count: number }>>();
-   for (const v of storedValues ? index.values : []) {
-      if (v.origin !== "data") continue;
-      const list = stored.get(v.dimension) ?? [];
-      list.push({ value: v.value, count: v.count });
-      stored.set(v.dimension, list);
-   }
-   const out = new Map<string, string[]>();
-   for (const key of new Set([...parts.keys(), ...stored.keys()])) {
-      const fromData = (stored.get(key) ?? [])
-         .sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1))
-         .map((v) => v.value);
-      const seen = new Set<string>();
-      const list: string[] = [];
-      for (const v of [...(parts.get(key)?.values ?? []), ...fromData]) {
-         const k = v.trim().toLowerCase();
-         if (!k || seen.has(k)) continue;
-         seen.add(k);
-         list.push(v.trim());
-         if (list.length >= QUESTION_LINE_MAX_VALUES) break;
-      }
-      if (list.length > 0) out.set(key, list);
-   }
-   return out;
-}
-
 /** The text a node's `values` facet embeds, from the list its doc gives. */
 function valuesFacetText(node: CatalogNode, values: readonly string[]) {
    return `${humanizeName(node.name) || node.name} values: ${values.join(", ")}`;
@@ -211,11 +172,6 @@ export async function buildFcjIndex(args: {
     * `llm.maxCallsPerSync`.
     */
    budget?: SyncRequestBudget;
-   /**
-    * The value index of the build this one replaces, when it was built again
-    * for failed value reads: only those dimensions are read (values_index.ts).
-    */
-   previousValues?: { index: ValueIndex; report: ValueBuildReport };
    shouldStop?: () => boolean;
    /** Progress of the entity vectors step (not the value vectors). */
    onVectorProgress?: (
@@ -227,13 +183,9 @@ export async function buildFcjIndex(args: {
    const { db, environmentName, packageName, settings } = args;
    const catalog = buildCatalog({
       ...(await catalogInputOf(args.pkgIndex)),
-      collapseCopies: settings.collapseCopies,
-      joinedCopies: settings.joinedCopies ?? "indexed",
-      unservedCopies:
-         settings.unservedCopies ?? DEFAULT_FCJ_SETTINGS.unservedCopies,
+      unservedCopies: UNSERVED_COPIES,
    });
-   // A folded copy is never searched, so it gets no row and no keyword text.
-   const searched = [...catalog.nodes.values()].filter((n) => !n.copyOf);
+   const searched = [...catalog.nodes.values()];
 
    // Summaries: any model path of the source may carry the stored row.
    const summaries = new Map<string, string>();
@@ -296,7 +248,9 @@ export async function buildFcjIndex(args: {
    let values = new ValueIndex([]);
    // The operator's switch wins over the package's: with value search off,
    // no warehouse value is read at all.
-   const operatorValues = getDimensionValueSettings().enabled;
+   const valueSettings = getDimensionValueSettings();
+   const operatorValues = valueSettings.enabled;
+   const valueGivens = valueSettings.givens[packageName];
    let valueReport: FcjBuildReport["values"] = {
       skipped: operatorValues
          ? "retrieval.fcj.values is false"
@@ -319,21 +273,14 @@ export async function buildFcjIndex(args: {
               }
             : {}),
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
-         ...(args.previousValues ? { previous: args.previousValues } : {}),
+         ...(valueGivens ? { givens: valueGivens } : {}),
       });
       values = built.index;
       valueReport = built.report;
    }
 
    // Questions.
-   const perNode = settings.questionsPerNode ?? QUESTIONS_PER_NODE;
-   const variant = settings.questionsPrompt ?? "questions";
-   // Stored values leave the server (to the LLM here, to the embedding
-   // provider below) only under the `full` egress preset.
-   const valuesLeave = getEgressPreset() === "full";
-   const lineValues = promptShowsValues(variant)
-      ? questionLineValues(values, parts, valuesLeave)
-      : undefined;
+   const perNode = QUESTIONS_PER_NODE;
    const questions = new Map<string, string[]>();
    const qLlm = llmFor(settings.questions);
    const questionNodes = searched.filter(wantsQuestions);
@@ -355,18 +302,13 @@ export async function buildFcjIndex(args: {
       const run = await resolveQuestions({
          nodes: questionNodes,
          derivedOf: (n) => derived.get(n.key) ?? "",
-         ...(lineValues
-            ? { valuesOf: (n: CatalogNode) => lineValues.get(n.key) ?? [] }
-            : {}),
          perNode,
          db,
          environmentName,
          packageName,
          chat: qLlm.chat,
-         // A package prompt file wins over the variant setting.
-         instructions:
-            qLlm.questionsInstructions ??
-            questionsInstructions(variant, perNode),
+         // A package prompt file wins over the default text.
+         instructions: qLlm.questionsInstructions ?? QUESTIONS_INSTRUCTIONS,
          concurrency: qLlm.concurrency,
          budget,
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
@@ -451,7 +393,6 @@ export async function buildFcjIndex(args: {
       packageName,
       values,
       enabled: settings.values && settings.valueEmbeddings,
-      egressFull: valuesLeave,
       ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
    });
 
@@ -540,8 +481,6 @@ async function embedValues(args: {
    packageName: string;
    values: ValueIndex;
    enabled: boolean;
-   /** Whether `egress.preset` is `full`: values are data, embedded only then. */
-   egressFull: boolean;
    shouldStop?: () => boolean;
 }): Promise<FcjBuildReport["valueVectors"]> {
    const started = Date.now();
@@ -556,13 +495,6 @@ async function embedValues(args: {
    };
    if (!args.enabled) {
       return { ...report, skipped: "retrieval.fcj.valueEmbeddings is false" };
-   }
-   if (!args.egressFull) {
-      return {
-         ...report,
-         skipped:
-            'egress.preset is "default": stored values are sent to the embedding provider only under "full"',
-      };
    }
    if (!args.provider) {
       return { ...report, skipped: "no embedding provider is configured" };

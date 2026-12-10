@@ -55,8 +55,7 @@ export interface Capabilities {
    incrementalSourceRange: boolean;
    /**
     * Its transactional delta apply is proven, the target side, where the DML
-    * lands. DuckDB only as a `storage=` destination; a DuckDB source is never
-    * materialized.
+    * lands.
     */
    incrementalTargetDml: boolean;
    /** It has a `MERGE INTO` statement, which `merge_key=` needs. */
@@ -67,23 +66,13 @@ export interface Capabilities {
     */
    mergeGatedByServerVersion: boolean;
    /**
-    * A pair table's delta, which replaces whole parents by their key, can be
-    * applied in it: DuckDB, the target of every `storage=` table.
-    */
-   pairDelta: boolean;
-   /**
     * DDL is transactional and a swap reaches one session, so a build's swap
-    * (and a leftover `name=` view's drop with it) is one transaction. Not
+    * is one transaction. Not
     * Snowflake, MySQL, Databricks or Trino, which commit DDL as it runs, nor
     * BigQuery, which refuses DROP and RENAME in a transaction, nor SQL
     * Server, whose transactional DDL does not cover this rename.
     */
    transactionalSwap: boolean;
-   /**
-    * The in-transaction guard on a leftover `name=` view reads the view's
-    * dependencies from the catalog, not its definition's text.
-    */
-   dependencyGuard: boolean;
    /**
     * Its relations' comments can be read back by the shared relation probe.
     * MySQL and Presto are probed by the ownership mark's own queries.
@@ -97,6 +86,21 @@ export interface Capabilities {
     */
    needsQualifiedTable: boolean;
    /**
+    * A database-tier table cannot hold two column names that differ only by
+    * case: it refuses the second (BigQuery), or renames it (DuckDB stores
+    * `name_1`, so reading `name` reads the other column). A `storage=`
+    * destination cannot on any dialect. A Postgres or Snowflake table, whose
+    * quoted names keep their case, holds both.
+    */
+   caseBlindColumnNames: boolean;
+   /**
+    * Of two column names that differ only by case, the table keeps the
+    * second under another name (DuckDB: `name_1`) rather than refusing it,
+    * so the build succeeds and reading `name` reads the first column. Only
+    * meaningful with {@link caseBlindColumnNames}.
+    */
+   renamesCaseFoldedColumn: boolean;
+   /**
     * A stored table can hold nested (array and record) columns that Malloy
     * reads back as it built them.
     */
@@ -107,6 +111,21 @@ export interface Capabilities {
     * Postgres base, yet keeps every digit).
     */
    driverKeepsBigIntegers: boolean;
+   /**
+    * Its live answer rounds a 64-bit integer past 2^53 through JSON in the
+    * way measured (to the nearest double, a BigInt below 1e21 and a number
+    * from it), so an extract's answer is read exactly and rounded the same
+    * way after it runs (`live_big_integers.ts`). Postgres alone: the other
+    * dialects whose live answer rounds are unmeasured.
+    */
+   liveRoundsBigIntegersMeasured: boolean;
+   /**
+    * Its live answer writes a float4 as the shortest text that reads back as
+    * it (Postgres's `float4out`, through its JSON stage), so an extract's
+    * answer's float4 values, which a DuckDB read widens to a double, are
+    * written the same way after it runs (`live_float4.ts`).
+    */
+   liveWritesFloat4Shortest: boolean;
    /**
     * Its `CAST` takes an integer type by its catalog name. Not MySQL, whose
     * `CAST` names no integer type (`CAST(x AS bigint)` is a syntax error).
@@ -125,6 +144,42 @@ export interface Capabilities {
     */
    foldsTableNameCase: boolean;
    /**
+    * The incremental refresh decodes a stored table's path into the raw
+    * identifiers its catalog compares (`quoting.ts`'s `foldedTablePathParts`: a bare
+    * segment folded as the engine folds it, a quoted one kept), so it probes
+    * the target's columns (`run/incremental_apply.ts`,
+    * decodeTablePathSegments): Postgres, Snowflake, BigQuery, and DuckDB (a
+    * storage destination's `<destination>.[<schema>.]<name>`). Elsewhere a
+    * refresh seeds.
+    */
+   decodedTablePath: boolean;
+   /**
+    * Publisher's sessions on it run in UTC, so a stored timestamp reads alike
+    * with or without its zone: a column altered from one to the other after
+    * its build is no drift (DuckDB). Elsewhere the session's zone is the
+    * warehouse's, which Publisher cannot see.
+    */
+   utcSessions: boolean;
+   /**
+    * An incremental extract's naive `timestamp` watermark bound reads exactly
+    * at an origin of this dialect: the naive literal is compared with a naive
+    * column as written (Postgres, DuckDB, and SQL Server, which has no
+    * session time zone), BigQuery's TIMESTAMP is UTC by
+    * definition, or the passthrough session's zone is pinned to UTC
+    * (Snowflake). Elsewhere such an extract is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   naiveWatermarkExact: boolean;
+   /**
+    * A string comparison can be forced bytewise at an origin of this
+    * dialect, whatever the column's collation (Postgres `COLLATE "C"`,
+    * BigQuery's and Snowflake's `COLLATE(col, '')`, DuckDB's default), so an
+    * incremental extract's string watermark bounds the rows its bytewise copy
+    * deletes. Elsewhere such an extract is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   bytewiseStringCompare: boolean;
+   /**
     * The longest leaf a table Publisher names itself may have
     * (`domain/table_name.ts`): its identifier limit less the 13 characters a
     * build appends for its staging and aside copies, capped at 120 for
@@ -134,6 +189,101 @@ export interface Capabilities {
     * not name; 128 less 13 for SQL Server; 120 for the rest.
     */
    leafBudget: number;
+   /**
+    * An extract build's DuckDB passthrough reads some of its exact decimals
+    * as DOUBLE (Postgres: an unconstrained `numeric`, a `numeric(p,s)` with
+    * p > 38, and every numeric expression), so the build reads those columns
+    * as the warehouse's text and stores the DECIMAL that holds them
+    * (`run/passthrough/postgres.ts`). BigQuery's NUMERIC and
+    * Snowflake's NUMBER already arrive as DECIMAL.
+    */
+   passthroughNumericAsDouble: boolean;
+   /**
+    * A table the session's grants do not show is missing from its catalog
+    * views (Snowflake, MySQL), so a probe that finds none cannot tell a
+    * dropped table from a hidden one.
+    */
+   catalogHidesTables: boolean;
+   /**
+    * How a string column's comparison is read, for a gate or a `where:` an
+    * extract's copy re-applies byte-exact (`serve/admission_lookup.ts`):
+    * `binary` (always byte-exact), `instance` (byte-exact unless the DuckDB
+    * instance sets a `default_collation` or a `COLLATE` is written), `column`
+    * (the column's own collation, read with Postgres's `pg_collation_for`),
+    * `dataset` (byte-exact unless a table the query reads holds a column or
+    * field with a collation, read from its BigQuery dataset's
+    * `INFORMATION_SCHEMA`, or a `COLLATE` is written); absent when it
+    * cannot be read, which keeps no gate over a string column there. A fact
+    * only: the code that reads it is the dialect's collation reader
+    * (`serve/collation/`), whose scope a spec holds to this value.
+    */
+   stringCollation: "binary" | "instance" | "column" | "dataset" | undefined;
+   /**
+    * Whether its connector describes a SELECT's output without running it
+    * or creating anything (`fetchSchemaForSQLStruct`): DuckDB's `DESCRIBE`,
+    * Postgres's `LIMIT 0` row descriptor, BigQuery's dry run. Elsewhere a
+    * describe may run the statement (MySQL's `CREATE TEMPORARY TABLE … AS`)
+    * or create an object (a Snowflake or Databricks temporary view), so
+    * simulated materialization predicts from the declared output instead.
+    */
+   describesWithoutRunning: boolean;
+   /**
+    * The column types its `GROUP BY` refuses. `malloy`: Malloy types
+    * (`json`, `array`, `record`). `native`: a `sql native` field's raw type
+    * in lower case (BigQuery's `geography`, Postgres's `json`, which Malloy
+    * reads as native beside `jsonb`, which groups), and an array of one. A
+    * pair table's build groups by every stored column, so a pair table
+    * holding one is refused at plan. Undefined: none is known.
+    */
+   ungroupableTypes:
+      | { malloy: readonly string[]; native: readonly string[] }
+      | undefined;
+   /**
+    * Whether two of its integer types that Malloy records alike, as a
+    * `bigint` number with no native type, compare through a DOUBLE: DuckDB's
+    * `HUGEINT` against `UHUGEINT` (each other integer pair it compares in an
+    * integer type). An inlined join's bigint key is then proven only by
+    * reading both sides' native types at build (`KeyTypeProbe`). No other
+    * dialect has an unsigned 128-bit integer.
+    */
+   mixedBigintKeys: boolean;
+   /**
+    * The key types its `GROUP BY` is not yet proven to group as its `=`
+    * compares them, so an inlined join_one keyed on one is refused: its
+    * uniqueness check could be finer than the join and pass a fan-out. A
+    * Malloy type, or a native type pattern. Undefined: none.
+    */
+   unprovenKeyGrouping:
+      | { malloy: readonly string[]; native: RegExp; what: string }
+      | undefined;
+   /**
+    * Its native type names (as its catalog spells them, compared whole,
+    * trimmed and case-blind) that are an IEEE 754 binary64 whose comparisons are
+    * DuckDB's: NaN equal to itself and above every other value. An
+    * extract's copy holds such a column as a DuckDB DOUBLE bit for bit, so a
+    * gate or a scope compares the copy as live compares the column
+    * (`domain/gate_policy.ts`). Not BigQuery's FLOAT64, whose comparisons
+    * with NaN are false, nor a 4-byte float (Postgres's and DuckDB's
+    * `real`), whose comparison with a decimal literal rounds the literal to
+    * a 4-byte float live and not on the copy. Undefined: none.
+    */
+   binary64Types: readonly string[] | undefined;
+   /**
+    * Where a database table's container (the dataset or schema a `name=`
+    * places it in) is read, to refuse a table whose container does not exist
+    * (`container_not_found`, run/target_container_read.ts): `dataset`, a
+    * BigQuery dataset's metadata, in a project and location; `pg_namespace`,
+    * Postgres's schemas in the connection's database; `schemata`, an
+    * `information_schema.schemata` a database qualifies (Snowflake);
+    * `duckdb_schemas`, DuckDB's schemas and attached databases. Undefined:
+    * not checked, and the build finds out.
+    */
+   containerCatalog:
+      | "dataset"
+      | "pg_namespace"
+      | "schemata"
+      | "duckdb_schemas"
+      | undefined;
 }
 
 const NONE: Capabilities = Object.freeze({
@@ -141,27 +291,44 @@ const NONE: Capabilities = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
-   dependencyGuard: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
+   caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
+   liveRoundsBigIntegersMeasured: false,
+   liveWritesFloat4Shortest: false,
    castsToIntegerType: false,
    onlyBigIntegerType: undefined,
    foldsTableNameCase: false,
+   decodedTablePath: false,
+   utcSessions: false,
+   naiveWatermarkExact: false,
+   bytewiseStringCompare: false,
    leafBudget: 50,
+   passthroughNumericAsDouble: false,
+   catalogHidesTables: false,
+   stringCollation: undefined,
+   describesWithoutRunning: false,
+   ungroupableTypes: undefined,
+   mixedBigintKeys: false,
+   unprovenKeyGrouping: undefined,
+   binary64Types: undefined,
+   containerCatalog: undefined,
 });
 
 /** Each dialect's capabilities. */
 export const CAPABILITIES: Record<DialectName, Capabilities> = {
    duckdb: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
+      renamesCaseFoldedColumn: true,
+      incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
-      pairDelta: true,
       transactionalSwap: true,
       relationProbe: true,
       tableOwnership: true,
@@ -169,34 +336,91 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       driverKeepsBigIntegers: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      decodedTablePath: true,
+      utcSessions: true,
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       leafBudget: 120,
+      stringCollation: "instance",
+      describesWithoutRunning: true,
+      mixedBigintKeys: true,
+      binary64Types: ["DOUBLE", "FLOAT8"],
+      containerCatalog: "duckdb_schemas",
    }),
    postgres: Object.freeze({
       ...NONE,
+      containerCatalog: "pg_namespace",
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
+      stringCollation: "column",
+      describesWithoutRunning: true,
+      passthroughNumericAsDouble: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
       mergeGatedByServerVersion: true,
+      decodedTablePath: true,
       transactionalSwap: true,
-      dependencyGuard: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
+      liveRoundsBigIntegersMeasured: true,
+      liveWritesFloat4Shortest: true,
+      // `format_type` spells float8 and float(25..53) so.
+      binary64Types: ["DOUBLE PRECISION"],
+      // No equality operator: "could not identify an equality operator for
+      // type json" (and its arrays). `jsonb` groups.
+      ungroupableTypes: {
+         malloy: [],
+         native: [
+            "json",
+            "xml",
+            "point",
+            "line",
+            "lseg",
+            "box",
+            "path",
+            "polygon",
+            "circle",
+            "txid_snapshot",
+            "pg_snapshot",
+         ],
+      },
    }),
    standardsql: Object.freeze({
       ...NONE,
+      decodedTablePath: true,
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
       relationProbe: true,
       tableOwnership: true,
       needsQualifiedTable: true,
+      caseBlindColumnNames: true,
+      // A BigQuery table holds an ARRAY or STRUCT column natively, and a
+      // Malloy nest is stored as one (not as JSON, as on Postgres or
+      // Snowflake), so Malloy reads it back as the list or record it built.
+      nestedColumns: true,
       castsToIntegerType: true,
       onlyBigIntegerType: "INT64",
       leafBudget: 120,
+      stringCollation: "dataset",
+      describesWithoutRunning: true,
+      containerCatalog: "dataset",
+      ungroupableTypes: {
+         malloy: ["json", "array", "record"],
+         native: ["geography"],
+      },
    }),
    snowflake: Object.freeze({
       ...NONE,
+      containerCatalog: "schemata",
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
+      decodedTablePath: true,
+      catalogHidesTables: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
@@ -204,9 +428,30 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       tableOwnership: true,
       castsToIntegerType: true,
       leafBudget: 120,
+      // `TIMESTAMP_TZ` `=` compares the UTC instant; whether GROUP BY puts
+      // one instant written at two offsets in one group is unproven. Lift
+      // this entry only once the nightly warehouse conformance run
+      // (pending) proves it: its Snowflake case writes one instant at two
+      // offsets in a joined source, and the build must fail.
+      unprovenKeyGrouping: {
+         malloy: ["timestamptz"],
+         native: /^TIMESTAMP_?TZ\b/i,
+         what: "a timestamp with time zone on Snowflake",
+      },
+      // Every Snowflake float type is a double; its catalog names each
+      // `FLOAT`.
+      binary64Types: [
+         "FLOAT",
+         "FLOAT4",
+         "FLOAT8",
+         "DOUBLE",
+         "DOUBLE PRECISION",
+         "REAL",
+      ],
    }),
    databricks: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -215,6 +460,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    trino: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -222,28 +468,51 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    presto: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
    }),
    mysql: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
+      catalogHidesTables: true,
       tableOwnership: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      naiveWatermarkExact: true,
       leafBudget: 115,
    }),
 };
+
+/**
+ * Whether `nativeType`, a column's type as `dialect`'s catalog names it, is
+ * one of its {@link Capabilities.binary64Types}.
+ */
+export function isBinary64Type(dialect: unknown, nativeType: string): boolean {
+   const named = nativeType.trim().replace(/\s+/g, " ").toUpperCase();
+   return capabilitiesOf(dialect).binary64Types?.includes(named) === true;
+}
 
 /** A dialect's capabilities; none for a dialect the table does not name. */
 export function capabilitiesOf(dialect: unknown): Capabilities {
    const name = registeredDialect(dialect);
    return name === undefined ? NONE : CAPABILITIES[name];
+}
+
+/**
+ * Whether `dialect` reads string collations per dataset (BigQuery's
+ * `INFORMATION_SCHEMA`), not off a statement or the instance: a table's are
+ * read from its dataset's catalog, and a build SQL's from a dry run.
+ */
+export function readsCollationsPerDataset(dialect: unknown): boolean {
+   return capabilitiesOf(dialect).stringCollation === "dataset";
 }
 
 /**

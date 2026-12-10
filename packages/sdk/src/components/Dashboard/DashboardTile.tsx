@@ -193,9 +193,11 @@ export function DashboardTile({
       },
    );
    // Each failed run once: the error is drawn in place, and the report's host
-   // hears of it when one is listening.
+   // hears of it when one is listening. Only a run that left nothing on
+   // screen: a failed refetch keeps the last result drawn (ResultPanel), so
+   // the reader still sees a chart and nothing failed for them.
    const { emit } = useReportEvents();
-   const failure = state.isError ? state.error : undefined;
+   const failure = state.isLoadingError ? state.error : undefined;
    useEffect(() => {
       if (failure === undefined) return;
       emit({
@@ -205,9 +207,13 @@ export function DashboardTile({
       });
    }, [failure, emit, index]);
    // A 403 is the viewer's access, which only text-source mode runs as them.
+   // A refetch's 403 keeps the chart already drawn, as any failed refetch
+   // does, rather than swapping it for the notice.
    const noAccess =
       restricted === true ||
-      (preamble !== undefined && state.isError && isForbidden(state.error));
+      (preamble !== undefined &&
+         state.isLoadingError &&
+         isForbidden(state.error));
 
    return (
       <TileCard

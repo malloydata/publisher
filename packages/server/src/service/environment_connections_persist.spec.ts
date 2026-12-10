@@ -6,7 +6,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { Mutex } from "async-mutex";
-import { ConnectionSaveError, internalErrorToHttpError } from "../errors";
+import {
+   BadRequestError,
+   ConnectionSaveError,
+   internalErrorToHttpError,
+} from "../errors";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    type MetricsHarness,
@@ -18,6 +22,7 @@ import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { parseEnvironmentName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
+import { failNthWrite } from "../test_helpers/write_failure";
 
 /**
  * An environment's connection list has replace semantics: a PATCH that leaves
@@ -103,7 +108,7 @@ describe("environment connection list persistence", () => {
       } as never);
       expect(await connectionNames(first)).toEqual(["drop_me", "keep_me"]);
 
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("keep_me")],
       } as never);
@@ -113,13 +118,94 @@ describe("environment connection list persistence", () => {
       expect(await connectionNames(second)).toEqual(["keep_me"]);
    });
 
+   it("a prune that fails part-way removes none of the removed connections' rows", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("keep_me"), pg("drop_a"), pg("drop_b")],
+      } as never);
+      const db = first.storageManager.getDuckDbConnection();
+      const stored = async () =>
+         (await db.all<{ name: string }>("SELECT name FROM connections"))
+            .map((r) => r.name)
+            .sort();
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
+
+      // The second of the two row deletes fails.
+      const failing = failNthWrite(db, 2, /^\s*DELETE FROM connections\b/i);
+      await first
+         .updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("keep_me")],
+         } as never)
+         .catch(() => undefined);
+      failing.restore();
+
+      // Neither removed row went: not drop_a alone, which the next boot would
+      // read back as the connection list.
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
+   });
+
+   it("a destination prune that fails part-way removes none of the removed destinations' rows", async () => {
+      const lake = (name: string) => ({
+         name,
+         type: "ducklake",
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "catalog.internal",
+                  databaseName: "ducklake",
+                  userName: "publisher",
+                  password: "catalog-secret",
+               },
+            },
+            storage: { bucketUrl: `gs://managed-tier/${name}` },
+         },
+      });
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         storageDestinations: [lake("keep"), lake("drop_a"), lake("drop_b")],
+      } as never);
+      const db = first.storageManager.getDuckDbConnection();
+      const stored = async () =>
+         (
+            await db.all<{ name: string }>(
+               "SELECT name FROM storage_destinations",
+            )
+         )
+            .map((r) => r.name)
+            .sort();
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep"]);
+
+      // The second of the two row deletes fails.
+      const failing = failNthWrite(
+         db,
+         2,
+         /^\s*DELETE FROM storage_destinations\b/i,
+      );
+      await first
+         .updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("a")],
+            storageDestinations: [lake("keep")],
+         } as never)
+         .catch(() => undefined);
+      failing.restore();
+
+      // Neither removed row went: not drop_a alone, which the next boot would
+      // read back as the destination list.
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep"]);
+   });
+
    it("still persists an added and an updated connection across a restart", async () => {
       const first = await openStore();
       await first.addEnvironment({
          name: ENV,
          connections: [pg("a")],
       } as never);
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("a", 6543), pg("b")],
       } as never);
@@ -136,7 +222,7 @@ describe("environment connection list persistence", () => {
          name: ENV,
          connections: [pg("a"), pg("b")],
       } as never);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a", "b"]);
@@ -156,6 +242,52 @@ describe("environment connection list persistence", () => {
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a", "b"]);
+   });
+
+   it("refuses a re-pushed config whose connection lists a schema its destination builds into, and keeps the stored list", async () => {
+      const lake = (name: string, extra: object, ducklake: object) => ({
+         name,
+         type: "ducklake",
+         ...extra,
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "catalog.internal",
+                  databaseName: "ducklake",
+                  userName: "publisher",
+                  password: "catalog-secret",
+               },
+            },
+            storage: { bucketUrl: `gs://managed-tier/${name}` },
+            ...ducklake,
+         },
+      });
+      const destination = lake(
+         "lake",
+         {},
+         { destinationSchema: "materialized" },
+      );
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         storageDestinations: [destination],
+      } as never);
+
+      await expect(
+         first.addEnvironment({
+            name: ENV,
+            connections: [
+               lake(
+                  "models",
+                  { managed: true },
+                  { readableSchemas: ["materialized"] },
+               ),
+            ],
+            storageDestinations: [destination],
+         } as never),
+      ).rejects.toThrow(BadRequestError);
+      expect(await connectionNames(first)).toEqual(["a"]);
    });
 
    async function storedConnectionNames(current: EnvironmentStore) {
@@ -179,7 +311,7 @@ describe("environment connection list persistence", () => {
       // One connection edit must not make that partial list the desired
       // state, or the next PATCH prunes every row it lacks.
       await new ConnectionService(first).addConnection(ENV, "c", pg("c"));
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
       expect(await storedConnectionNames(first)).toEqual(["a", "b", "c"]);
 
       const second = await restart();
@@ -200,7 +332,7 @@ describe("environment connection list persistence", () => {
       await new ConnectionService(first).updateConnection(ENV, "a", {
          postgresConnection: { port: 6543 },
       } as never);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
       expect(await storedConnectionNames(first)).toEqual(["a", "b"]);
 
       const second = await restart();
@@ -215,7 +347,7 @@ describe("environment connection list persistence", () => {
       } as never);
       await first.getEnvironment(parseEnvironmentName(ENV), true);
       await new ConnectionService(first).addConnection(ENV, "c", pg("c"));
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("a")],
       } as never);
@@ -233,7 +365,7 @@ describe("environment connection list persistence", () => {
       } as never);
       await new ConnectionService(first).deleteConnection(ENV, "b");
       expect(await storedConnectionNames(first)).toEqual(["a"]);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a"]);
@@ -282,7 +414,7 @@ describe("environment connection list persistence", () => {
 
       try {
          armed = true;
-         await first.updateEnvironment({
+         await first.updateEnvironment(ENV, {
             name: ENV,
             connections: [pg("a")],
          } as never);
@@ -314,7 +446,7 @@ describe("environment connection list persistence", () => {
          Promise.reject(new Error("disk full"));
       try {
          const failure = await first
-            .updateEnvironment({
+            .updateEnvironment(ENV, {
                name: ENV,
                connections: [pg("a"), pg("b")],
             } as never)

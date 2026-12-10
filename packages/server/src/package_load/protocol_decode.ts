@@ -18,7 +18,11 @@
  * inside it (see protocol.ts).
  */
 
-import type { LoadPackageResult, SerializedModel } from "./protocol";
+import type {
+   CompileServedCopyResult,
+   LoadPackageResult,
+   SerializedModel,
+} from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 
 /**
@@ -76,16 +80,19 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["givens", "array"],
    ["notebookCells", "array"],
    ["modelSourceText", "string"],
+   ["modelCompiledText", "string"],
    ["dataStyles", "object"],
    ["compileDurationMs", "number"],
    ["problems", "array"],
    ["compilationError", "object"],
-   ["authorizeWarnings", "string[]"],
+   ["gateWarnings", "array"],
    ["renderTagResults", "array"],
    ["renderTagResultsDigest", "string"],
-   ["preaggregateCompanion", "object"],
    ["entities", "object"],
    ["governsAccess", "boolean"],
+   ["annotationFindings", "array"],
+   ["authorSql", "object"],
+   ["physicalTableReads", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -217,6 +224,20 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
          }
       }
    }
+   if (Array.isArray(raw.physicalTableReads)) {
+      for (const read of raw.physicalTableReads) {
+         if (
+            !isRecord(read) ||
+            typeof read.connection !== "string" ||
+            typeof read.table !== "string" ||
+            typeof read.what !== "string"
+         ) {
+            throw new PackageLoadProtocolError(
+               `${where} has a physical table read that is not { connection, table, what }`,
+            );
+         }
+      }
+   }
    if (isRecord(raw.entities)) {
       checkEntitiesPlan(where, raw.modelPath, raw.entities);
    }
@@ -235,12 +256,8 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
  * Check a `load-package-result` message: its protocol version first, then its
  * envelope and every model in it. Returns the same object.
  */
-export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
-   if (!isRecord(raw)) {
-      throw new PackageLoadProtocolError(
-         `a load-package-result must be an object, got ${kindOf(raw)}`,
-      );
-   }
+/** Refuse a message from a worker on another protocol version. */
+function checkProtocolVersion(raw: Record<string, unknown>): void {
    if (raw.protocolVersion !== PACKAGE_LOAD_PROTOCOL_VERSION) {
       throw new PackageLoadProtocolError(
          `the worker speaks protocol version ${JSON.stringify(raw.protocolVersion) ?? "undefined"}, ` +
@@ -248,6 +265,51 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
             `was built from a different revision than the server`,
       );
    }
+}
+
+/** One model's entry in a refusal's author SQL: its path and its inventory. */
+function isAuthorSqlEntry(entry: unknown): boolean {
+   if (!Array.isArray(entry) || entry.length !== 2) return false;
+   const [modelPath, inventory] = entry;
+   return (
+      typeof modelPath === "string" &&
+      isRecord(inventory) &&
+      ["sqlSources", "tablePaths", "expressions", "byConnection"].every((key) =>
+         Array.isArray(inventory[key]),
+      )
+   );
+}
+
+/**
+ * Check a served-copy compile's result envelope: its protocol version, and
+ * exactly one of a `modelDef` object or an `error`.
+ */
+export function checkCompileServedCopyResult(
+   raw: unknown,
+): CompileServedCopyResult {
+   if (!isRecord(raw)) {
+      throw new PackageLoadProtocolError(
+         `a compile-served-copy-result must be an object, got ${kindOf(raw)}`,
+      );
+   }
+   checkProtocolVersion(raw);
+   const compiled = isRecord(raw.modelDef);
+   const failed = isRecord(raw.error) && typeof raw.error.message === "string";
+   if (compiled === failed || typeof raw.compileDurationMs !== "number") {
+      throw new PackageLoadProtocolError(
+         `a compile-served-copy-result must carry exactly one of a modelDef or an error, and its compileDurationMs`,
+      );
+   }
+   return raw as unknown as CompileServedCopyResult;
+}
+
+export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
+   if (!isRecord(raw)) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result must be an object, got ${kindOf(raw)}`,
+      );
+   }
+   checkProtocolVersion(raw);
    if (!isRecord(raw.packageMetadata)) {
       throw new PackageLoadProtocolError(
          `a load-package-result has packageMetadata of kind ${kindOf(raw.packageMetadata)}; expected object`,
@@ -261,6 +323,88 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
    if (typeof raw.loadDurationMs !== "number" || !isRecord(raw.timings)) {
       throw new PackageLoadProtocolError(
          `a load-package-result is missing loadDurationMs or timings`,
+      );
+   }
+   if (
+      raw.refreshedSchemaKeys !== undefined &&
+      !(
+         Array.isArray(raw.refreshedSchemaKeys) &&
+         raw.refreshedSchemaKeys.every((key) => typeof key === "string")
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has refreshedSchemaKeys that are not strings`,
+      );
+   }
+   if (
+      raw.fileDigests !== undefined &&
+      !(
+         isRecord(raw.fileDigests) &&
+         Object.values(raw.fileDigests).every((d) => typeof d === "string")
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has fileDigests that are not strings`,
+      );
+   }
+   if (
+      raw.notebookDigests !== undefined &&
+      !(
+         isRecord(raw.notebookDigests) &&
+         Object.values(raw.notebookDigests).every((d) => typeof d === "string")
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has notebookDigests that are not strings`,
+      );
+   }
+   if (
+      raw.sourceContentSha !== undefined &&
+      typeof raw.sourceContentSha !== "string"
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a sourceContentSha that is not a string`,
+      );
+   }
+   if (
+      raw.indexReach !== undefined &&
+      !(
+         isRecord(raw.indexReach) &&
+         isRecord(raw.indexReach.connectionDigests) &&
+         typeof raw.indexReach.storesNothing === "boolean" &&
+         Array.isArray(raw.indexReach.roots)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has an indexReach that is not a reach`,
+      );
+   }
+   const workflowsRead = raw.packageMetadata.workflowsRead;
+   if (
+      workflowsRead !== undefined &&
+      !(
+         isRecord(workflowsRead) &&
+         isRecord(workflowsRead.walk) &&
+         workflowsRead.walk.workflows instanceof Map &&
+         workflowsRead.walk.sets instanceof Map
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a workflowsRead that is not a walk`,
+      );
+   }
+   if (
+      raw.refused !== undefined &&
+      !(
+         isRecord(raw.refused) &&
+         typeof raw.refused.gateText === "string" &&
+         raw.refused.gateText !== "" &&
+         Array.isArray(raw.refused.authorSql) &&
+         raw.refused.authorSql.every(isAuthorSqlEntry)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a refused that is not a refusal`,
       );
    }
    for (const model of raw.models) decodeSerializedModel(model);

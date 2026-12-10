@@ -31,7 +31,7 @@ import { editInline } from "./testing/inline";
  * The one editor opened as a notebook: how it reads the file, where it takes
  * the manifest from.
  */
-const LAYOUT = `## artifact { layout=linear title="Tour" tiles=[intro { kind=text }] }
+const LAYOUT = `## artifact { layout="linear" title="Tour" tiles=["intro" { kind="text" }] }
 
 ##|(markdown) intro
 Hello.
@@ -68,7 +68,6 @@ const getReport = mock(
       },
    }),
 );
-const getDashboard = mock(() => pending());
 const listModels = mock(async () => ({ data: [] }));
 const executeQueryModel = mock(() => pending());
 const updateModelSource = mock(
@@ -98,7 +97,6 @@ mockServerProvider(
          getReport,
          listReports: mock(async () => ({ data: [] })),
       },
-      dashboards: { getDashboard },
    },
    serverContext,
 );
@@ -137,7 +135,6 @@ beforeEach(async () => {
    serverContext.mutable = true;
    getModel.mockClear();
    getReport.mockClear();
-   getDashboard.mockClear();
    updateModelSource.mockClear();
 });
 
@@ -154,7 +151,6 @@ describe("ReportEditor as a notebook", () => {
       expect(getModel.mock.calls[0][4]).toBe(true);
       await waitFor(() => expect(getReport).toHaveBeenCalled());
       expect(getReport.mock.calls[0][2]).toBe("notebooks/tour.malloy");
-      expect(getDashboard).not.toHaveBeenCalled();
       expect(onEvent.mock.calls[0][0]).toMatchObject({
          type: "report.opened",
          surface: "edit",
@@ -186,7 +182,7 @@ describe("ReportEditor as a notebook", () => {
 
    it("refuses a file written as `run:` cells, saying why, and reports a category, never the reason", async () => {
       served =
-         '## artifact { layout=linear }\nimport { orders } from "../m.malloy"\n\nrun: orders -> by_month\n';
+         '## artifact { layout="linear" }\nimport { orders } from "../m.malloy"\n\nrun: orders -> by_month\n';
       const onEvent = mock((_event: ReportEvent) => {});
       mount({}, onEvent);
       expect(

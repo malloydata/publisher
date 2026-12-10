@@ -5,8 +5,7 @@
  * What each warehouse dialect is allowed to do, per dialect and one unknown
  * dialect, read through the public functions that decide it: the incremental
  * refresh's source range, target DML, MERGE, pair delta and Postgres version
- * floor; the transactional swap; the relation probe and ownership mark; a
- * leftover `name=` view's in-transaction drop and its dependency guard; the
+ * floor; the transactional swap; the relation probe and ownership mark; the
  * BigQuery `name=` rule; nested stored columns; big-integer reads; and table
  * name case folding.
  *
@@ -18,6 +17,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { tableNamesFoldCase } from "./domain/storage_table_path";
+import { dialectsWith } from "./domain/dialect";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -25,13 +25,10 @@ import {
 import type { IncrementalDeclaration } from "./domain/incremental";
 import { planModelMaterialize } from "./plan/materialize_plan";
 import {
-   capturedColocatedSchema,
+   capturedDatabaseSchema,
    swapIntoPlace,
-} from "./run/colocated_build_strategy";
+} from "./run/database_build_strategy";
 import {
-   INCREMENTAL_SOURCE_RANGE_DIALECTS,
-   INCREMENTAL_TARGET_DML_DIALECTS,
-   MERGE_CAPABLE_DIALECTS,
    planIncrementalStep,
    type DeltaTarget,
    type IncrementalLineage,
@@ -41,10 +38,9 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { replaceOwnViewStatements } from "./run/leftover_name_views";
-import { relationProbeSupported } from "./run/warehouse_sql";
+import { relationProbeSql } from "./run/warehouse_sql";
 import { ownedElsewhere } from "./run/table_ownership";
-import { v1StoredColumnsOf } from "./serve/bind";
+import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
 
 const DIALECTS = [
@@ -89,14 +85,12 @@ const ID_KEY = { name: "id", kind: "dimension", malloyType: "number" };
 
 function lineageFor(
    dialect: string,
-   targetDialect: string,
    d: IncrementalDeclaration = declaration(),
 ): boolean {
    return (
       incrementalLineage({
          declaration: d,
          dialect,
-         targetDialect,
          physicalTableName: "orders_v1",
          connectionName: "wh",
          sourceEntityId: "addr-1",
@@ -228,20 +222,14 @@ async function swapsInOneCall(dialect: string): Promise<boolean> {
    );
 }
 
-function viewDrop(dialect: string): string {
-   const statements = replaceOwnViewStatements(
-      {
-         name: "v",
-         target: "t__m1",
-         comment: "malloy-publisher:name-view owner=env%2Fpkg",
-         definition: "CREATE VIEW v AS SELECT * FROM t__m1;",
-      },
-      { dialect, segments: (name) => ["sch", name] },
-   );
-   if (statements === undefined) return "before the build";
-   return statements[0].startsWith("DO $guard$")
-      ? "in transaction, dependency guard"
-      : "in transaction, definition guard";
+/** Whether the shared relation probe can be written for the dialect. */
+function relationProbeSupported(dialect: string): boolean {
+   try {
+      relationProbeSql(["s", "v"], dialect);
+      return true;
+   } catch {
+      return false;
+   }
 }
 
 function materializeRefused(dialect: string): boolean {
@@ -281,12 +269,13 @@ const NESTED_FIELDS = [
 ];
 
 function v1KeepsNest(dialect: string): boolean {
-   const columns = v1StoredColumnsOf({ dialect, fields: NESTED_FIELDS }) ?? [];
+   const columns =
+      persistStoredColumnsOf({ dialect, fields: NESTED_FIELDS }) ?? [];
    return columns.some((c) => c.name === "tags");
 }
 
 async function capturedKeepsNest(dialect: string): Promise<boolean> {
-   const columns = await capturedColocatedSchema({
+   const columns = await capturedDatabaseSchema({
       connection: {
          fetchSchemaForTables: async () => ({
             schemas: { orders: { fields: NESTED_FIELDS } },
@@ -300,11 +289,11 @@ async function capturedKeepsNest(dialect: string): Promise<boolean> {
    return (columns ?? []).some((c) => c.name === "tags");
 }
 
-function colocatedCast(dialect: string, nativeType: string): string | null {
+function databaseCast(dialect: string, nativeType: string): string | null {
    const read = bigIntegerReadOf(
       { name: "n", type: "number", numberType: "bigint" },
       { name: "n", type: "BIGINT" },
-      { dialect, colocated: true, nativeTypeOf: () => nativeType },
+      { dialect, nativeTypeOf: () => nativeType },
    );
    return read?.castTo ?? null;
 }
@@ -339,36 +328,31 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       mergeKeys: [ID_KEY],
       strategy: "merge",
    } as Partial<IncrementalDeclaration>);
-   const pair = declaration({
-      declaredMergeKey: true,
-      mergeKeys: [ID_KEY],
-      strategy: "merge",
-      pair: { parentKey: "id", parentRow: "__parent_row" },
-   } as Partial<IncrementalDeclaration>);
    return {
       sourceRangeSet: await per((d) =>
-         INCREMENTAL_SOURCE_RANGE_DIALECTS.has(d),
+         (dialectsWith("incrementalSourceRange") as ReadonlySet<string>).has(d),
       ),
-      targetDmlSet: await per((d) => INCREMENTAL_TARGET_DML_DIALECTS.has(d)),
-      mergeSet: await per((d) => MERGE_CAPABLE_DIALECTS.has(d)),
-      lineageAsSource: await per((d) => lineageFor(d, "duckdb")),
-      lineageAsTarget: await per((d) => lineageFor("postgres", d)),
-      pairLineageAsTarget: await per((d) => lineageFor("postgres", d, pair)),
+      targetDmlSet: await per((d) =>
+         (dialectsWith("incrementalTargetDml") as ReadonlySet<string>).has(d),
+      ),
+      mergeSet: await per((d) =>
+         (dialectsWith("merge") as ReadonlySet<string>).has(d),
+      ),
+      lineage: await per((d) => lineageFor(d)),
       policyRange: await per((d) => policy(d, declaration())),
       policyMerge: await per((d) => policy(d, merge)),
       probesServerVersion: await per(probesServerVersion),
       mergeRefusedBelowFloor: await per(mergeRefusedBelowFloor),
       swapsInOneCall: await per(swapsInOneCall),
-      relationProbeSupported: await per((d) => relationProbeSupported(d)),
+      relationProbeSupported: await per(relationProbeSupported),
       ownershipProbed: await per(ownershipProbed),
-      viewDrop: await per(viewDrop),
       materializeRefusedWithoutName: await per(materializeRefused),
       v1KeepsNest: await per(v1KeepsNest),
       capturedKeepsNest: await per(capturedKeepsNest),
       liveKeepsBigIntegers: await per((d) => liveKeepsBigIntegers(d)),
-      colocatedCastBigint: await per((d) => colocatedCast(d, "bigint")),
-      colocatedCastDecimal: await per((d) => colocatedCast(d, "decimal(38,0)")),
-      tableNamesFoldCase: await per((d) => tableNamesFoldCase(d, false)),
+      databaseCastBigint: await per((d) => databaseCast(d, "bigint")),
+      databaseCastDecimal: await per((d) => databaseCast(d, "decimal(38,0)")),
+      tableNamesFoldCase: await per((d) => tableNamesFoldCase(d)),
    };
 }
 
@@ -379,7 +363,7 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
  */
 const DECIDED: Record<string, Record<Dialect, unknown>> = {
    sourceRangeSet: {
-      duckdb: false,
+      duckdb: true,
       postgres: true,
       standardsql: true,
       snowflake: true,
@@ -414,35 +398,11 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: false,
       unknown_dialect: false,
    },
-   lineageAsSource: {
-      duckdb: false,
-      postgres: true,
-      standardsql: true,
-      snowflake: true,
-      databricks: false,
-      trino: false,
-      presto: false,
-      mysql: false,
-      sqlserver: false,
-      unknown_dialect: false,
-   },
-   lineageAsTarget: {
+   lineage: {
       duckdb: true,
       postgres: true,
       standardsql: true,
       snowflake: true,
-      databricks: false,
-      trino: false,
-      presto: false,
-      mysql: false,
-      sqlserver: false,
-      unknown_dialect: false,
-   },
-   pairLineageAsTarget: {
-      duckdb: true,
-      postgres: false,
-      standardsql: false,
-      snowflake: false,
       databricks: false,
       trino: false,
       presto: false,
@@ -451,7 +411,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: false,
    },
    policyRange: {
-      duckdb: "no range",
+      duckdb: "accepted",
       postgres: "accepted",
       standardsql: "accepted",
       snowflake: "accepted",
@@ -463,7 +423,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: "no range",
    },
    policyMerge: {
-      duckdb: "no range",
+      duckdb: "accepted",
       postgres: "accepted",
       standardsql: "accepted",
       snowflake: "accepted",
@@ -534,18 +494,6 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: true,
       unknown_dialect: false,
    },
-   viewDrop: {
-      duckdb: "in transaction, definition guard",
-      postgres: "in transaction, dependency guard",
-      standardsql: "before the build",
-      snowflake: "before the build",
-      databricks: "before the build",
-      trino: "before the build",
-      presto: "before the build",
-      mysql: "before the build",
-      sqlserver: "before the build",
-      unknown_dialect: "before the build",
-   },
    materializeRefusedWithoutName: {
       duckdb: false,
       postgres: false,
@@ -561,7 +509,8 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
    v1KeepsNest: {
       duckdb: true,
       postgres: false,
-      standardsql: false,
+      // A BigQuery table holds an ARRAY or STRUCT natively.
+      standardsql: true,
       snowflake: false,
       databricks: false,
       trino: false,
@@ -573,7 +522,8 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
    capturedKeepsNest: {
       duckdb: true,
       postgres: false,
-      standardsql: false,
+      // A BigQuery table holds an ARRAY or STRUCT natively.
+      standardsql: true,
       snowflake: false,
       databricks: false,
       trino: false,
@@ -594,7 +544,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: false,
       unknown_dialect: true,
    },
-   colocatedCastBigint: {
+   databaseCastBigint: {
       duckdb: "bigint",
       postgres: "bigint",
       standardsql: null,
@@ -606,7 +556,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: "bigint",
       unknown_dialect: null,
    },
-   colocatedCastDecimal: {
+   databaseCastDecimal: {
       duckdb: null,
       postgres: null,
       standardsql: null,

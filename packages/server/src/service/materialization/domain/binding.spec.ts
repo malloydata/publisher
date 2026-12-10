@@ -3,7 +3,13 @@
 
 import { describe, expect, it } from "bun:test";
 
-import { type Binding, EMPTY_SNAPSHOT, makeSnapshot, pin } from "./binding";
+import {
+   type Binding,
+   EMPTY_SNAPSHOT,
+   heldReadBinding,
+   makeSnapshot,
+   pin,
+} from "./binding";
 import type { FreshnessManifest } from "./types";
 
 // A fixed instant so age math is deterministic.
@@ -17,10 +23,10 @@ function asOf(ageSeconds: number): string {
 function binding(sourceName: string, over: Partial<Binding> = {}): Binding {
    return {
       kind: "persist",
-      tier: "storage",
+      tier: "database",
       sourceName,
       sourceIDs: [`${sourceName}@m`],
-      destinationName: "lake",
+      connectionName: "warehouse",
       virtualHandle: `h_${sourceName}`,
       tablePath: `main.${sourceName}`,
       schema: [{ name: "x", type: "INTEGER" }],
@@ -28,7 +34,7 @@ function binding(sourceName: string, over: Partial<Binding> = {}): Binding {
    };
 }
 
-const window = (age: number, fallback?: "live" | "stale_ok" | "fail") => ({
+const window = (age: number, fallback?: "live" | "stale_ok") => ({
    freshAsOf: asOf(age),
    freshnessWindowSeconds: 3600,
    ...(fallback ? { freshnessFallback: fallback } : {}),
@@ -39,16 +45,9 @@ describe("pin", () => {
    const ungated = binding("ungated", { freshAsOf: asOf(999_999) });
    const staleLive = binding("stale_live", window(7200, "live"));
    const staleOk = binding("stale_ok", window(7200, "stale_ok"));
-   const staleFail = binding("stale_fail", window(7200, "fail"));
-   const snapshot = makeSnapshot([
-      fresh,
-      ungated,
-      staleLive,
-      staleOk,
-      staleFail,
-   ]);
+   const snapshot = makeSnapshot([fresh, ungated, staleLive, staleOk]);
 
-   it("reads fresh, un-gated and stale_ok tables, and leaves stale live/fail ones to live", () => {
+   it("reads fresh, un-gated and stale_ok tables, and leaves stale live ones to live", () => {
       const pinned = pin(snapshot, NOW);
       expect(pinned.fresh.map((b) => b.sourceName)).toEqual([
          "fresh",
@@ -97,13 +96,12 @@ describe("pin", () => {
       expect(pin(snapshot, later).serves(fresh)).toBe(false);
    });
 
-   it("pins the colocated entries as Malloy's build manifest, never undefined", () => {
+   it("pins the database entries as Malloy's build manifest, never undefined", () => {
       const entries: FreshnessManifest = {
          fresh: { tableName: "fresh_t", ...asOfEntry(1800, "live") },
          ungated: { tableName: "ungated_t", dataAsOf: asOf(999_999) },
          staleLive: { tableName: "stale_live_t", ...asOfEntry(7200, "live") },
          staleOk: { tableName: "stale_ok_t", ...asOfEntry(7200, "stale_ok") },
-         staleFail: { tableName: "stale_fail_t", ...asOfEntry(7200, "fail") },
       };
       const pinned = pin(makeSnapshot([], entries), NOW);
       expect(pinned.hasEntries).toBe(true);
@@ -118,6 +116,43 @@ describe("pin", () => {
       const none = pin(EMPTY_SNAPSHOT, NOW);
       expect(none.hasEntries).toBe(false);
       expect(none.compilerManifest).toEqual({ entries: {}, strict: false });
+   });
+
+   it("leaves a withdrawn table out of the compiler's manifest and the lookups, and keeps it among the bindings", () => {
+      // Snapshot.withdrawn: bound but not served. The served copy keeps the
+      // binding (it must not recompile), and the router declines an answer
+      // that reads it (query_serving.ts).
+      const kept = binding("kept");
+      const gone = binding("gone");
+      const again = binding("gone", { virtualHandle: "h_gone_again" });
+      const entries: FreshnessManifest = {
+         h_kept: { tableName: "kept_t" },
+         h_gone: { tableName: "gone_t" },
+      };
+      const pinned = pin(
+         makeSnapshot([kept, gone, again], entries, new Set(["h_gone"])),
+         NOW,
+      );
+      expect(pinned.compilerManifest.entries).toEqual({
+         h_kept: { tableName: "kept_t" },
+      });
+      expect(pinned.tableFor("gone@m", "persist")).toEqual({
+         state: "fresh",
+         binding: again,
+      });
+      expect(pinned.fresh.map((b) => b.virtualHandle)).toEqual([
+         "h_kept",
+         "h_gone",
+         "h_gone_again",
+      ]);
+      expect(pinned.serves(gone)).toBe(true);
+      const alone = pin(
+         makeSnapshot([gone], entries, new Set(["h_gone"])),
+         NOW,
+      );
+      expect(alone.tableFor("gone@m", "persist")).toEqual({
+         state: "not_built",
+      });
    });
 
    it("evaluates each table once per pin, and the same pin answers alike every time", () => {
@@ -137,10 +172,46 @@ describe("makeSnapshot", () => {
    });
 });
 
-function asOfEntry(age: number, fallback: "live" | "stale_ok" | "fail") {
+function asOfEntry(age: number, fallback: "live" | "stale_ok") {
    return {
       dataAsOf: asOf(age),
       freshnessWindowSeconds: 3600,
       freshnessFallback: fallback,
    };
 }
+
+describe("heldReadBinding", () => {
+   it("records each moved column by the type it holds now, for the gate policy", () => {
+      const b = heldReadBinding("rollup", "acct_rollup", {
+         tableName: "mz_acct_rollup",
+         heldRead: {
+            connectionName: "warehouse",
+            columns: [
+               { name: "org_id", type: "BIGINT" },
+               { name: "acct", type: "DOUBLE", moved: true },
+               {
+                  name: "big",
+                  type: "VARCHAR",
+                  nativeType: "HUGEINT",
+                  moved: true,
+               },
+            ],
+         },
+      } as never);
+      expect(b?.retypedColumns).toEqual([
+         { name: "acct", type: "DOUBLE" },
+         { name: "big", type: "HUGEINT" },
+      ]);
+   });
+
+   it("records none when no column moved", () => {
+      const b = heldReadBinding("rollup", "acct_rollup", {
+         tableName: "mz_acct_rollup",
+         heldRead: {
+            connectionName: "warehouse",
+            columns: [{ name: "org_id", type: "BIGINT" }],
+         },
+      } as never);
+      expect(b?.retypedColumns).toBeUndefined();
+   });
+});

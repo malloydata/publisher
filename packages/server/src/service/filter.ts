@@ -11,7 +11,15 @@
  * based on the provided filter values and the declared filter definitions.
  */
 
+import type { DocumentLocation } from "@malloydata/malloy";
+import {
+   editDistance,
+   payloadsOnRoute,
+   type AnnotationFinding,
+   type Placement,
+} from "./annotation_reader";
 import { escapeString, quotedIdentifier } from "./malloy_text";
+import { parseBounded } from "./motly";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -36,6 +44,44 @@ export interface FilterDefinition {
    implicit: boolean;
    /** Must be provided for every query (or error). */
    required: boolean;
+   /**
+    * Set on a `required` or `implicit` note that does not parse: why it does
+    * not. Such a filter cannot be applied, so the source answers no query
+    * until the note is fixed ({@link buildFilterClause} refuses), rather than
+    * serving the rows the filter was declared to restrict. An `implicit`
+    * filter is set by infrastructure (row-level security), whose value would
+    * otherwise match no filter and restrict nothing.
+    */
+   invalid?: string;
+}
+
+/** A `#(filter)` note that does not parse, dropped on its own. */
+export interface InvalidFilterNote {
+   /** The note as written. */
+   annotation: string;
+   /** Why it does not parse. */
+   message: string;
+   /** Whether the note means to be `required` ({@link meansFlag}). */
+   required: boolean;
+   /** Whether the note means to be `implicit` ({@link meansFlag}). */
+   implicit: boolean;
+   /** Its `name=`, else its `dimension=`, when the note gives one. */
+   name?: string;
+}
+
+/**
+ * Whether a malformed note makes its source refuse every query: a `required`
+ * note, or an `implicit` one (infrastructure sets its value, so dropping it
+ * would let a restricting value restrict nothing).
+ */
+export function refusesSource(note: InvalidFilterNote): boolean {
+   return note.required || note.implicit;
+}
+
+/** A source's `#(filter)` notes, the well-formed ones and the rest. */
+export interface ParsedFilterNotes {
+   filters: FilterDefinition[];
+   invalid: InvalidFilterNote[];
 }
 
 /** Filter values provided at query time, keyed by filter name. */
@@ -122,6 +168,149 @@ export function parseFilterAnnotation(
    };
 }
 
+/** The route a filter is declared on: `#(filter)`. */
+export const FILTER_ROUTE = "filter";
+
+/**
+ * Whether a note declares a filter the query path reads: written
+ * `#(filter)`, exactly. What a note means is this module's tokenizer's
+ * answer, never another parser's; the registry decides only where a note may
+ * sit and what its findings are coded.
+ */
+export function isFilterNote(text: string): boolean {
+   return text.trim().startsWith(FILTER_ANNOTATION_PREFIX);
+}
+
+/** A `#(filter)` note whose payload the tag parser cannot read. */
+export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
+/** A key `#(filter)` does not read. */
+export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
+/** A `#(filter)` note with a missing or bad value, or where nothing reads it. */
+export const FILTER_INVALID_CODE = "filter-invalid";
+
+/** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
+export interface FilterNoteProblem {
+   code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_INVALID_CODE;
+   message: string;
+}
+
+/**
+ * The problem {@link parseFilterAnnotation} finds in a note, coded: an
+ * unknown parameter or flag is `filter-unknown-key`, anything else
+ * `filter-invalid`. `undefined` for a note it reads, or one on another
+ * route.
+ */
+export function filterNoteProblem(
+   annotation: string,
+): FilterNoteProblem | undefined {
+   try {
+      parseFilterAnnotation(annotation);
+      return undefined;
+   } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+         code: /^Unknown filter (parameter|flag)/.test(message)
+            ? FILTER_UNKNOWN_KEY_CODE
+            : FILTER_INVALID_CODE,
+         message,
+      };
+   }
+}
+
+/** How a placement is named in a filter finding. */
+const PLACED_ON: Readonly<Record<Placement, string>> = {
+   model: "the model file",
+   source: "a source",
+   query: "a named query",
+   given: "a given",
+   dimension: "a field",
+   measure: "a field",
+   view: "a view",
+   join: "a join",
+};
+
+/**
+ * The registry's findings on one `#(filter)` note: written anywhere but a
+ * source, `filter-invalid` (the JSON form on a field named as the notebook
+ * filter-bar setting it is); on a source, the problem
+ * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-invalid`,
+ * or, for a note read as written that the tag parser cannot read,
+ * `filter-unparseable`. Each is malformed, and the route's `enforcement` decides
+ * whether it fails the load or warns.
+ */
+export function filterNoteFindings(
+   text: string,
+   placement: Placement | undefined,
+   at?: DocumentLocation,
+): AnnotationFinding[] {
+   const trimmed = text.trim();
+   const written = trimmed.split(/\r?\n/, 1)[0] ?? "";
+   const where = at ? { at } : {};
+   if (placement !== undefined && placement !== "source") {
+      const [payload = ""] = payloadsOnRoute([trimmed], FILTER_ROUTE);
+      const filterBar = payload.trim().startsWith("{");
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: FILTER_INVALID_CODE,
+            message: filterBar
+               ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
+               : `\`${written}\` is on ${PLACED_ON[placement]}, where nothing reads it: a filter is declared above a \`source:\` statement`,
+            rewrite: filterBar
+               ? "convert the notebook to a report, with a `given:` for each filter bound on the report's tiles (docs/reports.md, docs/givens.md)"
+               : "declare a `given:` instead (docs/givens.md), or move the note above the `source:` statement",
+            ...where,
+         },
+      ];
+   }
+   // On the route, but in a spelling the query path does not read (a block
+   // `#|(filter) … |#`, `#[filter]`): nothing applies it.
+   if (!isFilterNote(trimmed)) {
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: FILTER_INVALID_CODE,
+            message: `\`${written}\` is not read: only a \`#(filter)\` line is, so this filter does not apply`,
+            rewrite:
+               "declare a `given:` instead (docs/givens.md), or write the filter as a `#(filter) dimension=… type=…` line",
+            ...where,
+         },
+      ];
+   }
+   const problem = filterNoteProblem(trimmed);
+   if (problem) {
+      return [
+         {
+            route: FILTER_ROUTE,
+            outcome: "malformed",
+            code: problem.code,
+            message: `\`${written}\`: ${problem.message}`,
+            rewrite:
+               "declare a `given:` instead (docs/givens.md), or write `#(filter) dimension=… type=…`",
+            ...where,
+         },
+      ];
+   }
+   // Read as written; spelling advice where the tag parser, which a later
+   // release may read the route with, cannot read it.
+   const [payload = ""] = payloadsOnRoute([trimmed], FILTER_ROUTE);
+   const { messages } = parseBounded([`# ${payload}`]);
+   if (messages.length === 0) return [];
+   return [
+      {
+         route: FILTER_ROUTE,
+         outcome: "malformed",
+         code: FILTER_UNPARSEABLE_CODE,
+         message: `\`${written}\` is read as written, but is not tag properties (${messages[0]})`,
+         rewrite:
+            'declare a `given:` instead (docs/givens.md), or quote the value, as `dimension="a.b"`',
+         ...where,
+      },
+   ];
+}
+
 /** The annotation chain a source's `#(filter)` notes are read from. */
 export interface FilterNoteSource {
    blockNotes?: { text: string }[];
@@ -130,7 +319,7 @@ export interface FilterNoteSource {
 
 /**
  * A source's `blockNotes` texts across its `extend` chain, the inherited base's
- * first, so {@link parseFilters} lets an extending source override its base by
+ * first, so {@link parseFilterNotes} lets an extending source override its base by
  * name. The query path reads filters from here and nowhere else.
  */
 export function sourceFilterNotes(
@@ -144,18 +333,89 @@ export function sourceFilterNotes(
    return collected.reverse().flat();
 }
 
-/** Extract all `#(filter)` definitions from a source's `blockNotes`. */
-export function parseFilters(annotations: string[]): FilterDefinition[] {
-   // Keyed by name so an extending source's annotations, which come after
-   // the inherited base's, override them.
+/**
+ * Parse a source's `#(filter)` notes one at a time, so a malformed note is
+ * dropped alone and the well-formed notes beside it still apply. Keyed by
+ * name, so an extending source's notes, which come after the inherited
+ * base's, override them; a malformed override leaves the base's filter in
+ * place.
+ */
+export function parseFilterNotes(annotations: string[]): ParsedFilterNotes {
    const byName = new Map<string, FilterDefinition>();
+   const invalid: InvalidFilterNote[] = [];
    for (const annotation of annotations) {
-      const parsed = parseFilterAnnotation(annotation);
+      let parsed: FilterDefinition | null;
+      try {
+         parsed = parseFilterAnnotation(annotation);
+      } catch (error) {
+         invalid.push(invalidNote(annotation, error));
+         continue;
+      }
       if (parsed) {
          byName.set(parsed.name, parsed);
       }
    }
-   return [...byName.values()];
+   return { filters: [...byName.values()], invalid };
+}
+
+/**
+ * The filters a query must apply: the well-formed definitions, plus one
+ * `invalid` entry per malformed `required` or `implicit` note
+ * ({@link refusesSource}), which makes {@link buildFilterClause} refuse the
+ * source's queries. Any other malformed note is dropped (its warning says
+ * so).
+ */
+export function servedFilters(notes: ParsedFilterNotes): FilterDefinition[] {
+   return [
+      ...notes.filters,
+      ...notes.invalid.filter(refusesSource).map((note) => ({
+         name: note.name ?? FILTER_ANNOTATION_PREFIX,
+         dimension: "",
+         type: "equal" as const,
+         implicit: note.implicit,
+         required: true,
+         invalid: note.message,
+      })),
+   ];
+}
+
+const FALSE_VALUES = new Set(["false", "no", "off", "0"]);
+
+/**
+ * Whether a note that does not parse means to carry `flag`. The note is
+ * malformed, and what it got wrong may be the flag itself, so read it the
+ * way its author most likely meant: the bare flag; the flag given a value
+ * that is not false (`required=true`, which the parser refuses as an unknown
+ * parameter); or a bare word within two edits of it (`requried`, `implict`).
+ * A note that might mean a required or implicit filter refuses its source,
+ * rather than being dropped and answering without it.
+ */
+function meansFlag(tokens: string[], flag: string): boolean {
+   return tokens.some((token) => {
+      const lower = token.toLowerCase();
+      const eq = lower.indexOf("=");
+      if (eq === -1) return editDistance(lower, flag) <= 2;
+      if (lower.slice(0, eq) !== flag) return false;
+      const value = lower.slice(eq + 1).replace(/^["']|["']$/g, "");
+      return !FALSE_VALUES.has(value);
+   });
+}
+
+function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
+   const tokens = tokenize(
+      annotation.trim().slice(FILTER_ANNOTATION_PREFIX.length).trim(),
+   );
+   const valueOf = (key: string): string | undefined => {
+      const token = tokens.find((t) => t.toLowerCase().startsWith(`${key}=`));
+      return token === undefined ? undefined : token.slice(key.length + 1);
+   };
+   return {
+      annotation: annotation.trim(),
+      message: error instanceof Error ? error.message : String(error),
+      required: meansFlag(tokens, "required"),
+      implicit: meansFlag(tokens, "implicit"),
+      name: valueOf("name") ?? valueOf("dimension"),
+   };
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +493,7 @@ export function filterHasValue(
    filter: FilterDefinition,
    params: FilterParams,
 ): boolean {
+   if (filter.invalid !== undefined) return false;
    const value = params[filter.name];
    return (
       value !== undefined &&
@@ -250,6 +511,15 @@ export function buildFilterClause(
    params: FilterParams,
 ): string {
    const predicates: string[] = [];
+
+   // A required or implicit filter whose note does not parse cannot be
+   // applied: refuse rather than answer without it.
+   const unusable = filters.find((filter) => filter.invalid !== undefined);
+   if (unusable) {
+      throw new FilterValidationError(
+         `${unusable.implicit ? "Implicit" : "Required"} filter "${unusable.name}" cannot be applied: its #(filter) annotation is malformed (${unusable.invalid}). Fix the annotation to query this source.`,
+      );
+   }
 
    for (const filter of filters) {
       if (!filterHasValue(filter, params)) {

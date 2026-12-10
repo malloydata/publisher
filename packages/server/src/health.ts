@@ -10,13 +10,34 @@ import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
+import type { ErrorReason } from "./errors";
+import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
+import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
 export type OperationalState =
    components["schemas"]["ServerStatus"]["operationalState"];
 
 let operationalState: OperationalState = "initializing" as OperationalState;
 let ready: boolean = false;
 let preGracefulShutdownCompleted: boolean = false;
+
+/**
+ * Publisher's own database, closed last on shutdown so the next process opens
+ * a checkpointed store instead of replaying a write-ahead log. `timeoutMs`
+ * bounds the wait (the close first lets a statement in flight finish).
+ */
+export interface StoreCloser {
+   close(): Promise<void>;
+   timeoutMs?: number;
+}
+
+/**
+ * How long shutdown waits for the store to close before exiting without it.
+ * Well inside a pod's termination grace period after the drain and the
+ * graceful-close wait; a store left open is replayed from its log at the next
+ * boot, as after a crash.
+ */
+export const STORE_CLOSE_TIMEOUT_MS = 10_000;
 
 export function getOperationalState(): OperationalState {
    return operationalState;
@@ -41,7 +62,7 @@ export function markNotReady(): void {
  * On SIGTERM: fail readiness and drain for `shutdownDrainDurationSeconds`
  * while still accepting requests, then let `drainingGuard` refuse new ones,
  * close both servers, wait `shutdownGracefulCloseTimeoutSeconds`, close the
- * logger and exit.
+ * store, close the logger and exit.
  */
 export function registerSignalHandlers(
    server: Server | null,
@@ -50,6 +71,8 @@ export function registerSignalHandlers(
    shutdownGracefulCloseTimeoutSeconds: number = 0,
    /** Further listeners closed with the two above (the admin listener). */
    otherServers: Server[] = [],
+   /** Publisher's own database, closed after everything that writes to it. */
+   store?: StoreCloser,
 ): void {
    // K8s sends SIGKILL after terminationGracePeriodSeconds if this has not exited.
    process.once("SIGTERM", async () => {
@@ -60,6 +83,7 @@ export function registerSignalHandlers(
          shutdownDrainDurationSeconds,
          shutdownGracefulCloseTimeoutSeconds,
          otherServers,
+         store,
       );
    });
 }
@@ -78,6 +102,7 @@ export function drainAndShutdown(
    shutdownDrainDurationSeconds: number = 0,
    shutdownGracefulCloseTimeoutSeconds: number = 0,
    otherServers: Server[] = [],
+   store?: StoreCloser,
 ): Promise<void> {
    // SIGTERM and the root's shutdown() can both arrive; the second joins the
    // first instead of closing the servers and the SDK again.
@@ -87,6 +112,7 @@ export function drainAndShutdown(
       shutdownDrainDurationSeconds,
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
+      store,
    );
    return shutdownInProgress;
 }
@@ -97,6 +123,7 @@ async function drainThenClose(
    shutdownDrainDurationSeconds: number,
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[],
+   store: StoreCloser | undefined,
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
@@ -116,20 +143,23 @@ async function drainThenClose(
       mcpServer,
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
+      store,
    );
 }
 
 /**
  * The post-drain shutdown: close both servers, the OTel SDK and the worker
- * pool, wait the graceful-close window, close the logger, exit. Exported so
- * tests can check the ordering without a SIGTERM, which would leave
- * module-level state "draining" for sibling specs.
+ * pool, wait the graceful-close window, write the access records still
+ * waiting for their storage read, close the store, close the logger, exit.
+ * Exported so tests can check the ordering without a SIGTERM, which would
+ * leave module-level state "draining" for sibling specs.
  */
 export async function performGracefulShutdownAfterDrain(
    server: Server | null,
    mcpServer: Server | null,
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[] = [],
+   store?: StoreCloser,
 ): Promise<void> {
    const closeServer = (server: Server | null, name: string) =>
       new Promise<void>((resolve) => {
@@ -154,31 +184,23 @@ export async function performGracefulShutdownAfterDrain(
    ]);
 
    try {
+      // No prune may run its DELETEs against the logs store while it closes.
+      // Lazy-imported to keep the logs service out of this module's graph.
+      const { stopRetention } = await import(
+         "./service/logs/builtin_environment"
+      );
+      stopRetention();
+   } catch (_error) {
+      /* do nothing: stopping a timer never fails a shutdown */
+   }
+
+   try {
       // No build-plan retry may fire against an environment while the process
       // exits. Lazy-imported to keep the environment out of this module's graph.
       const { Environment } = await import("./service/environment");
       Environment.cancelAllPlanRefreshes();
    } catch (_error) {
       /* do nothing: cancelling retries never fails a shutdown */
-   }
-
-   try {
-      // The workload log's buffered records, now that no request can add one.
-      // Lazy-imported, like the pool below, to keep it out of this module's
-      // import graph.
-      const { stopWorkloadLogSink } = await import(
-         "./service/workload_log_store"
-      );
-      await stopWorkloadLogSink();
-   } catch (_error) {
-      /* do nothing: the store never fails a shutdown */
-   }
-
-   try {
-      await shutdownSDK();
-      logger.info("OpenTelemetry SDK shut down");
-   } catch (_error) {
-      /* do nothing */
    }
 
    try {
@@ -202,6 +224,33 @@ export async function performGracefulShutdownAfterDrain(
       );
    }
 
+   try {
+      // An access record still waiting for its storage read is written
+      // before the logger closes. Each wait is bounded at 2 s. Lazy-imported
+      // to keep the query service out of this module's graph.
+      const { flushPendingAccessRecords } = await import(
+         "./service/access_record"
+      );
+      await flushPendingAccessRecords();
+   } catch (_error) {
+      /* do nothing: a record that cannot be written never fails a shutdown */
+   }
+
+   try {
+      // After the access-record flush above: the SDK's shutdown exports the
+      // event records still queued, to the logs store and a collector, so a
+      // record written by that flush must reach it first.
+      await shutdownSDK();
+      logger.info("OpenTelemetry SDK shut down");
+   } catch (_error) {
+      /* do nothing */
+   }
+
+   // After everything that writes to it: a closed store is checkpointed, so
+   // the next process (on a root that outlives this one) opens it without a
+   // write-ahead log to replay.
+   if (store) await closeStore(store);
+
    // Last, so logs from the wait window still reach a transport; a later
    // logger call would warn "Attempt to write logs with no transports".
    try {
@@ -212,6 +261,45 @@ export async function performGracefulShutdownAfterDrain(
 
    process.exit(0);
 }
+
+/**
+ * Close the store within its bound. Never throws and never waits past the
+ * bound: a shutdown that cannot close the store still exits, and the next
+ * boot replays the log (counted there as an unclean previous close).
+ */
+async function closeStore(store: StoreCloser): Promise<void> {
+   const timeoutMs = store.timeoutMs ?? STORE_CLOSE_TIMEOUT_MS;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const timedOut = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+   });
+   try {
+      const outcome = await Promise.race([
+         store.close().then(() => "closed" as const),
+         timedOut,
+      ]);
+      if (outcome === "closed") {
+         logger.info("Publisher's own database closed");
+      } else {
+         logger.warn(
+            "Publisher's own database did not close in time; exiting without it",
+            { code: "store_close_timeout", timeoutMs },
+         );
+      }
+   } catch (error) {
+      // The error's class only, never its message, which can quote a value.
+      logger.warn(
+         "Publisher's own database could not be closed; exiting without it",
+         {
+            code: "store_close_failed",
+            cause: error instanceof Error ? error.name : typeof error,
+         },
+      );
+   } finally {
+      clearTimeout(timer);
+   }
+}
+
 /**
  * 503 for every request but health and metrics once draining has finished.
  * Must be registered before application routes.
@@ -236,26 +324,134 @@ export function drainingGuard(
    next();
 }
 
-export function registerHealthEndpoints(app: Express): void {
+/** A `/status` `loadErrors` entry, as the strict readiness probe reports it. */
+export type LoadProblem = NonNullable<
+   components["schemas"]["ServerStatus"]["loadErrors"]
+>[number];
+
+/** A `/status` `unrecoverable` entry, as strict liveness reads it. */
+export type UnrecoverableProblem = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
+>[number];
+
+/**
+ * Why `/health/liveness` fails, or undefined while it answers 200: the lost
+ * store always, and under `strict` any entry of the `unrecoverable` list
+ * `/status` reports. The probe and the list read one list, so they cannot
+ * disagree.
+ */
+export function livenessFailure(
+   strict: boolean,
+   unrecoverable: readonly UnrecoverableProblem[],
+): ErrorReason | undefined {
+   if (isStoreUnrecoverable()) return "STORE_UNRECOVERABLE";
+   return strict && unrecoverable.length > 0
+      ? "CONNECTION_UNRECOVERABLE"
+      : undefined;
+}
+
+export interface HealthEndpointOptions {
+   /**
+    * The environments and packages that did not load, and the packages
+    * serving a stale model: what `GET /health/readiness?strict=true` fails
+    * on. A listener that loads no packages (the standalone admin server)
+    * passes none, so strict readiness there is plain readiness.
+    */
+   loadProblems?: () => readonly LoadProblem[];
+   /**
+    * The connections held down until a restart, the list `/status` reports:
+    * what `GET /health/liveness?strict=true` fails on. A listener that
+    * serves no connections passes none.
+    */
+   unrecoverable?: () => readonly UnrecoverableProblem[];
+}
+
+export function registerHealthEndpoints(
+   app: Express,
+   options: HealthEndpointOptions = {},
+): void {
+   // Always 200, even with a liveness fault: an orchestrator's startup probe reads this.
    app.get("/health", (_req: Request, res: Response) => {
       res.status(200).json({
          status: "UP",
          components: {
-            livenessState: { status: "UP" },
+            livenessState: {
+               status: isStoreUnrecoverable() ? "DOWN" : "UP",
+            },
             readinessState: { status: ready ? "UP" : "DOWN" },
          },
          groups: ["livenessState", "readinessState"],
       });
    });
 
-   app.get("/health/liveness", (_req: Request, res: Response) => {
+   // 503 when the process cannot recover; `?strict=true` also fails while a
+   // connection cannot, which only a restart reopens. A reason code and
+   // nothing more, as readiness argues below: probes are often reachable where
+   // the API is not.
+   app.get("/health/liveness", (req: Request, res: Response) => {
+      const strict = parseBooleanParam(req.query.strict);
+      if (!strict.ok) {
+         res.status(400).json({
+            message: invalidBooleanMessage(
+               "strict",
+               req.query.strict,
+               "GET",
+               "/health/liveness",
+            ),
+         });
+         return;
+      }
+      const reason = livenessFailure(
+         strict.value,
+         strict.value ? (options.unrecoverable?.() ?? []) : [],
+      );
+      if (reason) {
+         res.status(503).json({ status: "DOWN", reason });
+         return;
+      }
       res.status(200).json({ status: "UP" });
    });
 
-   app.get("/health/readiness", (_req: Request, res: Response) => {
-      const isReady = ready;
-      res.status(isReady ? 200 : 503).json({
-         status: isReady ? "UP" : "DOWN",
-      });
+   // `?strict=true` also fails (503) while any configured environment or
+   // package failed to load, or a package serves a stale model after a failed
+   // reload. Without it, the probe is 200 once the server is ready, whatever
+   // loaded: one bad package must not take a pod out of rotation for its
+   // healthy siblings. The body names each entry and nothing more: probes
+   // are often reachable where the API is not, and a load error's message can
+   // quote model source or a driver's text, so the causes stay on /status.
+   app.get("/health/readiness", (req: Request, res: Response) => {
+      const strict = parseBooleanParam(req.query.strict);
+      if (!strict.ok) {
+         res.status(400).json({
+            message: invalidBooleanMessage(
+               "strict",
+               req.query.strict,
+               "GET",
+               "/health/readiness",
+            ),
+         });
+         return;
+      }
+      if (!ready) {
+         res.status(503).json({ status: "DOWN" });
+         return;
+      }
+      const problems = strict.value ? (options.loadProblems?.() ?? []) : [];
+      if (problems.length > 0) {
+         res.status(503).json({
+            status: "DOWN",
+            loadErrors: problems.map((problem) => ({
+               environment: problem.environment,
+               ...(problem.package !== undefined
+                  ? { package: problem.package }
+                  : {}),
+               stale: problem.stale === true,
+            })),
+            details:
+               "GET /api/v0/status names the cause of each under loadErrors.",
+         });
+         return;
+      }
+      res.status(200).json({ status: "UP" });
    });
 }

@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "orders.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "orders.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sim_weekly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "weekly"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/sim/orders.malloy": "persist",
       "weekly@<hammer>/sim/orders.malloy": "persist"
@@ -66,8 +85,7 @@
     "sources": {
       "daily@<hammer>/sim/orders.malloy": {
         "annotationFields": {
-          "name": "sim_daily",
-          "storage": "lake"
+          "name": "sim_daily"
         },
         "columns": [
           {
@@ -87,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sim_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3",
         "sourceID": "daily@<hammer>/sim/orders.malloy",
@@ -94,8 +118,7 @@
       },
       "weekly@<hammer>/sim/orders.malloy": {
         "annotationFields": {
-          "name": "sim_weekly",
-          "storage": "lake"
+          "name": "sim_weekly"
         },
         "columns": [
           {
@@ -111,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sim_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179",
         "sourceID": "weekly@<hammer>/sim/orders.malloy",

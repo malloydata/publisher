@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 | --- | --- | --- |
 | [Bun](https://bun.sh/) | ≥ 1.4.4 | Primary runtime + package manager |
 | [Node.js](https://nodejs.org/) | ≥ 20 | DuckDB postinstall scripts and the `npx @malloy-publisher/server` bin shebang |
-| [Python](https://www.python.org/) | ≥ 3.12 | Only if you build the Python client (`packages/python-client`) |
+| [Python](https://www.python.org/) | ≥ 3.12 | Only to run the skills' Python tests (`bun run test:skills-python`) |
 | Java | ≥ 21 (Corretto recommended) | Only if you regenerate API clients via `bun run generate-api-types` |
 
 The repo ships a `.tool-versions` file compatible with [mise](https://mise.jdx.dev/) and
@@ -35,7 +35,7 @@ samples, see [configuration.md](configuration.md#bring-your-own-config).
 > bun run build && bun run start -- --watch-env examples
 > ```
 >
-> (or set `PUBLISHER_WATCH=examples`). Watch mode mounts the packages in place as symlinks, which happens
+> (or set `PUBLISHER_WATCH_ENVIRONMENTS=examples`). Watch mode mounts the packages in place as symlinks, which happens
 > when the environment is first loaded: on a fresh server root, or on any boot with `--init`. If you
 > already started the env without `--watch-env`, its packages were copied into `publisher_data/` and
 > edits to `examples/` will not show up, so run once with both flags together, `--watch-env examples
@@ -115,6 +115,10 @@ registered in a Bun preload. Run them from that package (`cd packages/sdk &&
 bun test`) rather than from the repo root, since Bun reads `bunfig.toml` from
 the working directory. `packages/sdk/test/README.md` covers the patterns.
 
+A change to `get_context` retrieval (`packages/server/src/retrieval/`) is checked by the retrieval
+replay, which compares the whole response of a fixed set of calls with committed snapshots.
+[retrieval-replay.md](retrieval-replay.md) covers running it and re-recording.
+
 `make typecheck` (and the underlying `bun run typecheck`) depends on the SDK's emitted `.d.ts` files,
 which in turn depend on the OpenAPI codegen. On a fresh clone, build first — either with `make build`
 (full SDK + app + server bundle), or with the targeted minimum:
@@ -137,4 +141,4 @@ After that, `bun run typecheck` works on its own as long as the SDK build artifa
 ## Contributing
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for committers, the Developer Certificate of Origin
-sign-off, code-review process, and the Python SDK regeneration workflow.
+sign-off, and code-review process.

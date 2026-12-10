@@ -13,9 +13,9 @@ import {
    notBuiltMessage,
    plannedSourceNamed,
 } from "../../../test_helpers/materialization_fixture";
-import { makeDigest, Runtime } from "@malloydata/malloy";
+import { Runtime } from "@malloydata/malloy";
 import { duckdbTestConnections } from "../../../test_helpers/incremental_test_harness";
-import { addressSQL, buildSQLOf, computeSourceEntityId } from "./build_plan";
+import { addressSQL, buildSQLOf, computeSourceEntityId } from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
@@ -57,7 +57,6 @@ source: raw is duckdb.sql("""
 `;
 
    const packages = planPackages({}, { keepIncrementalUnbuildable: true });
-   const settings = packages.settings;
 
    /** The generated build source, presented under the author's sourceID. */
    function generated(c: Awaited<ReturnType<typeof compilePackageBuildPlan>>) {
@@ -68,7 +67,7 @@ source: raw is duckdb.sql("""
    }
 
    const ORDERS = `${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw extend {
   where: org_id = $ORG_ID, s != 'zz'
   dimension: big is amount > 10
@@ -161,7 +160,7 @@ source: orders is raw extend {
 import { orders__mat__base is orders } from 'm.malloy.0.materialize-build.malloy'
 import { ORG_ID } from 'm.malloy'
 
-#@ persist name="orders" storage="lake"
+#@ persist name="orders"
 source: orders__mat is orders__mat__base -> {
   select:
     id,
@@ -184,7 +183,7 @@ source: orders__mat is orders__mat__base -> {
                "g.malloy": HEAD,
                "m.malloy": `##! experimental { givens }
 import { raw, ORG_ID } from 'g.malloy'
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw extend { where: org_id = $ORG_ID }
 `,
             });
@@ -208,7 +207,7 @@ source: orders is raw extend { where: org_id = $ORG_ID }
          "leaves a source with no given-reading where: exactly as it was",
          async () => {
             const { c } = await packages.plan(`${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw extend { where: s != 'zz' }
 `);
             const plan = Object.values(materializePlansIn(c) ?? {})[0];
@@ -222,6 +221,8 @@ source: orders is raw extend { where: s != 'zz' }
    });
 
    describe("P2: what is refused rather than left out", () => {
+      /** The refusal record's reason of the last {@link refusal}. */
+      let lastReason: string | undefined;
       async function refusal(text: string): Promise<string> {
          const { c } = await packages.plan(text);
          // Nothing is planned for it, and so nothing is built.
@@ -242,6 +243,8 @@ source: orders is raw extend { where: s != 'zz' }
          );
          expect(plans).toEqual([]);
          expect(refused).toHaveLength(1);
+         const { outcome } = refused[0];
+         lastReason = "refused" in outcome ? outcome.refused.reason : undefined;
          return refused[0].reason;
       }
 
@@ -254,7 +257,7 @@ source: scoped is raw extend { where: org_id = $ORG_ID }
 `,
                "m.malloy": `##! experimental { givens }
 import "b.malloy"
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped extend { dimension: big is amount > 10 }
 `,
             });
@@ -279,7 +282,7 @@ source: orders is scoped extend { dimension: big is amount > 10 }
             expect(
                await refusal(`${HEAD}
 source: orgs is duckdb.sql("select 1 as org_id") extend { primary_key: org_id }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw extend {
   join_one: orgs with org_id
   dimension: org is orgs.org_id
@@ -287,6 +290,8 @@ source: orders is raw extend {
 }
 `),
             ).toContain("does not store");
+            // The term, not the build, is the fix: its own reason.
+            expect(lastReason).toBe("given_where_over_unstored_field");
          },
          { timeout: 30000 },
       );
@@ -303,7 +308,7 @@ source: orders is raw extend {
             columns: [
                { dimension: "org_id", column: "org_id", computed: false },
             ],
-            persist: { name: "orders", storage: "lake" },
+            persist: { name: "orders" },
             declaration: {
                url: "file:///pkg/m.malloy",
                range: {
@@ -357,11 +362,11 @@ source: orders is raw extend {
             // inlined, so `b`'s build would read `a` (a reference join is not
             // built); a given read through an inlined join refuses `b` at plan
             // (P9), before the eligibility gate that refused it as
-            // `given_in_persisted_query` would see its build.
+            // `reads_given` would see its build.
             const text = `${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: a is raw extend { where: org_id = $ORG_ID }
-#(materialize) storage="lake" inline=["aa"]
+#(materialize) inline=["aa"]
 source: b is raw -> { select: id, org_id } extend {
   join_one: aa is a on aa.id = id
   where: org_id = $ORG_ID
@@ -399,7 +404,7 @@ given: ORG_ID :: number is 1
 source: raw is duckdb.sql("select 1 as org_id, 'a' as s")
 #@ persist name="base_t"
 source: base is raw -> { select: org_id, s }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base -> { select: org_id, s } extend { where: org_id = $ORG_ID }
 `);
             expect(Object.keys(materializePlansIn(c) ?? {})).toEqual([]);
@@ -419,7 +424,7 @@ source: orders is base -> { select: org_id, s } extend { where: org_id = $ORG_ID
          "refuses a term the served copy would not keep (a parenthesised head), so no table is built for nothing",
          async () => {
             const { c } = await packages.plan(`${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is (raw extend { where: org_id = $ORG_ID }) extend {
   dimension: big is amount > 10
 }
@@ -442,7 +447,7 @@ source: dated is duckdb.sql("""
          "plans a given term and a rolling window on one list, and leaves only the given term out of the build",
          async () => {
             const { c } = await packages.plan(`${DATED}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is dated extend {
   where: t >= now - 30 days
   where: org_id = $ORG_ID
@@ -469,7 +474,7 @@ source: orders is dated extend {
          "refuses a term that reads both a given and the current time",
          async () => {
             const { c } = await packages.plan(`${DATED}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is dated extend {
   where: org_id = $ORG_ID and t >= now - 30 days
 }
@@ -485,13 +490,13 @@ source: orders is dated extend {
       );
    });
 
-   describe("one re-address: P2 adds none, P12 still moves only storage=", () => {
+   describe("one re-address: P2 adds none", () => {
       it(
          "addresses a current-time where: over now unsubstituted, so a later literal now moves nothing",
          async () => {
             const text = `${HEAD}
 source: dated is duckdb.sql("""select 1 as id, timestamp '2026-01-01' as t""")
-#(materialize) storage="lake"
+#(materialize)
 source: orders is dated extend { where: t >= now - 30 days }
 `;
             const first = generated((await packages.plan(text)).c);
@@ -500,44 +505,6 @@ source: orders is dated extend { where: t >= now - 30 days }
             expect(sql).not.toMatch(/20\d\d-\d\d-\d\d \d\d:\d\d/);
             const second = generated((await packages.plan(text)).c);
             expect(addressSQL(second.source, second.target)).toBe(sql);
-         },
-         { timeout: 30000 },
-      );
-
-      it(
-         "moves a storage= source with a stripped term once under the switch, by its destination alone",
-         async () => {
-            // The address reads the switch when it is computed, so each is
-            // computed under its own setting.
-            const addressUnder = async (env: Record<string, string>) => {
-               settings({ PERSIST_STORAGE_MODE: "on", ...env });
-               const { c } = await packages.plan(ORDERS);
-               const g = generated(c);
-               return {
-                  sql: addressSQL(g.source, g.target),
-                  id: computeSourceEntityId(
-                     g.source,
-                     c.connectionDigests,
-                     g.target,
-                  ),
-                  digest: c.connectionDigests.duckdb,
-                  plain: makeDigest(
-                     c.connectionDigests.duckdb,
-                     addressSQL(g.source, g.target),
-                  ),
-               };
-            };
-            const off = await addressUnder({});
-            const on = await addressUnder({
-               PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true",
-            });
-            // Same build SQL either way: the switch moves the address, not the build.
-            expect(on.sql).toBe(off.sql);
-            expect(off.id).toBe(off.plain);
-            expect(on.id).toBe(
-               makeDigest(on.digest, `${on.sql}\n-- stored in: lake`),
-            );
-            expect(on.id).not.toBe(off.id);
          },
          { timeout: 30000 },
       );
@@ -586,7 +553,7 @@ source: scoped is raw extend { where: org_id = $ORG_ID }
          [
             "one extend up",
             `${SCOPED}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped extend { measure: n is count() }
 `,
          ],
@@ -595,7 +562,7 @@ source: orders is scoped extend { measure: n is count() }
             `${SCOPED}
 source: mid is scoped extend { dimension: tag is 'x' }
 source: upper_mid is mid extend { measure: total is amount.sum() }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is upper_mid extend { measure: n is count() }
 `,
          ],
@@ -603,7 +570,7 @@ source: orders is upper_mid extend { measure: n is count() }
             "through a bare rename",
             `${SCOPED}
 source: scoped2 is scoped
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped2 extend { measure: n is count() }
 `,
          ],
@@ -614,12 +581,12 @@ source: orders is scoped2 extend { measure: n is count() }
                "ORG_ID :: number is 1\n  MIN_AMT :: number is 0",
             )}
 source: scoped is raw extend { where: org_id = $ORG_ID }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped extend { where: amount >= $MIN_AMT }
 `,
          ],
          [
-            "colocated",
+            "database",
             `${SCOPED}
 #(materialize) name="orders"
 source: orders is scoped extend { measure: n is count() }
@@ -631,7 +598,7 @@ source: orders is scoped extend { measure: n is count() }
                "base.malloy": SCOPED,
                "m.malloy": `##! experimental.givens
 import "base.malloy"
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped extend { measure: n is count() }
 `,
             },
@@ -656,13 +623,16 @@ source: orders is scoped extend { measure: n is count() }
          "refuses an extension of a materialized parent whose term it inherits, and plans the parent",
          async () => {
             const { c } = await packages.plan(`${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: parent is raw extend { where: org_id = $ORG_ID }
-#(materialize) storage="lake"
+#(materialize)
 source: child is parent extend { dimension: tag is 'x' }
 `);
             expect(materializePlanNamed(c, "child")).toBeUndefined();
-            expect(notBuiltMessage(c, "child")).toContain(MOVE_WHERE);
+            // Never over the raw chain: its rows depend on the caller.
+            expect(notBuiltMessage(c, "child")).toContain(
+               "one shared table cannot serve every caller",
+            );
             const parent = materializePlanNamed(c, "parent");
             expect(parent?.readTimeTerms?.map((t) => t.code)).toEqual([
                "org_id = $ORG_ID",
@@ -678,7 +648,7 @@ source: child is parent extend { dimension: tag is 'x' }
                "ORG_ID :: number is 1",
                `ORG_ID :: number is ${org}`,
             )}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw extend {
   where: org_id = $ORG_ID
   dimension: mine is org_id = $ORG_ID
@@ -713,7 +683,7 @@ source: orders is raw extend {
          async () => {
             const { c } = await packages.plan(`${HEAD}
 source: scoped is raw extend { dimension: mine is org_id = $ORG_ID }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped extend { measure: n is count() }
 `);
             expect(materializePlanNamed(c, "orders")).toBeUndefined();
@@ -730,7 +700,7 @@ source: scoped is raw extend {
   dimension: is_mine is org_id = $ORG_ID
   where: is_mine
 }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is scoped extend { measure: n is count() }
 `);
             expect(materializePlanNamed(c, "orders")).toBeUndefined();
@@ -745,7 +715,7 @@ source: orders is scoped extend { measure: n is count() }
             const { c } = await packages.plan(`${HEAD}
 source: timed is duckdb.sql("select 1 as id, timestamp '2026-01-01 03:00:00' as ts")
 source: base is timed extend { dimension: ts_day is ts.day }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend { measure: n is count() }
 `);
             const p = materializePlanNamed(c, "orders");
@@ -778,7 +748,7 @@ source: orders is scoped extend {
             columns: [
                { dimension: "org_id", column: "org_id", computed: false },
             ],
-            persist: { name: "orders", storage: "lake" },
+            persist: { name: "orders" },
             declaration: {
                url,
                range: {
@@ -840,7 +810,7 @@ source: raw is duckdb.sql("""
 
    const ORDERS = `${HEAD}
 source: base is raw extend { dimension: base_hour is hour(ts) }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   dimension: mine is org_id = $ORG_ID
   dimension: label is pick 'me' when mine else 'other'
@@ -903,7 +873,15 @@ source: orders is base extend {
             expect(sql).not.toMatch(/=\s*1\b/);
             const outcome = await computePackageBuildPlan(pkg);
             expect(outcome.plan?.refusedSources?.[p!.sourceID]).toBeUndefined();
-            expect(outcome.sourceEligibility?.eligible).toContain(p!.sourceID);
+            expect(
+               outcome.databaseSourceEligibility.eligibleEntityIds.has(
+                  computeSourceEntityId(
+                     source!,
+                     c.connectionDigests,
+                     targetsIn(c)?.[p!.sourceID],
+                  ),
+               ),
+            ).toBe(true);
          },
          { timeout: 30000 },
       );
@@ -914,7 +892,7 @@ source: orders is base extend {
             const { c } = await packages.plan(`${HEAD}
 source: base is raw extend { dimension: mine is org_id = $ORG_ID }
 source: mid is base extend { dimension: big is amount > 10 }
-#(materialize) storage="lake"
+#(materialize)
 source: orders is mid extend { measure: n is count() }
 `);
             expect(materializePlanNamed(c, "orders")).toBeUndefined();
@@ -934,7 +912,7 @@ source: base is raw extend { dimension: mine is org_id = $ORG_ID }
 `,
                "m.malloy": `##! experimental { givens access_modifiers }
 import "b.malloy"
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend { measure: n is count() }
 `,
             });
@@ -951,7 +929,7 @@ source: orders is base extend { measure: n is count() }
          "leaves out a dimension reading the given its own where: reads (the IR walk finds it)",
          async () => {
             const { c } = await packages.plan(`${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: scoped is raw extend {
   where: org_id = $ORG_ID
   dimension: mine is org_id = $ORG_ID
@@ -1044,7 +1022,7 @@ source: orgs is duckdb.sql("select 1 as org_id, 'x' as name") extend {
   primary_key: org_id
   dimension: is_mine is org_id = $ORG_ID
 }
-#(materialize) storage="lake" inline=["orgs"]
+#(materialize) inline=["orgs"]
 source: orders is raw extend {
   join_one: orgs with org_id
 }

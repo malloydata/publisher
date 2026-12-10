@@ -27,6 +27,9 @@ const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * compile, or compiles as the keyword: `date` is a type, `count` an aggregate,
  * `source` a declaration. A spec pins this list against Malloy's own lexer, so
  * a keyword Malloy adds fails the build here rather than a generated model.
+ * The lexer reads a timeframe with or without a plural `s` (`minute`,
+ * `minutes`), which its keyword table does not spell, so the plurals are here
+ * too; a second spec compiles every word bare to pin them.
  */
 export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "all",
@@ -42,6 +45,7 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "count",
    "date",
    "day",
+   "days",
    "desc",
    "distinct",
    "else",
@@ -56,6 +60,7 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "full",
    "has",
    "hour",
+   "hours",
    "import",
    "in",
    "include",
@@ -68,7 +73,9 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "max",
    "min",
    "minute",
+   "minutes",
    "month",
+   "months",
    "not",
    "now",
    "null",
@@ -79,8 +86,10 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "private",
    "public",
    "quarter",
+   "quarters",
    "right",
    "second",
+   "seconds",
    "source",
    "sql",
    "string",
@@ -94,9 +103,11 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "true",
    "virtual",
    "week",
+   "weeks",
    "when",
    "with",
    "year",
+   "years",
 ]);
 
 /**
@@ -245,6 +256,31 @@ export function annotationValue(value: string): string {
 }
 
 /**
+ * A note as Malloy source, written at the start of a line, from its text as
+ * Malloy reads it back (`Annotations.texts()`): a line note as it is,
+ * without its line break; a block note (`#|…`, `##|…`) as its opening line,
+ * its body and its closer (`|#`, `|##`) on a line of its own. Malloy closes
+ * a block only on a closer at its opener's column, here the first, so every
+ * body line but an empty one is indented two spaces: no body text can close
+ * the note or be read as anything but the note. The indent is the body's
+ * common indent, which Malloy strips, so the note reads back as its text. A
+ * body of whitespace alone has no common indent to strip, and no text that
+ * could close it, so it is written as it is.
+ */
+export function noteSource(text: string): string {
+   const block = /^(##?)\|/.exec(text);
+   if (!block) return text.replace(/\r?\n$/, "");
+   const [opener, ...body] = text.replace(/\r\n/g, "\n").split("\n");
+   const closer = block[1] === "##" ? "|##" : "|#";
+   const indent = body.some((line) => /\S/.test(line)) ? "  " : "";
+   return [
+      opener,
+      ...body.map((line) => (line === "" ? "" : `${indent}${line}`)),
+      closer,
+   ].join("\n");
+}
+
+/**
  * A comparison of a field with the current time, `<field> <op> now [± <n>
  * <unit>s]`, as a `where:` term re-applies a rolling window at read. Every part
  * is checked against a closed set (the field is quoted as an identifier), so
@@ -284,6 +320,23 @@ export function numberLiteral(text: string): string {
       throw new Error(`not a Malloy number literal: ${JSON.stringify(text)}`);
    }
    return text;
+}
+
+/** A date, `YYYY-MM-DD`, and a timestamp, the date and `HH:MM[:SS[.fff]]`. */
+const DATE_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const TIMESTAMP_TEXT =
+   /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$/;
+
+/**
+ * A Malloy date or timestamp literal (`@2024-01-01`, `@2024-01-01 10:20:30`)
+ * for a value read back from a compiled literal. Throws on anything else, a
+ * zone included, so nothing but a plain time literal is spliced as one.
+ */
+export function timeLiteral(type: "date" | "timestamp", text: string): string {
+   if (!(type === "date" ? DATE_TEXT : TIMESTAMP_TEXT).test(text)) {
+      throw new Error(`not a Malloy ${type} literal: ${JSON.stringify(text)}`);
+   }
+   return `@${text}`;
 }
 
 /**

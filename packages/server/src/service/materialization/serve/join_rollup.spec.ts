@@ -5,12 +5,14 @@ import { describe, expect, it } from "bun:test";
 import type { SourceJoin } from "../text/source_map";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import type { QueryLevelFacts } from "../../governance/ir/prepared_query";
+import type { KeyType } from "../../governance/ir/key_type";
 import {
    checkJoinCoverage,
    joinedKeyProblem,
    joinRollupBranches,
    parentKeyProblem,
    unmatchedRowProblem,
+   wideIntegerKeyDetail,
 } from "./join_rollup";
 
 const CHILD = "segments@file:///p/m.malloy";
@@ -22,7 +24,10 @@ function join(over: Partial<SourceJoin> = {}): SourceJoin {
       connection: "duckdb",
       sourceID: CHILD,
       primaryKey: "seg_id",
+      arguments: {},
       keyColumn: "flight_id",
+      keySides: undefined,
+      keyComponents: { problem: { shape: "term", reads: [] } },
       baseKey: "id",
       condition: { joins: new Set(["segments"]), nested: false },
       fields: [],
@@ -30,7 +35,10 @@ function join(over: Partial<SourceJoin> = {}): SourceJoin {
    };
 }
 
-const leaf = (aggregate: "sum" | "count" | "min" | "max", expr: unknown) => ({
+const leaf = (
+   aggregate: "sum" | "count" | "min" | "max" | "distinct",
+   expr: unknown,
+) => ({
    column: "x__partial",
    leaf: { aggregate, expr, reads: [], joinPath: [] },
 });
@@ -129,7 +137,9 @@ describe("joinRollupBranches", () => {
    it("refuses, with reasons, what the rollup's rows cannot stand in for", () => {
       const code = (j: SourceJoin, p?: RollupVariantPlan, f?: Set<string>) =>
          legsOf(j, p, f)[0]?.refusal?.code;
-      expect(code(join(), plan({ baseGated: true }))).toBe("rollup_contract");
+      expect(code(join(), plan({ baseGated: true }))).toBe(
+         "rollup_row_level_gate",
+      );
       expect(code(join({ keyColumn: undefined }))).toBe(
          "rollup_count_semantics",
       );
@@ -150,6 +160,85 @@ describe("joinRollupBranches", () => {
       // A join key reached through the joined source's own join_many.
       expect(code(join(), plan({ fanOutDimensions: ["flight_id"] }))).toBe(
          "rollup_grain_too_coarse",
+      );
+   });
+
+   it("refuses a join invoking its source with arguments other than its defaults (#2160's rule)", () => {
+      const lit = (literal: string) => ({
+         value: { node: "stringLiteral", literal },
+      });
+      const declared = { parameters: { k: lit("p") } };
+      const refusal = (j: SourceJoin, declaration: unknown) =>
+         joinRollupBranches(
+            [j],
+            new Map([[CHILD, [plan()]]]),
+            new Set(),
+            "id",
+            () => declaration,
+         )[0]?.refusal;
+      // The defaults, written out or filled in by the compiler.
+      expect(refusal(join({ arguments: { k: lit("p") } }), declared)).toBe(
+         undefined,
+      );
+      const bound = refusal(join({ arguments: { k: lit("q") } }), declared);
+      expect(bound?.code).toBe("rollup_count_semantics");
+      expect(bound?.callerDetail).toBe(
+         "`segments` joins `segments` with arguments (`k`), and the rollup " +
+            "of `segments` was built over it as declared, at its default " +
+            "arguments, so its rows are not the rows the join reads; the join " +
+            "answers live. Remove the arguments to read the join from its rollup",
+      );
+      // Fail closed: a declaration that cannot be read.
+      expect(
+         refusal(join({ arguments: { k: lit("p") } }), undefined)?.code,
+      ).toBe("rollup_count_semantics");
+      // A join whose compiled field records no `arguments` at all (a source
+      // with no parameters), or an empty record: nothing bound.
+      const { arguments: _none, ...bare } = join();
+      expect(refusal(bare as SourceJoin, undefined)).toBeUndefined();
+      expect(refusal(join({ arguments: {} }), declared)).toBeUndefined();
+   });
+
+   it("refuses a join whose key sides may not compare in one type (#2160's rule)", () => {
+      const sides = (
+         joined: KeyType | undefined,
+         joining: KeyType | undefined,
+      ): SourceJoin["keySides"] => ({
+         joined,
+         joining: { label: { field: "id" }, type: joining },
+      });
+      const detail = (keySides: SourceJoin["keySides"]) =>
+         legsOf(join({ keySides }))[0]?.refusal;
+      const bigint = { type: "number", numberType: "bigint" };
+      const double = { type: "number", numberType: "float" };
+      expect(detail(sides(bigint, bigint))).toBeUndefined();
+      // An integer against a bigint widens exactly.
+      expect(
+         detail(sides(bigint, { type: "number", numberType: "integer" })),
+      ).toBeUndefined();
+      const across = detail(sides(double, bigint));
+      expect(across?.code).toBe("rollup_count_semantics");
+      expect(across?.callerDetail).toBe(
+         "`segments` compares `segments.flight_id` (number, float or decimal) " +
+            "to `id` (number, bigint), so the warehouse converts one to the " +
+            "other's type before comparing, and a row of its rollup, grouped " +
+            "in its key's own type, can meet source rows the join does not; " +
+            "the join answers live. Join on fields of exactly one type, such " +
+            "as a dimension that casts one side to the other's type, to read " +
+            "the join from its rollup",
+      );
+      expect(detail(sides(bigint, { type: "number" }))?.callerDetail).toContain(
+         "to `id` (number, of a width the model does not record), so its rollup cannot be shown to meet the rows the join does;",
+      );
+      expect(
+         detail(sides({ type: "sql native", rawType: "UUID" }, undefined))
+            ?.callerDetail,
+      ).toBe(
+         "`segments` is keyed on `segments.flight_id` (sql native, UUID), " +
+            "which is not a string, number, boolean, date, timestamp or " +
+            "timestamptz, the types a rollup's key is proven for, so the join " +
+            "answers live. Key it on a column of one of those types to read " +
+            "the join from its rollup",
       );
    });
 
@@ -281,6 +370,19 @@ describe("unmatchedRowProblem", () => {
       )[0]!.branch;
    };
    const read = new Set(["seg_miles"]);
+
+   it("declines a distinct count, which a rollup answers only on its own source", () => {
+      const distinct = withPartials([
+         leaf("distinct", {
+            kind: "call",
+            name: "count",
+            args: [{ kind: "path", path: ["miles"] }],
+         }),
+      ]);
+      expect(unmatchedRowProblem(distinct, read, isColumn, noJoin)).toBe(
+         "`segments.seg_miles` is a distinct count, which a rollup answers only on its own source, not through a join",
+      );
+   });
 
    it("declines a min or max of a value that is not NULL on an unmatched parent", () => {
       const constant = withPartials([
@@ -587,6 +689,54 @@ describe("joinedKeyProblem", () => {
             "seg_id",
             "repeated",
          ),
+      ).toBeUndefined();
+   });
+});
+
+describe("wideIntegerKeyDetail", () => {
+   const bigint = { type: "number", numberType: "bigint" };
+   const keyed = (joining: KeyType) =>
+      join({
+         keySides: {
+            joined: bigint,
+            joining: { label: { field: "id" }, type: joining },
+         },
+      });
+   const typed = (t: string | undefined) => () => t;
+
+   it("reads the rollup of a bigint key its build stored as a narrower integer", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "duckdb", typed("BIGINT")),
+      ).toBeUndefined();
+   });
+
+   it("answers live when the rollup's key is a 128-bit integer, or its type is unknown", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "duckdb", typed("HUGEINT")),
+      ).toBe(
+         "the rollup's key `segments.flight_id` is a 128-bit integer " +
+            "(HUGEINT), whose comparison with the query's key can't be " +
+            "checked (DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE); " +
+            "the join answers live",
+      );
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "duckdb", typed(undefined)),
+      ).toMatch(/whose native type its rollup did not record/);
+   });
+
+   it("answers live when the joined source records no dialect", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), undefined, typed("BIGINT")),
+      ).toMatch(/whose dialect is not recorded/);
+   });
+
+   it("needs nothing for an integer side, or on a dialect with no unsigned 128-bit integer", () => {
+      const integer = { type: "number", numberType: "integer" };
+      expect(
+         wideIntegerKeyDetail(keyed(integer), "duckdb", typed("UHUGEINT")),
+      ).toBeUndefined();
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "postgres", typed(undefined)),
       ).toBeUndefined();
    });
 });

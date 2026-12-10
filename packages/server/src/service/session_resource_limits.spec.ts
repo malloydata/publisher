@@ -10,11 +10,16 @@ import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { applySessionResourceLimits } from "./connection";
-import { createIsolatedBuildSession } from "./materialization/run/materialization_build_session";
-import { applyExtensionSessionSettings } from "./connection";
+import {
+   applyExtensionSessionSettings,
+   applySessionResourceLimits,
+} from "./duckdb_session_setup";
+import {
+   applyLoadSessionSettings,
+   createIsolatedBuildSession,
+} from "./materialization/run/materialization_build_session";
 import { DuckDBConnection as MetadataStoreConnection } from "../storage/duckdb/DuckDBConnection";
-import { assertDuckDBResourceConfig } from "../config";
+import { assertDuckDBResourceConfig, duckDBByteSize } from "../config";
 import { installSettings } from "../test_helpers/settings_env";
 
 let restoreSettings: (() => void) | undefined;
@@ -41,33 +46,108 @@ function recorder(): { conn: DuckDBConnection; sql: string[] } {
    return { conn, sql };
 }
 
+describe("duckDBByteSize", () => {
+   it.each([
+      ["1.5GB", 1.5e9],
+      ["1GiB", 2 ** 30],
+      ["512 MB", 512e6],
+      ["512mib", 512 * 2 ** 20],
+      ["100B", 100],
+      ["2TB", 2e12],
+   ])("reads %s as DuckDB does", (size, bytes) => {
+      expect(duckDBByteSize(size)).toBe(bytes);
+   });
+
+   it("refuses what DuckDB would not take as a size", () => {
+      for (const bad of ["", "off", "1", "0GB", "GB", "1.5 XB"]) {
+         expect(() => duckDBByteSize(bad)).toThrow(/Not a DuckDB size/);
+      }
+   });
+});
+
+describe("applyLoadSessionSettings", () => {
+   const settingsFor = async (memoryLimit?: string): Promise<string[]> => {
+      installEnv(
+         memoryLimit === undefined
+            ? {}
+            : { PUBLISHER_DUCKDB_MEMORY_LIMIT: memoryLimit },
+      );
+      const { conn, sql } = recorder();
+      await applyLoadSessionSettings(conn);
+      return sql;
+   };
+
+   it("caps a load at 1.5GB of memory and 6GiB of spill when the operator set no limit", async () => {
+      expect(await settingsFor()).toEqual([
+         "SET memory_limit='1.5GB'",
+         "SET max_temp_directory_size='6GiB'",
+         "SET preserve_insertion_order=false",
+         "SET enable_http_metadata_cache=true",
+      ]);
+   });
+
+   it("takes the operator's memory limit when it is the smaller", async () => {
+      expect((await settingsFor("512MB"))[0]).toBe("SET memory_limit='512MB'");
+      expect((await settingsFor("1GiB"))[0]).toBe("SET memory_limit='1GiB'");
+   });
+
+   it("keeps its own cap when the operator's limit is larger, equal, or off", async () => {
+      for (const limit of ["4GB", "1500MB", "off"]) {
+         expect((await settingsFor(limit))[0]).toBe("SET memory_limit='1.5GB'");
+      }
+   });
+
+   it("leaves the spill cap at its default when the general limit is set", async () => {
+      expect((await settingsFor("512MB"))[1]).toBe(
+         "SET max_temp_directory_size='6GiB'",
+      );
+   });
+
+   it("takes the admin caps; a memory cap above the general limit is held to it", async () => {
+      installEnv({
+         PUBLISHER_ADMIN_MEMORY_LIMIT: "3GB",
+         PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE: "20GB",
+         PUBLISHER_DUCKDB_MEMORY_LIMIT: "2GB",
+      });
+      const { conn, sql } = recorder();
+      await applyLoadSessionSettings(conn);
+      expect(sql.slice(0, 2)).toEqual([
+         "SET memory_limit='2GB'",
+         "SET max_temp_directory_size='20GB'",
+      ]);
+   });
+});
+
 describe("applySessionResourceLimits", () => {
-   it("issues nothing when neither is configured", async () => {
+   /** What the funnel issues on every session (`duckdb.bulkDeallocationFlushThreshold`, 64MB by default). */
+   const FLUSH = "SET allocator_bulk_deallocation_flush_threshold = '64MB'";
+
+   it("issues only the allocator flush threshold when neither limit is configured", async () => {
       installEnv({});
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual([]);
+      expect(sql).toEqual([FLUSH]);
    });
 
    it("sets a flat memory limit verbatim", async () => {
       installEnv({ PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB" });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual(["SET memory_limit = '1GB'"]);
+      expect(sql).toEqual(["SET memory_limit = '1GB'", FLUSH]);
    });
 
    it("treats `off` as unset, so a large single-session host can opt out", async () => {
       installEnv({ PUBLISHER_DUCKDB_MEMORY_LIMIT: "off" });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual([]);
+      expect(sql).toEqual([FLUSH]);
    });
 
    it("sets the configured temp directory", async () => {
       installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill" });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual(["SET temp_directory = '/var/spill'"]);
+      expect(sql).toEqual(["SET temp_directory = '/var/spill'", FLUSH]);
    });
 
    it("prefers a session-owned directory over the configured default", async () => {
@@ -75,7 +155,7 @@ describe("applySessionResourceLimits", () => {
       installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill" });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn, { tempDirectory: "/tmp/build-1" });
-      expect(sql).toEqual(["SET temp_directory = '/tmp/build-1'"]);
+      expect(sql).toEqual(["SET temp_directory = '/tmp/build-1'", FLUSH]);
    });
 
    it("sets temp_directory BEFORE memory_limit", async () => {
@@ -90,6 +170,7 @@ describe("applySessionResourceLimits", () => {
       expect(sql).toEqual([
          "SET temp_directory = '/var/spill'",
          "SET memory_limit = '512MB'",
+         FLUSH,
       ]);
    });
 
@@ -110,6 +191,7 @@ describe("applySessionResourceLimits", () => {
       expect(sql).toEqual([
          "SET temp_directory = '/var/spill'",
          "SET memory_limit = '512MB'",
+         FLUSH,
          "SET temp_directory = '/tmp/build-1'",
       ]);
    });
@@ -120,7 +202,7 @@ describe("applySessionResourceLimits", () => {
       await applySessionResourceLimits(conn, { tempDirectory: "/tmp/build-1" });
       await applySessionResourceLimits(conn, { tempDirectory: "/tmp/build-1" });
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual(["SET temp_directory = '/tmp/build-1'"]);
+      expect(sql).toEqual(["SET temp_directory = '/tmp/build-1'", FLUSH]);
    });
 
    it("applies once per connection even when the funnel is reached twice", async () => {
@@ -128,14 +210,14 @@ describe("applySessionResourceLimits", () => {
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual(["SET memory_limit = '1GB'"]);
+      expect(sql).toEqual(["SET memory_limit = '1GB'", FLUSH]);
    });
 
    it("escapes a quote in a configured value rather than breaking the statement", async () => {
       installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/it's" });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual(["SET temp_directory = '/var/it''s'"]);
+      expect(sql).toEqual(["SET temp_directory = '/var/it''s'", FLUSH]);
    });
 
    it("propagates a rejected value instead of opening an unbounded session", async () => {
@@ -148,6 +230,24 @@ describe("applySessionResourceLimits", () => {
       await expect(applySessionResourceLimits(conn)).rejects.toThrow(
          /unrecognized memory size/,
       );
+   });
+
+   it("opens a session that refuses the flush threshold, with its memory limit", async () => {
+      // The threshold bounds nothing DuckDB enforces, so a refusal is not worth
+      // the session; the memory limit, which is a bound, still goes out.
+      installEnv({ PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB" });
+      const sql: string[] = [];
+      const conn = {
+         runSQL: async (q: string) => {
+            if (q.includes("allocator_bulk_deallocation_flush_threshold")) {
+               throw new Error("Catalog Error: unrecognized configuration");
+            }
+            sql.push(q);
+            return { rows: [], totalRows: 0 };
+         },
+      } as unknown as DuckDBConnection;
+      await applySessionResourceLimits(conn);
+      expect(sql).toEqual(["SET memory_limit = '1GB'"]);
    });
 
    it("takes effect on a REAL build session, read back from DuckDB", async () => {
@@ -164,13 +264,40 @@ describe("applySessionResourceLimits", () => {
          await applySessionResourceLimits(session, { tempDirectory: workDir });
          const settings = await session.runSQL(
             "SELECT current_setting('memory_limit') AS m, " +
-               "current_setting('temp_directory') AS t",
+               "current_setting('temp_directory') AS t, " +
+               "current_setting('allocator_bulk_deallocation_flush_threshold') AS f",
          );
          const row = (
-            settings as unknown as { rows: { m: string; t: string }[] }
+            settings as unknown as {
+               rows: { m: string; t: string; f: string }[];
+            }
          ).rows[0];
          expect(row.m).toBe("488.2 MiB");
          expect(row.t).toBe(workDir);
+         // 64MB, as DuckDB reports it; its own default is 512.0 MiB.
+         expect(row.f).toBe("61.0 MiB");
+      } finally {
+         await dispose();
+      }
+   }, 30_000);
+
+   it("takes an operator's flush threshold on a REAL build session", async () => {
+      // On Linux, memory DuckDB frees goes back to its allocator, not the system;
+      // a one-thread session has no worker threads to return it, so this
+      // threshold is what does. Read back, so a value DuckDB ignored fails here.
+      installEnv({
+         PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "256MiB",
+      });
+      const { session, dispose, workDir } =
+         createIsolatedBuildSession("flush_test");
+      try {
+         await applySessionResourceLimits(session, { tempDirectory: workDir });
+         const r = await session.runSQL(
+            "SELECT current_setting('allocator_bulk_deallocation_flush_threshold') AS f",
+         );
+         expect((r as unknown as { rows: { f: string }[] }).rows[0].f).toBe(
+            "256.0 MiB",
+         );
       } finally {
          await dispose();
       }
@@ -207,10 +334,13 @@ describe("applySessionResourceLimits", () => {
       const store = new MetadataStoreConnection(":memory:");
       try {
          await store.initialize();
-         const rows = await store.all<{ m: string }>(
-            "SELECT current_setting('memory_limit') AS m",
+         const rows = await store.all<{ m: string; f: string }>(
+            "SELECT current_setting('memory_limit') AS m, " +
+               "current_setting('allocator_bulk_deallocation_flush_threshold') AS f",
          );
          expect(rows[0].m).toBe("488.2 MiB");
+         // The flush threshold too, as an instance option: 64MB as DuckDB reports it.
+         expect(rows[0].f).toBe("61.0 MiB");
       } finally {
          await store.close();
       }
@@ -235,6 +365,20 @@ describe("applySessionResourceLimits", () => {
          for (const value of ["1GB", "1gb", "1 GB", "1GiB", "1.5GB", "512MB"]) {
             installEnv({ PUBLISHER_DUCKDB_MEMORY_LIMIT: value });
             expect(() => assertDuckDBResourceConfig()).not.toThrow();
+         }
+      });
+
+      it("rejects an admin cap that is not a DuckDB size", () => {
+         for (const variable of [
+            "PUBLISHER_ADMIN_MEMORY_LIMIT",
+            "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
+         ]) {
+            for (const bad of ["lots", "off", "6"]) {
+               installEnv({ [variable]: bad });
+               expect(() => assertDuckDBResourceConfig()).toThrow(
+                  new RegExp(variable),
+               );
+            }
          }
       });
 

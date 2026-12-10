@@ -42,6 +42,7 @@ import {
    type R4Fixture,
    type Row,
    expectPairServedVia,
+   itLeavesNoServedCopyProblem,
 } from "./harness";
 
 /** Measures that count through the inlined path (see {@link expectPairServedVia}). */
@@ -118,7 +119,7 @@ const measures = `  measure:
 
 const model = `${children}
 // One path of two join_manys, its start named too: one table.
-#(materialize) storage="lake" inline=["items", "items.opts"]
+#(materialize) inline=["items", "items.opts"]
 source: orders_hop is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -132,7 +133,7 @@ ${measures}
 
 // A path whose first join is keyed on a dimension, not the primary key: its
 // items are not proven to have one order each.
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: orders_alias_key is duckdb.table('orders') extend {
   primary_key: id
   dimension: oid2 is id
@@ -141,7 +142,7 @@ ${measures}
 }
 
 // A path and another join_many: two blocks of one table.
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: orders is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -161,12 +162,8 @@ ${measures}
 `;
 
 describe("R4: a path of join_manys and more than one join_many, served flat from one pair table, answer equal to live", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -174,13 +171,10 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    it("stores one row per row of live's three-way LEFT JOIN, with one flag per level above the leaf", async () => {
       const rows = await fixture.storedSQL(
@@ -545,14 +539,10 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
 // The query check, mutated: the same served text with a guard taken out
 // answers wrong, and the check refuses the query it would have answered.
 describe("R4: the pair-layout guards, mutated", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    let duckdb: DuckDBConnection;
    let dir: string;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -575,7 +565,6 @@ describe("R4: the pair-layout guards, mutated", () => {
       }
    });
    afterAll(async () => {
-      restore();
       await duckdb.close();
       rmSync(dir, { recursive: true, force: true });
       await disposeScenarios();
@@ -1023,7 +1012,7 @@ given: M :: string
 ${children}
 
 #(access_filter) cat = $C
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: by_cat is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1039,7 +1028,7 @@ source: by_cat is duckdb.table('orders') extend {
 }
 
 #(access_filter) items.color = $K
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: by_color is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1052,7 +1041,7 @@ source: by_color is duckdb.table('orders') extend {
 }
 
 #(access_filter) pays.method = $M
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: by_method is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1066,12 +1055,12 @@ source: by_method is duckdb.table('orders') extend {
 }
 
 // A one-hop pair table beside a join_many it does not inline, stored in the
-// same destination, so the served copy keeps that join.
-#(materialize) storage="lake"
+// same warehouse, so the served copy keeps that join.
+#(materialize)
 source: items_stored is duckdb.table('items') extend { primary_key: item_id }
 
 #(access_filter) its.color = $K
-#(materialize) storage="lake" inline=["pays"]
+#(materialize) inline=["pays"]
 source: one_hop is duckdb.table('orders') extend {
   primary_key: id
   join_many: pays on pays.order_id = id
@@ -1083,16 +1072,14 @@ source: one_hop is duckdb.table('orders') extend {
 }
 `;
 
+// A gated table is read with its gate kept, except where the gate or the
+// query fans out the rows a level's flag counts: those answer live.
 describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -1105,9 +1092,7 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    const cases = [
       [
@@ -1171,17 +1156,17 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
          false,
       ],
    ] as const;
-   for (const [name, malloy, givens, servedHere] of cases) {
-      it(`${servedHere ? "serves" : "answers live"}: ${name}`, async () => {
+   for (const [name, malloy, givens, served] of cases) {
+      it(`answers ${served ? "from the table" : "live"}: ${name}`, async () => {
          const run = await fixture.run({
             name,
             malloy,
             givens,
-            ...(servedHere ? {} : { expectLive: true }),
+            expectLive: !served,
          });
-         expectPairServedVia(run, PATH_COUNTS, servedHere);
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.servedVia).toBe(served ? "served_copy" : undefined);
       });
    }
 });
@@ -1191,14 +1176,14 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
 // build checks every flagged level's key first and is refused, so the source
 // answers live, equal to live.
 const keyModel = `${children}
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: orders_hop is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
 ${measures}
 }
 
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: orders is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1235,12 +1220,8 @@ const keySeeds = {
 
 for (const [label, overrides] of Object.entries(keySeeds)) {
    describe(`R4: a pair table over ${label} is not built, and answers live`, () => {
-      let restore: () => void;
       let fixture: R4Fixture;
       beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
          const replaced = new Set(overrides.map((sql) => sql.split(" ")[2]));
          fixture = await buildScenario({
             files: { "m.malloy": keyModel },
@@ -1253,7 +1234,6 @@ for (const [label, overrides] of Object.entries(keySeeds)) {
          });
       });
       afterAll(async () => {
-         restore();
          await disposeScenarios();
       });
 
@@ -1292,12 +1272,8 @@ for (const [label, overrides] of Object.entries(keySeeds)) {
 // UNION ALL: a null of the warehouse's float type would widen an integer
 // column to it, and a key past 2^53 would be stored rounded.
 describe("R4: a block table keeps each column's own type across the union", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": keyModel },
          seedSql: [
@@ -1318,7 +1294,6 @@ describe("R4: a block table keeps each column's own type across the union", () =
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -1349,7 +1324,7 @@ describe("R4: a block table keeps each column's own type across the union", () =
 // A join_many reached through a join_one fans out the pair rows as much as
 // one on the source: a gate through it, or a query that groups or filters
 // through it, is answered live. Both joins are to sources stored in the same
-// destination, so the served copy keeps them over the pair rows.
+// warehouse, so the served copy keeps them over the pair rows.
 const fanOutModel = `##! experimental.givens
 given: G :: string
 
@@ -1359,17 +1334,17 @@ source: items is duckdb.table('items') extend {
   join_many: opts on opts.item_id = item_id
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: gates_stored is duckdb.table('gates') extend { primary_key: gate_id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: hubs_stored is duckdb.table('hubs') extend {
   primary_key: code
   join_many: gs is gates_stored on gs.code = code
 }
 
 #(access_filter) hub.gs.gate = $G
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: by_gate is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1380,7 +1355,7 @@ source: by_gate is duckdb.table('orders') extend {
     extra_sum is items.opts.extra.sum()
 }
 
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: by_hub is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1399,11 +1374,7 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": fanOutModel },
@@ -1426,9 +1397,7 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    const cases = [
       [

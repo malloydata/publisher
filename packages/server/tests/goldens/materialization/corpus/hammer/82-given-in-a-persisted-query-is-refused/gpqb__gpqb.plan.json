@@ -1,7 +1,17 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"outside\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "gpqb.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"gpqb_outside\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "outside"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -13,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "outside@<hammer>/gpqb/gpqb.malloy": "persist"
     },

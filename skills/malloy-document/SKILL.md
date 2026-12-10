@@ -16,6 +16,7 @@ Add `#(doc)` tags to describe sources and fields in plain language so they are e
 | ----------- | -------------------------------------------------------------------------- | -------------------------------------- |
 | `#(doc)`    | Plain-language description for natural-language search                     | source, dimension, measure, view, join |
 | `#(filter)` | Deprecated. Never add one; declare a `given:` instead (see `malloy-model`) | source                                 |
+| `#(index)`  | Puts the dimension's values in value search (see below)                    | dimension                              |
 
 `#(doc)` is a standard Malloy annotation. It documents a field or source with a human-readable description that downstream tools can surface and search against.
 
@@ -38,6 +39,36 @@ measure:
   # currency
   revenue is sum(total)
 ```
+
+**One annotation per line.** After `#(index)` (or any tag route), the rest of the line is read as tag properties, and a `#` starts a comment, so `#(index) #(doc) "…"` documents nothing. Publisher fails the load on it: put `#(doc)` on its own line.
+
+### `#(index)`: values for value search
+
+`#(index)` on a dimension puts its distinct values in value search, so a question that names a value ("orders from Denver") finds the field that holds it. Write it exactly `#(index)`, on its own line, on a dimension only. Its keys are `refresh=` (`"full"` or `"incremental"`), `freshness.window=` (a whole number and one unit, such as `"24h"`) and `freshness.fallback=` (`"live"` or `"stale_ok"`). Anything else, or another value, fails the load, naming the line and the fix: `#(index_values)` (write `#(index)`), a bare word such as `#(index) primary_key` (a primary key is declared with `primary_key:` on the source), an unknown key such as `n=`, and `#(index)` on a measure, a view or a join.
+
+```malloy
+dimension:
+  #(index)
+  #(doc) City the store is in
+  store_city is city
+```
+
+A local server reads each `#(index)` dimension's values when it builds its index, and keeps at most 5,000 per dimension, the most frequent. Check a tag worked with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds.
+
+**When the local index cannot read a source, or should read less of it (local development only).** Givens listed in the server's `publisher.config.json` are passed to every value read:
+
+```json
+"retrieval": { "dimensionValues": { "givens": {
+  "storefront": { "REGION": ["West"] }
+} } }
+```
+
+A source whose model filters on a listed given is read with that value, so its values come only from the matching rows. A source that does not use the given is read whole. Reach for it in two cases:
+
+- A source is gated by a given (`#(access_filter) report_id = $REPORT_ID`) or filters on one with no default. With nothing listed, the index skips it and the server log names the setting to add.
+- A source is too large to read on every local build. If its model does not filter on a given yet, add one with a default that keeps every row (`given: REGION :: filter<string> is f''` and `where: region ~ $REGION`), so queries that pass nothing still see every row. Then list the slice you want.
+
+Write each value the way the data stores it: a value that matches no rows indexes nothing, with no warning. The setting takes a restart, never ships with a package, and hosted Credible ignores it. Full rules: docs/configuration.md, "Narrowing the value index for local development".
 
 ### Writing Doc Strings for Retrieval
 
@@ -113,7 +144,7 @@ measure: order_count is count()
 dimension: member_ssn is SSN
 ```
 
-- The vocabulary is the policy's, not Malloy's: use the class names the policy document uses (`phi.direct_identifier`, `confidential`, `pci.pan`), and `none` for a field the policy has nothing to say about. Publisher checks only the shape: quoted, and a list in `["a", "b"]` form like every other list-valued annotation. One `#(classification)` per field; an unquoted or space-delimited value warns `classification-malformed`.
+- The vocabulary is the policy's, not Malloy's: use the class names the policy document uses (`phi.direct_identifier`, `confidential`, `pci.pan`), and `none` for a field the policy has nothing to say about. Publisher checks only the shape: quoted, and a list in `["a", "b"]` form like every other list-valued annotation. One `#(classification)` per field; an unquoted or space-delimited value warns `classification-unread`.
 - Write the value after the route. `#(classification "phi.clinical")` compiles with a `malformed-route` warning and declares nothing.
 - Classify a field where it is declared; the classes ride every join to it, survive `extend` and `rename:`, and a field derived from it (`dimension: x is y`, `concat(y, …)`, `count(y)`) inherits them, as the union over everything it reads. Declare classes on a derived field only to override the inherited set (a year derived from a birth date is a quasi-identifier, not a direct one).
 - `#(carries) ["<class>", …]` on a source line lists every class a caller may reach from that source. A field with any class off the list, or no class, is a leak, and a leak refuses the package load, so write it on each entry point next to its `#(authorize)` and classify everything it exposes. It is also checked per query: a caller query that reads a field with no class or a class off the list (through `extend`, a join it writes, or a source it declares) is refused with a 400, and a caller cannot write `#(classification)` or `#(carries)` in a query.

@@ -23,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "café@<pkg>/m.malloy": "persist",
       "via_sql@<pkg>/m.malloy": "persist",
@@ -86,8 +85,7 @@
           }
         ],
         "persist": {
-          "name": "orders_cjk",
-          "storage": "lake"
+          "name": "orders_cjk"
         },
         "sourceID": "注文@<pkg>/m.malloy",
         "sourceName": "注文",
@@ -192,9 +190,7 @@
     "refusedSources": {},
     "sources": {
       "café@<pkg>/m.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
         "columns": [
           {
             "name": "region",
@@ -219,9 +215,7 @@
         "sql": "sha256:8fd9507f4e361a0c"
       },
       "via_sql@<pkg>/m.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+        "annotationFields": {},
         "columns": [
           {
             "name": "region",
@@ -247,8 +241,7 @@
       },
       "注文@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_cjk",
-          "storage": "lake"
+          "name": "orders_cjk"
         },
         "columns": [
           {
@@ -297,7 +290,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "注文",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

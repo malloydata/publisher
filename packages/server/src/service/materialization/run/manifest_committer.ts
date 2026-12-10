@@ -14,21 +14,26 @@
  * the run; the run's record says what is served.
  */
 
+import { errorCodeOf } from "../../../error_code";
+import { redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
-import { getPersistStorageMode } from "../../../config";
 import { logger } from "../../../logger";
-import { recordAutoLoadOutcome } from "../../../materialization_metrics";
-import { ResourceRepository } from "../../../storage/DatabaseInterface";
+import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
 import {
+   newestIncrementalEntries,
    ServingReader,
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    storedServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationEnvironment, MaterializationHost } from "../host";
+import type {
+   MaterializationEnvironment,
+   MaterializationHost,
+   RunStore,
+} from "../host";
 import {
    BuildInstruction,
    BuildManifestResult,
@@ -37,14 +42,11 @@ import {
    ManifestEntry,
    ManifestReference,
    SourceFailure,
+   entryDestination,
 } from "../domain/types";
-import {
-   keyUniquenessAt,
-   withRollupKeyRecords,
-   type RollupKeyRecord,
-} from "./inline_uniqueness";
 import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
-import type { RunLifecycle } from "./run_lifecycle";
+import { type RunLifecycle } from "./run_lifecycle";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -70,7 +72,7 @@ const AUTO_LOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const NOT_SERVED_CONSEQUENCE: Record<string, string> = {
    reload:
       "the package's models were not recompiled with this run's tables until its next reload or restart (or, for a published version, a rebind from the store) binds this run's manifest",
-   bind: "the run's colocated tables are served and its stored ones are not, until the package's next reload or restart binds this run's manifest",
+   bind: "the run's database tables are served and its stored ones are not, until the package's next reload or restart binds this run's manifest",
    timeout:
       "what the package serves is undecided until the load finishes, or its next reload or restart binds this run's manifest; a hung reload holds the package's lock until it returns, so the package's reloads, publishes and PATCHes wait (queries do not)",
 };
@@ -91,12 +93,17 @@ export function rebindsOwnVersionAfter(
 function recordServed(served: Served): void {
    if (served.metadata.autoLoad === "loaded") recordAutoLoadOutcome("success");
    else if (served.metadata.autoLoad === "failed") {
-      recordAutoLoadOutcome("failure");
+      recordAutoLoadOutcome("failed");
    }
 }
 
-/** A load that did not take: the step, its error, and the record's `error`. */
-function notServed(step: string, error: string): Served {
+/**
+ * A load that did not take: the step, its error, and the record's `error`.
+ * Exported for its spec.
+ */
+export function notServed(step: string, loadError: string): Served {
+   // Read back by callers: no storage path in it.
+   const error = redactSecrets(loadError);
    return {
       metadata: {
          autoLoad: "failed",
@@ -119,7 +126,7 @@ function notServed(step: string, error: string): Served {
 export class ManifestCommitter {
    constructor(
       private readonly deps: {
-         repository: () => ResourceRepository;
+         repository: () => RunStore;
          host: MaterializationHost;
          lifecycle: RunLifecycle;
          /**
@@ -136,7 +143,7 @@ export class ManifestCommitter {
       },
    ) {}
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.deps.repository();
    }
 
@@ -279,14 +286,13 @@ export class ManifestCommitter {
       entries: Record<string, ManifestEntry>,
       // The version the run built; undefined for an unversioned package.
       versionId?: string,
-      // The rollup key checks this run stands behind (known limitation 29).
-      rollupKeys?: Readonly<Record<string, RollupKeyRecord>>,
       // Records the run done, with what this reports; called under the
       // package's lock, after the load (see commit).
       finish: (served: Served) => Promise<void> = async () => {},
    ): Promise<void> {
-      // Bound un-gated: freshness is stamped only on the control plane's wire
-      // manifest. A failed source mirrored into `entries` (the
+      // Bound with the freshness facts the run stamped from its tables'
+      // declarations (freshness_stamp.ts), as a host's manifest binds with
+      // the ones it stamps. A failed source mirrored into `entries` (the
       // `ManifestEntry.error` deprecation window) names the previous
       // generation's real table under auto-run's stable names, so binding it
       // would serve stale rows as fresh; skip it.
@@ -297,44 +303,42 @@ export class ManifestCommitter {
       );
       const manifestEntries: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(builtEntries)) {
-         // Only colocated entries: a storage entry here would substitute a
+         // Only database entries: a storage entry here would substitute a
          // table on the source's OWN connection, where it does not exist.
          // Storage entries serve via the bindings below.
-         if (entry.physicalTableName && !entry.storageDestinationName) {
-            const keyUniqueness = keyUniquenessAt(
-               rollupKeys,
-               sourceEntityId,
-               entry,
-            );
+         if (entry.physicalTableName && !entryDestination(entry)) {
             manifestEntries[sourceEntityId] = {
                tableName: entry.physicalTableName,
                // For dialect quoting at bind (Package.quoteBoundTableNames): the
                // build CREATEd it quoted, so an unquoted read misses on a
                // case-folding engine.
                connectionName: entry.connectionName,
-               // The columns a colocated build captured (v1 cutover), which
+               // The columns a database build captured (v1 cutover), which
                // the served copy binds a v1 table with.
                ...boundSchemaOf(entry.schema),
                ...boundNativeSchemaOf(entry.nativeSchema),
-               ...(keyUniqueness ? { keyUniqueness } : {}),
+               ...freshnessFactsOf(entry),
+               // An incremental delta's late-row check, which the package
+               // warning names (`incremental-late-rows`).
+               ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+               ...(entry.contract !== undefined
+                  ? { contract: entry.contract }
+                  : {}),
+               ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The stored tables its build read, as a load from the store
+               // binds them (manifest_loader.ts): read admission judges a
+               // column read through a query-shaped base by them.
+               ...(entry.builtFrom?.length
+                  ? { builtFrom: entry.builtFrom }
+                  : {}),
             };
          }
       }
-      // A stored table's own primary key check rides on its entry, from this
-      // run's records alone (the join-to-rollup branch in a destination).
-      const storageEntries = Object.fromEntries(
-         Object.entries(builtEntries).map(([id, entry]) => {
-            const keyUniqueness = entry.storageDestinationName
-               ? keyUniquenessAt(rollupKeys, id, entry)
-               : undefined;
-            return [id, keyUniqueness ? { ...entry, keyUniqueness } : entry];
-         }),
-      );
       await environment.loadRunManifest({
          packageName,
          versionId,
-         colocated: manifestEntries,
-         storage: storageEntries,
+         database: manifestEntries,
+         extracts: builtEntries,
          commit: async (outcome) => {
             if (outcome.loaded) {
                logger.info("Auto-run: loaded manifest into package models", {
@@ -349,7 +353,7 @@ export class ManifestCommitter {
                {
                   packageName,
                   step: outcome.step,
-                  error: outcome.error,
+                  // The message is on the run's record (notServed).
                },
             );
             await finish(notServed(outcome.step, outcome.error));
@@ -370,7 +374,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -378,12 +383,26 @@ export class ManifestCommitter {
       return storedServingEntries(list, reader, excludeId);
    }
 
+   /** See materialization_scope.ts, `newestIncrementalEntries`. */
+   async newestIncrementalEntries(
+      environmentId: string,
+      packageName: string,
+      excludeId: string,
+      reader: ServingReader = {},
+   ): Promise<Record<string, ManifestEntry>> {
+      const list =
+         (await readRunHistory(
+            this.repository,
+            environmentId,
+            packageName,
+            reader.owned !== undefined ? { version: reader.owned } : undefined,
+         )) ?? [];
+      return newestIncrementalEntries(list, reader, excludeId);
+   }
+
    /**
     * The entries a rebind binds, read as a package load reads them
-    * (`storageBindingResolverFor`): each with the key checks the newest run
-    * stands behind (`withRollupKeyRecords`). Without them a rebind after a
-    * run would drop what the run's own load bound, and the served copy would
-    * read every recorded key as unknown.
+    * (`runStoreBindingResolverFor`).
     */
    private boundEntries(
       environmentId: string,
@@ -392,11 +411,10 @@ export class ManifestCommitter {
    ): Promise<Record<string, ManifestEntry>> {
       // Read fresh each time, under the slot's lock the caller holds: what a
       // rebind binds is the store as of the bind, not as of the run's start.
-      return storageBindingResolverFor(
-         this.repository,
-         environmentId,
-         withRollupKeyRecords,
-      )(packageName, reader);
+      return runStoreBindingResolverFor(this.repository, environmentId)(
+         packageName,
+         reader,
+      );
    }
 
    /**
@@ -426,7 +444,7 @@ export class ManifestCommitter {
             "Reference resolve-local lookup failed; using references as supplied",
             {
                packageName,
-               error: err instanceof Error ? err.message : String(err),
+               code: errorCodeOf(err),
             },
          );
          return;
@@ -435,7 +453,18 @@ export class ManifestCommitter {
          const local = cached[sourceEntityId];
          if (!local) continue;
          // Local entry is the base; caller-supplied (defined) fields override it.
-         const merged: ManifestEntry = { ...local };
+         // Its freshness facts are left out: a standalone run stamped them,
+         // and on a host's run the host's facts are the only ones that hold.
+         const {
+            dataAsOf: _dataAsOf,
+            freshnessWindowSeconds: _window,
+            freshnessFallback: _fallback,
+            ...unstamped
+         } = local;
+         const merged: ManifestEntry = withoutForeignBuild(
+            { ...unstamped },
+            ref,
+         );
          for (const [key, value] of Object.entries(ref)) {
             if (value !== undefined) {
                (merged as Record<string, unknown>)[key] = value;
@@ -467,15 +496,15 @@ export class ManifestCommitter {
             "Build upstream resolution: bound manifest fetch failed; ignoring",
             {
                manifestLocation,
-               error: err instanceof Error ? err.message : String(err),
+               code: errorCodeOf(err),
             },
          );
          return;
       }
-      // Storage entries carry their full shape; colocated ones are rebuilt from
+      // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {
-         ...fetched.storageEntries,
+         ...fetched.extractEntries,
       };
       for (const [eid, e] of Object.entries(fetched.tableNameManifest)) {
          if (!bound[eid]) {
@@ -483,6 +512,12 @@ export class ManifestCommitter {
                sourceEntityId: eid,
                physicalTableName: e.tableName,
                connectionName: e.connectionName,
+               // Which build of an incremental table it is, for an extension
+               // over it (incremental_upstream.ts).
+               ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+               ...(e.ledger ? { ledger: e.ledger } : {}),
+               // How old its rows are, for an extract built over it.
+               ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
             };
          }
       }
@@ -495,7 +530,10 @@ export class ManifestCommitter {
             continue;
          }
          // Explicit reference wins; the bound entry fills the gaps it left.
-         const merged: ManifestEntry = { ...entry };
+         const merged: ManifestEntry = withoutForeignBuild(
+            { ...entry },
+            existing,
+         );
          for (const [key, value] of Object.entries(existing)) {
             if (value !== undefined) {
                (merged as Record<string, unknown>)[key] = value;
@@ -530,13 +568,17 @@ export class ManifestCommitter {
             packageName,
             versionId,
             (reader) => this.boundEntries(environmentId, packageName, reader),
-            { onlyIfMoved: true },
+            // Its own run just committed: nothing rewrites its tables now,
+            // so a transient failure keeps it serving and retries.
+            { onlyIfMoved: true, keepServingOnTransient: true },
          );
+         recordRebind("store", "success");
       } catch (err) {
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
-            error: errMessage(err),
+            code: errorCodeOf(err),
          });
       }
    }
@@ -550,9 +592,6 @@ export class ManifestCommitter {
     * caller has just bound itself. Best-effort per slot: answers whether
     * every slot rebound (or was taken out of service), so a caller can tell
     * that nothing loaded still reads what the store no longer names.
-    *
-    * Colocated is rebound regardless of `PERSIST_STORAGE_MODE` (it is not gated
-    * by the storage kill switch); storage= only when the tier is not `off`.
     */
    async rebindLoadedVersions(
       environmentName: string,
@@ -582,14 +621,17 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
-            error: errMessage(err),
+            code: errorCodeOf(err),
          });
          return false;
       }
       // Whether every slot now reads the store: a version that cannot be
       // rebound is taken out of service, which reads nothing old either.
+      // Never kept serving on a transient error here: a run may rewrite the
+      // shared tables it reads next.
       let rebound = true;
       for (const versionId of slots) {
          if (versionId !== undefined && versionId === exceptVersion) continue;
@@ -608,22 +650,17 @@ export class ManifestCommitter {
             // Read and bound under the package's lock, which an unversioned
             // run is created under too: a run created before the read is
             // active, so the read binds no key check of a table it may be
-            // rewriting (uncontestedAutoRun); one created after the bind
+            // rewriting (runStoreBindingResolverFor); one created after the bind
             // forgets what was bound before it writes.
             await environment.rebindPackageFromStore(packageName, async () => {
-               const { tableNameManifest, storageEntries } =
+               const { tableNameManifest, extractEntries } =
                   splitManifestEntries(
                      await this.boundEntries(environmentId, packageName),
                      `rebind (package ${packageName})`,
-                     "store",
                   );
                return {
-                  // Colocated: re-derive (or clear) regardless of mode.
-                  colocated: tableNameManifest,
-                  // Storage=: only meaningful when the tier is not off.
-                  ...(getPersistStorageMode() !== "off"
-                     ? { storage: storageEntries }
-                     : {}),
+                  database: tableNameManifest,
+                  extracts: extractEntries,
                };
             });
          } catch (err) {
@@ -631,10 +668,11 @@ export class ManifestCommitter {
             logger.warn(
                "Failed to rebind serve bindings (leaving current bindings; a " +
                   "reload/build will re-derive)",
-               { packageName, versionId, error: errMessage(err) },
+               { packageName, versionId, code: errorCodeOf(err) },
             );
          }
       }
+      recordRebind("store", rebound ? "success" : "failed");
       return rebound;
    }
 }
@@ -654,10 +692,67 @@ export function referenceManifestToEntries(
          sourceEntityId: ref.sourceEntityId,
          physicalTableName: ref.physicalTableName,
          connectionName: ref.connectionName,
-         ...(ref.storageDestinationName
-            ? { storageDestinationName: ref.storageDestinationName }
-            : {}),
+         // What the altered-upstream check compares the table against
+         // (database_column_read.ts, movedSinceBuild).
+         ...(ref.nativeSchema ? { nativeSchema: ref.nativeSchema } : {}),
+         // How fresh it is, for a downstream with a freshness window.
+         ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
+         // Which build of it a downstream's builtFrom names.
+         ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+         // Its column contract, as the host stored it.
+         ...(ref.contract !== undefined ? { contract: ref.contract } : {}),
+         // Its ledger entry, as the host stored it: which build of the table
+         // it is, and its history since its seed, for an incremental
+         // extension over it (incremental_upstream.ts). Over the bound
+         // manifest's and this worker's, as every reference field is.
+         ...(ref.ledger ? { ledger: ref.ledger } : {}),
       };
    }
    return entries;
+}
+
+/**
+ * `base` without the facts that name one build of the table when `ref` names
+ * another: its `ledger` when `ref` carries another `builtAt`, and its
+ * `builtAt` when `ref` carries a ledger entry another run advanced. The
+ * merged entry would otherwise carry one build's boundary beside another's
+ * `builtAt`, and an extension over it would read that boundary as the build
+ * it is (incremental_upstream.ts).
+ */
+function withoutForeignBuild(
+   base: ManifestEntry,
+   ref: ManifestEntry,
+): ManifestEntry {
+   const out = { ...base };
+   if (out.ledger && ref.builtAt !== undefined && ref.builtAt !== out.builtAt) {
+      delete out.ledger;
+   }
+   if (
+      out.builtAt !== undefined &&
+      ref.ledger !== undefined &&
+      ref.builtAt === undefined &&
+      (ref.ledger.advancedBy === undefined ||
+         ref.ledger.advancedBy !== base.ledger?.advancedBy)
+   ) {
+      delete out.builtAt;
+   }
+   return out;
+}
+
+/** An entry's freshness facts, each only when set (manifest_loader.ts reads the same). */
+function freshnessFactsOf(
+   entry: ManifestEntry,
+): Pick<
+   FreshnessManifest[string],
+   "dataAsOf" | "freshnessWindowSeconds" | "freshnessFallback"
+> {
+   return {
+      ...(entry.dataAsOf !== undefined ? { dataAsOf: entry.dataAsOf } : {}),
+      ...(entry.freshnessWindowSeconds !== undefined
+         ? { freshnessWindowSeconds: entry.freshnessWindowSeconds }
+         : {}),
+      ...(entry.freshnessFallback !== undefined
+         ? { freshnessFallback: entry.freshnessFallback }
+         : {}),
+   };
 }

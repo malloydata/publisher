@@ -20,11 +20,12 @@
  * themselves; here it is one source with three model paths.
  */
 
-import type { ModelDef } from "@malloydata/malloy";
-import { isOnRoute, marksAgentHidden } from "../../service/annotation_reader";
+import { parseSourceID } from "../../service/source_id";
+import { isSourceDef, type ModelDef } from "@malloydata/malloy";
+import { createHash } from "crypto";
+import { isIndexNote, marksSecure } from "../../service/annotation_reader";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
-import { splitSourceId } from "../../service/source_id";
 import { forEachFieldPath } from "../../service/governance/ir/array_query";
 import {
    collectRecordMembers,
@@ -37,7 +38,14 @@ import {
    sourceContextKey,
 } from "./package_entities";
 import { entityId } from "../search/response";
-import { type Entity, type JoinTopology, type PackageIndex } from "./types";
+import {
+   type Entity,
+   type JoinTopology,
+   type PackageIndex,
+   type SourceContextEntry,
+   type SourceContextGiven,
+} from "./types";
+import { accessFilterTerms } from "../../service/entities/access_gates";
 
 type NodeKind = Entity["kind"];
 
@@ -61,6 +69,8 @@ export interface CatalogNode {
    displayDoc: string;
    /** "dbmeta" when the doc is the database's description (see Entity.docSource). */
    docSource?: "dbmeta";
+   /** See Entity.docInheritedFrom. */
+   docInheritedFrom?: string;
    dataType?: string;
    /** The authored expression, when the field has one. */
    code?: string;
@@ -83,21 +93,6 @@ export interface CatalogNode {
    uses: string[];
    /** A dimension tagged `#(index)`: its values may be indexed. */
    indexed: boolean;
-   /**
-    * With `collapseCopies`: the node this one is an unchanged copy of (a field
-    * an extension inherits keeps its parent's compiled definition), on a
-    * source with the same rows as this node's source (see sameRows). A copy
-    * is never searched; it is the same field under another source's name.
-    */
-   copyOf?: string;
-   /** With `collapseCopies`: the copies of this node in extensions, by key. */
-   copies?: string[];
-   /**
-    * With `collapseCopies`: shared by the fields that are one inherited
-    * definition left on several sources whose rows differ (near-identical
-    * sources, `twinRule`). Absent on a field with no such twin.
-    */
-   twinKey?: string;
    /** One entity per model path, in `modelPaths` order. */
    entities: Entity[];
 }
@@ -130,6 +125,44 @@ export interface CatalogSource {
     * answer combined, the safe side.
     */
    gated: boolean;
+   /**
+    * Set when every `#(access_filter)` term on the source is `column =
+    * $GIVEN` over a scalar given, no given in scope is secure, and no source
+    * it joins is locked or carries a secure given (partitionKeyOf): the gate
+    * splits the rows by report or tenant rather than protecting them. The
+    * value index reads the keys `retrieval.dimensionValues.givens` lists,
+    * through the gate, and stores each value with its key; a search returns
+    * only the values under the key the caller's givens name, as hosted
+    * Credible does, and only to a caller its own `#(authorize)` admits
+    * (hasAuthorize). Empty for a source whose only gate is `#(authorize)`.
+    * Sorted by column.
+    */
+   partitionKey?: PartitionKey;
+   /**
+    * A hash of what decides the rows a read of this source sees: its compiled
+    * definition (joins inlined) and the model's givens, with source locations,
+    * the names Malloy draws for query sources, the inferred types of table
+    * columns, and every note except a gate (`#(access_filter)`,
+    * `#(authorize)`) left out. A doc edit leaves it unchanged; a change to a table, a `where:`, a
+    * join, a dimension or a gate changes it. The value index reuses a stored
+    * read only while it matches. Undefined when the model has no compiled
+    * definition for the source.
+    */
+   readDefinition?: string;
+   /**
+    * The givens a read of this source can depend on: every given its
+    * compiled definition (joins inlined, gates included) names, and the
+    * givens their defaults name. The value index reads the source once per
+    * combination of these, not of every given the config lists. Undefined
+    * when the model has no compiled definition for the source.
+    */
+   readGivens?: string[];
+   /**
+    * The source carries an `#(authorize)` lock. Its stored values are
+    * returned only to a caller whose givens pass the lock, checked at search
+    * time with the same check a query runs (Model.assertAuthorized).
+    */
+   hasAuthorize?: boolean;
    /** Keys of every node the source owns, sources excluded, in walk order. */
    fields: string[];
 }
@@ -155,21 +188,6 @@ export interface CatalogReport {
    gatedSources: number;
    /** Field references an expression makes that resolve to no catalog node. */
    unresolvedReferences: number;
-   /** With `collapseCopies`: nodes folded into the field they copy. */
-   copiesFolded: number;
-   /**
-    * With `collapseCopies`: inherited fields kept on their own source, because
-    * its rows differ from its parent's (a `where:`, another base, other
-    * arguments, or a gate of its own) or its parent is not in the catalog
-    * (hidden or unserved).
-    */
-   copiesKeptApart: number;
-   /**
-    * Sources left out because they are marked `#(agent-hidden)` on the
-    * source itself, or served only through files marked `##(agent-hidden)`.
-    * Their fields are reached only through a served source's joins.
-    */
-   hiddenSources: number;
    /** Join paths the walk recorded, over every source. */
    joinPaths: number;
    /** Joins in the longest recorded path. */
@@ -180,11 +198,6 @@ export interface CatalogReport {
     * path of the join graph is recorded.
     */
    joinPathsCapped: number;
-   /**
-    * With `joinedCopies: "routes"`: joined copies left out because the field
-    * has a node on the source the join reaches (a route reaches it instead).
-    */
-   joinedCopiesDropped: number;
    /**
     * With `unservedCopies`: joined copies added for fields of unserved
     * sources (beyond what the entity index has), copies left out by the
@@ -205,13 +218,6 @@ export interface Catalog {
     * entry per path.
     */
    joins: Map<string, JoinHop[]>;
-   /**
-    * Deepest route routesOf lists: ROUTE_MAX_DEPTH with
-    * `joinedCopies: "indexed"`, JOIN_WALK_MAX_HOPS with `"routes"`.
-    */
-   routeDepth: number;
-   /** The `joinedCopies` mode the catalog was built in. */
-   joinedCopies: "indexed" | "routes";
    /** Source key by sourceContextKey(modelPath, name), for mapping entities in. */
    sourceKeyByContext: Map<string, string>;
    report: CatalogReport;
@@ -225,32 +231,32 @@ export interface CatalogModel {
    sourceInfos: readonly unknown[];
 }
 
+/** The gate columns a source's values are split by, and the given naming each. */
+/**
+ * The columns a gate splits a source's rows by, with the given each is
+ * compared to and that given's declared type (number, string, date,
+ * timestamp or boolean), which decides how a key is written as text. Empty
+ * for a source whose only gate is `#(authorize)`: its rows are not split.
+ */
+export type PartitionKey = ReadonlyArray<{
+   column: string;
+   given: string;
+   type: string;
+}>;
+
 interface CatalogInput {
    /** The entity index's direct entities: no joined copy assembly would rebuild. */
    entities: readonly Entity[];
    topology: JoinTopology;
    /** Per (model path, source): whether a gate is in force. */
    gatedByContext: ReadonlyMap<string, boolean>;
+   /** Per (model path, source): its partition key, when its gate has one. */
+   partitionKeyByContext?: ReadonlyMap<string, PartitionKey>;
+   /** Sources carrying an `#(authorize)` lock, by (model path, source). */
+   authorizedByContext?: ReadonlySet<string>;
    /** Deny-all sources, by (model path, source): nothing they document is copied. */
    droppedSources?: ReadonlySet<string>;
    models: readonly CatalogModel[];
-   /**
-    * PROVISIONAL, a diagnostic of the connect rule (`retrieval.fcj.collapseCopies`).
-    * Fold a field an extension inherits unchanged into the same field on the
-    * source it extends, when both sources hold the same rows (sameRows), so
-    * an extension that only adds fields competes only with the fields it
-    * adds. An extension with rows of its own (a `where:`, another base) is a
-    * different source, and every field it inherits stays its own.
-    */
-   collapseCopies?: boolean;
-   /**
-    * PROVISIONAL (`retrieval.fcj.joinedCopies`), `indexed` when absent. With
-    * `routes`, a joined copy of a field that has a node on the source the
-    * join reaches is left out, a join to a source extended in the join
-    * (`b is s extend {...}`) becomes a join hop to `s`, and routes are listed
-    * at any depth.
-    */
-   joinedCopies?: "indexed" | "routes";
    /**
     * PROVISIONAL (`retrieval.fcj.unservedCopies`, 3 by default there), 0
     * when absent from this input. Above 0, a
@@ -268,11 +274,6 @@ interface CatalogInput {
 export const JOIN_WALK_MAX_HOPS = 8;
 /** Most paths the join walk records from one source. */
 export const JOIN_WALK_MAX_PATHS = 1_000;
-/**
- * Deepest route listed with `joinedCopies: "indexed"`: the depth the entity
- * index gives joined copies.
- */
-export const ROUTE_MAX_DEPTH = 2;
 
 function byText(a: string, b: string): number {
    return a < b ? -1 : a > b ? 1 : 0;
@@ -429,21 +430,6 @@ function locationKey(loc: CompiledLocation | undefined): string | undefined {
    return `${loc.url}#${start.line}:${start.character}-${end.line}:${end.character}`;
 }
 
-/** Whether `inner` lies inside `outer`, in the same file. */
-function contains(outer: CompiledLocation, inner: CompiledLocation): boolean {
-   if (!outer.url || outer.url !== inner.url || !outer.range || !inner.range) {
-      return false;
-   }
-   const before = (
-      a: { line: number; character: number },
-      b: { line: number; character: number },
-   ) => a.line < b.line || (a.line === b.line && a.character <= b.character);
-   return (
-      before(outer.range.start, inner.range.start) &&
-      before(inner.range.end, outer.range.end)
-   );
-}
-
 function compiledSource(
    modelDef: ModelDef | undefined,
    name: string,
@@ -509,221 +495,6 @@ function ownNotesOf(
       .filter(Boolean);
 }
 
-/** A compiled source anywhere in the package, by its `sourceID` (`name@url`). */
-function compiledById(
-   models: readonly CatalogModel[],
-   id: string | undefined,
-): CompiledSource | undefined {
-   if (!id) return undefined;
-   for (const model of models) {
-      const contents = (
-         model.modelDef as { contents?: Record<string, unknown> }
-      )?.contents;
-      for (const c of Object.values(contents ?? {})) {
-         if ((c as CompiledSource).sourceID === id) return c as CompiledSource;
-      }
-   }
-   return undefined;
-}
-
-/** The source a source was made from: the one it extends or plainly names. */
-function parentIdOf(compiled: CompiledSource | undefined): string | undefined {
-   return compiled?.extends ?? compiled?.referenceID;
-}
-
-/**
- * Start lines of compiled sources, memoized per model list. A list is read,
- * never changed, so this is a pure function's memo, not retrieval state.
- */
-const sourceStartsCache = new WeakMap<
-   readonly CatalogModel[],
-   Map<string, number[]>
->();
-
-/** Start lines of every compiled source definition, by file URL. */
-function sourceStarts(models: readonly CatalogModel[]): Map<string, number[]> {
-   const cached = sourceStartsCache.get(models);
-   if (cached) return cached;
-   const out = new Map<string, Set<number>>();
-   for (const model of models) {
-      const contents = (
-         model.modelDef as { contents?: Record<string, unknown> }
-      )?.contents;
-      for (const c of Object.values(contents ?? {})) {
-         const loc = (c as CompiledSource).location;
-         if (!loc?.url || !loc.range) continue;
-         const set = out.get(loc.url) ?? new Set<number>();
-         set.add(loc.range.start.line);
-         out.set(loc.url, set);
-      }
-   }
-   const sorted = new Map(
-      [...out].map(([u, set]) => [u, [...set].sort((a, b) => a - b)]),
-   );
-   sourceStartsCache.set(models, sorted);
-   return sorted;
-}
-
-/**
- * The notes a source writes itself. The compiler hands an extension (or a
- * plain reference) with no notes of its own its parent's notes as its own
- * `blockNotes`. When the parent is known (`extends`, `referenceID`), a note
- * is the source's own when the parent, or anything the parent inherits,
- * does not hold the same note at the same place. A table source's
- * extension does not record its parent; then a note is the source's own
- * when it sits in the source's file above the source's definition, with no
- * other source definition in between.
- */
-function ownNoteTexts(
-   models: readonly CatalogModel[],
-   compiled: CompiledSource,
-): string[] {
-   const notes = compiled.annotations?.blockNotes ?? [];
-   const parent = compiledById(models, parentIdOf(compiled));
-   let own: typeof notes;
-   if (parent) {
-      const inherited = new Set(allNotes(parent.annotations).map(noteKey));
-      own = notes.filter((n) => !inherited.has(noteKey(n)));
-   } else {
-      const loc = compiled.location;
-      const starts = loc?.url ? (sourceStarts(models).get(loc.url) ?? []) : [];
-      own = notes.filter((n) => {
-         if (!loc?.range || !n.at?.range || n.at.url !== loc.url) {
-            // Nothing to place it by: read as the source's own only when
-            // the source has no location to compare against either.
-            return !loc?.range;
-         }
-         const line = n.at.range.start.line;
-         const start = loc.range.start.line;
-         return (
-            line <= start &&
-            !starts.some((other) => other > line && other < start)
-         );
-      });
-   }
-   return own.map((n) => n.text ?? "").filter(Boolean);
-}
-
-/** An access gate a source writes itself: it changes which rows a caller sees. */
-const OWN_GATE = /^#\|?\s*[([{<]?\s*(access_filter|authorize)\b/;
-
-/**
- * Whether a source is marked `#(agent-hidden)` on its own notes. A parent's
- * mark never carries through `extend`, and the mark goes with the source into
- * every file that imports it. Deprecated, but models still use it to keep
- * internal bases out of retrieval, and hosted get_context honours it the
- * same way.
- */
-function isAgentHidden(
-   models: readonly CatalogModel[],
-   compiled: CompiledSource | undefined,
-): boolean {
-   if (!compiled) return false;
-   return ownNoteTexts(models, compiled).some((t) =>
-      marksAgentHidden(t, "source"),
-   );
-}
-
-/**
- * The model paths whose own file carries `##(agent-hidden)`, and the sources
- * those files define that a file without the mark imports. The mark hides
- * the sources served through that file, and only there: a source it defines
- * stays served when a file without the mark imports it, as hosted
- * get_context reads it. A `##` mark never carries through `import`.
- */
-function agentHiddenFiles(
-   models: readonly CatalogModel[],
-   modelPaths: readonly string[],
-): { files: Set<string>; importedOpenly: Set<string> } {
-   const files = new Set<string>();
-   for (const model of models) {
-      const entries =
-         (
-            model.modelDef as {
-               modelAnnotations?: Record<
-                  string,
-                  { ownNotes?: { notes?: Array<{ text?: string }> } }
-               >;
-            }
-         )?.modelAnnotations ?? {};
-      for (const [url, entry] of Object.entries(entries)) {
-         if (modelPathOfUrl(url, modelPaths) !== model.modelPath) continue;
-         if (
-            (entry.ownNotes?.notes ?? []).some((n) =>
-               marksAgentHidden(n.text ?? "", "file"),
-            )
-         ) {
-            files.add(model.modelPath);
-         }
-      }
-   }
-   // `name@modelPath` of each source a hidden file defines that a file
-   // without the mark has in its namespace.
-   const importedOpenly = new Set<string>();
-   for (const model of models) {
-      if (files.has(model.modelPath)) continue;
-      const contents =
-         (model.modelDef as { contents?: Record<string, unknown> })?.contents ??
-         {};
-      for (const c of Object.values(contents)) {
-         const id = splitSourceId((c as CompiledSource).sourceID);
-         if (!id) continue;
-         const at = modelPathOfUrl(id.url, modelPaths);
-         if (at && at !== model.modelPath && files.has(at)) {
-            importedOpenly.add(`${id.source}@${at}`);
-         }
-      }
-   }
-   return { files, importedOpenly };
-}
-
-/**
- * Whether a source holds exactly the rows of the source it was made from, so
- * a field it inherits unchanged is the same field with the same values.
- * True only when nothing that picks rows differs: the same kind of base
- * (table, SQL, query), the same table, SQL or query, the same `where:`
- * filters, the same arguments, and no access gate of its own. Adding fields,
- * renaming, hiding fields or adding joins keeps the rows (a Malloy join
- * never changes which rows a source's measures aggregate). Anything unread
- * or unclear answers false: two sources are kept apart when in doubt.
- */
-function sameRows(
-   child: CompiledSource | undefined,
-   parent: CompiledSource | undefined,
-   childOwnNotes: readonly string[],
-): boolean {
-   if (!child || !parent || !child.type || child.type !== parent.type) {
-      return false;
-   }
-   const base = (s: CompiledSource) => {
-      switch (s.type) {
-         case "table":
-            return s.tablePath;
-         case "sql_select":
-            return s.selectStr;
-         case "query_source":
-            return JSON.stringify(s.query);
-         default:
-            return undefined;
-      }
-   };
-   const childBase = base(child);
-   if (childBase === undefined || childBase !== base(parent)) return false;
-   if ((child.connection ?? "") !== (parent.connection ?? "")) return false;
-   const filters = (s: CompiledSource) =>
-      JSON.stringify((s.filterList ?? []).map((f) => f.code ?? null));
-   if (filters(child) !== filters(parent)) return false;
-   // No arguments is written as absent or as `{}`.
-   const args = (s: CompiledSource) =>
-      s.arguments &&
-      typeof s.arguments === "object" &&
-      Object.keys(s.arguments).length > 0
-         ? JSON.stringify(s.arguments)
-         : "";
-   if (args(child) !== args(parent)) return false;
-   return !childOwnNotes.some((t) => OWN_GATE.test(t));
-}
-
 /**
  * By join path (`a`, `a.b`): the id of the source each compiled join is made
  * from, `name@url`. A join on a named source carries it as `sourceID`; a join
@@ -734,8 +505,6 @@ function joinSourceIds(
    fields: CompiledField[] | undefined,
    prefix: readonly string[] = [],
    out = new Map<string, string>(),
-   /** Filled with each join path's relationship (`one`, `many`, `cross`). */
-   kinds?: Map<string, string>,
 ): Map<string, string> {
    if (prefix.length >= 10) return out;
    for (const f of fields ?? []) {
@@ -745,26 +514,9 @@ function joinSourceIds(
       const path = [...prefix, name];
       const id = f.sourceID ?? f.extends;
       if (id) out.set(path.join("."), id);
-      kinds?.set(path.join("."), f.join);
-      joinSourceIds(f.fields, path, out, kinds);
+      joinSourceIds(f.fields, path, out);
    }
    return out;
-}
-
-/** The widest relationship on a compiled join path, as enterJoin computes it. */
-function compiledFanout(
-   kinds: ReadonlyMap<string, string>,
-   path: readonly string[],
-): Relationship {
-   let fanout: Relationship = "one";
-   for (let i = 1; i <= path.length; i++) {
-      const kind = kinds.get(path.slice(0, i).join(".")) as
-         | Relationship
-         | undefined;
-      if (i === 1) fanout = kind ?? "one";
-      else if (kind && kind !== "one") fanout = kind;
-   }
-   return fanout;
 }
 
 /** The catalog key of a source: its name and the file that defines it. */
@@ -798,7 +550,7 @@ function hasIndexTag(field: {
    annotations?: Array<string | { value: string }>;
 }): boolean {
    return (field.annotations ?? []).some((a) =>
-      isOnRoute(typeof a === "string" ? a : a.value, "index"),
+      isIndexNote(typeof a === "string" ? a : a.value),
    );
 }
 
@@ -818,7 +570,8 @@ interface InfoField {
  * source of the last join on its path that names one (`sourceID`, or the
  * source a `join_one: x is s extend {...}` extends); a raw table or SQL join
  * belongs to the source above it. A field of a served source is left out:
- * it is found once, on its own source, with routes.
+ * it is found once, on its own source, and box 4 offers it through the
+ * join (search/group.ts).
  *
  * Each field gets at most `cap` copies over all served sources, shortest
  * path first (then source key, then path). The copies the catalog already
@@ -840,20 +593,19 @@ function unservedCopies(args: {
 } {
    const { modelPaths, sources, hasNode, cap } = args;
    const keyOfId = (id: string | undefined) => {
-      const parsed = splitSourceId(id);
+      const parsed = parseSourceID(id);
       const at = parsed ? modelPathOfUrl(parsed.url, modelPaths) : undefined;
       return parsed && at !== undefined
-         ? sourceKeyOf(parsed.source, at)
+         ? sourceKeyOf(parsed.name, at)
          : undefined;
    };
    const isDropped = (id: string | undefined) => {
-      const parsed = splitSourceId(id);
+      const parsed = parseSourceID(id);
       const at = parsed ? modelPathOfUrl(parsed.url, modelPaths) : undefined;
       return (
          parsed !== undefined &&
          at !== undefined &&
-         (args.droppedSources?.has(sourceContextKey(at, parsed.source)) ??
-            false)
+         (args.droppedSources?.has(sourceContextKey(at, parsed.name)) ?? false)
       );
    };
    interface Found {
@@ -1056,54 +808,41 @@ export function buildCatalog(input: CatalogInput): Catalog {
          modelByPath.get(modelPath)?.modelDef,
          name,
       );
-      const id = splitSourceId(compiled?.sourceID);
+      const id = parseSourceID(compiled?.sourceID);
       const definedIn =
-         (id && id.source === name
+         (id && id.name === name
             ? modelPathOfUrl(id.url, modelPaths)
             : undefined) ?? modelPath;
-      const parent = splitSourceId(compiled?.extends);
-      const parentIn = parent
-         ? modelPathOfUrl(parent.url, modelPaths)
-         : undefined;
+      // The parent is keyed the way the source is: by the file that defines
+      // it, or, when that file is not published (an index.malloy package),
+      // by the file serving it here. A key no source has records no edge.
+      const parent = parseSourceID(compiled?.extends);
       return {
          definedIn,
-         extendsKey:
-            parent && parentIn !== undefined
-               ? sourceKeyOf(parent.source, parentIn)
-               : undefined,
+         extendsKey: parent
+            ? sourceKeyOf(
+                 parent.name,
+                 modelPathOfUrl(parent.url, modelPaths) ?? modelPath,
+              )
+            : undefined,
       };
    };
    const extendsOf = new Map<string, string>();
-   // An `#(agent-hidden)` source is left out like an unserved one: no node
-   // of its own, so none of its fields is ever a home card; a served
-   // source's joins still reach it (joined copies, unservedCopies). A
-   // `##(agent-hidden)` file leaves out only what is served through it, so a
-   // source it defines that another file imports stays.
-   const hiddenFiles = agentHiddenFiles(input.models, modelPaths);
-   const hidden = new Set<string>();
-   const served = new Set<string>();
    /** Sources whose `gated` came from the file that defines them. */
    const gatedByDefinition = new Set<string>();
    for (const e of input.entities) {
       if (e.kind !== "source") continue;
-      if (
-         (hiddenFiles.files.has(e.modelPath) &&
-            !hiddenFiles.importedOpenly.has(`${e.name}@${e.modelPath}`)) ||
-         isAgentHidden(
-            input.models,
-            compiledSource(modelByPath.get(e.modelPath)?.modelDef, e.name),
-         )
-      ) {
-         hidden.add(e.name);
-         continue;
-      }
-      served.add(e.name);
       const { definedIn, extendsKey } = definitionOf(e.modelPath, e.name);
       const key = sourceKeyOf(e.name, definedIn);
       sourceKeyByContext.set(sourceContextKey(e.modelPath, e.name), key);
       const gated =
          input.gatedByContext.get(sourceContextKey(e.modelPath, e.name)) ??
          false;
+      const partitionKey = gated
+         ? input.partitionKeyByContext?.get(
+              sourceContextKey(e.modelPath, e.name),
+           )
+         : undefined;
       const existing = sources.get(key);
       if (existing) {
          existing.modelPaths.push(e.modelPath);
@@ -1111,9 +850,19 @@ export function buildCatalog(input: CatalogInput): Catalog {
          existing.node.entities.push(e);
          if (e.modelPath === definedIn) {
             existing.gated = gated;
+            setPartitionKey(existing, partitionKey);
             gatedByDefinition.add(key);
          } else if (!gatedByDefinition.has(key)) {
+            // Files that disagree on the key keep none: the safe side.
+            const agreed = !existing.gated
+               ? partitionKey
+               : !gated
+                 ? existing.partitionKey
+                 : samePartitionKey(existing.partitionKey, partitionKey)
+                   ? partitionKey
+                   : undefined;
             existing.gated ||= gated;
+            setPartitionKey(existing, agreed);
          }
          continue;
       }
@@ -1142,6 +891,12 @@ export function buildCatalog(input: CatalogInput): Catalog {
          indexed: false,
          entities: [e],
       };
+      const readDefinition = readDefinitionOf(model?.modelDef, e.name);
+      const readGivens = readGivensOf(model?.modelDef, e.name);
+      const hasAuthorize =
+         input.authorizedByContext?.has(
+            sourceContextKey(e.modelPath, e.name),
+         ) ?? false;
       sources.set(key, {
          key,
          name: e.name,
@@ -1149,6 +904,10 @@ export function buildCatalog(input: CatalogInput): Catalog {
          definedIn,
          node,
          gated,
+         ...(partitionKey ? { partitionKey } : {}),
+         ...(readDefinition ? { readDefinition } : {}),
+         ...(readGivens ? { readGivens } : {}),
+         ...(hasAuthorize ? { hasAuthorize } : {}),
          fields: [],
       });
       nodes.set(node.key, node);
@@ -1183,6 +942,9 @@ export function buildCatalog(input: CatalogInput): Catalog {
          doc: e.embedDoc,
          displayDoc: e.doc,
          ...(e.docSource ? { docSource: e.docSource } : {}),
+         ...(e.docInheritedFrom
+            ? { docInheritedFrom: e.docInheritedFrom }
+            : {}),
          ...(e.dataType ? { dataType: e.dataType } : {}),
          ...(e.code ? { code: e.code } : {}),
          ...(e.joinPath ? { joinPath: e.joinPath } : {}),
@@ -1235,7 +997,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
 
    // 3. Joins out of each source, from the entity index's topology. Walked to every
    // depth in step 4b, once step 4 has added what only the compiled model has.
-   const routesMode = input.joinedCopies === "routes";
    let joins = new Map<string, JoinHop[]>();
    for (const [root, reaches] of input.topology) {
       const from = sourceKeyByContext.get(root);
@@ -1277,10 +1038,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
       return hop ? fieldNode(hop.to, path[path.length - 1]) : undefined;
    };
    const seenSource = new Set<string>();
-   // Where each node's definition is, and each source's compiled definition,
-   // for collapseCopies.
-   const definitionAt = new Map<string, CompiledLocation>();
-   const compiledOf = new Map<string, CompiledSource>();
    for (const model of input.models) {
       for (const raw of model.sourceInfos) {
          const info = raw as {
@@ -1313,44 +1070,15 @@ export function buildCatalog(input: CatalogInput): Catalog {
             }
          }
          const compiled = compiledSource(model.modelDef, info.name);
-         if (compiled) compiledOf.set(sourceKey, compiled);
-         const joinKinds = new Map<string, string>();
-         const joinIds = joinSourceIds(
-            compiled?.fields,
-            [],
-            undefined,
-            joinKinds,
-         );
-         if (routesMode) {
-            // A join to a source extended in the join (`b is s extend {...}`)
-            // has no target in the topology. In routes mode it is a join to
-            // `s`, so `s`'s own fields are reached through it by route.
-            for (const [pathText, raw] of joinIds) {
-               const id = splitSourceId(raw);
-               const at = id ? modelPathOfUrl(id.url, modelPaths) : undefined;
-               const to =
-                  id && at !== undefined
-                     ? sourceKeyOf(id.source, at)
-                     : undefined;
-               if (!to || to === sourceKey || !sources.has(to)) continue;
-               const hops = joins.get(sourceKey) ?? [];
-               if (hops.some((h) => h.path.join(".") === pathText)) continue;
-               const path = pathText.split(".");
-               hops.push({ to, path, fanout: compiledFanout(joinKinds, path) });
-               joins.set(sourceKey, hops);
-               if (path.length === 1) {
-                  edges.push({ kind: "joins", from: sourceKey, to, path });
-               }
-            }
-         }
+         const joinIds = joinSourceIds(compiled?.fields);
          for (const key of sources.get(sourceKey)?.fields ?? []) {
             const node = nodes.get(key)!;
-            const id = splitSourceId(
+            const id = parseSourceID(
                node.joinPath ? joinIds.get(node.joinPath) : undefined,
             );
             const at = id ? modelPathOfUrl(id.url, modelPaths) : undefined;
             const joined =
-               id && at !== undefined ? sourceKeyOf(id.source, at) : undefined;
+               id && at !== undefined ? sourceKeyOf(id.name, at) : undefined;
             if (joined && sources.has(joined) && joined !== sourceKey) {
                node.joinedSourceKey = joined;
             }
@@ -1358,11 +1086,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
          for (const f of compiled?.fields ?? []) {
             const name = activeName(f);
             if (!name) continue;
-            const located =
-               fieldNode(sourceKey, name) ??
-               nodes.get(nodeKeyOf("view", sourceKey, name));
-            if (located && f.location)
-               definitionAt.set(located.key, f.location);
             if (!f.e) continue;
             const node = fieldNode(sourceKey, name);
             if (!node) continue;
@@ -1389,174 +1112,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
    const walked = walkJoins(joins);
    joins = walked.joins;
 
-   // 4c. With joinedCopies "routes", leave out every joined copy whose field
-   // has a node on the source the join reaches: the field is searched once,
-   // on its own source, and reached by a route. A field of a raw-table or
-   // SQL join, or one a join adds to its target, has no such node and stays.
-   let joinedCopiesDropped = 0;
-   if (routesMode) {
-      const dropped = new Map<string, string>();
-      for (const node of nodes.values()) {
-         if (!node.joinPath) continue;
-         if (node.kind !== "dimension" && node.kind !== "measure") continue;
-         const path = node.joinPath.split(".");
-         const leaf = node.name.slice(node.joinPath.length + 1);
-         for (let i = path.length; i >= 1; i--) {
-            const prefix = path.slice(0, i).join(".");
-            const to =
-               joins
-                  .get(node.sourceKey)
-                  ?.find((h) => h.path.join(".") === prefix)?.to ??
-               (i === path.length ? node.joinedSourceKey : undefined);
-            if (!to || to === node.sourceKey) continue;
-            const rest = [...path.slice(i), leaf].join(".");
-            // The field's own node, or the node another spelling of the same
-            // column was folded into (collapseAliases).
-            const own =
-               nodes.get(nodeKeyOf(node.kind, to, rest)) ??
-               sources
-                  .get(to)
-                  ?.fields.map((k) => nodes.get(k)!)
-                  .find(
-                     (n) => n.kind === node.kind && n.aliases?.includes(rest),
-                  );
-            if (own) {
-               dropped.set(node.key, own.key);
-               break;
-            }
-         }
-      }
-      // A copy of a copy resolves to the field itself.
-      const finalOf = (key: string): string => {
-         let k = key;
-         for (let i = 0; i < 16 && dropped.has(k); i++) k = dropped.get(k)!;
-         return k;
-      };
-      for (const key of dropped.keys()) {
-         const node = nodes.get(key)!;
-         nodes.delete(key);
-         const source = sources.get(node.sourceKey);
-         if (source) source.fields = source.fields.filter((k) => k !== key);
-      }
-      for (const node of nodes.values()) {
-         node.dependsOn = [
-            ...new Set(
-               node.dependsOn.map((d) => (dropped.has(d) ? finalOf(d) : d)),
-            ),
-         ].filter((d) => d !== node.key);
-         node.uses = node.uses.filter((u) => !dropped.has(u));
-      }
-      for (let i = edges.length - 1; i >= 0; i--) {
-         const e = edges[i];
-         if (
-            dropped.has(e.from) ||
-            (e.kind !== "depends" && dropped.has(e.to))
-         ) {
-            edges.splice(i, 1);
-         } else if (e.kind === "depends" && dropped.has(e.to)) {
-            e.to = finalOf(e.to);
-         }
-      }
-      joinedCopiesDropped = dropped.size;
-   }
-
-   // 5. With collapseCopies, fold each inherited copy into the same field on
-   // the source it was made from, but only along `extend` (or plain
-   // reference) steps that keep the rows (sameRows). An extension with a
-   // `where:` of its own, another base or a gate of its own holds other rows:
-   // its inherited fields stay its own and are searched and returned on it.
-   // A chain folds as far up as the rows stay the same, so `c is b extend
-   // {dimension: ...}` folds into `b` even when `b is a extend {where: ...}`.
-   let copiesFolded = 0;
-   let copiesKeptApart = 0;
-   if (input.collapseCopies) {
-      const keyById = new Map<string, string>();
-      for (const [key, compiled] of compiledOf) {
-         if (compiled.sourceID) keyById.set(compiled.sourceID, key);
-      }
-      // The source a source's rows are the same as, one step up; undefined
-      // when it was made from nothing in the catalog, or its rows differ.
-      const sameRowsParent = new Map<string, string | undefined>();
-      const rowsParentOf = (key: string): string | undefined => {
-         if (sameRowsParent.has(key)) return sameRowsParent.get(key);
-         const compiled = compiledOf.get(key);
-         const parentKey = keyById.get(parentIdOf(compiled) ?? "");
-         const same =
-            parentKey !== undefined &&
-            parentKey !== key &&
-            sameRows(
-               compiled,
-               compiledOf.get(parentKey),
-               compiled ? ownNoteTexts(input.models, compiled) : [],
-            ) &&
-            sources.get(key)?.gated === sources.get(parentKey)?.gated;
-         const out = same ? parentKey : undefined;
-         sameRowsParent.set(key, out);
-         return out;
-      };
-      const groups = new Map<string, CatalogNode[]>();
-      for (const node of nodes.values()) {
-         if (node.kind === "source" || node.joinPath) continue;
-         const at = locationKey(definitionAt.get(node.key));
-         if (!at) continue;
-         const key = `${node.kind}\u0000${node.name}\u0000${at}`;
-         const list = groups.get(key) ?? [];
-         list.push(node);
-         groups.set(key, list);
-      }
-      for (const list of groups.values()) {
-         if (list.length < 2) continue;
-         const bySource = new Map(list.map((n) => [n.sourceKey, n]));
-         const fieldAt = definitionAt.get(list[0].key)!;
-         const definer = list.find((n) => {
-            const own = compiledOf.get(n.sourceKey)?.location;
-            return own ? contains(own, fieldAt) : false;
-         });
-         for (const n of list) {
-            let at = n.sourceKey;
-            for (let i = 0; i < 32; i++) {
-               const up = rowsParentOf(at);
-               if (up === undefined || !bySource.has(up)) break;
-               at = up;
-            }
-            let rep = bySource.get(at)!;
-            if (rep === n && definer && definer !== n) {
-               // A table source's extension records no parent: compare it
-               // with the source whose own definition holds the field.
-               const compiled = compiledOf.get(n.sourceKey);
-               if (
-                  compiled &&
-                  sameRows(
-                     compiled,
-                     compiledOf.get(definer.sourceKey),
-                     ownNoteTexts(input.models, compiled),
-                  ) &&
-                  sources.get(n.sourceKey)?.gated ===
-                     sources.get(definer.sourceKey)?.gated
-               ) {
-                  rep = definer;
-               }
-            }
-            if (rep === n) {
-               // Inherited, with the same definition elsewhere, but its own:
-               // a near-identical source holding other rows (or a definer).
-               if (n !== definer) copiesKeptApart += 1;
-               continue;
-            }
-            n.copyOf = rep.key;
-            (rep.copies ??= []).push(n.key);
-            copiesFolded += 1;
-         }
-         // The fields left searched in this group are near-identical: one
-         // definition inherited onto sources whose rows differ.
-         const kept = list.filter((n) => !n.copyOf);
-         if (kept.length > 1) {
-            const twinKey = kept.map((n) => n.key).sort()[0];
-            for (const n of kept) n.twinKey = twinKey;
-         }
-      }
-   }
-
    const nodeCounts: Record<string, number> = {};
    for (const n of nodes.values())
       nodeCounts[n.kind] = (nodeCounts[n.kind] ?? 0) + 1;
@@ -1574,8 +1129,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
       sources,
       edges,
       joins,
-      routeDepth: routesMode ? JOIN_WALK_MAX_HOPS : ROUTE_MAX_DEPTH,
-      joinedCopies: routesMode ? "routes" : "indexed",
       sourceKeyByContext,
       report: {
          sources: sources.size,
@@ -1587,16 +1140,12 @@ export function buildCatalog(input: CatalogInput): Catalog {
          indexedDimensions: [...nodes.values()].filter((n) => n.indexed).length,
          gatedSources: [...sources.values()].filter((s) => s.gated).length,
          unresolvedReferences: unresolved,
-         copiesFolded,
-         copiesKeptApart,
-         hiddenSources: [...hidden].filter((n) => !served.has(n)).length,
          joinPaths: allPaths.length,
          deepestJoinPath: allPaths.reduce(
             (n, h) => Math.max(n, h.path.length),
             0,
          ),
          joinPathsCapped: walked.capped,
-         joinedCopiesDropped,
          unservedCopiesAdded: unserved.added.length,
          unservedCopiesCapped: unserved.capped,
          unservedWalkCapped: unserved.walkCapped,
@@ -1636,21 +1185,226 @@ export async function catalogInputOf(
       });
    }
    const gatedByContext = new Map<string, boolean>();
+   const partitionKeyByContext = new Map<string, PartitionKey>();
+   const authorizedByContext = new Set<string>();
+   // A keyed source's stored values go to any caller who names the key and
+   // passes the source's own `#(authorize)`, checked again at search time.
+   // What that check cannot see is a lock on a source this one joins, or a
+   // secure given, whose scope is not known here. So a source that carries a
+   // secure given, or joins one that is denied outright, locked or carries
+   // a secure given, keys nothing. Judged per source, as hosted does.
+   const lockedByContext = (key: string): boolean => {
+      if (pkgIndex.droppedSources?.has(key)) return true;
+      const ctx = pkgIndex.sourceContext.get(key);
+      return (
+         Boolean(ctx?.authorize?.length) ||
+         (ctx?.givens ?? []).some(isSecureGiven)
+      );
+   };
    for (const [key, ctx] of pkgIndex.sourceContext) {
       gatedByContext.set(
          key,
          Boolean(ctx.accessFilter?.length) ||
             Boolean(ctx.authorize?.length) ||
-            (ctx.givens ?? []).some((g) =>
-               (g.annotations ?? []).some((a) => /secure/i.test(a)),
-            ),
+            (ctx.givens ?? []).some(isSecureGiven),
       );
+      if (ctx.authorize?.length) authorizedByContext.add(key);
+      const joinsLocked = (pkgIndex.topology.get(key) ?? []).some((r) =>
+         lockedByContext(sourceContextKey(r.targetModelPath, r.targetSource)),
+      );
+      const partitionKey = joinsLocked ? undefined : partitionKeyOf(ctx);
+      if (partitionKey) partitionKeyByContext.set(key, partitionKey);
    }
    return {
       entities: pkgIndex.directEntities,
       topology: pkgIndex.topology,
       gatedByContext,
+      partitionKeyByContext,
+      authorizedByContext,
       droppedSources: pkgIndex.droppedSources,
       models,
    };
+}
+
+/** A gate in a note: it changes the rows a read sees, so it stays in the hash. */
+const GATE_NOTE = /#\|?\s*[([{<]?\s*(access_filter|authorize)\b/;
+
+/** A note (`{ text, at }`) that is not a gate: a doc or another tag. */
+function isOtherNote(x: unknown): boolean {
+   if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+   const keys = Object.keys(x);
+   const text = (x as { text?: unknown }).text;
+   return (
+      typeof text === "string" &&
+      keys.every((k) => k === "text" || k === "at") &&
+      !GATE_NOTE.test(text)
+   );
+}
+
+/**
+ * A field the table supplies, not the model: it has no expression and is no
+ * joined source. Only its name is hashed, because its type is inferred from
+ * the warehouse and can differ between two compiles: a Snowflake VARIANT or
+ * OBJECT column's keys and element type come from sampled rows.
+ */
+function isTableColumn(x: unknown): x is { name: string } {
+   if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+   const f = x as { name?: unknown; type?: unknown; e?: unknown };
+   return (
+      typeof f.name === "string" &&
+      typeof f.type === "string" &&
+      f.e === undefined &&
+      !isSourceDef(x as never)
+   );
+}
+
+function compareFieldNames(a: unknown, b: unknown): number {
+   const x = String((a as { name?: unknown })?.name ?? "");
+   const y = String((b as { name?: unknown })?.name ?? "");
+   return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/** The name Malloy gives a query source, with a fresh UUID on every compile. */
+const QUERY_SOURCE_NAME = /QuerySource-[0-9a-f-]{36}/g;
+
+/** See {@link CatalogSource.readDefinition}. */
+export function readDefinitionOf(
+   modelDef: ModelDef | undefined,
+   name: string,
+): string | undefined {
+   const compiled = compiledSource(modelDef, name);
+   if (!compiled) return undefined;
+   const text = JSON.stringify(
+      [compiled, modelDef?.givens ?? null],
+      (key, value: unknown) => {
+         if (key === "location" || key === "at") return undefined;
+         if (typeof value === "string")
+            return value.replace(QUERY_SOURCE_NAME, "QuerySource");
+         if (!Array.isArray(value)) return value;
+         const kept = value.filter((v) => !isOtherNote(v));
+         // Fields by name: their order decides nothing a read returns, and
+         // a warehouse can list a table's columns in a different order on
+         // the next schema fetch.
+         return key === "fields"
+            ? kept
+                 .map((f) => (isTableColumn(f) ? { name: f.name } : f))
+                 .sort((a, b) => compareFieldNames(a, b))
+            : kept;
+      },
+   );
+   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+const SCALAR_GIVEN_TYPES = new Set([
+   "number",
+   "string",
+   "boolean",
+   "date",
+   "timestamp",
+]);
+
+function isSecureGiven(g: SourceContextGiven): boolean {
+   return marksSecure(g.annotations ?? []);
+}
+
+/**
+ * The columns a source's gate splits its rows by, or undefined when the gate
+ * does more than split them. The rule is hosted Credible's for a source it
+ * keys by the caller's givens (docs/rlac-get-context-design.md section 7.1 in
+ * the service repo): every `#(access_filter)` term is `column = $GIVEN` over
+ * a declared scalar given, and no given in scope is secure. Under those rules
+ * the caller may already send any value of the given to `execute_query`, so
+ * returning the values under the key they name shows nothing the query path
+ * would refuse. An `#(authorize)` lock does not split rows, since it reads
+ * only the caller's givens: a source with one is keyed the same way, and its
+ * lock is checked at search time. A source whose only gate is a lock gets an
+ * empty key.
+ */
+export function partitionKeyOf(
+   ctx: Pick<SourceContextEntry, "accessFilter" | "authorize" | "givens">,
+): PartitionKey | undefined {
+   const givens = ctx.givens ?? [];
+   if (givens.some(isSecureGiven)) return undefined;
+   if (!ctx.accessFilter?.length) return ctx.authorize?.length ? [] : undefined;
+   const givenTypes = new Map(
+      givens.flatMap((g) => (g.type ? [[g.name, g.type] as const] : [])),
+   );
+   const byColumn = new Map<string, string>();
+   for (const gate of ctx.accessFilter) {
+      const terms = accessFilterTerms(gate.expression, givenTypes);
+      if (!terms?.length) return undefined;
+      for (const term of terms) {
+         if (term.op !== "=") return undefined;
+         if (!SCALAR_GIVEN_TYPES.has(givenTypes.get(term.given) ?? ""))
+            return undefined;
+         const seen = byColumn.get(term.field_path);
+         if (seen !== undefined && seen !== term.given) return undefined;
+         byColumn.set(term.field_path, term.given);
+      }
+   }
+   return [...byColumn]
+      .sort(([a], [b]) => comparePaths(a, b))
+      .map(([column, given]) => ({
+         column,
+         given,
+         type: givenTypes.get(given) ?? "string",
+      }));
+}
+
+/** A given named in text: `$NAME`. */
+const GIVEN_IN_TEXT = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
+
+/** See {@link CatalogSource.readGivens}. */
+export function readGivensOf(
+   modelDef: ModelDef | undefined,
+   name: string,
+): string[] | undefined {
+   const compiled = compiledSource(modelDef, name);
+   if (!compiled) return undefined;
+   const declared = modelDef?.givens ?? {};
+   const nameOf = (id: string) => declared[id]?.name;
+   const names = new Set<string>();
+   const ids: string[] = [];
+   // A reference node carries the given's id; a gate is note text, `$NAME`.
+   JSON.stringify(compiled, (_key, value: unknown) => {
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+         const v = value as { node?: unknown; id?: unknown; refName?: unknown };
+         if (v.node === "given" && typeof v.id === "string") ids.push(v.id);
+         if (v.node === "given" && typeof v.refName === "string")
+            names.add(v.refName);
+      }
+      if (typeof value === "string") {
+         for (const m of value.matchAll(GIVEN_IN_TEXT)) names.add(m[1]);
+      }
+      return value;
+   });
+   // A default can name another given.
+   for (let i = 0; i < ids.length; i += 1) {
+      const given = declared[ids[i]];
+      if (!given) continue;
+      names.add(given.name);
+      for (const u of given.givenUsage ?? []) {
+         if (!ids.includes(u.id)) ids.push(u.id);
+      }
+   }
+   for (const n of [...names]) {
+      const id = Object.keys(declared).find((k) => nameOf(k) === n);
+      for (const u of (id && declared[id]?.givenUsage) || []) {
+         const other = nameOf(u.id);
+         if (other) names.add(other);
+      }
+   }
+   return [...names].sort();
+}
+
+function samePartitionKey(
+   a: PartitionKey | undefined,
+   b: PartitionKey | undefined,
+): boolean {
+   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function setPartitionKey(source: CatalogSource, key: PartitionKey | undefined) {
+   if (key) source.partitionKey = key;
+   else delete source.partitionKey;
 }

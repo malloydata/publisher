@@ -199,6 +199,12 @@ export interface ScaffoldResult {
     * says about the endpoint being private would then be wrong.
     */
    hasStartScript: boolean;
+   /**
+    * False when the adopted `start` script boots a server from before the
+    * derived setting names (it pins one below 0.15.0, or still spells
+    * `--server_root`), so a flag added to it is spelled `--mcp_port`.
+    */
+   startScriptReadsDerivedFlags: boolean;
    /** The command that boots Publisher, for when `npm start` is not available. */
    startCommand: string;
    /**
@@ -215,6 +221,8 @@ export interface ScaffoldResult {
    declinedStartScript?: DeclinedScript;
    /** True when `npm run reset` will boot that same loopback server with --init. */
    hasResetScript: boolean;
+   /** The same as startScriptReadsDerivedFlags, for the adopted `reset` script. */
+   resetScriptReadsDerivedFlags: boolean;
    /** The same boot, told to rebuild its state from publisher.config.json. */
    resetCommand: string;
    /** The `reset` script that was there and was not adopted, and why. */
@@ -293,23 +301,32 @@ const BIND_HOST = "127.0.0.1";
  * ago boots today, and what happens the day `--host` moves.
  *
  * THE VALUE BELOW IS A DEV DEFAULT, NOT PUBLISHED TRUTH. What a `bun run` from a
- * clone boots, and nothing more. create-malloy-package-npm.yml's "Resolve
- * SERVER_VERSION for publishing" step substitutes npm's current
- * @malloy-publisher/server `latest` into this line in the runner's working tree
- * at publish time, the same way it de-workspaces the skills dependency, so the
- * published scaffolder always pins the server that release just shipped. There is
- * nothing to bump by hand any more, and a stale value here cannot reach a user;
- * that workflow also re-reads the line back and confirms the published server
- * still documents --host. A generated workspace can move itself off the pin by
- * editing the scripts in its own package.json.
+ * clone boots, and nothing more. At publish time, scripts/release/pin-scaffolder.mjs
+ * writes the server version of the commit being published into this line in the
+ * runner's working tree, and the scaffolder is released with every Publisher
+ * release, so the published scaffolder always pins the server released beside it.
+ * There is nothing to bump by hand, and a stale value here cannot reach a user. A
+ * generated workspace can move itself off the pin by editing the scripts in its
+ * own package.json.
  */
-export const SERVER_VERSION = "0.0.250";
+export const SERVER_VERSION = "0.18.7";
 
+/**
+ * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
+ * `npm start` an authoring server: every materialized source of the watched
+ * package is planned, its build simulated and bound, and its queries answered
+ * live, so an author sees each plan, verdict and path report before publishing,
+ * with no table written (docs/materialization.md#simulated-materialization).
+ * The server refuses simulation without a watched environment, which this
+ * command always carries. A pinned server older than the setting reads the
+ * flag as unknown, warns, and boots as before, so the flag is safe on every pin.
+ * `npm start -- --no-materialize-simulate` turns it off: the last flag wins.
+ */
 function startCommandFor(envName: string): string {
    return (
-      `npx -y @malloy-publisher/server@${SERVER_VERSION} --server_root . ` +
+      `npx -y @malloy-publisher/server@${SERVER_VERSION} --root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
-      `--watch-env ${envName}`
+      `--watch-env ${envName} --materialize-simulate`
    );
 }
 
@@ -330,16 +347,18 @@ function resetCommandFor(envName: string): string {
  * taken. Shared by AGENTS.md and the closing output so the two cannot drift.
  * It has to be the same boot as the primary one with two flags added:
  * hardcoding `npm start -- --port ...` ran the workspace's own start script
- * (`vite --port 4100 --mcp_port 4140`) whenever that script was not ours, and
+ * (`vite --port 4100 --mcp-port 4140`) whenever that script was not ours, and
  * npm's `--` separator only belongs on the `npm start` form in the first place.
  */
 export function portOverrideCommandFor(result: {
    hasStartScript: boolean;
    startCommand: string;
+   startScriptReadsDerivedFlags?: boolean;
 }): string {
    return withAlternatePorts(
       result.hasStartScript ? "npm start" : result.startCommand,
       result.hasStartScript,
+      !result.hasStartScript || result.startScriptReadsDerivedFlags !== false,
    );
 }
 
@@ -353,19 +372,65 @@ export function portOverrideCommandFor(result: {
 export function resetPortOverrideCommandFor(result: {
    hasResetScript: boolean;
    resetCommand: string;
+   resetScriptReadsDerivedFlags?: boolean;
 }): string {
    return withAlternatePorts(
       result.hasResetScript ? "npm run reset" : result.resetCommand,
       result.hasResetScript,
+      !result.hasResetScript || result.resetScriptReadsDerivedFlags !== false,
    );
 }
 
-/** npm's `--` separator belongs on the npm-script form only. */
-function withAlternatePorts(command: string, viaNpmScript: boolean): string {
+/**
+ * npm's `--` separator belongs on the npm-script form only. The MCP port flag
+ * is spelled for the server the boot runs: an adopted script that boots a
+ * server from before the derived names reads `--mcp_port` and ignores
+ * `--mcp-port`.
+ */
+function withAlternatePorts(
+   command: string,
+   viaNpmScript: boolean,
+   readsDerivedFlags: boolean,
+): string {
+   const mcpPortFlag = readsDerivedFlags ? "--mcp-port" : "--mcp_port";
    return (
       `${command}${viaNpmScript ? " --" : ""} ` +
-      `--port ${ALT_PUBLISHER_PORT} --mcp_port ${ALT_MCP_PORT}`
+      `--port ${ALT_PUBLISHER_PORT} ${mcpPortFlag} ${ALT_MCP_PORT}`
    );
+}
+
+/** The first server release that reads the derived setting names (#1481). */
+const FIRST_DERIVED_NAMES_VERSION: readonly [number, number] = [0, 15];
+
+/**
+ * Whether the server an adopted script boots reads the derived flags
+ * (`--mcp-port`). Not when the script pins a release before 0.15.0, and not
+ * when it still spells `--server_root`, the mark of a workspace an earlier
+ * scaffolder wrote. An unpinned or tag-pinned server is a current one, which
+ * does.
+ */
+export function scriptReadsDerivedFlags(script: string | undefined): boolean {
+   if (script === undefined) {
+      return true;
+   }
+   const tokens = splitOnShellWhitespace(script).map(unquote);
+   if (tokens.includes("--server_root")) {
+      return false;
+   }
+   const prefix = "@malloy-publisher/server@";
+   const command = tokens.find((token) => token.startsWith(prefix));
+   // A caret, tilde, `=` or `v` in front still names that version's line; a
+   // `>=` range may resolve to a current server, so it reads as one.
+   const version = command
+      ?.slice(prefix.length)
+      .replace(/^[\^~=v]*/, "")
+      .match(/^(\d+)\.(\d+)(?:\.(?:\d+|[xX*]))?(?![\w.])/);
+   if (!version) {
+      return true;
+   }
+   const [major, minor] = [Number(version[1]), Number(version[2])];
+   const [firstMajor, firstMinor] = FIRST_DERIVED_NAMES_VERSION;
+   return major > firstMajor || (major === firstMajor && minor >= firstMinor);
 }
 
 /**
@@ -482,8 +547,10 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
       configExtended: false,
       needsReset: false,
       hasStartScript: false,
+      startScriptReadsDerivedFlags: true,
       startCommand: startCommandFor(ENV_NAME),
       hasResetScript: false,
+      resetScriptReadsDerivedFlags: true,
       resetCommand: resetCommandFor(ENV_NAME),
       mcpConfigPath,
       mcpWired: false,
@@ -811,9 +878,15 @@ function wireWorkspace(
    result.hasStartScript =
       typeof scripts?.start === "string" && declinedStart === undefined;
    result.declinedStartScript = declinedStart;
+   result.startScriptReadsDerivedFlags =
+      !result.hasStartScript ||
+      scriptReadsDerivedFlags(scripts?.start as string);
    result.hasResetScript =
       typeof scripts?.reset === "string" && declinedReset === undefined;
    result.declinedResetScript = declinedReset;
+   result.resetScriptReadsDerivedFlags =
+      !result.hasResetScript ||
+      scriptReadsDerivedFlags(scripts?.reset as string);
 
    // Before AGENTS.md, which tells the agent whether the endpoint is wired.
    writeMcpConfig(cwd, result.mcpConfigPath, result);
@@ -1267,7 +1340,7 @@ function declineReasonFor(
    // adopted script: AGENTS.md says "http://localhost:4000 ... MCP endpoint on
    // http://localhost:4040/mcp, and mounts this workspace's packages in watch
    // mode", .mcp.json is written with that url, and the CLI prints both curls
-   // against 4000. A script carrying `--port 4100 --mcp_port 4140` (which this
+   // against 4000. A script carrying `--port 4100 --mcp-port 4140` (which this
    // tool's own AGENTS.md tells the reader to add, on the documented
    // second-package path) satisfies every check above, so all of it was false and
    // every command printed answered connection-refused, or worse, answered from
@@ -1297,7 +1370,7 @@ const GENERATED_FLAGS: Record<
 > = {
    // Relative to the workspace root, which is where npm runs the script from.
    // Any other root mounts someone else's packages under this workspace's name.
-   "--server_root": (value) => value === "." || value === "./",
+   "--root": (value) => value === "." || value === "./",
    "--config": (value) =>
       value === "./publisher.config.json" || value === "publisher.config.json",
    // Already checked above, and checked again here so this function stands on
@@ -1308,8 +1381,22 @@ const GENERATED_FLAGS: Record<
    "--watch-env": (value, envName) => value === envName,
 };
 
-/** Flags that take no value in a generated boot. */
-const GENERATED_BOOLEAN_FLAGS = new Set(["--init"]);
+/**
+ * Flags that take no value in a generated boot. Neither is required:
+ * `--materialize-simulate` is absent from a workspace generated before it was
+ * written, which is still a boot this tool wrote.
+ */
+const GENERATED_BOOLEAN_FLAGS = new Set(["--init", "--materialize-simulate"]);
+
+/**
+ * Spellings an earlier scaffolder wrote, read as the flag GENERATED_FLAGS names.
+ * A workspace generated before the derived names carries `--server_root .`,
+ * which the server still reads (deprecated), so it is still a boot this tool
+ * wrote.
+ */
+const GENERATED_FLAG_SPELLINGS: Record<string, string> = {
+   "--server_root": "--root",
+};
 
 /**
  * Whether the script is, token for token, a boot this tool could have written:
@@ -1345,7 +1432,7 @@ function matchesGeneratedInvocation(
    let init = false;
    const rest = tokens.slice(index + 1).map(unquote);
    for (let i = 0; i < rest.length; i++) {
-      const flag = rest[i];
+      const flag = GENERATED_FLAG_SPELLINGS[rest[i]] ?? rest[i];
       if (GENERATED_BOOLEAN_FLAGS.has(flag)) {
          init = init || flag === "--init";
          continue;
@@ -1586,21 +1673,107 @@ function isSingleServerInvocation(script: string): boolean {
 /**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
- * setting's flag but a boolean's. `--init` and `--help` take no value and so
- * are deliberately absent.
+ * setting's flag but a boolean's, plus each retired flag that took a value
+ * (the server still consumes the argument after one). `--init` and `--help`
+ * take no value and so are deliberately absent.
+ *
+ * This is the in-tree server's list, so it also holds the derived names
+ * (`--mcp-port`) that a SERVER_VERSION from before them does not read. That
+ * direction is the safe one: a flag listed here that the pinned server skips
+ * can only hide a --host it would bind, which warns about an exposure there is
+ * not, while a flag missing here could take the --host it swallows for a bind.
  */
 export const SERVER_VALUE_FLAGS = new Set([
    "--port",
    "--host",
+   "--rate-limit",
+   "--frame-ancestors",
+   "--caller-header",
+   "--version-promotion",
+   "--root",
    "--server_root",
    "--config",
-   "--mcp_port",
-   "--mcp_host",
-   "--admin_port",
-   "--admin_host",
-   "--shutdown_drain_duration_seconds",
-   "--shutdown_graceful_close_timeout_seconds",
+   "--watch-environments",
    "--watch-env",
+   "--mcp-port",
+   "--mcp_port",
+   "--mcp-host",
+   "--mcp_host",
+   "--mcp-cors-origins",
+   "--mcp-trace",
+   "--admin-port",
+   "--admin_port",
+   "--admin-host",
+   "--admin_host",
+   "--admin-request-timeout-ms",
+   "--admin-load-slots",
+   "--admin-memory-limit",
+   "--admin-max-temp-directory-size",
+   "--admin-storage-provider",
+   "--admin-storage-key-id",
+   "--admin-storage-region",
+   "--admin-storage-endpoint",
+   "--query-max-rows",
+   "--query-max-response-bytes",
+   "--query-default-row-limit",
+   "--query-timeout-ms",
+   "--query-max-concurrent",
+   "--postgres-pool-max",
+   "--memory-max-bytes",
+   "--memory-high-water-fraction",
+   "--memory-low-water-fraction",
+   "--memory-check-interval-ms",
+   "--package-load-workers",
+   "--package-load-job-timeout-ms",
+   "--package-load-schema-cache-bytes",
+   "--duckdb-extension-fetch-policy",
+   "--duckdb-memory-limit",
+   "--duckdb-temp-directory",
+   "--ducklake-row-group-size-bytes",
+   "--ducklake-target-file-size-bytes",
+   "--materialization-scheduler-interval-ms",
+   "--allow-s3-credential-chain",
+   "--logging-level",
+   "--shutdown-drain-duration-seconds",
+   "--shutdown_drain_duration_seconds",
+   "--shutdown-graceful-close-timeout-seconds",
+   "--shutdown_graceful_close_timeout_seconds",
+   "--retrieval-embedding-model",
+   "--retrieval-embedding-base-url",
+   "--retrieval-embedding-dimensions",
+   "--retrieval-embedding-min-similarity",
+   "--retrieval-llm-provider",
+   "--retrieval-llm-model",
+   "--retrieval-llm-base-url",
+   "--retrieval-llm-project-id",
+   "--retrieval-llm-location",
+   "--retrieval-llm-timeout-ms",
+   "--retrieval-llm-concurrency",
+   "--retrieval-llm-max-calls-per-sync",
+   "--retrieval-llm-max-calls-per-request",
+   "--retrieval-embedding-provider",
+   "--retrieval-embedding-project-id",
+   "--retrieval-embedding-location",
+   "--retrieval-embedding-query-prefix",
+   "--retrieval-embedding-document-prefix",
+   "--retrieval-embedding-credential-file",
+   "--retrieval-llm-credential-file",
+   "--mcp-app-origin",
+   "--logs-retention-days",
+   "--duckdb-threads",
+   "--duckdb-sessions-per-destination",
+   "--duckdb-destination-memory-limit",
+   "--duckdb-destination-threads",
+   "--duckdb-destination-cache-validation",
+   "--duckdb-bulk-deallocation-flush-threshold",
+   "--duckdb-stream-stall-timeout-ms",
+   // Retired, but the server still takes the argument after each as its value.
+   "--persist-storage-mode",
+   "--materialization-scheduler-max-fires-per-tick",
+   "--retrieval-egress-preset",
+   "--workload-log-store",
+   "--workload-log-retention-days",
+   "--workload-log-max-rows",
 ]);
 
 /** True when a quote is left open, which sh refuses to run at all. */
@@ -1665,7 +1838,7 @@ function hostFlagOf(script: string): string | undefined {
    // A positional walk rather than a scan, because that is what the server
    // does. Every value-taking flag consumes the NEXT token, so a flag whose own
    // value is missing swallows `--host` as that value and the server never sees
-   // a host at all. A scan reads `--server_root --host 127.0.0.1` as loopback;
+   // a host at all. A scan reads `--root --host 127.0.0.1` as loopback;
    // the server binds 0.0.0.0. This is what decides whether the exposure
    // warning is suppressed, so it has to agree with the server rather than with
    // the text.
@@ -2000,6 +2173,11 @@ function renderAgentsFile(
          : "A Malloy Publisher workspace",
       startCommand,
       portOverrideCommand,
+      // Spelled the way the server that boot runs reads it.
+      mcpPortFlag:
+         !result.hasStartScript || result.startScriptReadsDerivedFlags
+            ? "--mcp-port"
+            : "--mcp_port",
       // A second package is in the config but not in the already-persisted state,
       // so the reset command is the one that makes the server serve it.
       resetCommand: result.hasResetScript
@@ -2143,7 +2321,7 @@ function workspacePackageJson(cwd: string, result: ScaffoldResult): string {
             name: toNpmName(path.basename(path.resolve(cwd))),
             version: "0.1.0",
             private: true,
-            // Publisher needs Node 20 or newer. Recorded here so the
+            // Publisher needs Node 24 or newer. Recorded here so the
             // requirement travels with the workspace rather than living only in
             // whatever shell scaffolded it. npm warns on a mismatch rather than
             // refusing, so this documents the floor; the server's own boot check

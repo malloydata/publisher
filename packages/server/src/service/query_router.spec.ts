@@ -8,7 +8,12 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { recordVariantRouting, routeQuery, type Variant } from "./query_router";
+import {
+   recordRouteDenied,
+   recordVariantRouting,
+   routeQuery,
+   type Variant,
+} from "./query_router";
 
 const runnable = (name: string) => ({ name }) as unknown as QueryMaterializer;
 
@@ -246,6 +251,26 @@ describe("routeQuery metrics", () => {
    const count = (labels: Record<string, string>) =>
       harness.collectCounter("publisher_query_route_total", labels);
 
+   it("times the choice by the leg that answered, and only when a leg applied", async () => {
+      const duration = (leg: string) =>
+         harness.collectHistogram("publisher_query_route_duration_ms", { leg });
+      await routeQuery(
+         [variant("served", "misses", []), variant("rollup", "answers", [])],
+         async () => false,
+      );
+      await routeQuery([variant("view", "misses", [])], async () => false);
+      await routeQuery(
+         [variant("view", "inapplicable", [])],
+         async () => false,
+      );
+      expect((await duration("rollup")).count).toBe(1);
+      expect((await duration("live")).count).toBe(1);
+      expect(
+         (await harness.collectHistogram("publisher_query_route_duration_ms"))
+            .count,
+      ).toBe(2);
+   });
+
    it("counts each candidate by leg, outcome and public reason", async () => {
       await routeQuery(
          [variant("served", "misses", []), variant("rollup", "answers", [])],
@@ -287,7 +312,15 @@ describe("routeQuery metrics", () => {
       ).toBe(1);
    });
 
-   it("counts a chosen variant whose run failed as fallback RUN_FAILED, answered live", async () => {
+   it("counts a chosen leg governance refused as denied", async () => {
+      recordRouteDenied("rollup");
+      expect(
+         await count({ leg: "rollup", outcome: "denied", reason: "NONE" }),
+      ).toBe(1);
+      expect(await count({ leg: "live" })).toBe(0);
+   });
+
+   it("counts a chosen variant whose run failed as fallback READ_FAILED, answered live", async () => {
       const decision = await routeQuery(
          [variant("served", "answers", [])],
          async () => false,
@@ -301,7 +334,7 @@ describe("routeQuery metrics", () => {
          await count({
             leg: "served",
             outcome: "fallback",
-            reason: "RUN_FAILED",
+            reason: "READ_FAILED",
          }),
       ).toBe(1);
       expect(
@@ -309,7 +342,59 @@ describe("routeQuery metrics", () => {
       ).toBe(1);
    });
 
-   it("counts a gated skip as CONTRACT, nothing for an inapplicable leg or a hypothetical route", async () => {
+   it("counts a query whose run read an extract as extract used, in place of live, beside the legs it considered", async () => {
+      const missed = await routeQuery(
+         [variant("served", "misses", [])],
+         async () => false,
+         { recordMetrics: false },
+      );
+      recordVariantRouting(missed.considered, false, true);
+      recordVariantRouting([], false, true);
+      const answered = await routeQuery(
+         [variant("served", "answers", [])],
+         async () => false,
+         { recordMetrics: false },
+      );
+      recordVariantRouting(answered.considered, false, true);
+      expect(
+         await count({ leg: "extract", outcome: "used", reason: "NONE" }),
+      ).toBe(3);
+      expect(
+         await count({ leg: "served", outcome: "used", reason: "NONE" }),
+      ).toBe(1);
+      expect(
+         await count({
+            leg: "served",
+            outcome: "skipped",
+            reason: "MISSING_FIELD",
+         }),
+      ).toBe(1);
+      expect(await count({ leg: "live" })).toBe(0);
+   });
+
+   it("counts a mixed answer whose chosen leg failed at run time as fallback, extract used and live used", async () => {
+      const decision = await routeQuery(
+         [variant("served", "answers", [])],
+         async () => false,
+         { recordMetrics: false },
+      );
+      recordVariantRouting(decision.considered, true, true);
+      expect(
+         await count({
+            leg: "served",
+            outcome: "fallback",
+            reason: "READ_FAILED",
+         }),
+      ).toBe(1);
+      expect(
+         await count({ leg: "extract", outcome: "used", reason: "NONE" }),
+      ).toBe(1);
+      expect(
+         await count({ leg: "live", outcome: "used", reason: "NONE" }),
+      ).toBe(1);
+   });
+
+   it("counts a gated skip as ROW_LEVEL_GATE, nothing for an inapplicable leg or a hypothetical route", async () => {
       await routeQuery([variant("rollup", "answers", [])], async () => true);
       await routeQuery([variant("rollup", "answers", [])], async () => false, {
          recordMetrics: false,
@@ -322,7 +407,7 @@ describe("routeQuery metrics", () => {
          await count({
             leg: "rollup",
             outcome: "skipped",
-            reason: "CONTRACT",
+            reason: "ROW_LEVEL_GATE",
          }),
       ).toBe(1);
       expect(

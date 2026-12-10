@@ -28,22 +28,27 @@
  * built.
  */
 
+import type { Leg } from "./materialization/domain/vocabulary";
 import type { QueryMaterializer } from "@malloydata/malloy";
 import {
    declineOfCode,
    type VariantSkipExplanation,
 } from "./materialization/domain/leg_decline";
-import { recordQueryRoute, type RouteReason } from "../materialization_metrics";
+import {
+   recordQueryRoute,
+   recordQueryRouteDuration,
+   type RouteReason,
+} from "../materialization_metrics";
 
 /**
  * The kinds of candidate, one per serving leg (`LegKind` in `serve/leg.ts`,
  * whose `makeLegs` sets their order): `view`, a persisted view's table
  * (`#@ persist` on a view), which answers only an exact call of its view
  * (R1); `query`, a persisted named query's table, also by exact call;
- * `rollup`, the coarsest `#(preaggregate)` rollup that reproduces the query;
+ * `rollup`, the coarsest `#(rollup)` rollup that reproduces the query;
  * and `served`, the served copy on `virtual`.
  */
-export type VariantKind = "view" | "query" | "served" | "rollup";
+export type VariantKind = Leg;
 
 /**
  * Why a candidate did not answer, in the router's own terms. It is kept on
@@ -105,9 +110,11 @@ export interface Variant<Extra = unknown> {
     * skips that answer (`row_level_gate`) as if the candidate did not keep
     * the contracts. For a candidate that keeps them only for some of the
     * tables it may read (the served copy, judged by the tables its answer
-    * read). Absent: every answer keeps them.
+    * read). Absent: every answer keeps them. A throw declines the answer
+    * for another reason, as a failed {@link attempt} does
+    * (`does_not_answer`, explained by {@link explain}).
     */
-   keepsContractsFor?(extra: Extra): boolean;
+   keepsContractsFor?(extra: Extra): boolean | Promise<boolean>;
 }
 
 export type { VariantSkipExplanation };
@@ -127,6 +134,15 @@ export interface ConsideredVariant {
    code?: string;
    /** With {@link code}: a detail safe to show the caller. */
    callerDetail?: string;
+   /**
+    * The rollup leg's own decline for each rollup it tried, by synthesized
+    * source name ({@link VariantSkipExplanation.members}).
+    */
+   members?: VariantSkipExplanation["members"];
+   /** The tables a `does_not_answer` skip is about ({@link VariantSkipExplanation.tableIds}). */
+   tableIds?: VariantSkipExplanation["tableIds"];
+   /** A comparison decline's account ({@link VariantSkipExplanation.comparison}). */
+   comparison?: VariantSkipExplanation["comparison"];
 }
 
 /**
@@ -168,9 +184,27 @@ export async function routeQuery<Extra>(
     * when the caller counts after the run instead ({@link recordVariantRouting}),
     * so a variant whose run fails and falls back live is not counted `used`.
     */
-   { recordMetrics = true }: { recordMetrics?: boolean } = {},
+   {
+      recordMetrics = true,
+      timed = true,
+   }: {
+      recordMetrics?: boolean;
+      /**
+       * Record `publisher_query_route_duration_ms`. Off for a simulated
+       * query, whose stored legs route to tables that do not exist.
+       */
+      timed?: boolean;
+   } = {},
 ): Promise<RouteDecision<Extra>> {
+   const startedAt = performance.now();
    const decision = await decideRoute(variants, blockedByGate);
+   // Timed only when a leg applied: otherwise there was nothing to choose.
+   if (timed && variants.some((v) => v.applicable)) {
+      recordQueryRouteDuration(
+         performance.now() - startedAt,
+         decision.served === "variant" ? decision.kind : "live",
+      );
+   }
    if (recordMetrics) recordVariantRouting(decision.considered);
    return decision;
 }
@@ -179,38 +213,54 @@ export async function routeQuery<Extra>(
  * One count per candidate the router considered, once the query is answered
  * (`publisher_query_route_total`). With `runFailed`, the variant it chose
  * failed at run time and the query was answered live, so that variant counts
- * as `fallback` with reason `RUN_FAILED`, not `used`. A candidate that did
+ * as `fallback` with reason `READ_FAILED`, not `used`. A candidate that did
  * not apply is not counted. When live answered a query the router counted a
- * candidate for, `live` counts as `used`.
+ * candidate for, `live` counts as `used`. With `readExtracts`, the run read an
+ * extract: `extract` counts as `used`, whether or not the router counted a
+ * candidate, beside a variant used, and in place of `live` when no variant
+ * was chosen (the extract stands in for what live would read). A chosen
+ * variant that failed at run time was answered live, so `live` counts as
+ * `used` beside `extract` then.
  */
 export function recordVariantRouting(
    considered: readonly ConsideredVariant[],
    runFailed = false,
+   readExtracts = false,
 ): void {
    for (const c of considered) {
       if (c.outcome === "used") {
-         if (runFailed) recordQueryRoute(c.kind, "fallback", "RUN_FAILED");
-         else recordQueryRoute(c.kind, "used", "NONE");
+         if (runFailed) {
+            recordQueryRoute(c.kind, "fallback", "READ_FAILED");
+         } else recordQueryRoute(c.kind, "used", "NONE");
       } else if (c.reason !== "not_applicable") {
          recordQueryRoute(c.kind, "skipped", routeReasonOf(c));
       }
    }
+   const chosen = considered.some((c) => c.outcome === "used");
+   if (readExtracts) recordQueryRoute("extract", "used", "NONE");
    const counted = considered.some((c) => c.reason !== "not_applicable");
-   if (
-      counted &&
-      (runFailed || !considered.some((c) => c.outcome === "used"))
-   ) {
-      recordQueryRoute("live", "used", "NONE");
-   }
+   const liveAnswered = readExtracts
+      ? runFailed && chosen
+      : counted && (runFailed || !chosen);
+   if (liveAnswered) recordQueryRoute("live", "used", "NONE");
+}
+
+/**
+ * A chosen leg whose answer governance refused (`govern()` threw an access
+ * denial), so the query was refused rather than answered: counted `denied`.
+ * Only a serving leg: a live answer governance refuses is no router decision.
+ */
+export function recordRouteDenied(leg: Leg): void {
+   recordQueryRoute(leg, "denied", "NONE");
 }
 
 /**
  * The public reason for a skipped candidate: a gate it cannot keep is
- * `CONTRACT`; a decline is its code's `SkipReason`, and anything unexplained
+ * `ROW_LEVEL_GATE`; a decline is its code's `SkipReason`, and anything unexplained
  * is `MISSING_FIELD`, as the path report reads it.
  */
 function routeReasonOf(c: ConsideredVariant): RouteReason {
-   if (c.reason === "row_level_gate") return "CONTRACT";
+   if (c.reason === "row_level_gate") return "ROW_LEVEL_GATE";
    return declineOfCode(c.code)?.reason ?? "MISSING_FIELD";
 }
 
@@ -246,7 +296,7 @@ async function decideRoute<Extra>(
          if (
             veto === "entry_point" &&
             variant.keepsContractsFor &&
-            !variant.keepsContractsFor(answer.extra)
+            !(await variant.keepsContractsFor(answer.extra))
          ) {
             considered.push({
                kind: variant.kind,
@@ -282,7 +332,12 @@ async function decideRoute<Extra>(
 function explanationOf(
    variant: Variant<unknown>,
    error: unknown,
-): Partial<Pick<ConsideredVariant, "code" | "callerDetail">> {
+): Partial<
+   Pick<
+      ConsideredVariant,
+      "code" | "callerDetail" | "members" | "tableIds" | "comparison"
+   >
+> {
    try {
       const explained = variant.explain?.(error);
       if (!explained) return {};
@@ -291,6 +346,9 @@ function explanationOf(
          ...(explained.callerDetail
             ? { callerDetail: explained.callerDetail }
             : {}),
+         ...(explained.members ? { members: explained.members } : {}),
+         ...(explained.tableIds ? { tableIds: explained.tableIds } : {}),
+         ...(explained.comparison ? { comparison: explained.comparison } : {}),
       };
    } catch {
       return {};

@@ -99,6 +99,11 @@ export interface PackageEntitiesExtraction {
    findings: EntitiesFinding[];
    /** The compiled files planned on this thread rather than taken from a worker plan. */
    plannedHere: string[];
+   /**
+    * The ms the plans used spent recording index build IDs, on whichever
+    * thread planned them (`ModelEntitiesPlan.indexReachMs`).
+    */
+   indexReachMs: number;
 }
 
 async function extractAll(
@@ -107,13 +112,23 @@ async function extractAll(
    const results: ModelCompileResult[] = [];
    const findings: EntitiesFinding[] = [];
    const plannedHere: string[] = [];
+   let indexReachMs = 0;
    const route = input.queryRoute;
-   const planHere = (file: CompiledEntitiesModelFile, provisional: boolean) =>
-      planModelFileEntities(file, {
-         packageRoot: input.packageRoot,
-         connections: input.connections,
-         provisional,
-      });
+   const timed = (plan: ModelEntitiesPlan): ModelEntitiesPlan => {
+      if (plan.status === "planned") indexReachMs += plan.indexReachMs;
+      return plan;
+   };
+   const planHere = async (
+      file: CompiledEntitiesModelFile,
+      provisional: boolean,
+   ) =>
+      timed(
+         await planModelFileEntities(file, {
+            packageRoot: input.packageRoot,
+            connections: input.connections,
+            provisional,
+         }),
+      );
    for (const file of input.modelFiles) {
       if (!("model" in file)) {
          results.push(errorResult(file.relativePath, file.error));
@@ -122,7 +137,7 @@ async function extractAll(
       const workerPlan = input.plans?.get(file.relativePath);
       let resolved =
          workerPlan?.packageRoot === input.packageRoot
-            ? resolveModelEntities(workerPlan, route, input.packageName)
+            ? resolveModelEntities(timed(workerPlan), route, input.packageName)
             : undefined;
       if (!resolved) {
          plannedHere.push(file.relativePath);
@@ -144,7 +159,7 @@ async function extractAll(
       results.push(resolved.result);
       findings.push(...resolved.findings);
    }
-   return { results, findings, plannedHere };
+   return { results, findings, plannedHere, indexReachMs };
 }
 
 /**

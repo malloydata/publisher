@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "iob.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iob_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "iob.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iob_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily@<hammer>/iob/iob.malloy": "persist",
       "rollup@<hammer>/iob/iob.malloy": "persist"
@@ -66,8 +85,7 @@
     "sources": {
       "daily@<hammer>/iob/iob.malloy": {
         "annotationFields": {
-          "name": "iob_daily",
-          "storage": "lake"
+          "name": "iob_daily"
         },
         "columns": [
           {
@@ -87,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iob_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "0416b96383e1693279bed5c6e6571eb4dc9d61869c7d0d21d4b3de0f37952c3c",
         "sourceID": "daily@<hammer>/iob/iob.malloy",
@@ -94,8 +118,7 @@
       },
       "rollup@<hammer>/iob/iob.malloy": {
         "annotationFields": {
-          "name": "iob_rollup",
-          "storage": "lake"
+          "name": "iob_rollup"
         },
         "columns": [
           {
@@ -111,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iob_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc",
         "sourceID": "rollup@<hammer>/iob/iob.malloy",

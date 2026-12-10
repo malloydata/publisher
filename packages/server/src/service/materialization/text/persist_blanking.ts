@@ -5,7 +5,7 @@
  * The author's files with every SOURCE-level `#@` note blanked, for a
  * generated companion that must read the rows a live query reads, never a
  * source's own stored table: a `#@ persist` view's build and serve variant
- * and a `#(preaggregate)` rollup's both compile over it.
+ * and a `#(rollup)` rollup's both compile over it.
  *
  * The spans are the compiler's own (each note's `at.range`), never a text
  * search. Each is checked before it is blanked: it lies on one line, it holds
@@ -24,7 +24,8 @@
 
 import { routeOfNote } from "../../annotation_reader";
 import { overlayKey } from "../../overlay_key";
-import { lexAll, offsetOf } from "./malloy_lexer";
+import { lexAll } from "../../malloy_lexer_core";
+import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
 
 /** A zero-based range, as a note's `at.range` carries it. */
@@ -59,12 +60,18 @@ function sourceNotes(annotations: unknown, depth = 0): NoteLike[] {
    ];
 }
 
+/** One note's identity: the file it was parsed in and where it starts. */
+export function noteSpanKey(url: string, range: NoteRange): string {
+   return `${url}#${range.start.line}:${range.start.character}`;
+}
+
 /**
  * The source-level `#@` notes of every source `modelDef` reaches, by the URL
  * of the file each was parsed in. Undefined when a note carries no span.
  */
 function persistNoteSpans(
    modelDef: unknown,
+   keep?: ReadonlySet<string>,
 ): Map<string, NoteSpan[]> | undefined {
    const byFile = new Map<string, NoteSpan[]>();
    const seen = new Set<string>();
@@ -74,9 +81,10 @@ function persistNoteSpans(
          if (routeOfNote(note.text) !== "@") continue;
          if (!note.at) return undefined;
          const r = note.at.range;
-         const key = `${note.at.url}#${r.start.line}:${r.start.character}`;
+         const key = noteSpanKey(note.at.url, r);
          if (seen.has(key)) continue;
          seen.add(key);
+         if (keep?.has(key)) continue;
          const spans = byFile.get(note.at.url) ?? [];
          spans.push({ text: note.text, range: r });
          byFile.set(note.at.url, spans);
@@ -129,15 +137,18 @@ export function blankNoteSpans(
 /**
  * The author's files with every source-level `#@` note blanked, keyed for an
  * overlay, for each file of `modelDef` that carries one: empty when none
- * does, the common case. `readText` reads a file by URL (the reader the
+ * does, the common case. A note in `keep` is left as written (a rollup built
+ * over its base's stored table keeps the base's own `#@ persist`). `readText` reads a file by URL (the reader the
  * companion compiles with). Undefined when a file cannot be read or a span
  * does not hold its note.
  */
 export async function persistBlankedFiles(
    modelDef: unknown,
    readText: (url: string) => string | undefined | Promise<string | undefined>,
+   /** Notes left as written, by {@link noteSpanKey}. */
+   keep?: ReadonlySet<string>,
 ): Promise<Map<string, string> | undefined> {
-   const spans = persistNoteSpans(modelDef);
+   const spans = persistNoteSpans(modelDef, keep);
    if (!spans) return undefined;
    const out = new Map<string, string>();
    for (const [url, notes] of spans) {

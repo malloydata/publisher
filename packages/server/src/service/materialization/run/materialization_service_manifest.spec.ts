@@ -22,7 +22,6 @@ function manifestMethods(service: MaterializationService): {
       pkg: string,
       entries: Record<string, unknown>,
       versionId?: string,
-      rollupKeys?: unknown,
       finish?: (served: Served) => Promise<void>,
    ) => Promise<void>;
    commitManifest: (
@@ -85,16 +84,16 @@ function loader(
 ) {
    const calls: {
       packageName: string;
-      colocated: Record<string, unknown>;
-      storage: Record<string, unknown>;
+      database: Record<string, unknown>;
+      extracts: Record<string, unknown>;
    }[] = [];
    return {
       calls,
       env: {
          loadRunManifest: async (params: {
             packageName: string;
-            colocated: Record<string, unknown>;
-            storage: Record<string, unknown>;
+            database: Record<string, unknown>;
+            extracts: Record<string, unknown>;
             commit: (o: typeof outcome) => Promise<void>;
          }) => {
             calls.push(params);
@@ -120,7 +119,7 @@ describe("autoLoadManifest", () => {
       // connectionName is carried alongside tableName so the bind step
       // (Package.quoteBoundTableNames) can quote the path for its dialect.
       expect(calls[0].packageName).toBe("pkg");
-      expect(calls[0].colocated).toEqual({
+      expect(calls[0].database).toEqual({
          b1: { tableName: "orders_v1", connectionName: "duckdb" },
       });
    });
@@ -144,8 +143,8 @@ describe("autoLoadManifest", () => {
             error: "Permission denied while writing to dataset analytics",
          },
       });
-      expect(Object.keys(calls[0].colocated)).toEqual(["ok"]);
-      expect(Object.keys(calls[0].storage)).toEqual(["ok"]);
+      expect(Object.keys(calls[0].database)).toEqual(["ok"]);
+      expect(Object.keys(calls[0].extracts)).toEqual(["ok"]);
    });
 
    it("finishes the run with the load that took", async () => {
@@ -154,7 +153,6 @@ describe("autoLoadManifest", () => {
          loader().env,
          "pkg",
          { b1: { sourceEntityId: "b1", physicalTableName: "t" } },
-         undefined,
          undefined,
          async (served) => {
             finished.push(served);
@@ -171,7 +169,6 @@ describe("autoLoadManifest", () => {
             loader({ loaded: false, step, error: "boom" }).env,
             "pkg",
             { b1: { sourceEntityId: "b1", physicalTableName: "t" } },
-            undefined,
             undefined,
             async (served) => {
                finished.push(served);
@@ -413,7 +410,7 @@ describe("commitManifest", () => {
             20,
          );
          await lateFinish?.({ metadata: { autoLoad: "loaded" } });
-         expect(counted.mock.calls).toEqual([["failure"]]);
+         expect(counted.mock.calls).toEqual([["failed"]]);
       } finally {
          counted.mockRestore();
       }

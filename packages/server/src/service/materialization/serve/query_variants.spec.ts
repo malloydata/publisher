@@ -1,13 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    persistedResultFixture,
    type PersistedResultFixture,
    pinnedOf,
-   storedViewBinding,
 } from "../../../test_helpers/persisted_result_fixture";
 import { LegDecline } from "../domain/leg_decline";
 
@@ -48,7 +46,7 @@ async function declineOf(promise: Promise<unknown>): Promise<LegDecline> {
    return err as LegDecline;
 }
 
-describe("PersistedQueryServe (colocated)", () => {
+describe("PersistedQueryServe (database)", () => {
    let f: PersistedResultFixture;
    let tableId: string;
    let built: Record<string, { tableName: string }>;
@@ -108,7 +106,6 @@ describe("PersistedQueryServe (colocated)", () => {
          f.queries.reportedTable("run: q_region", pinnedOf([], built)),
       ).toEqual({
          tableId,
-         tier: "colocated",
          built: true,
          stale: false,
          kind: "query",
@@ -122,7 +119,6 @@ describe("PersistedQueryServe (colocated)", () => {
       const answer = await attempt("run: q_region", built);
       expect(answer.table).toEqual({
          tableId,
-         tier: "colocated",
          built: true,
          stale: false,
       });
@@ -154,7 +150,7 @@ describe("PersistedQueryServe (colocated)", () => {
       const decline = await declineOf(
          attempt("run: q_region + { limit: 1 }", built),
       );
-      expect(decline.code).toBe("view_missing_field");
+      expect(decline.code).toBe("query_shape_mismatch");
       expect(decline.callerDetail).toBe(
          "the query refines `q_region` (`+ { … }`), and the stored result holds only the query as written",
       );
@@ -177,7 +173,7 @@ describe("PersistedQueryServe (colocated)", () => {
 
    it("declines an unbuilt query as not built, and one missing from the query's manifest as stale", async () => {
       expect((await declineOf(attempt("run: q_region", {}))).code).toBe(
-         "view_not_built",
+         "query_not_built",
       );
       const pinned = pinnedOf([], built);
       const decline = await declineOf(
@@ -189,7 +185,7 @@ describe("PersistedQueryServe (colocated)", () => {
             buildManifest: { entries: {}, strict: false },
          }),
       );
-      expect(decline.code).toBe("view_stale");
+      expect(decline.code).toBe("query_stale");
    });
 
    it("declines a result whose stored rows cannot be regrouped into live's", async () => {
@@ -199,88 +195,6 @@ describe("PersistedQueryServe (colocated)", () => {
       );
       expect(decline.callerDetail).toBe(
          "the stored result cannot answer `q_grand` with live's columns: it groups by no dimension, so an empty result would come back as one row",
-      );
-   });
-});
-
-const STORAGE_MODEL = `##! experimental { persistence }
-source: orders is duckdb.sql("""
-  select * from (values (1, 'east', 10.0), (2, 'west', 20.0)) as t(id, region, amount)
-""") extend {
-  measure: total is amount.sum()
-}
-
-#@ persist storage="lake"
-query: q_region is orders -> { group_by: region; aggregate: total; order_by: region }
-`;
-
-describe("PersistedQueryServe (storage=)", () => {
-   let f: PersistedResultFixture;
-   let buildSourceID: string;
-   beforeAll(async () => {
-      f = await persistedResultFixture(STORAGE_MODEL, {
-         destinations: { lake: new DuckDBConnection("lake", ":memory:") },
-         noBuildPlan: true,
-      });
-      buildSourceID = f.buildSourceIDOf("q_region__query");
-   });
-   afterAll(async () => {
-      await f?.cleanup();
-   });
-
-   it("keeps only the storage bindings of a query this model sees", () => {
-      const mine = storedViewBinding(buildSourceID);
-      const pinned = pinnedOf([
-         mine,
-         storedViewBinding("other@file:///x.malloy"),
-         { ...mine, tier: "colocated" },
-      ]);
-      expect(f.queries.queryBindings(pinned, "bound")).toEqual([mine]);
-      expect(f.queries.queryBindings(pinned, "fresh")).toEqual([mine]);
-   });
-
-   it("answers `run: q` from the stored table through the destination", async () => {
-      const binding = storedViewBinding(buildSourceID, {
-         schema: [
-            { name: "region", type: "VARCHAR" },
-            { name: "total", type: "DOUBLE" },
-         ],
-      });
-      const pinned = pinnedOf([binding]);
-      const answer = await f.queries.attempt({
-         queryString: "run: q_region",
-         givens: undefined,
-         authorRunnable: f.materializer.loadQuery("run: q_region"),
-         pinned,
-         buildManifest: pinned.compilerManifest,
-      });
-      expect(answer.binding).toBe(binding);
-      const { sql } = await answer.runnable.getPreparedResult({
-         virtualMap: answer.virtualMap,
-      } as never);
-      expect(sql).toContain('"main"."stored_view_t"');
-   });
-
-   it("declines a stored column no cast reads as live's type", async () => {
-      const binding = storedViewBinding(buildSourceID, {
-         schema: [
-            { name: "region", type: "VARCHAR" },
-            { name: "total", type: "VARCHAR" },
-         ],
-         virtualHandle: "vh_text",
-      });
-      const pinned = pinnedOf([binding]);
-      const decline = await declineOf(
-         f.queries.attempt({
-            queryString: "run: q_region",
-            givens: undefined,
-            authorRunnable: f.materializer.loadQuery("run: q_region"),
-            pinned,
-            buildManifest: pinned.compilerManifest,
-         }),
-      );
-      expect(decline.callerDetail).toBe(
-         "the stored result cannot answer `q_region` with live's columns: the stored `total` (VARCHAR) cannot be read as live's number",
       );
    });
 });

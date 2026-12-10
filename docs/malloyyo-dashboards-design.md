@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
 >
 > **Superseded in part by [reports-design.md](reports-design.md) (2026-10-10).** Publisher now has
 > one document type, the **report**: a `.malloy` file with an `## artifact` tag, anywhere in the
-> package, whose `layout=grid` or `layout=linear` is the only difference between what this page calls
+> package, whose `layout="grid"` or `layout="linear"` is the only difference between what this page calls
 > a dashboard and a notebook. `dashboards/` carries no meaning, a report's package path is its identity
 > and its `# drill` target, and the query-level `# artifact` is deprecated. This page is kept as the
 > record of the original design and of the grammar's provenance; where it says "dashboard", read "grid
@@ -118,10 +118,10 @@ The grammar, in brief (full reference: Malloyyo's `creating-dashboards.md`):
 
 | Construct                                                                                                                                                   | Meaning                                                                                                                                                                                                                                                                |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `# artifact { title="…" givens {X=f'…'} autorun=false }` on a `query:` (Malloyyo also accepts a `view:`; Publisher reads a `query:` only, see §Drift check) | Declares the dashboard. `title` falls back to the `#"` doc comment; `givens` sets per-dashboard starting control values; `autorun=false` batches filter changes behind an Apply button.                                                                                |
+| `# artifact { title="…" givens {X=f'…'} autorun=@false }` on a `query:` (Malloyyo also accepts a `view:`; Publisher reads a `query:` only, see §Drift check) | Declares the dashboard. `title` falls back to the `#"` doc comment; `givens` sets per-dashboard starting control values; `autorun=@false` batches filter changes behind an Apply button.                                                                                |
 | `## artifact { title tiles=["src -> view", …] dashboard_columns=N }` (model-level)                                                                          | Declares a **composite** dashboard: named existing views run separately and combined into one grid. **Publisher diverges here**, see §Where Publisher diverges.                                                                                                        |
 | `# dashboard {columns=N}` + `# colspan=K` + `# break`                                                                                                       | The renderer grid. Standard `@malloydata/render` tags — a layout tag above an `aggregate:`/`nest:` block applies to every item in the block.                                                                                                                           |
-| `given:` declarations with `# label=`, `control=select\|multiselect`, `range_min/max`, `suggest { query=… dimension=… }`                                    | Typed filter inputs (`filter<string\|number\|timestamp\|date>`). Each given a dashboard's query references auto-renders as a control; the dashboard applies it via `where: field ~ $NAME`. Declarations are a model concern; each dashboard decides its own filtering. |
+| `given:` declarations with `# label=`, `control="select"\|multiselect`, `range_min/max`, `suggest { query=… dimension=… }`                                    | Typed filter inputs (`filter<string\|number\|timestamp\|date>`). Each given a dashboard's query references auto-renders as a control; the dashboard applies it via `where: field ~ $NAME`. Declarations are a model concern; each dashboard decides its own filtering. |
 | `# drill { to=[slug\|self] given=… }` on a source `dimension:`                                                                                              | Clickable cells: navigate to another dashboard seeding the clicked value into its given (the given is the dimension name verbatim unless `given=` overrides), or `self` to filter in place. Multiple destinations pop a menu.                                          |
 | `dashboards/<name>.jsx` / `.tsx`                                                                                                                            | Malloyyo's custom React component. **Not supported** — ignored, with a load-time warning (§Custom JSX components: cut).                                                                                                                                                |
 | A `dashboards/*.malloy` with **no** artifact tag                                                                                                            | A shared include (skipped by discovery).                                                                                                                                                                                                                               |
@@ -182,10 +182,10 @@ points, by decision rather than by drift:
   name in `dashboards/`. Publisher still resolves a bare name that matches exactly one report's
   basename, with a `drill-target-by-name` warning, until the deprecation ends; a path target does not
   carry over to Malloyyo.
-- **`layout=grid` / `layout=linear`** names the layout. Malloyyo reads `kind=`, which Publisher still
+- **`layout="grid"` / `layout="linear"`** names the layout. Malloyyo reads `kind=`, which Publisher still
   reads (as grid / linear) and reports as deprecated (`report-kind-deprecated`).
 - **The query-level `# artifact` on a `query:`**, Malloyyo's original form, is deprecated in Publisher
-  (`query-artifact-deprecated`, with the `## artifact { layout=grid … tiles=["<query>"] }` rewrite) and
+  (`query-artifact-deprecated`, with the `## artifact { layout="grid" … tiles=["<query>"] }` rewrite) and
   stops being read in a later release.
 
 A Malloyyo repository's `dashboards/` therefore keeps working in Publisher through the deprecation
@@ -206,7 +206,7 @@ packages/cli/src/frame-runtime` in the Malloyyo repo when the version moves.
 | `name=` in the artifact tag overrides the slug                                                                                                                    | Slug is always the filename; `name` is reported as a property Publisher does not read                                                                                                        | Deliberate. Malloyyo's own docs say not to set it and its TODO calls the filename linkage fragile; the warning already says what happened                                                          |
 | Dashboards are read only from `dashboards/`; an untagged file there is a shared include                                                                           | A report is any tagged `.malloy` outside `public/`, anywhere in the package; an untagged file anywhere is a model ([reports-design.md](reports-design.md) §1)                                | Diverged by decision (2026-10-10). Not proposed upstream                                                                                                                                           |
 | `# drill { to=<name> }` names a dashboard by basename                                                                                                             | `to=` is a package path (`to="sales/overview"`); a bare name resolves when exactly one report has that basename, with `drill-target-by-name`, until the deprecation ends                     | Diverged by decision (2026-10-10). Bare names keep working in Publisher during the window                                                                                                          |
-| `kind=` in the artifact tag                                                                                                                                       | `layout=grid` / `layout=linear`; `kind=` read as grid / linear and reported by `report-kind-deprecated`                                                                                      | Diverged by decision (2026-10-10)                                                                                                                                                                  |
+| `kind=` in the artifact tag                                                                                                                                       | `layout="grid"` / `layout="linear"`; `kind=` read as grid / linear and reported by `report-kind-deprecated`                                                                                      | Diverged by decision (2026-10-10)                                                                                                                                                                  |
 | `# artifact` on a `query:` is the original dashboard form                                                                                                         | Served as a grid report with `query-artifact-deprecated` and its rewrite, then dropped in a later release                                                                                    | Diverged by decision (2026-10-10)                                                                                                                                                                  |
 | A tile whose result is a single row of measures is spliced in as KPI tiles automatically (0.2.19)                                                                 | Rendered as the renderer's default, a one-row table, unless the view carries `# big_value`                                                                                                   | Matched: a composite tile whose result is one row of measures is rendered with `# big_value` prepended (`promoteMeasureRowToKpis`); any render tag on the view, `# table` included, opts out       |
 | Composite tiles honor `# colspan` and `# break` read off each tile's result (0.2.19)                                                                              | Reads those two plus `# label`, `# subtitle`, `# borderless` off the view                                                                                                                    | Compatible; Publisher is a superset. The paragraph above used to say Malloyyo had none, which was stale                                                                                            |
@@ -253,7 +253,7 @@ the shared layer, and both surfaces consume it; a feature is implemented per-doc
 when it is inherently about that document's reading mode. Concretely (1–8 have shipped, bar the
 notebook side of 2; 9 is documentation, not code):
 
-1. **One controls layer.** The control-tag enrichment (§Web app: `label=`, `control=select` /
+1. **One controls layer.** The control-tag enrichment (§Web app: `label=`, `control="select"` /
    `multiselect` with suggest-backed options, range sliders, filter-typed date pickers) lives in
    the shared `packages/sdk/src/components/given/` components, which notebooks already used — so
    notebooks inherited the richer controls for free, and `filter<…>` stopped rendering as a bare
@@ -271,7 +271,7 @@ notebook side of 2; 9 is documentation, not code):
 3. **One drill implementation.** `# drill` is declared on model _dimensions_, so it fires
    wherever that dimension is grouped — including notebook cells. Click handling is implemented
    once in `RenderedResult`; the host surface (notebook or dashboard) supplies the navigation
-   handler. A notebook can therefore drill _into_ a dashboard, and `to=self` filters whichever
+   handler. A notebook can therefore drill _into_ a dashboard, and `to="self"` filters whichever
    document the click came from. The reader-facing half is shared on the same terms: the same
    hover affordance and the same menu, so the interaction does not tell you which kind of
    document you are in. The one thing that varies is the one thing that should — the menu names
@@ -290,11 +290,11 @@ notebook side of 2; 9 is documentation, not code):
    a `date` given has to go over the wire as a bare `YYYY-MM-DD` while a `timestamptz` needs a
    full ISO string, and getting that wrong is a 400 rather than a wrong answer — so
    `givensToRequest` reads the declared type and both surfaces call it.
-5. **One run control.** `autorun=false` / Apply lives in the shared control row, not in the
+5. **One run control.** `autorun=@false` / Apply lives in the shared control row, not in the
    dashboard component: batching parameter changes behind an Apply button is _more_ valuable in
    a notebook, where a single control change re-runs every code cell in the document. The flag
-   is read from a tag by both surfaces — `# artifact { autorun=false }` on a dashboard,
-   file-level `## autorun=false` on a notebook, both through the same `readAutorun` — and
+   is read from a tag by both surfaces — `# artifact { autorun=@false }` on a dashboard,
+   file-level `## autorun=@false` on a notebook, both through the same `readAutorun` — and
    defaults to autorun. It reaches the client as one field with one name: `autorun` on
    `DashboardManifest` and on `RawNotebook`.
 6. **One run/render path.** The dashboard component composes the existing query endpoint and
@@ -382,9 +382,9 @@ opaque-origin iframe, is not ported (§Custom JSX components: cut).
 3. A `dashboards/*.malloy` with no artifact tag is a shared include — skipped, not an error.
 
 The MOTLY parsing primitives the tags are read with live in `service/motly.ts` rather than in the
-dashboard service, because a notebook needs them too: `## autorun=false` and `## givens { … }` are
+dashboard service, because a notebook needs them too: `## autorun=@false` and `## givens { … }` are
 read by the same `readAutorun` and `readStartingGivens` a dashboard's
-`# artifact { autorun=false givens { … } }` goes through.
+`# artifact { autorun=@false givens { … } }` goes through.
 
 ### Given specs (the control contract)
 
@@ -446,7 +446,7 @@ click time. Advisory throughout: a finding never costs the package its dashboard
 Checked: a plain `source -> view` or bare-name tile resolves; the grid width is a positive
 integer; a tile filters by a given the entry file can actually bind (above); a `suggest`'s
 `query=` or `source=`/`dimension=` resolves in that file; every `# drill { to=… }` names a real
-dashboard or `self`, and a `to=self` has a given somewhere in the package to write the clicked
+dashboard or `self`, and a `to="self"` has a given somewhere in the package to write the clicked
 value into; no component file sits beside a dashboard that doesn't exist. Compilation itself is
 not rechecked — every dashboard file already compiles as its own entry during the ordinary
 package load, and a failure there surfaces as that model's compilation error.
@@ -498,7 +498,7 @@ The component:
 1. Fetch the dashboard detail (manifest + given specs).
 2. Render the **title**, a **control row**, and the **result panel**.
 3. Controls: extend the **shared** `GivenInput` / `GivensPanel` (already used by notebooks) to
-   honor the Malloyyo control tags — `label=`, `control=select` / `multiselect` (options from
+   honor the Malloyyo control tags — `label=`, `control="select"` / `multiselect` (options from
    the `suggest` query, run through the query endpoint), `range_min/max` sliders for
    `filter<number>`, date pickers for `filter<timestamp|date>`, search boxes otherwise. `f''`
    (empty) is the natural "All". This is deliberately an enrichment of the existing components,
@@ -511,7 +511,7 @@ The component:
    that runs it through a real compile rather than trusting the encoder in isolation.
 4. State: initial values = `# artifact givens {…}` defaults, overridden by URL query params
    (shareable state, and the drill seeding mechanism). A control change re-runs
-   (`autorun` default) or arms an Apply button (`autorun=false`).
+   (`autorun` default) or arms an Apply button (`autorun=@false`).
 5. Run via the query endpoint with the current givens; render through the existing
    `ResultContainer` / `RenderedResult` — the `# dashboard {columns}` grid renders natively.
 
@@ -579,7 +579,7 @@ is shared across every route and documented in `Header.tsx` as the embedder's sl
 (`headerProps.endCap`), intended for cross-route primary actions and explicitly not for
 per-route ones. So:
 
-- **Apply** sits in the control row when `autorun=false` (otherwise controls re-run live),
+- **Apply** sits in the control row when `autorun=@false` (otherwise controls re-run live),
   which is also where it sits on a notebook.
 - **Copy link** and **View Malloy** are dashboard-header actions.
 
@@ -607,7 +607,7 @@ model repo with an agent).
 
 Click handling attaches to rendered cells carrying a `# drill` tag. `to=<slug>` navigates to that
 dashboard's route with the given seeded from the clicked value (the given is the dimension name
-verbatim unless `given=` overrides); `to=self` sets the given on the current document; two-plus
+verbatim unless `given=` overrides); `to="self"` sets the given on the current document; two-plus
 destinations pop a menu.
 It wires the renderer's `onClick` in `RenderedResult` — the same `@malloydata/render` Malloyyo
 drives, so the event surface exists. Drill targets are validated at load (see lint above), never
@@ -624,7 +624,7 @@ leaf value cells; `RenderedResult` runs it after render and re-runs it on DOM ch
 `# dashboard` result builds its cards over later frames. The styling is Malloyyo's too — pointer
 cursor, and a blue underline on hover only, so a whole column does not compete with the data. Two
 consequences worth stating: the affordance is **capability-filtered by the same predicate as the
-click** (`useDrill` hands `RenderedResult` one binding carrying both, so a `to=self` a document
+click** (`useDrill` hands `RenderedResult` one binding carrying both, so a `to="self"` a document
 cannot honor is neither offered nor marked — Malloyyo's "a dead link is worse than none"), and it
 covers **tables only**, in both products, since chart marks have no cell to mark.
 
@@ -640,7 +640,7 @@ say so.
 That is also what makes drill one implementation rather than two: because the resolution reads the
 result rather than a dashboard manifest, **notebook cells drill with no notebook-specific code**.
 Grouping a drill-tagged dimension in a notebook cell makes it clickable, navigating to the target
-dashboard through the notebook's existing `onNavigate`. `to=self` works there too, filtering the
+dashboard through the notebook's existing `onNavigate`. `to="self"` works there too, filtering the
 notebook in place the way it filters a dashboard, because a notebook has a control row to write
 the value into.
 
@@ -661,14 +661,14 @@ something other than the cell the user clicked would be worse than one that does
 A drill can seed a given the destination does not declare — nothing stops an author pointing two
 dimensions at one dashboard. That degrades quietly rather than breaking: `paramsToGivens` keeps
 only the names the destination declares, so the stray parameter rides along in the URL and is
-ignored. The `to=self` counterpart cannot be ignored the same way (binding an undeclared given
+ignored. The `to="self"` counterpart cannot be ignored the same way (binding an undeclared given
 fails every tile's query), so it is dropped with a console warning naming the given and the fix.
 
 The lint takes the half of that it can prove. Unlike a drill _target_, `self` validity is
 per-document, while the tag it comes from is on a dimension many documents import — so a given
 one document surfaces and another does not is not a defect, and warning about it at load would
 fire on every document that imports the source without ever grouping that dimension. What the
-lint reports instead is a `to=self` whose given _no_ model in the package declares: then there is
+lint reports instead is a `to="self"` whose given _no_ model in the package declares: then there is
 no document where the click could land, the tag is dead wherever it fires, and no knowledge of
 the clicked document is needed to say so. The narrower case stays the click-time warning.
 
@@ -720,7 +720,7 @@ as a full snapshot rather than a patch, because the sandbox does not compile wit
 
 | Phase                       | Delivers                                                                                                                                                                                                                                                                                                                                                                                 | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Server: discovery + REST | Dashboard service, manifest, given specs, two endpoints, lint warnings                                                                                                                                                                                                                                                                                                                   | Shipped. No UI yet; REST is testable alone. The drill lint scans **every** model in the package rather than only the files under `dashboards/`, since a tag reachable only from a notebook cell breaks exactly the same way (§Guiding design principle, item 7); the one case left at click time is the narrow per-document `to=self`, in [Follow-ups](#follow-ups)                                                                                                                                                                                                                                                                                                                                               |
+| 1. Server: discovery + REST | Dashboard service, manifest, given specs, two endpoints, lint warnings                                                                                                                                                                                                                                                                                                                   | Shipped. No UI yet; REST is testable alone. The drill lint scans **every** model in the package rather than only the files under `dashboards/`, since a tag reachable only from a notebook cell breaks exactly the same way (§Guiding design principle, item 7); the one case left at click time is the narrow per-document `to="self"`, in [Follow-ups](#follow-ups)                                                                                                                                                                                                                                                                                                                                               |
 | 2. UI: tag-only dashboards  | `Dashboard` as a **public SDK export** (props-driven, controlled givens state), control-tag enrichment of the **shared** given components with the `bar` layout (notebooks inherit the widgets), Apply mode + URL-synced givens, artifact-declared starting values, composite tiles; Console integration — package-page Dashboards section, `dashboards/<name>` viewer + `DashboardPage` | Shipped, and a usable feature on its own — most dashboards are tag-only, and it works from any React app, not just the Publisher Console. The notebook side landed afterwards: the Parameters panel now uses the same `useGivensState`, the same enriched controls, URL state, and Apply, and notebook rows carry a title with the same fallback. Remaining: the breadcrumb title chip / Copy link / View Malloy actions                                                                                                                                                                                                                                                                                          |
 | 3. `# drill`                | Browser-side resolution off the clicked field (`resolveDrill`) and the shared `useDrill` dispatch/menu, renderer `onClick` wired through `RenderedResult` → `ResultContainer`, navigate/seed via the host's `onNavigate`, `self` filtering, multi-destination menu — working in **dashboard tiles and notebook cells** from the same code                                                | Shipped. No new REST surface: the tag rides on the result's field annotations, pinned by a compiler contract spec and a served-response assertion. Also fixed on the way through: `onDrill` was in the render effect's deps, so an inline handler would have rebuilt the chart on every parent render; and the navigation contract now takes the modifier subset (`NavigationClick`) both React and DOM events satisfy, since a drill click arrives from outside React. **Amended later:** the cells were clickable but did not look it, on either surface, so the affordance was ported too (§`# drill` navigation) and the click handler became a `drill` binding that carries the affordance predicate with it |
 | 4. ~~Custom JSX sandbox~~   | Nothing. A `dashboards/*.jsx` is ignored, with a load-time warning naming HTML data apps instead                                                                                                                                                                                                                                                                                         | **Cut** after being built and working — see §Custom JSX components for why (it was not a security boundary while `public/` stays open, it duplicated HTML data apps at whole-page scope, and it cost a second widget library plus a request-time compiler). Preserved out of tree                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -749,7 +749,7 @@ as a full snapshot rather than a patch, because the sandbox does not compile wit
   if the second surface is actually exercised, so the notebook assertions are deliberately not
   left implied by the dashboard's: the Parameters panel renders the enriched control kinds,
   honors URL-param state with the same precedence, batches re-runs behind Apply when
-  `## autorun=false`, drills from a cell into a dashboard, and `to=self` filters the notebook in
+  `## autorun=@false`, drills from a cell into a dashboard, and `to="self"` filters the notebook in
   place. A date given is in the fixtures on purpose — it is the one value whose spelling differs
   by declared type, and the shared codec has to get `date`, `timestamp`, and `timestamptz` right
   for both surfaces at once.
@@ -780,7 +780,7 @@ as a full snapshot rather than a patch, because the sandbox does not compile wit
   See [security-posture.md](security-posture.md). For React hosts the public SDK
   `<Dashboard>` and `<Notebook>` components are the richer path today; embed covers everything
   else.
-- **Per-document `to=self` validity.** The load-time lint reports a `to=self` whose given _no_
+- **Per-document `to="self"` validity.** The load-time lint reports a `to="self"` whose given _no_
   document in the package declares, which makes the tag dead everywhere. The narrower case —
   one document surfaces the given and another does not — stays a click-time console warning,
   because the tag is on a dimension many documents import and warning per-document would fire

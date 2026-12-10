@@ -12,11 +12,17 @@ import {
    fakeSource,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { createMocks } from "../../../test_helpers/materialization_service_harness";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
-import { createTableWithDeclaredTypes } from "./materialization_build_session";
+import {
+   createIsolatedBuildSession,
+   createTableWithDeclaredTypes,
+} from "./materialization_build_session";
 import { stackFrames } from "./run_lifecycle";
-import { errorCodeOf } from "./error_code";
+import { errorCodeOf } from "../../../error_code";
+import { fakeContractReads } from "../../../test_helpers/contract_fixture";
+
+// Builds over fake connections, which answer no catalog query.
+fakeContractReads();
 
 // The never-log rule (docs/materialization-v2-plan.md, "Step 4
 // specification"): no log call, at any level, carries a value from the data
@@ -200,6 +206,7 @@ describe("incremental refresh logs never carry a watermark value", () => {
             getApiConnection: () => {
                throw new Error("no connection config in this test");
             },
+            getEnvironmentName: () => "env",
             getEnvironmentPath: () => "/tmp/env",
          },
          builtEntries: {},
@@ -220,10 +227,14 @@ describe("incremental refresh logs never carry a watermark value", () => {
    });
 
    it("logs a skipped refresh by its reason code, not its boundary", async () => {
+      // The source holds no watermark, so there is no range to read.
       const { context } = incrementalContext({
          ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: SNAPSHOT },
       });
-      await callBuildOneSource({ runSQL: probeAwareRunSQL(), context });
+      await callBuildOneSource({
+         runSQL: probeAwareRunSQL(true, null),
+         context,
+      });
       const skip = logged.find(
          (c) => c[1] === "Skipping an incremental source's refresh",
       );
@@ -329,6 +340,7 @@ describe("build failure logs never carry the driver's message", () => {
             getApiConnection: () => {
                throw new Error("no config");
             },
+            getEnvironmentName: () => "env",
             getEnvironmentPath: () => "/tmp/env",
          },
          instructions: [
@@ -347,7 +359,6 @@ describe("build failure logs never carry the driver's message", () => {
          ],
          seedEntries: {},
          signal: new AbortController().signal,
-         strict: false,
       })) as { failures: Record<string, { reason: string }> };
 
       expect(result.failures["a1aaaaaaaaaaaaaa"].reason).toContain(ROW_VALUE);
@@ -382,18 +393,20 @@ describe("build failure logs never carry the driver's message", () => {
    });
 
    it("logs a declared-type cast that refused a value by its code", async () => {
-      const conn = new DuckDBConnection("never_log_cast", ":memory:");
+      const { session, dispose } = createIsolatedBuildSession("never_log_cast");
       try {
-         const schema = await createTableWithDeclaredTypes(
-            conn,
+         const failed = await createTableWithDeclaredTypes(
+            session,
             "t",
             `SELECT 'x${ROW_VALUE}' AS flag`,
             { columns: [{ name: "flag", type: "boolean" }] },
-         );
-         // The cast refused the value, so the warehouse's type is stored.
-         expect(schema).toEqual([{ name: "flag", type: "VARCHAR" }]);
+         ).catch((err: unknown) => err);
+         // The cast refused the value, so the build fails, and its error
+         // (which reaches the run's failures) does not quote it either.
+         expect(failed).toBeInstanceOf(Error);
+         expect((failed as Error).message).not.toContain(ROW_VALUE);
       } finally {
-         await conn.close();
+         await dispose();
       }
       expect(
          logged.some(

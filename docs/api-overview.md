@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT
 > What this is: the shape of Publisher's programmatic surfaces — the resource hierarchy, the REST and
 > MCP APIs, and where to find the live, interactive API explorer. For connecting an AI agent, see
 > [ai-agents.md](ai-agents.md); for the Console, see [console.md](console.md).
+> The planned `/api/v1`, which no release serves yet, is described in [api-v1-overview.md](api-v1-overview.md).
 
 ## Two surfaces
 
@@ -31,9 +32,11 @@ put the server behind your own gateway before exposing it beyond localhost.
     │   ├── /reports                    GET, every report in the package (an `## artifact` .malloy, anywhere)
     │   │   └── /{path}                 GET, one report's manifest
     │   ├── /data-apps                  in-package HTML data apps
-    │   ├── /skills                     agent skills in force, bundled plus the package's own
-    │   ├── /agents                     agents the package declares in publisher.json
-    │   │   └── /{name}                 GET, one agent's resolved definition
+    │   ├── /skills                     agent skills in force, bundled plus the default skill set's
+    │   ├── /skill-sets                 skill sets the package declares in publisher.json
+    │   │   └── /{name}                 GET, one set whole; /skills/{path} reads one file
+    │   ├── /workflows                  workflows the package declares in publisher.json
+    │   │   └── /{name}                 GET, one workflow's resolved definition
     │   ├── /events                     GET, the live-reload SSE stream (held open)
     │   ├── /databases                  the package's embedded data files (e.g. parquet)
     │   └── /materializations           persisted-source builds
@@ -46,27 +49,29 @@ put the server behind your own gateway before exposing it beyond localhost.
 
 | Method & path                                                                                                                      | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v0/status`                                                                                                               | Server lifecycle (`operationalState`) and release `version`, plus `loadErrors` for anything configured that did not load, or that is still serving an older model because its most recent reload failed to compile (`stale: true`), and `emptyReason` when no config was found. Each listed package carries `status: { serving, loading }`: `serving` while a compiled copy answers queries here, `loading` while a load, reinstall or recompile is in progress (both during a reload). Add `?includeLoading=true` to also list packages loading for the first time, which cannot serve yet. It answers from what the server already holds: a poll builds no package metadata, reads nothing from the database and never loads a package, so it stays a cheap heartbeat whatever else the server is doing.                                                                                                                                                          |
+| `GET /api/v0/status`                                                                                                               | Server lifecycle (`operationalState`) and release `version`, plus `loadErrors` for anything configured that did not load, or that is still serving an older model because its most recent reload failed to compile (`stale: true`), `unrecoverable` for each connection, storage destination or package sandbox that answers `503 CONNECTION_UNRECOVERABLE` until a restart (`environment`, `kind`, `name`, and `versionId` for a package loaded as a version; absent when none is), and `emptyReason` when no config was found. Each listed package carries `status: { serving, loading }`: `serving` while a compiled copy answers queries here, `loading` while a load, reinstall or recompile is in progress (both during a reload). Add `?includeLoading=true` to also list packages loading for the first time, which cannot serve yet. It answers from what the server already holds: a poll builds no package metadata, reads nothing from the database and never loads a package, so it stays a cheap heartbeat whatever else the server is doing.                                                                                                                                                          |
 | `GET /api/v0/environments`                                                                                                         | List environments, each with its packages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `GET /api/v0/environments/{env}/packages/{pkg}`                                                                                    | Package metadata (models, `explores`, `warnings`, …). Add `?reload=true` to recompile the package from disk first, the REST form of `reload_package`. How the package is served (`status`, `servedRevision`, `sourceContentSha`, manifest binding, `storageServeBindings`) is at `GET …/packages/{pkg}/status`; the fields that once rode this response besides are marked deprecated in `api-doc.yaml` and stay on it only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is `on` ([configuration.md](configuration.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `GET /api/v0/environments/{env}/packages/{pkg}`                                                                                    | Package metadata (models, `explores`, `warnings`, …). Add `?reload=true` to recompile the package from disk first, the REST form of `reload_package`. How the package is served (`status`, `servedRevision`, `sourceContentSha`, manifest binding) is at `GET …/packages/{pkg}/status`; the fields that once rode this response besides are marked deprecated in `api-doc.yaml` and stay on it only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is `on` ([configuration.md](configuration.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `POST /api/v0/environments/{env}/packages`                                                                                         | Register a package at runtime; body `{ "name": "…", "location": "…" }` ([packages.md](packages.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `GET  …/packages/{pkg}/status`                                                                                                     | How this server holds the package right now, without loading it: `status` (`serving`, `loading`), `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`; for a version, `loaded` and `archiveStatus`. `GET /api/v0/status` carries only what a reconcile reads (`status` and the manifest binding) for every package at once. |
-| `GET  …/packages/{pkg}/entities`                                                                                                   | What each `.malloy` model of the loaded package declares, for an indexer: public fields, per-source facts and access gates, givens (with `secure` and `required`), source schemas and `#(index)` fingerprints. By default only the package's surface under the rules of `GET …/models/{path}` (files on the surface, the names each publishes, no locked source); `?includeHiddenFilesAndSources=true` returns every file and source. Computed at load, before any manifest is bound. |
+| `GET  …/packages/{pkg}/status`                                                                                                     | How this server holds the package right now, without loading it: `status` (`serving`, `loading`), `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `boundManifestDigest` (the sha256 of the bound manifest's bytes: with `bound`, what confirms a bind, see [package-versions.md](package-versions.md#confirm-that-a-bind-landed)), `materializationSummary` (one row per materialized item: its state, and whether its queries are answered from its table and why not; the rows `malloy-pub materialize --wait` prints), and `serveVerdicts`, each materialized table's [serve verdict](materialization.md#will-it-serve-the-serve-verdict): the place a table that built but is not served shows as `live`, reason `served_copy`, with `notServedIn` naming each model and its reasons (read it on a `serves` verdict too); for a version, `loaded` and `archived`. `GET /api/v0/status` carries only what a reconcile reads (`status`, the manifest binding with `boundManifestDigest`, which confirms a bind a host sent, and `materializationDigest`, the [materialization summary](materialization.md#the-materialization-summary) as counts and the items not served) for every package at once. |
+| `GET  …/packages/{pkg}/entities`                                                                                                   | What each `.malloy` model of the loaded package declares, for an indexer: public fields, per-source facts and access gates, givens (with `secure` and `required`), source schemas, `#(index)` fingerprints, and each `#(index)` dimension's `indexPolicy` (`refresh`, `freshness.window`, `freshness.fallback`, each as its note writes it), present whether or not a fingerprint compiled. By default only the package's surface under the rules of `GET …/models/{path}` (files on the surface, the names each publishes, no locked source); `?includeHiddenFilesAndSources=true` returns every file and source. Computed at load, before any manifest is bound. |
 | `GET  …/packages/{pkg}/build-plan`                                                                                                 | The load's persist build plan: empty when the package declares no persist source; `409` with `reason` `BUILD_PLAN_UNAVAILABLE` when it could not be derived at load (reload the package to derive it again). |
-| `GET  …/packages/{pkg}/embedding-index`                                                                                            | The state of the package's semantic discovery index (`status` `lexical`, `indexing`, `ready` or `error`, with progress); poll it after a load until it settles ([configuration.md](configuration.md#semantic-retrieval-for-get_context)). |
+| `GET  …/packages/{pkg}/embedding-index`                                                                                            | The state of the package's semantic discovery index (`status` `lexical`, `indexing`, `ready` or `error`, with progress); poll it after a load until it settles ([configuration.md](configuration.md#embeddings)). |
 | `GET  …/packages/{pkg}/classification`                                                                                             | For each published entry point, the classes its `#(carries)` declares and how many of its fields carry each ([classification.md](classification.md#the-classification-summary)). |
-| `GET  …/packages/{pkg}/models/{path}`                                                                                              | A model's compiled metadata (sources, views, givens), limited to the names the file publishes, plus `sourceText`, the file's Malloy verbatim. `404` for a file off the package's surface. `sourceText` is left out when the text names a source the file does not publish, unless `?includeHiddenFilesAndSources=true`; a report's text is always returned.                                                                                                                                                                                                                                                                                                                                                                                           |
+| `GET  …/packages/{pkg}/models/{path}`                                                                                              | A model's compiled metadata (sources, views, givens), limited to the names the file publishes, plus `sourceText`, the file's Malloy verbatim. Each source also carries what Publisher reads from its annotations, so a client need not parse them: `materialization` (`origin` `persist`, `materialize` or `extract`, and `refresh` `full` or `incremental`), how `…/build-plan` stores the source, read from the entry of the file that declares it (an imported source included) and absent when the plan stores no table for it, or while the plan is unavailable. It is planned storage: a table not built yet, or stale with a live fallback, answers live; the serve verdict on `…/packages/{pkg}/status` (`serves`, `servePath`) says what answers. And `annotatedFields`, each `#(index)` dimension's `indexPolicy` (`refresh`, `freshness.window`, `freshness.fallback`), a joined one by its join-qualified path, and each measure's `rollups` (`grain`), from the plan's rollup entries. `404` for a file off the package's surface. `sourceText` is left out when the text names a source the file does not publish, unless `?includeHiddenFilesAndSources=true`; a report's text is always returned.                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST …/packages/{pkg}/models/{path}/query`                                                                                        | Run a Malloy query; see [request shapes](#query-request-shapes) below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `POST …/packages/{pkg}/models/{path}/compile`                                                                                      | Compile Malloy to SQL / metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `PUT …/packages/{pkg}/models/{path}`                                                                                               | Write a report into the package and reload it, the builder's save. **Create** (no `expectedHash`) at any `.malloy` path that does not exist yet, outside `public/` and never at the root `index.malloy`, with text that carries an artifact tag; missing directories are created. **Replace** (with `expectedHash`, the sha256 of the text you read) only a file the package serves as an editable report, so it never overwrites a model, an untagged file, a `.malloynb` or `index.malloy`. Compile-first, atomic, restored on a failed reload; `409` when the file changed since it was read, or when a create finds a file already there. Two reports may share a basename. Gated by `frozenConfig`. See [reports.md](reports.md#the-write-path). |
 | `GET  …/packages/{pkg}/reports`                                                                                                    | List every report in the package, wherever it lives: `path`, `name` (a display label), `layout` (`grid` or `linear`), `title`, `description`, `editable` (false for a `.malloynb`), and the load `error` for one that does not compile. The `path` is the report's identity.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `GET  …/packages/{pkg}/reports/{path}`                                                                                             | One report's manifest: its `layout`, tiles, and the control row derived from the givens its tiles reference (widened to the file's surfaced set when a tile cannot be resolved); for a `.malloynb`, its cells. There is no run endpoint; run tiles through `…/models/{path}/query` with `givens`. A tile's `query` is an expression: send it as `query`, prefixed `run:`. Every tile has a `kind`: skip the `kind=text` tiles when running queries, they carry `markdown` and no `query`.                                                                                                                                                                                                                                                             |
-| `GET  …/packages/{pkg}/dashboards`, `…/dashboards/{name}`, `…/notebooks`, `…/notebooks/{path}`, `…/notebooks/{path}/cells/{index}` | **Deprecated aliases** for `…/reports`, removed in a later release. The dashboard routes answer for grid reports, resolving `{name}` as a unique basename (`409` naming every match when it is ambiguous); the notebook routes answer for linear reports.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `GET  …/packages/{pkg}/reports/{path}`                                                                                             | One report's manifest: its `layout`, tiles, and the control row derived from the givens its tiles reference (widened to the file's surfaced set when a tile cannot be resolved); for a `.malloynb`, its cells, each code cell with the `runQuery` to send as `query`. There is no run endpoint; run tiles through `…/models/{path}/query` with `givens`. A tile's `query` is an expression: send it as `query`, prefixed `run:`. Every tile has a `kind`: skip the `kind="text"` tiles when running queries, they carry `markdown` and no `query`.                                                                                                                                                                                                                                                             |
+| `GET  …/packages/{pkg}/dashboards…`, `…/notebooks…` | **Removed**, with the `…/notebooks/{path}/cells/{index}` cell route. Use `…/reports` and `…/reports/{path}`, and run a tile or a `.malloynb` cell through `…/models/{path}/query`. |
 | `GET  …/packages/{pkg}/data-apps`                                                                                                  | List a package's HTML data apps.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `GET  …/packages/{pkg}/skills`, `…/skills/{name}`                                                                                  | List the agent skills in force for a package (bundled, plus the package's own `skills/`, which replace a bundled skill of the same name), and fetch one. The REST form of `get_skill`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `GET  …/packages/{pkg}/agents`, `…/agents/{name}`                                                                                  | List the agents a package declares in `publisher.json`, and fetch one resolved definition: instructions, its skill files, declared schedules (never run), warnings, and `source` with `sourceContentSha` and `definitionSha`. The REST form of `get_agent`; adopt an agent only when the user names it. See [packages.md](packages.md#agents).                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `GET  …/packages/{pkg}/skills`, `…/skills/{name}` | List the agent skills in force for a package (bundled, plus the skills of the package's `default` skill set, which replace a bundled skill of the same name only when its `overrides` lists the name), and fetch one's `SKILL.md` with its `frontmatter` and `files` (`content` is the file as written). A package skill's other files are read at `…/skill-sets/{set}/skills/{skill}/{file}`; a bundled skill's only through `get_skill`. |
+| `GET  …/packages/{pkg}/skill-sets`, `…/skill-sets/{name}`, `…/skill-sets/{name}/skills/{path}` | List the skill sets a package declares, fetch one whole (every skill file as written, its listed files, warnings, and `source` with `sourceContentSha`; `?skills=summary` leaves out file text), and read one file by its `<skill>/<file>` path. The REST form of `get_skill_set`. See [packages.md](packages.md#skill-sets-and-workflows). |
+| `GET  …/packages/{pkg}/workflows`, `…/workflows/{name}` | List the workflows a package declares in `publisher.json`, and fetch one resolved definition (instructions, each listed skill set whole, warnings, and `source` with `sourceContentSha` and `definitionSha`; `?skills=summary` leaves out file text). The REST form of `get_workflow`; adopt a workflow only when the user names it. See [packages.md](packages.md#skill-sets-and-workflows). |
 | `GET  …/packages/{pkg}/events`                                                                                                     | Live-reload SSE stream ([html-data-apps.md](html-data-apps.md#live-reload)). Held open by design.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `GET  …/environments/{env}/connections`                                                                                            | List database connections.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `GET  …/connections/{conn}/schemas/{schema}/tables/{table}/stats`, and `?include=collations` on the table read | A table's row count, bytes and last modification, and its columns' native types and collations, from the connection's catalog. Metadata only, never a row ([connections.md](connections.md#table-collations-and-stats)). |
 
 Example — run a query against the bundled `storefront` package:
 
@@ -100,12 +105,179 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   - `CONNECTION_AUTH_FAILED`: the database rejected the connection's user, password, key or token.
   - `CONNECTION_NOT_FOUND`: the model names a connection the environment does not have, usually
     one deleted after the package was loaded.
+- **403 with `reason: STORAGE_ACCESS_DENIED` or `PATH_ACCESS_DENIED`:** the database ran the query, and the storage holding
+  a table's data (a DuckLake data path, an object-store bucket) refused its read. `STORAGE_ACCESS_DENIED`: the path is one the environment configures (a DuckLake data path, a storage destination),
+  so the query and the model are fine; do not retry until the database's storage credentials are fixed. `PATH_ACCESS_DENIED`: the path is one the query or the model reads itself; check that path and the caller's grant to it. The query route
+  and the raw `sqlQuery` route answer it alike; the body names what you read and never a storage
+  path, which is in the server log. Any other 4xx that carries the database's text has its URLs
+  replaced with `<storage path>`.
+- **409 with `reason: STORED_DATA_MISSING`:** the query read a stored table or an extract whose data
+  file is gone from its database's storage (deleted under it, on disk or in an object store). The
+  query and the model are fine; do not retry, which fails the same way on every replica: report it,
+  and it answers once the table is rebuilt. The body names the source read and no path.
 - **502 with `reason: CONNECTION_FAILED`:** the database connection is down: the database could not
   be reached, so the query never ran. The query is fine; retry once, then report it. Without that reason, a 502 is some other
   failure in the database behind the connection.
+- **502 with `reason: RESULT_TRUNCATED`:** the database answered with fewer rows than it reported,
+  and no row limit cut them. BigQuery returns one results page of about 10 MB and the connector does
+  not read the rest, so an answer larger than that is refused rather than served short. Retrying fails
+  the same way; select fewer columns, aggregate, or return fewer rows.
+- **503 with `reason: CONNECTION_REPLACING` and `Retry-After: 5`:** a fatal DuckDB error invalidated the connection's
+  instance and it is being replaced, so the query never ran, or it was in flight when the instance died.
+  Retry shortly: the next lookup gets a fresh instance. It is a 503 because the fault is this server's own,
+  so a router reruns the query on another replica. A DuckLake catalog lost from its locked instance answers
+  the same way, and so do the table and SQL-source routes and a package load.
+- **503 with `reason: CONNECTION_UNRECOVERABLE` and no `Retry-After`:** the connection's invalidated DuckDB
+  instance could not be closed safely, so this server does not reopen that connection until it restarts or is
+  redeployed (or, for a refusal held only while a dead instance drains, until the drain ends). Its other connections are unaffected. A router reruns the query on another replica; retrying here
+  fails the same way. `/status` lists the connection under `unrecoverable`, and `/health/liveness?strict=true` answers `503` while it is listed; plain `/health/liveness` does not.
+- **424 with `reason: CONNECTION_SETUP_CRASHED`:** the connection's own setup (an attached database, its setup SQL,
+  a DuckLake attach, a package sandbox's session setup) crashes its DuckDB engine, so the request never ran. The
+  message names the connection and the error class (`INTERNAL` or `FATAL`) but not DuckDB's text. It is the connection's
+  configuration: a retry fails the same way and a restart reruns the same setup, so a restart helps only when the cause was outside the configuration (a file the setup reads, say), and an edit of that connection clears it (an unrelated edit does
+  not). A file connection whose attach crashed also keeps its file refused until a restart: a lookup of the edited
+  connection that meets that file answers 503 `CONNECTION_UNRECOVERABLE` and is listed. `/status` does not list it and `/health/liveness?strict=true` does not fail on it.
+- **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
+  could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
+  retry after that.
+- **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
+  its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
+  another server. Every 503 carries a `reason`,
+  except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
+  `?strict=true`) and no `reason`, and keeps that shape. `/health/liveness` names its `reason`.
+- **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
+  one connection's database stayed busy for the whole wait. The message names the connection; the server's other
+  connections are unaffected, so a router retries elsewhere without cooling the whole server. A package load
+  whose schema read waited out that cap answers it too.
+- **503 with `reason: DATABASE_BUSY` and `Retry-After: 5`:** a package load's schema read found one connection's
+  database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
+  timeout) or lost its session. The message names the connection. Another server meets the same database, so
+  wait and retry.
+- **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
+  message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
+  connection down. Report it to the operator with the request.
 
 For `CONNECTION_FAILED` and `CONNECTION_AUTH_FAILED` the body carries a fixed message, because the
 driver's text can name a host or a user; it is in the server log.
+
+An MCP tool's error carries the same `reason` beside its `error` and `suggestions`, so an agent or
+harness can branch on `RESULT_TRUNCATED`, `CONNECTION_FAILED` or `CONNECTION_REPLACING` from `execute_query` as a REST client
+does from the status. The fields the REST body carries beside `reason` (`refusalReason`, `unbuiltReason`, `extract`,
+`extractFindings`, `problems`) come in the MCP error's `details`, under the same names, when the error has any.
+
+A gate's refusal is a **403 with `reason: ACCESS_DENIED`**: supply the givens the gate reads.
+A **403 with `reason: INHERITED_FILTER_UNVERIFIED`** is not a gate's: a `where:` the source
+inherits could not be verified on it, or an `#(access_filter)` it inherits reads a field the model's
+own text moved, so the model needs fixing and givens do not help. The message names the reason class.
+
+A query sent with **`queryClass: index`** (the class a dimensional-index build sets) on a source that
+declares a stored table of its own (`#(materialize)` on the source, or its own `#@ persist`; not one
+it only inherits from a source it extends) is answered from that table or refused, never run live:
+an index query reads every distinct value of the source, a full scan of the warehouse table the
+stored one exists to spare. With no ready table of it bound, the answer is a **409 with
+`reason: INDEX_SOURCE_UNBUILT`** and an `unbuiltReason`: `awaiting_build` (not built yet, or not
+bound to the version that answered) or `refused` (the build plan refuses to build it; the package's
+`refusedSources` says why). `building` and `failed` are reserved for a build's state, and a client
+reads an absent or unknown value as `awaiting_build`. It is deferred, not wrong: retry once the table is
+built. The message names the source as you queried it, never a table, path or connection. The
+surface's 404s and the gates' 403s decide first, so a caller who may not query the source gets
+exactly the answer an `interactive` query gets. Any other class, and a source with no declaration
+of its own, is answered as before. One case still answers live: a table **is** bound but the
+served copy declines it for this query (a time zone it was not built in, past its freshness
+window, a column it left out), or a stored run fails and falls back to live.
+
+This is a cost guard on the run target's **own** declaration, not a guarantee for every spelling
+of the same data. An import rename (`import { pub is orders } from "…"`) keeps the source's
+identity and is refused like the source itself. These still run live, built or not: a rename in a
+model file (`source: renamed is orders`), an inline extension in the query
+(`run: orders extend { … } -> { index: * }`), a `compose(…)` that resolves to a stored member, and
+an index through a join into a stored source (`run: joiner -> { index: lk.* }`): `index: *` does
+not descend into joins.
+
+Starting a materialization (`POST …/packages/{pkg}/materializations`) answers, beside the version
+reasons:
+
+- **400 with `reason: BUILD_INSTRUCTIONS_INVALID`:** the body or the build instructions are not a run
+  this package can take: a field of the wrong shape, an unknown `sourceEntityId`, a table named
+  twice, a ledger entry that does not fit. The message names which; retrying unchanged fails the
+  same way.
+- **409 with `reason: MATERIALIZATION_CONFLICT`:** another run is active, or another run is writing a
+  table this one would write: both clear on their own, so retry later. Or the package or version
+  is served from a host manifest and the request has no `buildInstructions`, or a run of a version
+  that is not latest touches the tables its versions share: neither clears until the request or
+  the package changes. The message says which. **409 with `reason: BUILD_PLAN_UNAVAILABLE`:** the build plan
+  could not be derived; reload the package.
+- **409 with `reason: SIMULATION_ACTIVE`:** the server runs [simulated materialization](materialization.md#simulated-materialization)
+  (`--materialize-simulate`, which a scaffolded workspace's `npm start` sets), which makes no
+  materialization write. Not transient: restart without it to build a real table.
+
+## Error reasons
+
+An error body's `reason` names the condition when the status alone does not. It is an open string:
+read a value you do not know as the status's generic case. Every value the server answers is below;
+`errors.ts` declares the same set (`ErrorReason`), and the v0 spec lists it under `Error.reason`.
+
+| Reason                            | Status             | Meaning |
+| --------------------------------- | ------------------ | ------- |
+| `TABLE_NOT_FOUND`                 | 404                | No table holds the name a table route was given: the resource is absent, not on another server. |
+| `CONNECTION_FAILED`               | 502                | The database could not be reached, so the query never ran. Retry once, then report it. |
+| `CONNECTION_AUTH_FAILED`          | 424                | The database rejected the connection's credentials. |
+| `CONNECTION_NOT_FOUND`            | 424                | The model names a connection the environment does not have. |
+| `CONNECTION_CRASHED_BY_QUERY`     | 400                | The request crashed its connection's DuckDB engine. Do not resend it. |
+| `CONNECTION_SETUP_CRASHED`        | 424                | The connection's own setup crashes its DuckDB engine. |
+| `CONNECTION_REPLACING`            | 503                | The connection's DuckDB instance is being replaced, or its DuckLake catalog is gone from it. `Retry-After: 5`. |
+| `DUCKDB_STREAM_STALLED`           | 503                | A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its statement was interrupted; the connection serves the next one. `Retry-After: 5`; retry, and if it repeats ask the operator to raise the bound. |
+| `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
+| `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
+| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
+| `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
+| `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
+| `STORAGE_ACCESS_DENIED`           | 403                | The object store under an operator-configured data path refused the read. |
+| `PATH_ACCESS_DENIED`              | 403                | The object store at a path the query or model names refused access. |
+| `STORED_DATA_MISSING`             | 409                | A data file of a stored table or extract the query read is gone. It answers once the table is rebuilt. |
+| `ACCESS_DENIED`                   | 403                | A gate (`#(authorize)`, `#(access_filter)`) refused the caller, or could not be decided. |
+| `INHERITED_FILTER_UNVERIFIED`     | 403                | A `where:` the source inherits could not be verified against the fields it was written for. |
+| `MATERIALIZATION_REFUSED`         | 422                | A valid materialization declaration this server will not build; `refusalReason` says why. |
+| `TABLE_OWNED_ELSEWHERE`           | 409                | A build's `name=`, or a table drop, names a table this package does not own. |
+| `TABLE_OWNERSHIP_UNVERIFIED`      | 409                | Who holds that table could not be read, so nothing proves it is this package's. |
+| `TABLE_IN_USE`                    | 409                | A table drop refused: a committed run or a loaded package's binding names the table. |
+| `BUILD_INSTRUCTIONS_INVALID`      | 400                | A materialization create's body or build instructions are not a run this package can take. |
+| `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. |
+| `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
+| `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
+| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location (400), not a build manifest (422), a transient database error (503, `Retry-After: 5`), or another server-side failure (500). |
+| `INDEX_SOURCE_UNBUILT`            | 409                | An index query's source has no ready stored table; `unbuiltReason` says why. |
+| `EXTRACT_AWAITING_BUILD`          | 409                | The extract the query read is not built here yet. |
+| `EXTRACT_REFUSED`                 | 409                | The extract the query read was refused when the package loaded. |
+| `EXTRACT_EXPIRED`                 | 409                | The extract the query read is older than its `freshness.max=`. |
+| `EXTRACT_TARGET_REFUSED`          | 400                | A package-scoped read of a table the package declares an extract target. |
+| `EXTRACT_REFINEMENT_REFUSED`      | 400                | A refinement of an extract's target that its stored copy cannot answer. |
+| `EXTRACT_TIMEZONE_REFUSED`        | 400                | A `timezone:` query reads a stored zone-dependent truncation of an extract. |
+| `EXTRACT_DESCRIBE_ORIGIN_REFUSED` | 400                | The extract describe route was asked about a DuckDB, DuckLake or MotherDuck connection. |
+| `SKILL_SETS_UNAVAILABLE`          | 409                | The package's skill sets could not be read at load. Reload the package. |
+| `WORKFLOW_NOT_SERVED`             | 404                | The manifest declares the workflow and the package refuses it. |
+| `WORKFLOW_NOT_DECLARED`           | 404                | The manifest declares no workflow of that name. |
+| `SKILL_SET_NOT_SERVED`            | 404                | The manifest declares the skill set and the package refuses it. |
+| `SKILL_SET_NOT_DECLARED`          | 404                | The manifest declares no skill set of that name. |
+| `PACKAGE_INSTALLED_FROM_LOCATION` | 409                | A write to a package a reload fetches again from its location, which would discard it. |
+| `FILE_EXISTS`                     | 409                | A create-only report write found a file at the path. |
+| `SIMULATION_ACTIVE`               | 409                | Simulated materialization is on, so the server makes no materialization write. |
+| `RESULT_TRUNCATED`                | 502                | The database answered with fewer rows than it reported, and no row limit cut them. |
+| `RESULT_SHAPE_MISMATCH`           | 502                | The database answered, but a row does not fit the schema Malloy declared for the result. |
+| `PACKAGE_VERSION_MISSING`         | 400                | A versioned publish whose `publisher.json` has no `version`. |
+| `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |
+| `VERSION_ID_INVALID`              | 400                | A requested `versionId` is not a semantic version. |
+| `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
+| `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
+| `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
+| `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |
+| `VERSION_IS_LATEST`               | 409                | The version is `latest`, so it cannot be archived, or deleted while other versions remain. |
+| `VERSION_IS_LAST_ACTIVE`          | 409                | The version is the package's last in service, so it cannot be archived, or deleted while archived ones remain. |
+| `VERSION_BUILDING`                | 409                | A materialization of the version is running, so it cannot be archived or deleted yet. |
+| `VERSION_NOT_LATEST`              | 409                | An auto-run of a version other than `latest` in a package whose versions share their tables. |
+| `VERSION_ARCHIVED`                | 410                | The version is archived. |
+| `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 
 ## Live API explorer
 
@@ -133,6 +305,9 @@ running server, the same spec is at
 
 ## Generated clients
 
-The spec drives a generated **Python client** ([`packages/python-client`](../packages/python-client))
-and the TypeScript client the SDK uses. Regenerate them from `api-doc.yaml` after any spec change —
-see [CONTRIBUTING.md](../CONTRIBUTING.md).
+The spec drives the generated TypeScript types and clients the server, the SDK and the CLI use;
+regenerate them after any spec change with `bun run generate-api-types` (server and SDK) and
+`bun run generate-api-types:cli`. There is no supported Python client: call the
+REST API directly, as the standard-library example in
+[AGENTS.md section 7](../AGENTS.md#7-working-unattended-the-rest-api) does, or generate a client of
+your own from the spec.

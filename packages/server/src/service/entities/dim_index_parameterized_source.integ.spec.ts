@@ -43,15 +43,6 @@ source: orders(report_id::number is 0) is duckdb.table('orders.csv') extend {
 }
 `;
 
-// An #(index) tag on a MEASURE (an aggregate has no value set to enumerate) —
-// the dim-index placement guard must reject it rather than silently skip it.
-const INDEX_ON_MEASURE_MODEL = `source: orders is duckdb.table('orders.csv') extend {
-  measure:
-    #(index)
-    order_count is count()
-}
-`;
-
 describe("dim-index publish-time placement guards (integration)", () => {
    const compile = async (model: string) =>
       (
@@ -83,11 +74,5 @@ describe("dim-index publish-time placement guards (integration)", () => {
          "SUCCESS",
          `expected SUCCESS for a defaulted parameter; got ${result.compileStatus} (${result.errorMessage})`,
       );
-   }, 30_000);
-
-   test("reports an #(index) tag on a measure (non-dimension)", async () => {
-      const [finding] = await findings(INDEX_ON_MEASURE_MODEL);
-      assert.strictEqual(finding?.reason, "not_a_dimension");
-      assert.match(finding!.message, /is not a dimension/);
    }, 30_000);
 });

@@ -7,25 +7,22 @@
  * (the router's served leg).
  *
  * It reads a source's own table, `#(materialize)` or v1 `#@ persist`
- * (never a rollup's or a persisted view's): a `storage=` table only while
- * the host has storage destinations to serve from
- * (`PERSIST_STORAGE_MODE=on`), a colocated one always.
- *
- * The served copy compiles in a runtime whose connections are the package's
- * own plus each storage destination under a per-process alias
- * (served_copy_config.ts), so the author's text never names a destination. A
- * colocated table (`deriveColocatedServeBindings`, bind.ts) is read through
- * the source's own connection, which the package's connections already hold,
- * so a copy of colocated tables alone needs no storage tier.
+ * (never a rollup's or a persisted view's), in the source's own database
+ * (`deriveDatabaseServeBindings`, bind.ts): read through the source's own
+ * connection, which the package's connections already hold.
  * A compile failure leaves the model's sources answering live and is
  * reported as a coded package warning.
  */
 
+import type { AuthorReroot } from "./served_copy_columns";
+import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { CompiledCopyLanes } from "./served_copy_lanes";
 import { createHash } from "crypto";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
-   hiddenAccess,
    modelDefOf,
+   primaryKeyOf,
+   queryStageZone,
    queryTimezoneOf,
 } from "../../governance/ir/compiled_model";
 import {
@@ -43,70 +40,37 @@ import {
 import {
    classificationNotKept,
    gateDeclaringSourceResolves,
-   proveReroot,
 } from "../../filter_binding_guard";
+import { realpath } from "fs/promises";
+import * as path from "path";
+import { extractRerooterOf } from "../../extracts/extract_rerooter";
+import { keyedOverlay, overlayKey, overlayKeyOfPath } from "../../overlay_key";
 import {
-   buildRowLevelProbe,
-   gateFilterText,
-   liftProbeFilterCondition,
-} from "../../authorize";
-import { keyedOverlay } from "../../overlay_key";
+   conflictingSqlEmbeds,
+   ownSqlEmbedReach,
+   sqlEmbedReads,
+} from "./sql_embed_reads";
 import { createEventLoopYielder } from "../../event_loop_yield";
-import type { ModelConnectionInput } from "../../model_runtime";
+import { type ModelConnectionInput } from "../../model_runtime";
+import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
-import { reachPersisted, SourceMap } from "../text/source_map";
-import { keepDeclarations } from "../text/declarations_kept";
-import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
-import type { ManifestEntry } from "../domain/types";
-import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
-import type { MaterializePair, MaterializePlan } from "../domain/table_plans";
+import { detachedNode, SourceMap } from "../text/source_map";
+import type { MaterializePlan } from "../domain/table_plans";
 import { rollingWindowsOf } from "../domain/read_time_terms";
+import { bigIntegerReadOf, liveKeepsBigIntegers } from "../stored_column_types";
 import {
-   bigIntegerReadOf,
-   bigIntegerReads,
-   type BigIntegerRead,
-   type BigIntegerReadOptions,
-   nativeTypeLookup,
-   declaredColumnsOf,
-   liveKeepsBigIntegers,
-   serveTypePlan,
-   storedColumnTypeMismatches,
-} from "../stored_column_types";
-import { annotatedJoinedOutput } from "../../governance/ir/joined_field_output";
-import {
-   joinGrainAggregatePaths,
-   queryFieldUsagePaths,
-   queryTimezones,
-   structRefName,
-   type PreparedQueryView,
+   preparedQueryView,
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../governance/ir/prepared_query";
 import { joinedDefinitionOf } from "../../governance/ir/source_graph";
-import {
-   flatPairQueryVerdict,
-   pairConditionReads,
-   pairMeasureLevels,
-   pairMeasurePresence,
-   pairQueryReadLevel,
-   type FlatPair,
-} from "../../governance/ir/pair_flat_query";
-import {
-   boundTablePath,
-   sqlReadsTable,
-   sqlTableReads,
-   tablesReadForGates,
-   buildVirtualMap,
-   optsOutOfPersist,
-} from "./bindings";
+import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
-   bindingServesModelSource,
-   deriveServeBindings,
-   EMPTY_SNAPSHOT,
-   isColocated,
-   pin,
+   checkedKeyIs,
    type Pinned,
+   pinNothing,
+   readAt,
    type Snapshot,
 } from "../domain/binding";
 import {
@@ -114,15 +78,10 @@ import {
    type DerivedSourceDef,
 } from "../text/author_model";
 import { storedMalloyTypeFor } from "../stored_column_types";
-import { fieldNotes } from "../text/field_notes";
 import {
    buildServedCopy,
    declaredBaseName,
    type InlinedJoin,
-   type JoinedColumn,
-   type PairBlockReroot,
-   type PairHopColumns,
-   type PairMeasure,
    type PairReroot,
    type Reroot,
    type ServedColumn,
@@ -130,85 +89,101 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
-import { servedCopyConfig, servedCopyAlias } from "./served_copy_config";
-import {
-   failingReroots,
-   rerootKey,
-   type TraceMode,
-} from "./served_copy_containment";
+import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
-import { lexAll, offsetOf } from "../text/malloy_lexer";
-import { confirmedAncestors, keptAncestorChain } from "../text/kept_ancestors";
+import { offsetOf } from "../text/malloy_lexer";
+import {
+   confirmedAncestors,
+   keptAncestorChainOrDeclared,
+} from "../text/kept_ancestors";
 import { classificationFindingsBySource } from "../../classification_findings";
-import {
-   readSourceClassifications,
-   type FieldClassification,
-   type IrField,
-} from "../../classification";
-import { annotationValue } from "../../malloy_text";
-import {
-   isCrossConnectionRefusal,
-   leaveOutCrossConnectionJoins,
-} from "../text/cross_connection_text";
-import type { LeftOutDefinition } from "../text/definition_cut";
+import { readSourceClassifications, type IrField } from "../../classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
-import type { ServedCopyProblemReason } from "../domain/source_decline";
-import { compiledImports, compiledTextReader } from "../../../utils";
+import { compiledTextReader } from "../../../utils";
+import type {
+   AnswerAttempt,
+   Compiled,
+   ServedCopyProblem,
+   SourceDecline,
+   SourceDeclines,
+   VirtualMap,
+} from "./served_copy_types";
+import {
+   chainZoneOf,
+   checkGateColumnsKept,
+   checkOptOut,
+   checkRecordJoins,
+   checkSourceZone,
+   checkZonedColumns,
+   inlineBaseZoneOf,
+   leftAsWritten,
+   optOutDeclineOf,
+   readsOptOuts,
+   SOURCE_ZONE_DECLINE,
+   sourceZoneDiffers,
+   readsInAnotherZone,
+   readsRerootedTables,
+   readZonesOf,
+   recordJoinsRead,
+   ZONED_TRUNCATION_REASON,
+} from "./served_copy_checks";
+import { reportQueryWalk } from "./query_walks";
+import { carryJoinedAnnotationsByName } from "../../governance/ir/joined_field_output";
+import type { ScopeLane } from "./scope_facts";
+import { compileStarted } from "./compile_timing";
+import {
+   bigIntegerOptionsOf,
+   bigIntegerReadsOf,
+   columnRefOf,
+   leftOutDetail,
+   leftOutPhrase,
+   leftOutPhraseOf,
+   liveTypesAsNative,
+   materializedColumnsOf,
+   noCastPhrase,
+   persistColumnsOf,
+   planDimensionsOf,
+   withLeftOut,
+   type RerootSubject,
+} from "./served_copy_columns";
+import {
+   baseDroppedProblems,
+   keepInlinedJoins,
+   refusalProblems,
+   rerootedSourceIDsOf,
+   rerootsLosing,
+   withoutLeftOutColumn,
+   withoutPairs,
+   type BuiltCopy,
+   type CopyLoad,
+   type CopyPassState,
+   type LoadedCopy,
+   type ServedCopyText,
+} from "./served_copy_compiler";
+import {
+   blockPaths,
+   checkPairTables,
+   flatPairOf,
+   pairBlockLane,
+   pairRerootOf,
+   pairsReadPerTable,
+} from "./served_copy_pairs";
 
-type VirtualMap = Map<string, Map<string, string>>;
+export type { ServedCopyProblem } from "./served_copy_types";
 
-/**
- * The connection a binding's table is read through in the served copy: a
- * storage destination under its server-only alias, a colocated table on the
- * source's own connection, which the package's connections already hold.
- */
-function servedConnectionOf(b: Binding): string {
-   return isColocated(b)
-      ? b.destinationName
-      : servedCopyAlias(b.destinationName);
-}
-
-/** Nothing bound, pinned: what a copy reads with no host tables. */
-const NOTHING_PINNED = pin(EMPTY_SNAPSHOT, new Date(0));
-
-/** No storage destination: a served copy of colocated tables alone. */
-const NO_DESTINATIONS = (): MalloyConfig =>
-   new MalloyConfig({ connections: {} });
-
-/** The caller's detail for a join-grain aggregate through an inlined join. */
-const JOIN_GRAIN_DETAIL =
-   "The query aggregates at the grain of a join whose fields this table stores inline (a measure of the joined source, or an aggregate such as j.x.sum() or j.count()), which only the join computes, so it is answered live.";
-
-/** The caller's detail for a query that returns an annotated field of an inlined join. */
-const JOINED_ANNOTATIONS_DETAIL =
-   "The query returns a field of a join whose fields this table stores inline, and the field carries annotations (a #(doc), a #(classification), a render tag) that the stored copy cannot attach to it, so it is answered live.";
-
-/** The caller's detail for a query that reads two blocks of a pair table, or one it cannot place. */
-const PAIR_BLOCKS_DETAIL =
-   "The table stores more than one inlined join_many, one block of rows each, and the query reads more than one of them (live aggregates each by its own key over their cross product, which no block holds), so it is answered without this table.";
-
-/** The caller's detail for a query through a join left out across connections. */
-const LEFT_OUT_JOIN_DETAIL =
-   "The query uses a join to a source on another connection than the destination this table is stored in, so it is answered live.";
-
-/**
- * Whether a query's compile failure reads a definition the served copy left
- * out across connections: a missing field whose name, where the problem points
- * in the query's text, is one left out (the copy keeps every other field of
- * the author's). A problem whose place cannot be read counts, since declining
- * only sends the query on to live.
- */
-function readsLeftOutDefinition(
-   compiled: Compiled,
-   error: unknown,
-   queryString: string,
-): boolean {
-   if (!compiled.leftOut?.length) return false;
-   return readsMissingName(
-      new Set(compiled.leftOut.map((l) => l.name)),
-      error,
-      queryString,
-   );
+/** Every file `modelDef` imports, directly or not, by URL. */
+function importedFileURLs(modelDef: unknown): string[] {
+   const urls = new Set<string>();
+   const walk = (tree: unknown, depth: number): void => {
+      if (depth > 64 || typeof tree !== "object" || tree === null) return;
+      for (const [url, below] of Object.entries(tree)) {
+         if (urls.has(url)) continue;
+         urls.add(url);
+         walk(below, depth + 1);
+      }
+   };
+   walk((modelDef as { dependencies?: unknown } | undefined)?.dependencies, 0);
+   return [...urls];
 }
 
 /**
@@ -220,34 +195,47 @@ function readsMissingName(
    error: unknown,
    queryString: string,
 ): boolean {
-   if (!(error instanceof MalloyError)) return false;
-   return (
-      error.problems as {
-         code?: string;
-         at?: { range?: { start: { line: number; character: number } } };
-      }[]
-   ).some((p) => {
-      if (p.code === undefined || !MISSING_FIELD_CODES.has(p.code)) {
-         return false;
-      }
-      const start = p.at?.range?.start;
-      const offset = start ? offsetOf(queryString, start) : -1;
-      if (offset < 0) return true;
-      const path = /^[`A-Za-z0-9_.]+/.exec(queryString.slice(offset))?.[0];
-      if (!path) return true;
-      return path
-         .split(".")
-         .some((part) => names.has(part.replace(/^`|`$/g, "")));
-   });
+   return missingNamesRead(names, error, queryString) !== undefined;
 }
 
-/** Why a query reading a timestamp truncation in a zone it was not built in is declined. */
-const ZONED_TRUNCATION_REASON =
-   "the query reads a timestamp truncation stored in another zone than the one it reads it in";
-
-/** Why a query reading a zone-dependent column in a zone it was not built in is declined. */
-const ZONED_COLUMN_REASON =
-   "the query reads a value stored in another time zone than the one it reads it in (a computed dimension or a timestamp truncation)";
+/**
+ * The names of `names` a compile reading fields the model lacks reads, by
+ * the paths the problems point at; empty when one such problem is at a place
+ * the query text cannot show; undefined when it reads none of them.
+ */
+function missingNamesRead(
+   names: ReadonlySet<string>,
+   error: unknown,
+   queryString: string,
+): ReadonlySet<string> | undefined {
+   if (!(error instanceof MalloyError)) return undefined;
+   const read = new Set<string>();
+   let any = false;
+   for (const p of error.problems as {
+      code?: string;
+      at?: { range?: { start: { line: number; character: number } } };
+   }[]) {
+      if (p.code === undefined || !MISSING_FIELD_CODES.has(p.code)) continue;
+      const start = p.at?.range?.start;
+      const offset = start ? offsetOf(queryString, start) : -1;
+      const path =
+         offset < 0
+            ? undefined
+            : /^[`A-Za-z0-9_.]+/.exec(queryString.slice(offset))?.[0];
+      if (!path) {
+         any = true;
+         continue;
+      }
+      for (const part of path.split(".")) {
+         const name = part.replace(/^`|`$/g, "");
+         if (names.has(name)) {
+            read.add(name);
+            any = true;
+         }
+      }
+   }
+   return any ? read : undefined;
+}
 
 /** Malloy's codes for a compile that reads a field the model does not have. */
 const MISSING_FIELD_CODES: ReadonlySet<string> = new Set([
@@ -258,51 +246,17 @@ const MISSING_FIELD_CODES: ReadonlySet<string> = new Set([
 /** The code on a package warning for a served copy that did not compile or re-root. */
 export const SERVED_COPY_WARNING_CODE = "served-copy-not-served";
 
-/** Why a model's served copy, or one source in it, is not served. */
-export interface ServedCopyProblem {
-   /**
-    * The left-out source's identity, when the problem is one source's: what a
-    * caller keys on (the keying rule), never its name.
-    */
-   sourceID?: string;
-   /** The source, when the problem is one source's. */
-   sourceName?: string;
-   reason: ServedCopyProblemReason;
-   /**
-    * For `cross_connection_join`: the join the served copy leaves out, because
-    * it reads a source on another connection than the destination its source
-    * is stored in. For `inline_join_kept`: the inlined join_one the served
-    * copy keeps as written, because the copy did not compile with the record
-    * of stored columns in its place (`detail` says why).
-    */
-   join?: string;
-   /**
-    * For `classification_not_kept`: the served copy's `#(carries)` leaks on
-    * the source, in the words the load would refuse it with, and its
-    * classification-coverage findings, which the compile of record does not
-    * have.
-    */
-   leaks?: string[];
-   coverage?: string[];
-   /** The compiler's message, for logs and the package warning only. */
-   detail?: string;
-   /**
-    * For `definition_not_parsed`: the columns the source's kept
-    * `include { … }` hides that its stored table does not hold.
-    */
-   hiddenUnstored?: string[];
-}
-
 /** What the served copy reads from the model that owns it. */
 interface ServedCopyHost {
    modelPath(): string;
    modelDef(): unknown;
    /**
-    * The storage destinations, while the storage tier serves
-    * (`PERSIST_STORAGE_MODE=on`); undefined otherwise, when only colocated
-    * tables are read.
+    * The package's own compile of the model file at `url` (a `file://` URL),
+    * when the package holds one: a file this model imports compiles whole in
+    * its copy, `.sql()` sources it does not import included. Absent, or
+    * undefined, only this model's own `.sql()` sources are read.
     */
-   serveDestinationConfig(): (() => MalloyConfig) | undefined;
+   siblingModelDef?(url: string): unknown;
    /**
     * The shape ({@link resultShapeOf}) of `queryString`'s result compiled
     * against the author's model, reading no table; undefined when it does
@@ -313,6 +267,13 @@ interface ServedCopyHost {
       queryString: string,
       givens?: Record<string, unknown>,
    ): Promise<string | undefined>;
+   /**
+    * `queryString`'s prepared query compiled against the author's model
+    * (`getPreparedQuery()`), reading no table: which source it runs against,
+    * so a decline names only the columns that source and its joins leave
+    * out. Absent, or a compile that fails, names every source's.
+    */
+   authorPreparedQuery?(queryString: string): Promise<unknown>;
    /**
     * Build the compiled copy's QueryModel once, so every query compiled
     * against it reuses it rather than building its own (the host's
@@ -337,223 +298,26 @@ interface ServedCopyHost {
     * Absent, nothing is bound.
     */
    pinned?(): Pinned;
-}
-
-interface Compiled {
-   key: string;
-   /** The invalidation generation it was compiled under. */
-   generation: number;
-   /** The snapshot bindings it was compiled over. */
-   over: readonly Binding[];
    /**
-    * The block every multi-path pair table is read for in this copy (see
-    * {@link ServedCopyServe.ensureCompiled}); 0 for the copy compiled at bind.
+    * Compile one pass's files off this thread (the load worker) and hydrate
+    * the compiled model here, in a runtime over `config`. Resolves undefined
+    * when it cannot (no worker free now, or the job failed), and the pass
+    * compiles inline; rejects with the compile's failure as the inline
+    * compile throws it. Absent: every pass compiles inline.
     */
-   lane: number;
-   materializer?: ModelMaterializer;
-   /** The served copy's compiled model, read (never edited) for source chains. */
-   modelDef?: unknown;
-   /** Whether any source in {@link modelDef} names a row-level gate; read once. */
-   hasRowLevelGates?: boolean;
-   /** The runtime it compiled in: a row-level graft reloads through it (R3). */
-   runtime?: GraftRuntime;
-   /** The `sourceID`s of sources that opt out with `#@ -persist`. */
-   optOutIDs?: ReadonlySet<string>;
-   /**
-    * The `sourceID`s of sources whose surface in the served copy has a
-    * `#(carries)` leak or an unclassified field that the compile of record
-    * does not: the served copy never answers a query on one.
-    */
-   unsafeIDs?: ReadonlySet<string>;
-   /** Bindings actually re-rooted, with their destination under its alias. */
-   rerooted: Binding[];
-   /**
-    * Extensions of a re-rooted source left as written, which read their
-    * base's table by name: each with its chain of ancestor `sourceID`s and the
-    * base its text names (see `readsRerootedBase`).
-    */
-   throughBase?: readonly {
-      sourceID: string;
-      sourceName: string;
-      chain: readonly string[];
-      baseName?: string;
-   }[];
-   /**
-    * Tables that store a computed dimension (`#(materialize)`) whose value
-    * may depend on the time zone, by table path: one of the source's own the
-    * probe compiler did not clear (P9), or an inlined join's or pair table's
-    * child column; or whose rows the probe did not clear (a `where:` with a
-    * timestamp literal). The build evaluated it in the default timezone, so a
-    * query that sets its own `timezone:` would read values live computes
-    * differently.
-    */
-   computedTables?: ReadonlySet<string>;
-   /**
-    * Each re-root's zone-dependent stored columns, by its `sourceID` (two
-    * sources can share one content-addressed table): a computed dimension
-    * the probe compiler did not clear of the zone, and a restated timestamp
-    * truncation, each built in the re-root's zone and read in the query's
-    * (`checkZonedColumns`).
-    */
-   zonedColumns?: ReadonlyMap<string, ReadonlySet<string>>;
-   /**
-    * The zone each re-root's table was built in, by its `sourceID`: its own
-    * or one it inherits, read from the author's model ({@link chainZoneOf}).
-    */
-   builtZones?: ReadonlyMap<string, string | undefined>;
-   /** The author's model, whose sources keep the zones they inherit. */
-   authorModelDef?: unknown;
-   /**
-    * Each re-root's timestamp truncations left out because they were stored
-    * in another zone than any read's (`zonedTruncations`), by its
-    * `sourceID`, so a query that reads one is declined with that reason.
-    */
-   zonedLeftOut?: ReadonlyMap<string, ReadonlySet<string>>;
-   /**
-    * The join_ones each table answers from stored columns (an inlined join,
-    * {@link InlinedJoin}), by table path, each with the joined fields the
-    * author annotated: a query that aggregates at one's grain is declined
-    * (`count_semantics`), and so is one that returns an annotated field as a
-    * column (`joined_annotations`), whose notes a record cannot carry.
-    */
-   inlinedJoins?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>;
-   /**
-    * The tables whose re-root leaves stored columns out of its `type:`
-    * (`columnsLeftOut`: a column no cast reads as its declared type, a
-    * big-integer column no native cast reads exactly, an undeclarable one),
-    * by table path. A query naming one fails to compile and answers live;
-    * a wildcard (`select: *`) expands without it, so a query reading one of
-    * these tables is checked against the author's compile of it.
-    */
-   leftOutTables?: ReadonlySet<string>;
-   /** The columns each re-root leaves out, by its `sourceID`. */
-   leftOutColumns?: ReadonlyMap<string, readonly string[]>;
-   aliased: Binding[];
-   problems: ServedCopyProblem[];
-   /**
-    * Queries this compiled copy declined for their shape (they read no
-    * re-rooted table, or read an opted-out source), by query text, with the
-    * reason. Neither depends on the givens or the clock, only on the query and
-    * this compile, so a repeat is declined without compiling it again
-    * (decision 6). Dropped with the compile: a rebind or reload starts empty.
-    */
-   declined?: Map<string, LegDecline>;
-   /**
-    * The pair tables (inlined join_many, P5) the copy reads flat: a query that
-    * reads one is checked against it (governance/ir/pair_flat_query.ts).
-    */
-   pairs?: readonly {
-      sourceID: string;
-      tablePath: string;
-      pair: FlatPair;
-      /**
-       * For a table of several inlined paths: every block's path, by block
-       * number, which a query is read against to pick the block it reads.
-       */
-      blocks?: readonly { join: string; hops?: readonly string[] }[];
-      /**
-       * The joined source's fields that carry annotations, which the record
-       * cannot: a query that returns one as a column is declined
-       * (`joined_annotations`), as for an inlined join_one.
-       */
-      annotatedChildFields: ReadonlySet<string>;
-   }[];
-   /**
-    * What the row-level gates on a pair source's entry point read of its
-    * inlined path, by path, entry point and gate text: they are grafted on
-    * the copy after the query is checked, so the check reads them itself.
-    */
-   pairGatesRead?: Map<string, Promise<{ level: number; fansOut: boolean }>>;
-   /**
-    * Definitions left out because a join they read crosses connections in the
-    * served copy (question 11): a query that reads one skips the served copy
-    * with reason `cross_connection`.
-    */
-   leftOut?: readonly LeftOutDefinition[];
-   /**
-    * The overlay the copy compiled from (the re-rooted files, by overlay
-    * key) and the connections it compiled with: the join-to-rollup branch
-    * compiles a variant over the same files (see {@link ServedCopyServe.joinRollupBasis}).
-    */
-   files?: ReadonlyMap<string, string>;
-   config?: ModelConnectionInput;
-}
-
-/**
- * A re-root with the author's declaration it was made from: the guards compare
- * the served copy's compile of it against this definition, which is the
- * declaring model's when this model reaches the source only through a join.
- */
-type AuthorReroot = Reroot & {
-   sourceID: string;
-   authorDef: unknown;
-   /**
-    * For a `#(materialize)` re-root: its rows depend on the zone it was built
-    * in, which the probe compiler did not clear (P9): a `where:` term or base
-    * relation whose SQL moves with the zone. Any read in another zone is
-    * declined.
-    */
-   zonedRows?: true;
-   /**
-    * For a `#(materialize)` re-root: the stored computed dimensions the probe
-    * compiler did not clear of the zone (P9), each as the build evaluated it
-    * in the re-root's zone. Only a read of one in another zone is declined.
-    */
-   zonedDimensions?: string[];
-   /**
-    * The timestamp truncations its `type:` restates over the stored value,
-    * which truncate it again in the reading query's zone
-    * ({@link zonedTruncations}).
-    */
-   restatedTruncations?: string[];
-   /** The timestamp truncations it leaves out, stored in another zone than any read's. */
-   zonedLeftOut?: string[];
-   /**
-    * The stored columns left out of the `type:`, so only a query reading
-    * one fails to compile here and answers live; their absence is not a lost
-    * field. For a v1 re-root, the columns no cast reads as their declared
-    * type; on any re-root, the big-integer columns no native cast reads
-    * exactly (known limitation 12: one stored as a float, a warehouse whose
-    * bigint type Malloy does not read back as one).
-    */
-   columnsLeftOut?: readonly string[];
-};
-
-/**
- * What the join-to-rollup branch reads of a compiled served copy, to answer a
- * query in a storage destination (see {@link ServedCopyServe.joinRollupBasis}).
- */
-export interface ServedCopyJoinBasis {
-   /** The compiled copy's identity: a variant over it is cached under this. */
-   key: string;
-   /** The re-rooted files, by overlay key, as the copy compiled them. */
-   files: ReadonlyMap<string, string>;
-   /** The connections the copy compiled with: the package's and its destinations under their aliases. */
-   config: ModelConnectionInput;
-   /** The copy's compiled model, for reading only. */
-   modelDef: unknown;
-   /** The bindings the copy re-rooted. */
-   rerooted: readonly Binding[];
-   /** The same, each under the connection the copy reads it through (for the virtual map). */
-   aliased: readonly Binding[];
-   /** The definitions the copy left out because a join they read crosses connections. */
-   leftOut: readonly LeftOutDefinition[];
-   /** The copy's checks on a query a variant over it answers; throws a {@link LegDecline}. */
-   check(args: {
-      /** The query source's author `sourceID`. */
-      sourceID: string;
-      runnable: QueryMaterializer;
-      queryString: string;
-      /** The re-rooted tables the variant's SQL reads. */
-      tablesRead: readonly Binding[];
-   }): Promise<void>;
+   compileElsewhere?(args: {
+      packagePath: string;
+      modelPath: string;
+      config: MalloyConfig;
+      /** The pass's files, by overlay key. */
+      files: ReadonlyMap<string, string>;
+      /** The pass's `virtualMap`, which a `.sql()` source's `%{}` reads. */
+      virtualMap: VirtualMap;
+   }): Promise<Awaited<ReturnType<CopyLoad>> | undefined>;
 }
 
 /** How many declined queries one compiled copy remembers before starting over. */
 const DECLINED_LIMIT = 1000;
-
-/** The flag a model's `#@ persist` sources are planned under. */
-const PERSISTENCE_FLAG = /^\s*##!\s*experimental[^\n]*persistence/m;
 
 /**
  * Served copies whose compile failed on a re-root's own text, by the package
@@ -568,6 +332,12 @@ const knownRerootFailures = new WeakMap<
    Map<string, { error: unknown; until: number }>
 >();
 const REROOT_FAILURE_TTL_MS = 10 * 60_000;
+
+/**
+ * How long a compile that threw is judged as failed before a verdict read
+ * compiles it again (a query does at once).
+ */
+const ESCAPED_FAILURE_RETRY_MS = 30_000;
 const REROOT_FAILURES_PER_CONFIG = 64;
 
 /** The key a copy's failure is remembered under. */
@@ -578,8 +348,7 @@ function rerootFailureKey(
    overlay: ReadonlyMap<string, string>,
 ): string {
    const hash = createHash("sha256");
-   // The tables, by everything a binding says of one: the copy text names a
-   // storage table through its handle, not its path.
+   // The tables, by everything a binding says of one.
    hash.update(JSON.stringify(bindings)).update("\0");
    for (const [url, text] of [...overlay].sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0,
@@ -589,6 +358,25 @@ function rerootFailureKey(
    return `${packagePath}\0${modelPath}\0${hash.digest("hex")}`;
 }
 
+/**
+ * Each re-rooted file of a package, keyed by its overlay key under every
+ * spelling of the package's directory a compile may read it by (as
+ * configured, and its realpath, which the package's reader also accepts),
+ * so an import through either reads the re-rooted text.
+ */
+export function rerootedOverlay(
+   packageDirs: readonly string[],
+   texts: ReadonlyMap<string, string>,
+): Map<string, string> {
+   const out = new Map<string, string>();
+   for (const dir of new Set(packageDirs)) {
+      for (const [modelPath, text] of texts) {
+         out.set(overlayKeyOfPath(path.join(dir, modelPath)), text);
+      }
+   }
+   return out;
+}
+
 /** One model's served copy. */
 export class ServedCopyServe {
    private packagePath?: string;
@@ -596,23 +384,11 @@ export class ServedCopyServe {
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
-   /**
-    * The compiled copy for each block a multi-path pair table is read for
-    * (lane 0, compiled at bind, reads every table's first block; another is
-    * compiled the first time a query reads that block).
-    */
-   private compiledLanes = new Map<number, Compiled>();
-   private inFlightLanes = new Map<
-      number,
-      {
-         key: string;
-         over: readonly Binding[];
-         generation: number;
-         promise: Promise<Compiled>;
-      }
-   >();
-   /** Bumped on every invalidation, so a compile started before it is never kept. */
-   private generation = 0;
+   /** The compiled copy per pair-table block, and the compiles in flight. */
+   private readonly lanes = new CompiledCopyLanes<Compiled>(
+      (key, generation, bindings, lane, asOfMs) =>
+         this.compile(key, generation, bindings, lane, asOfMs),
+   );
 
    constructor(private readonly host: ServedCopyHost) {}
 
@@ -647,45 +423,93 @@ export class ServedCopyServe {
 
    /**
     * Whether any binding of `snapshot` could re-root a source (before
-    * compiling): a colocated table, or a storage table while the storage
-    * tier serves.
+    * compiling).
     */
    hasBindings(snapshot: Snapshot = this.current().snapshot): boolean {
       return snapshot.bindings.some((b) => this.usable(b));
    }
 
    /**
-    * Whether the served copy may read a binding: a source's own table (never
-    * a rollup's or a persisted view's); a storage table only while the host
-    * has storage destinations to serve from (`PERSIST_STORAGE_MODE=on`); a
-    * colocated table always, on its own connection.
+    * Whether the served copy may read a binding: a source's own table, never
+    * a rollup's or a persisted view's.
     */
    private usable(b: Binding): boolean {
-      if (b.kind !== "persist" && b.kind !== "materialize") return false;
-      return isColocated(b) || !!this.host.serveDestinationConfig();
+      return b.kind === "persist" || b.kind === "materialize";
    }
 
    /** The host's tables, pinned now, for a caller outside a query. */
    private current(): Pinned {
-      return this.host.pinned?.() ?? NOTHING_PINNED;
+      return this.host.pinned?.() ?? pinNothing();
    }
 
-   /** Drop the compiled copy (bindings, destinations or the model changed). */
+   /** Drop the compiled copy (the bindings or the model changed). */
    invalidate(): void {
-      this.generation++;
-      this.compiledLanes.clear();
-      this.inFlightLanes.clear();
+      this.lanes.invalidate();
    }
 
    /**
-    * The author `sourceID`s the compiled copy re-rooted on a stored table,
-    * which are the sources it answers from storage; undefined before the
-    * first compile.
+    * Whether the compiled copy is the one a query pinned now reads: compiled
+    * over the bindings fresh at the pin. Right after a bind it is not: the
+    * compile at bind runs in the background, and until it lands the copy
+    * kept is the previous bindings' (a query compiles its own, so it never
+    * reads that one).
     */
-   rerootedSourceIDs(): ReadonlySet<string> | undefined {
-      const compiled = this.compiledLanes.get(0);
+   isCurrent(pinned: Pinned = this.current()): boolean {
+      return this.lanes.keepsFor(0, this.freshBindings(pinned));
+   }
+
+   /**
+    * Whether the copy has judged before and is no longer the one a query
+    * pinned now reads ({@link isCurrent}): an invalidation dropped it, or
+    * the tables moved since. Its last judgment is still what verdicts read
+    * until it is compiled again. A copy that never judged is not stale,
+    * known without pinning the tables (which builds the package's
+    * snapshot), so asking every model of a package is cheap until one has.
+    */
+   isStale(pinned?: Pinned): boolean {
+      if (!this.lanes.mayBeStale(0)) return false;
+      return this.lanes.stale(0, this.freshBindings(pinned ?? this.current()));
+   }
+
+   /**
+    * The bindings the compiled copy re-rooted that are still read at `atMs`
+    * (all of them when it is absent). Past a table's freshness edge, and
+    * before the commit at that edge replaces the copy, the copy kept still
+    * re-roots it; a query compiles its own copy over what it pins, so only
+    * what this copy reports must leave the lapsed table out. A recorded
+    * fact checked against the caller's clock, no I/O.
+    */
+   private rerootedAt(compiled: Compiled, atMs: number | undefined): Binding[] {
+      return atMs === undefined
+         ? compiled.rerooted
+         : compiled.rerooted.filter((b) => readAt(b, new Date(atMs)));
+   }
+
+   /**
+    * The author `sourceID`s the compiled copy re-rooted on a stored table
+    * (still read at `atMs`, when given), which are the sources it answers
+    * from storage; undefined before the first compile.
+    */
+   rerootedSourceIDs(atMs?: number): ReadonlySet<string> | undefined {
+      const compiled = this.lanes.judged(0);
       if (!compiled) return undefined;
-      return new Set(compiled.rerooted.flatMap((b) => b.sourceIDs ?? []));
+      return new Set(
+         this.rerootedAt(compiled, atMs).flatMap((b) => b.sourceIDs ?? []),
+      );
+   }
+
+   /**
+    * Lane 0's stored and re-rooted sources, for the scope facts a bind
+    * records (`scope_facts.ts`): the sources whose tables the copy reads,
+    * and those its answers report re-rooted. Undefined before a compile.
+    */
+   scopeLane(): ScopeLane | undefined {
+      const compiled = this.lanes.kept(0);
+      if (!compiled?.materializer) return undefined;
+      return {
+         stored: new Set(compiled.rerooted.flatMap((b) => b.sourceIDs ?? [])),
+         rerooted: compiled.rerootedSourceIDs ?? new Set(),
+      };
    }
 
    /**
@@ -695,11 +519,12 @@ export class ServedCopyServe {
     * compile. Not one that opts out of persist, or whose served surface the
     * load-time checks flag: those are declined at query time.
     */
-   servedThroughBaseSourceIDs(): ReadonlySet<string> {
-      const compiled = this.compiledLanes.get(0);
+   servedThroughBaseSourceIDs(atMs?: number): ReadonlySet<string> {
+      const compiled = this.lanes.judged(0);
       if (!compiled?.throughBase) return new Set();
-      const ids = new Set(compiled.rerooted.flatMap((b) => b.sourceIDs ?? []));
-      const names = new Set(compiled.rerooted.map((b) => b.sourceName));
+      const rerooted = this.rerootedAt(compiled, atMs);
+      const ids = new Set(rerooted.flatMap((b) => b.sourceIDs ?? []));
+      const names = new Set(rerooted.map((b) => b.sourceName));
       const declined = (id: string) =>
          !!compiled.optOutIDs?.has(id) || !!compiled.unsafeIDs?.has(id);
       return new Set(
@@ -721,11 +546,15 @@ export class ServedCopyServe {
     * ({@link gateCannotGraft}): their queries are declined and answered live.
     */
    gateDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.compiledLanes.get(0);
+      const compiled = this.lanes.judged(0);
       const out = new Set<string>();
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return out;
+      const map = SourceMap.of(this.host.modelDef());
       for (const b of compiled.rerooted) {
-         if (this.gateCannotGraft(compiled, b.sourceName)) {
+         if (
+            this.gateCannotGraft(compiled, b.sourceName) ||
+            this.gateDeclinesEveryReader(compiled, map, b.sourceIDs ?? [])
+         ) {
             for (const id of b.sourceIDs ?? []) out.add(id);
          }
       }
@@ -733,6 +562,62 @@ export class ServedCopyServe {
          if (this.gateCannotGraft(compiled, e.sourceName)) out.add(e.sourceID);
       }
       return out;
+   }
+
+   /**
+    * Whether a query on the author's source of this name would be declined
+    * for a row-level gate the compiled copy cannot graft, as
+    * {@link gateDeclinedSourceIDs} judges the sources it re-roots or reads
+    * through a base: asked of a source left as written that the copy holds
+    * no binding for (a refinement refused at plan). False before the first
+    * compile.
+    */
+   gateDeclinesSource(name: string): boolean {
+      const compiled = this.lanes.judged(0);
+      if (!compiled || !this.mayHaveRowLevelGates(compiled)) return false;
+      return this.gateCannotGraft(compiled, name);
+   }
+
+   /**
+    * The author `sourceID`s a query is declined for when any source on its
+    * chain is one (`checkOptOut`): each that opts out of persist, and each
+    * whose served copy exposes a field the compile of record does not
+    * classify or carry. Empty before the first compile.
+    */
+   chainDeclinedSourceIDs(): ReadonlySet<string> {
+      const compiled = this.lanes.judged(0);
+      return new Set([
+         ...(compiled?.optOutIDs ?? []),
+         ...(compiled?.unsafeIDs ?? []),
+      ]);
+   }
+
+   /**
+    * Whether a re-rooted source this model does not name (an import of an
+    * import: held only as the base of the sources it names) is read here
+    * only through sources whose row-level gate the copy cannot graft: every
+    * query that would read its table is declined and answered live, so the
+    * model does not read it.
+    */
+   private gateDeclinesEveryReader(
+      compiled: Compiled,
+      map: SourceMap,
+      sourceIDs: readonly string[],
+   ): boolean {
+      if (sourceIDs.some((id) => map.node(id)?.name !== undefined)) {
+         return false;
+      }
+      const reach = this.ancestorReach(map);
+      const readers = [
+         ...new Set(sourceIDs.flatMap((id) => reach.get(id) ?? [])),
+      ].map((id) => map.node(id)?.name);
+      return (
+         readers.length > 0 &&
+         readers.every(
+            (name) =>
+               name !== undefined && this.gateCannotGraft(compiled, name),
+         )
+      );
    }
 
    /** Whether the author's model names a row-level gate at all; read once. */
@@ -767,13 +652,14 @@ export class ServedCopyServe {
          !gateDeclaringSourceResolves(
             copyStruct as never,
             compiled.modelDef as never,
+            (url) => this.host.siblingModelDef?.(url) as ModelDef | undefined,
          )
       );
    }
 
    /** Why the last compile left sources unserved; empty before the first. */
    problems(): readonly ServedCopyProblem[] {
-      return this.compiledLanes.get(0)?.problems ?? [];
+      return this.lanes.judged(0)?.problems ?? [];
    }
 
    /** The served copy's compiled model, compiling it first; for reading only. */
@@ -805,11 +691,13 @@ export class ServedCopyServe {
       virtualMap: VirtualMap;
       bindings: Binding[];
       tablesRead: Binding[];
-      /** What the answer is judged to read for its gates (tablesReadForGates). */
+      /** What the answer is judged to read for its gates: the tables it reads. */
       gateTablesRead: Binding[];
+      /** The author sources the copy re-rooted on their tables, by `sourceID`. */
+      rerootedSourceIDs: ReadonlySet<string>;
       /**
        * The served copy's compiled model, where a row-level gate is grafted
-       * when this answer runs (R3): the gate's text is the author's, kept in
+       * when this answer runs: the gate's text is the author's, kept in
        * the copy, so the graft and its proofs read the same compile that runs.
        */
       graftScope: GraftScope;
@@ -823,29 +711,49 @@ export class ServedCopyServe {
    }
 
    /**
-    * {@link loadQuery} in one compiled copy: lane 0's first, then, for a query
-    * that reads another block of a multi-path pair table, that block's copy.
+    * The sources a query reads, by `sourceID`, each with the join path it is
+    * reached through ("" for the queried source and what it derives from):
+    * read from the author's compile, since the copy's failed. Undefined when
+    * that compile is unavailable or fails.
     */
-   private async answer(
+   private async queriedSourceIDs(
+      compiled: Compiled,
+      queryString: string,
+   ): Promise<ReadonlyMap<string, string> | undefined> {
+      if (!compiled.leftOutColumns?.size) return undefined;
+      try {
+         const prepared = await this.host.authorPreparedQuery?.(queryString);
+         if (prepared === undefined) return undefined;
+         const view = preparedQueryView(prepared);
+         const modelDef = view.modelDef ?? this.host.modelDef();
+         const struct = resolveStructRefSource(
+            view.structRef,
+            modelDef as never,
+         );
+         return struct ? sourceIDsReadThrough(struct, modelDef) : undefined;
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * The attempt every check reads: the caller's text loaded on the copy,
+    * its virtual map, and the memoized decline. Declines at once when the
+    * copy re-roots nothing, or already declined this text.
+    */
+   private async beginAttempt(
       compiled: Compiled,
       queryString: string,
       givens: Record<string, unknown> | undefined,
-      pinned: Pinned,
-   ): Promise<Awaited<ReturnType<ServedCopyServe["loadQuery"]>>> {
+   ): Promise<AnswerAttempt & { materializer: ModelMaterializer }> {
       if (!compiled.materializer || compiled.rerooted.length === 0) {
-         throw new LegDecline(
-            compiled.problems.some(
-               (p) => p.reason === "cross_connection_unbuilt",
-            )
-               ? "served_copy_cross_connection"
-               : "served_copy_not_served",
-            undefined,
-            {
-               message:
-                  compiled.problems[0]?.detail ??
-                  "no stored table is re-rooted in this model's served copy",
-            },
-         );
+         const asWritten = leftAsWritten(compiled);
+         throw new LegDecline("served_copy_not_served", asWritten?.detail, {
+            message:
+               compiled.problems[0]?.detail ??
+               "no stored table is re-rooted in this model's served copy",
+            ...(asWritten ? { tableIds: asWritten.tableIds } : {}),
+         });
       }
       const declined = compiled.declined?.get(queryString);
       if (declined !== undefined) throw declined;
@@ -853,27 +761,21 @@ export class ServedCopyServe {
          reason: string,
          code: ServedCopyDeclineCode,
          callerDetail?: string,
+         tableIds?: readonly string[],
       ): never => {
          const memo = (compiled.declined ??= new Map());
          if (memo.size >= DECLINED_LIMIT) memo.clear();
-         const error = new LegDecline(code, callerDetail, { message: reason });
+         const error = new LegDecline(code, callerDetail, {
+            message: reason,
+            ...(tableIds ? { tableIds } : {}),
+         });
          memo.set(queryString, error);
          throw error;
       };
-      // A query through a join left out across connections (question 11)
-      // fails to compile for the field it reads: declined as
-      // `cross_connection`, which depends only on the query and this compile.
       const compiling = async <T>(work: () => Promise<T>): Promise<T> => {
          try {
             return await work();
          } catch (error) {
-            if (readsLeftOutDefinition(compiled, error, queryString)) {
-               decline(
-                  "the query reads a join the served copy leaves out across connections",
-                  "served_copy_cross_connection",
-                  LEFT_OUT_JOIN_DETAIL,
-               );
-            }
             const zoned = new Set(
                [...(compiled.zonedLeftOut?.values() ?? [])].flatMap((n) => [
                   ...n,
@@ -882,17 +784,35 @@ export class ServedCopyServe {
             if (zoned.size > 0 && readsMissingName(zoned, error, queryString)) {
                decline(ZONED_TRUNCATION_REASON, "served_copy_time_zone");
             }
+            // A stored column the re-root leaves out of its table's type (no
+            // cast reads what the table holds as the source declares it: the
+            // table altered outside a build, or the source retyped since).
+            const leftOut = columnLeftOutDecline(
+               compiled,
+               error,
+               queryString,
+               await this.queriedSourceIDs(compiled, queryString),
+            );
+            if (leftOut) {
+               decline(
+                  "the query reads a stored column the served copy leaves out of its table's type",
+                  "served_copy_column_left_out",
+                  leftOut.detail,
+                  leftOut.tableIds,
+               );
+            }
             throw error;
          }
       };
-      const virtualMap = buildVirtualMap(compiled.aliased);
-      await this.host.ensureSharedQueryModel?.(compiled.materializer);
-      const runnable = compiled.materializer.loadRestrictedQuery(queryString);
-      // The prepared query, read once, when a check below needs it. No check
+      const materializer = compiled.materializer;
+      const virtualMap = buildVirtualMap(compiled.rerooted);
+      await this.host.ensureSharedQueryModel?.(materializer);
+      const runnable = materializer.loadRestrictedQuery(queryString);
+      // The prepared query, read once, when a check needs it. No check
       // mutates it.
       let preparedRead: ReturnType<typeof readPreparedQuery> | undefined;
       const prepared = () => (preparedRead ??= readPreparedQuery(runnable));
-      const attempt: AnswerAttempt = {
+      return {
          compiled,
          queryString,
          givens,
@@ -901,49 +821,33 @@ export class ServedCopyServe {
          decline,
          compiling,
          prepared,
+         materializer,
       };
-      await this.checkGateGraft(attempt);
-      await checkOptOut(attempt);
-      // Compile eagerly so a query the copy cannot answer fails inside the
-      // router's attempt, not at run time past the fallback.
-      const sql = await compiling(() =>
-         runnable.getSQL({
-            virtualMap,
-            givens: givens as never,
-         }),
-      );
-      const tablesRead = compiled.rerooted.filter((b) =>
-         sqlReadsTable(sql, boundTablePath(b)),
-      );
-      if (tablesRead.length === 0) {
-         // The query reads no stored table: the served copy would only add
-         // work over live. Let the next candidate answer.
-         // A table on the queried source's chain that is not re-rooted was
-         // left unserved, with a package warning saying why.
-         decline(
-            "the query reads no re-rooted table",
-            "served_copy_not_served",
-         );
-      }
-      await checkSourceZone(attempt);
+   }
+
+   /**
+    * {@link loadQuery} in one compiled copy: lane 0's first, then, for a query
+    * that reads another block of a multi-path pair table, that block's copy.
+    *
+    * The checks run in a fixed order, and the first that declines names the
+    * decline code: a gate the copy cannot graft, an opted-out source, a query
+    * that reads no re-rooted table, the source's zone, the result's shape, a
+    * pair table's block, an aggregate over a record join, a pair table, the
+    * query's time zone, a zoned column.
+    */
+   private async answer(
+      compiled: Compiled,
+      queryString: string,
+      givens: Record<string, unknown> | undefined,
+      pinned: Pinned,
+   ): Promise<Awaited<ReturnType<ServedCopyServe["loadQuery"]>>> {
+      const attempt = await this.beginAttempt(compiled, queryString, givens);
+      const { runnable, virtualMap, prepared, decline } = attempt;
+      await this.checkSourceDeclines(attempt, "chain");
+      const { sql, tablesRead } = await readsRerootedTables(attempt);
+      await checkGateColumnsKept(attempt, tablesRead);
+      await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
-      // A join answered from stored columns is a record, so an aggregate at
-      // its grain (`j.x.sum()`, `j.count()`, a measure that reads one) would
-      // be computed per row of the source instead of per joined row. Malloy
-      // marks each such aggregate where it needs a symmetric one; live's
-      // join answers those.
-      const inlined = new Set<string>();
-      // Each join the copy answers from a record of stored columns (an
-      // inlined join_one, or the inlined join_many of a pair table read
-      // flat), with its fields that carry annotations.
-      const annotated = new Map<string, ReadonlySet<string>>();
-      for (const b of tablesRead) {
-         for (const [join, fields] of compiled.inlinedJoins?.get(b.tablePath) ??
-            []) {
-            inlined.add(join);
-            annotated.set(join, fields);
-         }
-      }
       const pairsRead = await pairsReadPerTable(
          attempt,
          sql,
@@ -960,12 +864,8 @@ export class ServedCopyServe {
             pinned,
          );
       }
-      for (const p of pairsRead) {
-         annotated.set(p.pair.join, p.annotatedChildFields);
-      }
       await checkRecordJoins({
-         inlined,
-         annotated,
+         ...recordJoinsRead(compiled, tablesRead, pairsRead),
          prepared,
          modelDef: compiled.modelDef,
          queryString,
@@ -979,10 +879,11 @@ export class ServedCopyServe {
          virtualMap,
          bindings: compiled.rerooted,
          tablesRead,
-         gateTablesRead: tablesReadForGates(sql, compiled.rerooted, tablesRead),
+         gateTablesRead: tablesRead,
+         rerootedSourceIDs: compiled.rerootedSourceIDs ?? new Set(),
          graftScope: {
             modelDef: compiled.modelDef as ModelDef,
-            materializer: compiled.materializer,
+            materializer: attempt.materializer,
             // Its own cache scope: a graft built on the served copy must never
             // be shared with one built on the author's model, and a new
             // compile (new bindings, a reload) starts afresh.
@@ -992,6 +893,65 @@ export class ServedCopyServe {
             runtime: compiled.runtime,
          },
       };
+   }
+
+   /**
+    * The declines that depend only on the queried source and this compile,
+    * in the order the walks run them: `chain`, a gate the copy cannot graft
+    * then an opted-out or unsafe source on its chain; `zone`, the zone it
+    * computes in. They are read from what the copy's compile recorded for a
+    * named source; a source written inline walks, and is counted.
+    */
+   private async checkSourceDeclines(
+      attempt: AnswerAttempt,
+      which: "chain" | "zone",
+   ): Promise<void> {
+      const walk = () =>
+         which === "chain"
+            ? (async () => {
+                 await this.checkGateGraft(attempt);
+                 await checkOptOut(attempt);
+              })()
+            : checkSourceZone(attempt);
+      const recorded = await this.recordedDeclines(attempt, which);
+      if (recorded === "unrecorded") {
+         reportQueryWalk("served_copy_declines");
+         return walk();
+      }
+      if (recorded) attempt.decline(recorded.reason, recorded.code);
+   }
+
+   /**
+    * The decline the copy's compile recorded for the queried source, at
+    * `which`; undefined for none, `unrecorded` for a source written inline
+    * or one the compile did not record.
+    */
+   private async recordedDeclines(
+      attempt: AnswerAttempt,
+      which: "chain" | "zone",
+   ): Promise<SourceDecline | undefined | "unrecorded"> {
+      const { compiled, compiling, prepared } = attempt;
+      const declines = compiled.sourceDeclines;
+      if (declines === undefined) return "unrecorded";
+      let structRef: unknown;
+      if (which === "chain") {
+         // Read the query's compile only where the walks would.
+         if (!this.mayHaveRowLevelGates(compiled) && !readsOptOuts(compiled)) {
+            return undefined;
+         }
+         structRef = (await compiling(prepared)).structRef;
+      } else {
+         if (compiled.authorModelDef === undefined) return undefined;
+         try {
+            structRef = (await prepared()).structRef;
+         } catch {
+            return SOURCE_ZONE_DECLINE;
+         }
+      }
+      if (typeof structRef !== "string") return "unrecorded";
+      const d = declines.get(structRef);
+      if (d === undefined) return "unrecorded";
+      return which === "chain" ? (d.graft ?? d.optOut) : d.zone;
    }
 
    /**
@@ -1038,6 +998,17 @@ export class ServedCopyServe {
          const live = await this.host
             .authorResultShape?.(queryString, givens)
             .catch(() => undefined);
+         // The author's compile failed: with these givens (one required and
+         // missing, one of the wrong type), not with every caller's. The
+         // decline is this caller's alone, so it is not remembered for the
+         // query's text, which the memo is keyed by; every other decline
+         // here compares result shapes, which no given's value changes.
+         if (live === undefined) {
+            throw new LegDecline("served_copy_not_served", undefined, {
+               message:
+                  "the author's compile of the query, which the served copy's result shape is checked against, failed",
+            });
+         }
          const served = resultShapeOf(
             await compiling(() =>
                runnable.getPreparedResult({
@@ -1046,7 +1017,7 @@ export class ServedCopyServe {
                }),
             ),
          );
-         if (live === undefined || live !== served) {
+         if (live !== served) {
             // Only a zoned truncation left out of each table read: that is
             // the column the result lacks.
             const zonedOnly = tablesRead.every((b) => {
@@ -1059,9 +1030,32 @@ export class ServedCopyServe {
             if (zonedOnly) {
                decline(ZONED_TRUNCATION_REASON, "served_copy_time_zone");
             }
+            // The tables read that leave a column out, and why for each
+            // column live's result has and the copy's lacks: a column of the
+            // caller's own result, named as a query naming it would be.
+            const leaving = tablesRead.filter((b) =>
+               compiled.leftOutTables?.has(b.tablePath),
+            );
+            const lacking = namesLacking(live, served);
+            const why = [
+               ...new Set(
+                  leaving.flatMap((b) =>
+                     lacking.flatMap((n) => {
+                        const phrase = compiled.leftOutWhy
+                           ?.get(b.sourceIDs?.[0] ?? "")
+                           ?.get(n);
+                        return phrase === undefined ? [] : [phrase];
+                     }),
+                  ),
+               ),
+            ];
             decline(
                "the query's result includes a column the served copy leaves out of a stored table's type",
                "served_copy_not_served",
+               why.length > 0
+                  ? `the stored table cannot answer with live's columns: ${why.join("; ")}`
+                  : "the query's result includes a column the stored table leaves out",
+               leaving.map((b) => b.virtualHandle),
             );
          }
       }
@@ -1102,115 +1096,6 @@ export class ServedCopyServe {
             "served_copy_time_zone",
          );
       }
-   }
-
-   /**
-    * What the join-to-rollup branch (A7) builds on to answer a query in a
-    * storage destination (known limitation 26): the copy's re-rooted files
-    * and connections, over which it compiles the query's source with one
-    * join re-pointed at a joined source's rollup in the same destination,
-    * and the checks this copy runs on a query it answers, for the tables
-    * that variant reads. Undefined when the copy re-roots nothing.
-    */
-   async joinRollupBasis(
-      pinned: Pinned,
-   ): Promise<ServedCopyJoinBasis | undefined> {
-      const compiled = await this.ensureCompiled(pinned);
-      const { materializer, files, config } = compiled;
-      if (
-         !materializer ||
-         !files ||
-         !config ||
-         compiled.rerooted.length === 0
-      ) {
-         return undefined;
-      }
-      return {
-         key: `${compiled.generation}\u0000${compiled.key}`,
-         files,
-         config,
-         modelDef: compiled.modelDef,
-         rerooted: compiled.rerooted,
-         aliased: compiled.aliased,
-         leftOut: compiled.leftOut ?? [],
-         check: (args) => this.checkJoinVariant(compiled, args),
-      };
-   }
-
-   /**
-    * The served copy's own checks on a query a join-to-rollup variant
-    * compiled over it answers (see {@link joinRollupBasis}): the queried
-    * source must not opt out of persist or be one whose served surface the
-    * load-time classification checks flag; a pair table is never read
-    * through it (its rows fan out per child, and the join would read the
-    * rollup once per pair row); a join the copy answers from stored columns
-    * keeps its grain and annotation rules. The copy's time-zone rule needs
-    * no check here: the join branch declines every query that sets a
-    * `timezone:` (`TIME_ZONE`) before it compiles one. Throws a
-    * {@link LegDecline}.
-    */
-   private async checkJoinVariant(
-      compiled: Compiled,
-      args: {
-         sourceID: string;
-         runnable: QueryMaterializer;
-         queryString: string;
-         tablesRead: readonly Binding[];
-      },
-   ): Promise<void> {
-      const decline = (
-         reason: string,
-         code: ServedCopyDeclineCode,
-         callerDetail?: string,
-      ): never => {
-         throw new LegDecline(code, callerDetail, { message: reason });
-      };
-      const map = SourceMap.of(compiled.modelDef);
-      const node = map.node(args.sourceID);
-      const chain = node ? map.chainOf(node.def) : [args.sourceID];
-      if (chain.some((id) => compiled.unsafeIDs?.has(id))) {
-         decline(
-            "the query reads a source whose served copy exposes a field the compile of record does not classify or carry",
-            "served_copy_not_served",
-         );
-      }
-      if (chain.some((id) => compiled.optOutIDs?.has(id))) {
-         decline(
-            "the query reads a source that opts out of persist",
-            "served_copy_opt_out",
-         );
-      }
-      const { tablesRead } = args;
-      if (
-         (compiled.pairs ?? []).some((p) =>
-            tablesRead.some((b) => b.tablePath === p.tablePath),
-         )
-      ) {
-         decline(
-            "the query reads a pair table, which holds its source once per child of its inlined join_many",
-            "served_copy_pair_shape",
-         );
-      }
-      let preparedRead: ReturnType<typeof readPreparedQuery> | undefined;
-      const prepared = () =>
-         (preparedRead ??= readPreparedQuery(args.runnable));
-      const inlined = new Set<string>();
-      const annotated = new Map<string, ReadonlySet<string>>();
-      for (const b of tablesRead) {
-         for (const [join, fields] of compiled.inlinedJoins?.get(b.tablePath) ??
-            []) {
-            inlined.add(join);
-            annotated.set(join, fields);
-         }
-      }
-      await checkRecordJoins({
-         inlined,
-         annotated,
-         prepared,
-         modelDef: (await prepared()).modelDef ?? compiled.modelDef,
-         queryString: args.queryString,
-         decline,
-      });
    }
 
    /** Whether a binding stores a `#(materialize)` source with a rolling window. */
@@ -1267,69 +1152,17 @@ export class ServedCopyServe {
    }
 
    /**
-    * The compiled copy for `lane`: every pair table that stores several
-    * inlined paths is read for its block of that number (its last, past its
-    * own count), the rest of the copy as at lane 0. Lane 0 is the copy a
-    * query is first compiled in; another is compiled only when a query reads
-    * that block, and kept like lane 0 until the next invalidation.
+    * The compiled copy for `lane` ({@link CompiledCopyLanes.ensure}): every
+    * pair table that stores several inlined paths is read for its block of
+    * that number (its last, past its own count), the rest of the copy as at
+    * lane 0.
     */
-   private async ensureCompiled(pinned: Pinned, lane = 0): Promise<Compiled> {
-      const bindings = this.freshBindings(pinned);
-      const over = pinned.snapshot.bindings;
-      const key = [
-         ...bindings
-            .map(
-               (b) =>
-                  `${b.sourceName}@${isColocated(b) ? "colocated:" : ""}${b.destinationName}/${b.virtualHandle}/${b.tablePath}/${b.freshnessFallback ?? ""}`,
-            )
-            .sort(),
-      ].join("|");
-      const generation = this.generation;
-      const current = this.compiledLanes.get(lane);
-      if (
-         current &&
-         current.key === key &&
-         current.over === over &&
-         current.generation === generation
-      ) {
-         return current;
-      }
-      let inFlight = this.inFlightLanes.get(lane);
-      if (
-         !inFlight ||
-         inFlight.key !== key ||
-         inFlight.over !== over ||
-         inFlight.generation !== generation
-      ) {
-         const started = {
-            key,
-            over,
-            generation,
-            promise: this.compile(
-               key,
-               generation,
-               over,
-               bindings,
-               lane,
-               pinned.asOf.getTime(),
-            ),
-         };
-         this.inFlightLanes.set(lane, started);
-         void started.promise.finally(() => {
-            if (this.inFlightLanes.get(lane) === started) {
-               this.inFlightLanes.delete(lane);
-            }
-         });
-         inFlight = started;
-      }
-      const compiled = await inFlight.promise;
-      // An invalidation while it compiled makes it stale: keep it only when
-      // it is still the current generation's. A copy over another snapshot
-      // is kept too: the latest compile is what the warnings report.
-      if (compiled.generation === this.generation) {
-         this.compiledLanes.set(lane, compiled);
-      }
-      return compiled;
+   private ensureCompiled(pinned: Pinned, lane = 0): Promise<Compiled> {
+      return this.lanes.ensure(
+         this.freshBindings(pinned),
+         lane,
+         pinned.asOf.getTime(),
+      );
    }
 
    /**
@@ -1342,6 +1175,12 @@ export class ServedCopyServe {
       problems: ServedCopyProblem[],
       reservedNames: readonly string[],
       lane = 0,
+      /**
+       * Keep a query-shaped source's zoned truncations, restated, for the
+       * read checks a query runs (`checkZonedColumns`); a chained build runs
+       * none, so it leaves them out.
+       */
+      restatesStageZoned = false,
    ): AuthorReroot | undefined {
       // `#(materialize)`: the binding is the generated build source's; its
       // plan names the author's source, by sourceID.
@@ -1354,9 +1193,7 @@ export class ServedCopyServe {
            [map.sourceIDOf(binding.sourceName)].filter(
               (id): id is string => id !== undefined,
            ));
-      const node =
-         authorIDs.map((id) => map.node(id)).find((n) => n !== undefined) ??
-         this.joinedDeclaration(authorIDs, map);
+      const { node, declared } = this.authorNode(authorIDs, map);
       // Another model's source: not this served copy's to re-root.
       if (!node) return undefined;
       const sourceName = plan?.sourceName ?? binding.sourceName;
@@ -1392,6 +1229,8 @@ export class ServedCopyServe {
       let columns: ServedColumn[];
       let inlinedJoins: InlinedJoin[] = [];
       let columnsLeftOut: string[] = [];
+      let joinedLeftOut: string[] = [];
+      const leftOutWhy = new Map<string, string>();
       const subject: RerootSubject = {
          binding,
          node,
@@ -1400,13 +1239,16 @@ export class ServedCopyServe {
          fieldsByName,
          timeframeOf,
          problems,
+         storesOutputNames: !plan,
+         columnRef: columnRefOf(plan, fieldsByName),
+         leftOutWhy,
       };
       if (plan) {
          const stored = materializedColumnsOf(subject, plan);
          if (!stored) return undefined;
-         ({ columns, columnsLeftOut, inlinedJoins } = stored);
+         ({ columns, columnsLeftOut, inlinedJoins, joinedLeftOut } = stored);
       } else {
-         const stored = v1ColumnsOf(subject);
+         const stored = persistColumnsOf(subject);
          if (!stored) return undefined;
          ({ columns, columnsLeftOut } = stored);
       }
@@ -1420,7 +1262,8 @@ export class ServedCopyServe {
          columns,
          def,
          fieldsByName,
-         chainZoneOf(map, def),
+         chainZoneOf(map, def) ?? inlineBaseZoneOf(def),
+         restatesStageZoned,
       );
       if (zoned.leftOut.length > 0) {
          // Left out like any column no read gives exactly, with its own
@@ -1432,6 +1275,7 @@ export class ServedCopyServe {
                sourceName,
                sourceID: node.sourceID,
                reason: "column_types",
+               ...leftOutDetail(subject, columnsLeftOut),
             });
             return undefined;
          }
@@ -1453,10 +1297,16 @@ export class ServedCopyServe {
                   column,
                   bigIntegerOptionsOf(def, binding),
                ),
-            // The leaf's key check, as the run that wrote the table recorded
-            // it beside the table (`pairLeafKeyChecks`).
+            // The leaf's key check, as the build that wrote the table
+            // recorded it in its contract (`pairLeafKeyChecksOf`), read only
+            // while it checked the key the leaf declares now: nothing
+            // re-addresses the table when the leaf's primary key moves.
             (sourceID) =>
-               requireUnique(verdictOf(binding.primaryKeys?.[sourceID])),
+               checkedKeyIs(
+                  binding.primaryKeyColumns,
+                  sourceID,
+                  primaryKeyOf(map.node(sourceID)?.def),
+               ) && requireUnique(verdictOf(binding.primaryKeys?.[sourceID])),
          );
          if (!pair) {
             problems.push({
@@ -1472,7 +1322,7 @@ export class ServedCopyServe {
          range,
          sourceName,
          ...(pair ? { pair } : {}),
-         connectionAlias: servedConnectionOf(binding),
+         connectionAlias: binding.connectionName,
          virtualHandle: binding.virtualHandle,
          typeName: `${sourceName}__served`,
          ...(typeof (node.def as { queryTimezone?: unknown }).queryTimezone ===
@@ -1481,53 +1331,40 @@ export class ServedCopyServe {
             : {}),
          columns,
          reservedNames,
-         ...(plan
-            ? {
-                 storedDimensions: plan.columns
-                    .filter(
-                       (c) =>
-                          c.computed &&
-                          c.join === undefined &&
-                          !columnsLeftOut.includes(c.dimension),
-                    )
-                    .map((c) => c.dimension),
-              }
-            : {}),
-         ...(plan && !plan.zoneFreeRows ? { zonedRows: true } : {}),
-         ...(plan
-            ? (() => {
-                 const zonedDimensions = plan.columns
-                    .filter(
-                       (c) =>
-                          c.computed &&
-                          c.join === undefined &&
-                          !c.zoneFree &&
-                          !columnsLeftOut.includes(c.dimension),
-                    )
-                    .map((c) => c.dimension);
-                 return zonedDimensions.length > 0 ? { zonedDimensions } : {};
-              })()
-            : {}),
+         ...(plan ? planDimensionsOf(plan, columnsLeftOut) : {}),
          ...(zoned.restated.length > 0
             ? { restatedTruncations: zoned.restated }
             : {}),
          ...(zoned.leftOut.length > 0 ? { zonedLeftOut: zoned.leftOut } : {}),
+         ...(zoned.stageZoned
+            ? { stageZonedTruncations: zoned.stageZoned }
+            : {}),
          ...(plan?.readTimeTerms?.length
             ? { readTimeTerms: plan.readTimeTerms }
             : {}),
          ...(inlinedJoins.length > 0 ? { inlinedJoins } : {}),
-         ...(columnsLeftOut.length > 0 ? { columnsLeftOut } : {}),
+         // The inlined joins' fields left out join the source's own here,
+         // past every reader of the own columns: a query reading one fails
+         // its compile on the copy by its name, as for an own column.
+         ...withLeftOut(subject, [...columnsLeftOut, ...joinedLeftOut]),
+         // An `except:` naming a column the table does not store has nothing
+         // to exclude on any re-root, v1 or `#(materialize)`.
+         dropsUnstoredExcepts: true as const,
          ...(!plan
             ? {
                  keepsIncludes: true as const,
-                 dropsUnstoredExcepts: true as const,
+                 outputNames: queryOutputNames(def.fields),
                  ...(refinesUnfilteredBase(map.node(node.sourceID), map)
                     ? { refinementRooted: true as const }
+                    : {}),
+                 ...(refinesNamedQuery(map.node(node.sourceID), map)
+                    ? { queryRooted: true as const }
                     : {}),
               }
             : {}),
          sourceID: node.sourceID,
          authorDef: node.def,
+         ...(declared ? { declaredAncestor: declared } : {}),
       } as AuthorReroot;
    }
 
@@ -1544,7 +1381,7 @@ export class ServedCopyServe {
       const { binding, node, sourceName, def, fieldsByName, problems } =
          subject;
       let { columns, columnsLeftOut } = kept;
-      // A column live answers above 2^53 (a BIGINT, known limitation 12) is
+      // A column live answers above 2^53 (a BIGINT) is
       // read through its native type, which keeps every digit; one no cast
       // reads exactly is left out, so only a query reading it answers live.
       const ownReads = bigIntegerReadsOf(
@@ -1552,6 +1389,7 @@ export class ServedCopyServe {
          def.fields,
          def,
          binding,
+         subject.storesOutputNames,
          this.host.readsStoredIntegers,
       );
       columns = columns.flatMap((c) => {
@@ -1559,6 +1397,7 @@ export class ServedCopyServe {
          const nativeCast = ownReads.get(c.name);
          if (nativeCast) return [{ ...c, nativeCast }];
          columnsLeftOut.push(c.name);
+         subject.leftOutWhy.set(c.name, leftOutPhraseOf(subject, c));
          return [];
       });
       // A stored scalar whose field live types as a warehouse-native type
@@ -1574,6 +1413,7 @@ export class ServedCopyServe {
             return [c];
          }
          columnsLeftOut.push(c.name);
+         subject.leftOutWhy.set(c.name, leftOutPhraseOf(subject, c));
          return [];
       });
       if (columns.length === 0) {
@@ -1581,12 +1421,13 @@ export class ServedCopyServe {
             sourceName,
             sourceID: node.sourceID,
             reason: "column_types",
+            ...leftOutDetail(subject, columnsLeftOut),
          });
          return undefined;
       }
       // A column the `type:` cannot declare faithfully would fail the whole
       // model's copy, not just this source. It is left out (a nest a
-      // destination stores as a type Malloy cannot read back, a list or
+      // warehouse stores as a type Malloy cannot read back, a list or
       // struct whose field live types as something else, or a Postgres
       // `bytea` the build kept as a BLOB, say), so only a query that reads
       // it answers live; a source with no column left goes to its fallback.
@@ -1614,6 +1455,16 @@ export class ServedCopyServe {
       const undeclarable = columns
          .filter(undeclarableColumn)
          .map((c) => c.name);
+      for (const c of columns.filter(undeclarableColumn)) {
+         subject.leftOutWhy.set(
+            c.name,
+            leftOutPhrase(
+               subject.columnRef(c.name),
+               fieldsByName.get(c.name),
+               c.type,
+            ),
+         );
+      }
       if (undeclarable.length > 0 && undeclarable.length < columns.length) {
          columns = columns.filter((c) => !undeclarable.includes(c.name));
          columnsLeftOut = [...columnsLeftOut, ...undeclarable];
@@ -1623,6 +1474,9 @@ export class ServedCopyServe {
             sourceName,
             sourceID: node.sourceID,
             reason: "column_types",
+            detail: undeclarable
+               .map((n) => subject.leftOutWhy.get(n))
+               .join("; "),
          });
          return undefined;
       }
@@ -1632,9 +1486,124 @@ export class ServedCopyServe {
    /**
     * A source this model reaches only as a join: its declaration, as
     * the package model holding it compiled it, when one of this model's
-    * sources joins it. Re-rooting it in its declaring file is what lets the
-    * joining source's re-root keep its join on the destination.
+    * sources joins it.
     */
+   /**
+    * The author's declaration a binding re-roots, as this model reaches it:
+    * a node it holds, one it reaches only as a join, or a declared ancestor
+    * (`declared`, the named sources built on it): a source this model
+    * reaches only as the declared base of one it names, across a file it
+    * does not import (Malloy imports are not transitive, and record no edge
+    * for an extension of a table-backed source, so this model's compile
+    * holds no node for it). Its declaration, as the package model holding it
+    * compiled it, read by the declared-base walk
+    * ({@link keptAncestorChainOrDeclared}). Re-rooting it in its own file is
+    * what serves the sources this model names over it from its table.
+    */
+   private authorNode(
+      authorIDs: readonly string[],
+      map: SourceMap,
+   ): {
+      node: { sourceID: string; def: unknown } | undefined;
+      declared?: readonly string[];
+   } {
+      const held =
+         authorIDs.map((id) => map.node(id)).find((n) => n !== undefined) ??
+         this.joinedDeclaration(authorIDs, map);
+      if (held) return { node: held };
+      if (!this.declarationOf) return { node: undefined };
+      const reach = this.declaredAncestorReach(map);
+      const id = authorIDs.find((a) => reach.has(a));
+      const node = id ? detachedNode(this.declarationOf(id)) : undefined;
+      // Not one that filters its rows (its own `where:` or one it inherits):
+      // the inherited-filter guard proves a filter against its declaring
+      // source in this compile, which holds no node for it, and would deny
+      // every query; left as written, it answers live as before.
+      const filters = (node?.def as { filterList?: unknown[] } | undefined)
+         ?.filterList;
+      return node && id && !filters?.length
+         ? { node, declared: reach.get(id) ?? [] }
+         : { node: undefined };
+   }
+
+   private declaredReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
+   private ancestorReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
+
+   /**
+    * The declared ancestors this model holds no node for, of every source it
+    * names, across files: each with the named sources built on it.
+    */
+   declaredAncestorReach(map: SourceMap): Map<string, string[]> {
+      const memo = this.declaredReachMemo.get(map);
+      if (memo) return memo;
+      const reach = new Map(
+         [...this.ancestorReach(map)].filter(([id]) => !map.node(id)),
+      );
+      this.declaredReachMemo.set(map, reach);
+      return reach;
+   }
+
+   /**
+    * The ancestors of every source this model names, across files, held or
+    * not: each with the named sources built on it.
+    */
+   private ancestorReach(map: SourceMap): Map<string, string[]> {
+      const memo = this.ancestorReachMemo.get(map);
+      if (memo) return memo;
+      const reach = new Map<string, string[]>();
+      const lift = authorModelLiftContext(
+         map.model(),
+         compiledTextReader(map.model(), this.packagePath),
+      );
+      for (const node of map.nodes()) {
+         if (node.name === undefined) continue;
+         const url = (node.def as { location?: { url?: unknown } }).location
+            ?.url;
+         if (typeof url !== "string") continue;
+         const add = (sourceID: string) =>
+            reach.set(sourceID, [
+               ...(reach.get(sourceID) ?? []),
+               node.sourceID,
+            ]);
+         const chainOf = (sourceID: string, at: string) =>
+            keptAncestorChainOrDeclared(
+               map,
+               sourceID,
+               at,
+               (u) => lift.fileText(u),
+               this.declarationOf,
+            );
+         const chain = chainOf(node.sourceID, url);
+         for (const a of chain) add(a.sourceID);
+         // The source the chain's first query stage reads (`d is q -> { … }`),
+         // and the ancestors of it this model holds: what `d` reads of `q`
+         // is `d`'s own fields, which the copy's compile of `d` is proven to
+         // carry. Only held ones, so the declared-ancestor reach (no node
+         // here) is unchanged.
+         const stage = map.node(chain.at(-1)?.sourceID ?? node.sourceID)?.base;
+         const read =
+            stage?.hop === "query" && stage.sourceID !== undefined
+               ? map.node(stage.sourceID)
+               : undefined;
+         const readURL = (read?.def as { location?: { url?: unknown } })
+            ?.location?.url;
+         if (read && typeof readURL === "string") {
+            add(read.sourceID);
+            for (const a of chainOf(read.sourceID, readURL)) {
+               if (map.node(a.sourceID)) add(a.sourceID);
+            }
+         } else if (stage?.hop === "query" && stage.sourceID === undefined) {
+            // A stage over an inline extension (`d is q extend { … } -> { … }`)
+            // names no source: the held sources that extension is built on.
+            for (const id of map.chainOf(stage.def)) {
+               if (map.node(id)) add(id);
+            }
+         }
+      }
+      this.ancestorReachMemo.set(map, reach);
+      return reach;
+   }
+
    private joinedDeclaration(
       authorIDs: readonly string[],
       map: SourceMap,
@@ -1653,13 +1622,14 @@ export class ServedCopyServe {
    }
 
    /**
-    * The trailing `extend` runs of a `#(materialize)` source's ancestors in
-    * its own file, root first ({@link keptAncestorChain}, confirmed against
-    * the file's text), which its re-root keeps ahead of its own blocks. Kept
-    * for an extension table (P10), whose table holds every one of their rows
+    * The trailing `extend` runs of a `#(materialize)` source's ancestors, in
+    * its own file or the files it imports, root first
+    * ({@link keptAncestorChainOrDeclared}, confirmed against each file's
+    * text), which its re-root keeps ahead of its own blocks. Kept
+    * for an extension table, whose table holds every one of their rows
     * and stored columns, so it loses no measure, join or view any of them
     * declares; and for one whose bases declare a measure, view or join it
-    * inherits (G8), which the re-root would otherwise lose. Undefined when
+    * inherits, which the re-root would otherwise lose. Undefined when
     * the source is neither, or no such ancestor is on the walk: a source with
     * none keeps only its own blocks (decision 2). A base's given-reading
     * `where:` or dimension is never left out of a build (it refuses the
@@ -1669,181 +1639,105 @@ export class ServedCopyServe {
       reroot: Reroot & { sourceID: string },
       map: SourceMap,
       fileText: (url: string) => string | undefined,
-   ): string | undefined {
+   ): { blocks: string; imports: string[] } | undefined {
       const plan = this.materializePlans[reroot.sourceID];
       if (!plan) return undefined;
-      const text = fileText(reroot.url);
-      if (text === undefined) return undefined;
+      // Across files: an extension in a file that imports its base's file
+      // keeps that base's blocks too, so it is re-rooted on its own table
+      // rather than left reading its base's.
       const confirmed = confirmedAncestors(
-         text,
+         fileText,
+         reroot.url,
          reroot.range,
-         keptAncestorChain(map, reroot.sourceID, reroot.url),
+         keptAncestorChainOrDeclared(
+            map,
+            reroot.sourceID,
+            reroot.url,
+            fileText,
+            this.declarationOf,
+         ),
       );
       const needed =
          confirmed.some(
-            (a) => this.materializePlans[a.sourceID] !== undefined,
+            (a) =>
+               this.materializePlans[a.sourceID] !== undefined ||
+               // A `#@ persist` parent its table was built over.
+               a.sourceID === plan.buildsOver?.sourceID,
          ) ||
-         // G8: a base the re-root replaces declares a measure, view or join
+         // A base the re-root replaces declares a measure, view or join
          // the source inherits; only its block, written again over the
          // table, keeps it (else the source is not carried, call 2).
-         confirmed.some((a) => declaresBlocks(map.node(a.sourceID)?.def));
+         confirmed.some((a) =>
+            declaresBlocks(
+               map.node(a.sourceID)?.def ?? this.declarationOf?.(a.sourceID),
+            ),
+         );
       if (!needed) return undefined;
-      return confirmed
-         .flatMap((a) =>
-            a.run ? [text.slice(a.run.start, a.run.end).trimEnd()] : [],
-         )
-         .reverse()
-         .join(" ");
+      return {
+         blocks: confirmed
+            .flatMap((a) => (a.runText ? [a.runText] : []))
+            .reverse()
+            .join(" "),
+         imports: [...new Set(confirmed.flatMap((a) => a.imports ?? []))],
+      };
    }
 
    /**
-    * The files a chained `storage=` build of `downstreamSourceID` compiles
-    * on its destination alone: each bound upstream re-rooted in the file
-    * that declares it, as this served copy re-roots it ({@link
-    * rerootCandidates}), and every declaration off the downstream's path
-    * blanked ({@link keepDeclarations}), so nothing compiled reads the
-    * warehouse. Declines, with why, when an upstream does not re-root, the
-    * downstream reaches past its re-rooted upstreams, or a file it reaches
-    * cannot be read. Compiles nothing: the build compiles the files on its
-    * own session.
+    * The `sourceID`s the queried source's own `%{}` embeds read, for the
+    * path report (sql_embed_reads.ts). Here so the query path reads it
+    * through the served copy it already holds, not by importing the module.
     */
-   chainBuildFiles(
-      downstreamSourceID: string,
-      bindings: readonly Binding[],
-   ): ChainBuildText {
+   ownSqlEmbedReach(struct: unknown, modelDef: unknown): ReadonlySet<string> {
+      return ownSqlEmbedReach(struct, modelDef);
+   }
+
+   /**
+    * `candidates` without each one whose re-root a `.sql()` source's `%{}`
+    * cannot read (sql_embed_reads.ts): a bare `%{ x }` of it. Each is left
+    * as written, alone, with its reason, so the rest of the copy still
+    * compiles. Read over every file the copy compiles: the model and each
+    * file it imports, which compiles whole, whatever the import names.
+    */
+   private withoutConflictingSqlEmbeds<
+      C extends { binding: Binding; reroot: AuthorReroot },
+   >(candidates: C[], map: SourceMap, problems: ServedCopyProblem[]): C[] {
       const modelDef = this.host.modelDef();
-      const map = SourceMap.of(modelDef);
-      const lift = authorModelLiftContext(
+      const reads = sqlEmbedReads([
          modelDef,
-         compiledTextReader(modelDef, this.packagePath),
-      );
-      const problems: ServedCopyProblem[] = [];
-      const { candidates } = this.rerootCandidates(
-         bindings.filter((b) => b.kind !== "rollup"),
-         map,
-         lift,
-         problems,
-         0,
-      );
-      const why = (detail: string): ChainBuildText => ({ declined: detail });
-      if (candidates.length === 0) {
-         return why(
-            problems.length > 0
-               ? `no stored upstream could be re-rooted (${problems
-                    .map((p) => `'${p.sourceName}': ${p.reason}`)
-                    .join(", ")})`
-               : "no stored upstream could be re-rooted",
-         );
-      }
-      const downstreamName = lift.sourceNameById.get(downstreamSourceID);
-      const location =
-         downstreamName === undefined
-            ? undefined
-            : lift.contents[downstreamName]?.location;
-      const declared =
-         location === undefined ? undefined : lift.liftText(location);
-      const name =
-         declared === undefined
-            ? undefined
-            : /^\s*(`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)/.exec(declared)?.[1];
-      if (!downstreamName || !location?.url || !location.range || !name) {
-         return why("the downstream's declaration could not be found");
-      }
-      // Everything the downstream reads, up to its stored upstreams: the
-      // re-rooted ones, and those that read one by name (a rename) and stay
-      // as written.
-      const stored = new Set(candidates.map((c) => c.reroot.sourceID));
-      const storedNames = new Set<string>();
-      for (const b of bindings) {
-         if (b.sourceIDs) for (const id of b.sourceIDs) stored.add(id);
-         else storedNames.add(b.sourceName);
-      }
-      const reached = reachPersisted(
-         lift,
-         downstreamName,
-         (n, id) => stored.has(id) || storedNames.has(n),
-      );
-      if (reached.raw) {
-         return why(
-            `it reads ${reached.rawLeaves.join(", ")}, which no re-rooted upstream stands in for`,
-         );
-      }
-      const keep = new Map<string, { line: number; character: number }[]>();
-      const keepAt = (url: string | undefined, range: unknown) => {
-         const start = (
-            range as { start?: { line: number; character: number } }
-         )?.start;
-         if (!url || !start) return;
-         keep.set(url, [...(keep.get(url) ?? []), start]);
+         ...importedFileURLs(modelDef).map((url) =>
+            this.host.siblingModelDef?.(url),
+         ),
+      ]);
+      if (reads.length === 0) return candidates;
+      const rerootedIDs = new Set(candidates.map((c) => c.reroot.sourceID));
+      // A `.sql()` source re-rooted itself, or built on one that is, is
+      // replaced by a table in the copy: its text is not compiled.
+      const rerooted = (sqlSourceID: string): boolean => {
+         const node = map.node(sqlSourceID);
+         const chain = node ? map.chainOf(node.def) : [sqlSourceID];
+         return chain.some((id) => rerootedIDs.has(id));
       };
-      keepAt(location.url, location.range);
-      for (const visited of reached.visited) {
-         const at = lift.contents[visited]?.location;
-         keepAt(at?.url, at?.range);
-      }
-      for (const c of candidates) keepAt(c.reroot.url, c.reroot.range);
-      // Every file the downstream's file reaches by import, blanked: the
-      // imports the compile resolved, never text that only looks like one.
-      const importsOf = compiledImports(modelDef);
-      const blanked = new Map<string, string>();
-      const pending = [location.url];
-      while (pending.length > 0) {
-         const url = pending.pop()!;
-         if (blanked.has(url)) continue;
-         const text = lift.fileText(url);
-         const kept =
-            text === undefined
-               ? undefined
-               : keepDeclarations(text, keep.get(url) ?? []);
-         if (text === undefined || kept === undefined) {
-            return why(`a file it reaches could not be read (${url})`);
-         }
-         blanked.set(url, kept);
-         pending.push(...importsOf(url));
-      }
-      const copy = buildServedCopy(
-         candidates.map((c) => c.reroot),
-         (u) => blanked.get(u),
-      );
-      if (copy.refused.length > 0) {
-         return why(
-            `a stored upstream did not re-root (${copy.refused
-               .map((r) => `'${r.sourceName}': ${r.reason}`)
-               .join(", ")})`,
+      return candidates.filter((c) => {
+         const conflicts = conflictingSqlEmbeds(
+            reads,
+            c.reroot.sourceID,
+            rerooted,
          );
-      }
-      const files = new Map(blanked);
-      for (const [url, text] of copy.files) files.set(url, text);
-      const rerootedSpans = [...copy.spans].flatMap(([url, list]) =>
-         list.map((span) => ({
-            url,
-            start: span.declaration.start,
-            end: span.declaration.end,
-         })),
-      );
-      const entry = files.get(location.url)!;
-      if (!PERSISTENCE_FLAG.test(entry)) {
-         const flag = "##! experimental.persistence\n";
-         files.set(location.url, `${flag}${entry}`);
-         for (const span of rerootedSpans) {
-            if (span.url !== location.url) continue;
-            span.start += flag.length;
-            span.end += flag.length;
-         }
-      }
-      const aliased = candidates.map((c) => ({
-         ...c.binding,
-         destinationName: servedConnectionOf(c.binding),
-      }));
-      return {
-         files,
-         entry: location.url,
-         downstreamName: name.startsWith("`") ? name.slice(1, -1) : name,
-         connection: aliased[0].destinationName,
-         virtualMap: buildVirtualMap(aliased),
-         rerooted: candidates.map((c) => c.reroot.sourceName),
-         rerootedSpans,
-      };
+         if (conflicts.length === 0) return true;
+         problems.push({
+            sourceName: c.reroot.sourceName,
+            sourceID: c.reroot.sourceID,
+            reason: "sql_embed_bare",
+            detail: [
+               ...new Set(
+                  conflicts.map(
+                     (read) => `\`${read.via}\` on \`${read.connection}\``,
+                  ),
+               ),
+            ].join(", "),
+         });
+         return false;
+      });
    }
 
    /**
@@ -1851,8 +1745,7 @@ export class ServedCopyServe {
     * ({@link rerootFor}), less the sources that read a re-rooted source by
     * name and so stay as written. `throughBase` names those; `withoutKept`
     * maps an extension table's re-root to its fallback without its
-    * ancestors' kept blocks. Shared by the served copy's compile and the
-    * chained build's text, so both re-root one way.
+    * ancestors' kept blocks.
     */
    private rerootCandidates(
       bindings: readonly Binding[],
@@ -1860,6 +1753,8 @@ export class ServedCopyServe {
       lift: ReturnType<typeof authorModelLiftContext>,
       problems: ServedCopyProblem[],
       lane: number,
+      /** {@link rerootFor}'s `restatesStageZoned`: true for a query's compile. */
+      restatesStageZoned = false,
    ): {
       candidates: { binding: Binding; reroot: AuthorReroot }[];
       throughBase: NonNullable<Compiled["throughBase"]>[number][];
@@ -1880,6 +1775,7 @@ export class ServedCopyServe {
             problems,
             reservedNames,
             lane,
+            restatesStageZoned,
          );
          if (reroot) {
             candidates.push({
@@ -1888,10 +1784,11 @@ export class ServedCopyServe {
             });
          }
       }
+      candidates = this.withoutConflictingSqlEmbeds(candidates, map, problems);
       // An extension of a re-rooted source reads it by name already, and
       // re-rooting the extension too would replace the base it inherits its
       // parent's fields from. Leave it as written, unless it is an extension
-      // table (P10): a `#(materialize)` source with its own table, whose
+      // table: a `#(materialize)` source with its own table, whose
       // re-root keeps its ancestors' blocks in its file (`keptBlocks`), so it
       // loses nothing it inherits from them.
       // The chain comes from the source map; the declaration's own text,
@@ -1903,18 +1800,11 @@ export class ServedCopyServe {
       // Only through refinements (`extend`, rename): a query-shaped source
       // (`child is base -> { … }`) starts rows of its own, which its own table
       // holds, so it is re-rooted on that table even when its base is too.
-      const refinesRerootedSource = (sourceID: string): boolean => {
-         let node = map.node(sourceID);
-         for (let hops = 0; node && hops < 64; hops++) {
-            const base = node.base;
-            if (!base || base.hop === "query" || base.sourceID === undefined) {
-               return false;
-            }
-            if (rerootedIDs.has(base.sourceID)) return true;
-            node = map.node(base.sourceID);
-         }
-         return false;
-      };
+      const refinesRerootedSource = (sourceID: string): boolean =>
+         map
+            .refinementChain(sourceID)
+            .slice(1)
+            .some((id) => rerootedIDs.has(id));
       const readsRerootedBase = (c: (typeof candidates)[number]) => {
          const node = map.node(c.reroot.sourceID);
          const chain = node ? map.chainOf(node.def) : [];
@@ -1937,7 +1827,7 @@ export class ServedCopyServe {
          return reads;
       };
       // An extension table that does not compile over its kept blocks falls
-      // back to what it was before P10: left as written when it reads a
+      // back to the extension as written when it reads a
       // re-rooted base, else re-rooted with its own blocks only.
       const withoutKept = new Map<
          (typeof candidates)[number],
@@ -1949,27 +1839,70 @@ export class ServedCopyServe {
          );
          const reads = readsRerootedBase(c);
          if (kept === undefined) return reads ? [] : [c];
-         const extension = { ...c, reroot: { ...c.reroot, keptBlocks: kept } };
+         const extension = {
+            ...c,
+            reroot: {
+               ...c.reroot,
+               keptBlocks: kept.blocks,
+               ...(kept.imports.length > 0
+                  ? { keptImports: kept.imports }
+                  : {}),
+            },
+         };
          withoutKept.set(extension, reads ? undefined : c);
          return [extension];
       });
       return { candidates, throughBase, withoutKept };
    }
 
+   /** The copy over `bindings`. */
    private async compile(
       key: string,
       generation: number,
-      over: readonly Binding[],
       bindings: Binding[],
       lane = 0,
       /** The pin's time, which a remembered failure is held against. */
       asOf = 0,
    ): Promise<Compiled> {
+      try {
+         return await this.compileOver(key, generation, bindings, lane, asOf);
+      } catch (error) {
+         // A failure the passes did not catch is the copy failing to compile,
+         // recorded so a verdict judges it (every source answers live) rather
+         // than reading it pending forever. It may be transient, so the next
+         // request compiles again, and a verdict read does once the backoff
+         // has passed.
+         const failed: Compiled = {
+            key,
+            generation,
+            over: bindings,
+            lane,
+            rerooted: [],
+            escaped: true,
+            problems: [
+               {
+                  reason: "compile_failed",
+                  detail:
+                     error instanceof Error ? error.message : String(error),
+               },
+            ],
+         };
+         setTimeout(() => {
+            failed.retryDue = true;
+         }, ESCAPED_FAILURE_RETRY_MS).unref?.();
+         return failed;
+      }
+   }
+
+   private async compileOver(
+      key: string,
+      generation: number,
+      bindings: Binding[],
+      lane: number,
+      asOf: number,
+   ): Promise<Compiled> {
+      const over = bindings;
       const problems: ServedCopyProblem[] = [];
-      // Storage bindings reach here only with destinations (`usable`); a
-      // copy of colocated tables alone needs none.
-      const destinations =
-         this.host.serveDestinationConfig() ?? NO_DESTINATIONS;
       // No table to re-root on: the copy is the author's model, so there is
       // nothing to read or compile.
       if (!this.packagePath || !this.packageConfig || bindings.length === 0) {
@@ -1979,7 +1912,6 @@ export class ServedCopyServe {
             over,
             lane,
             rerooted: [],
-            aliased: [],
             problems,
          };
       }
@@ -1989,12 +1921,22 @@ export class ServedCopyServe {
          modelDef,
          compiledTextReader(modelDef, this.packagePath),
       );
+      // Each file whose extract targets the package's compile re-roots, as
+      // that compile reads it: the copy starts from it, so a target is
+      // answered from its stored copy here too, never live.
+      const extractRerooted = await this.extractRerootedFiles(
+         this.packagePath,
+         this.packageConfig,
+      );
+      const fileText = (u: string) =>
+         extractRerooted.get(overlayKey(u)) ?? lift.fileText(u);
       const prepared = this.rerootCandidates(
          bindings,
          map,
          lift,
          problems,
          lane,
+         true,
       );
       const { throughBase, withoutKept } = prepared;
       const state: CopyPassState = {
@@ -2012,39 +1954,23 @@ export class ServedCopyServe {
       // fields on; and one more each that keeps every inlined join as written
       // and drops the pair tables.
       const maxPasses = 3 * state.candidates.length + 3;
-      // Each pass is a full compile on the main thread: hand the loop a turn
-      // between them, so a long ladder does not hold it throughout.
+      // A pass compiled inline is a full compile on the main thread: hand
+      // the loop a turn between them, so a long ladder does not hold it
+      // throughout.
       const yielder = createEventLoopYielder();
       for (let pass = 0; pass <= maxPasses; pass++) {
          if (pass > 0) await yielder.maybeYield();
          const copy = buildServedCopy(
             state.candidates.map((c) => c.reroot),
-            (u) => lift.fileText(u),
+            fileText,
          );
          const refused = new Set(
             copy.refused.map((r) => `${r.url}\u0000${r.sourceName}`),
          );
          if (pass === 0) {
-            for (const r of copy.refused) {
-               // A source declared by refinement stays as written by design,
-               // and still reads a re-rooted base by name: nothing to warn of.
-               if (r.reason === "not_query_shaped") continue;
-               // Keyed by the refused re-root's sourceID, as every other
-               // problem of one source is (the dry run reads it by that).
-               const sourceID = state.candidates.find(
-                  (c) =>
-                     c.reroot.url === r.url &&
-                     c.reroot.sourceName === r.sourceName,
-               )?.reroot.sourceID;
-               problems.push({
-                  sourceName: r.sourceName,
-                  ...(sourceID ? { sourceID } : {}),
-                  reason: r.reason,
-                  ...(r.hiddenUnstored
-                     ? { hiddenUnstored: r.hiddenUnstored }
-                     : {}),
-               });
-            }
+            problems.push(
+               ...refusalProblems(copy.refused, state.candidates, throughBase),
+            );
          }
          state.candidates = state.candidates.filter(
             (c) => !refused.has(`${c.reroot.url}\u0000${c.reroot.sourceName}`),
@@ -2052,49 +1978,21 @@ export class ServedCopyServe {
          if (state.candidates.length === 0) {
             // Nothing left to compile: a pair table dropped was the only one.
             problems.push(...state.pairsDropped);
+            problems.push(...baseDroppedProblems(throughBase, [], problems));
             return {
                key,
                generation,
                over,
                lane,
                rerooted: [],
-               aliased: [],
                problems,
             };
          }
          const rerooted = state.candidates.map((c) => c.binding);
-         const aliased = rerooted.map((b) => ({
-            ...b,
-            destinationName: servedConnectionOf(b),
-         }));
-         const overlay = new Map(copy.files);
-         const packagePath = this.packagePath;
-         const config = servedCopyConfig(
-            this.packageConfig,
-            destinations(),
-            new Set(
-               rerooted
-                  .filter((b) => !isColocated(b))
-                  .map((b) => b.destinationName),
-            ),
-         );
-         const compiler = packageFiles(
-            packagePath,
-            this.host.modelPath(),
-            config,
-         );
-         const load = async (files: ReadonlyMap<string, string>) => {
-            const { runtime, materializer: m } =
-               await compiler.loadModel(files);
-            const model = await m.getModel();
-            return {
-               materializer: m,
-               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-               def: modelDefOf(model as any),
-               runtime: runtime as unknown as GraftRuntime,
-            };
-         };
-         const loaded = await this.loadCopy(state, copy, overlay, load, lift);
+         const overlay = new Map([...extractRerooted, ...copy.files]);
+         const config = servedCopyConfig(this.packageConfig);
+         const load = this.passLoader(this.packagePath, config, rerooted);
+         const loaded = await this.loadCopy(state, copy, overlay, load);
          if (loaded === "retry") continue;
          if (loaded === "failed") {
             return {
@@ -2103,12 +2001,10 @@ export class ServedCopyServe {
                over,
                lane,
                rerooted: [],
-               aliased: [],
                problems,
             };
          }
-         const { materializer, servedDef, servedRuntime, leftOut, files } =
-            loaded;
+         const { materializer, servedDef, servedRuntime } = loaded;
          // Only a join of a source still re-rooted was kept for it.
          problems.push(
             ...state.inlinedKept.filter((p) =>
@@ -2121,7 +2017,11 @@ export class ServedCopyServe {
          problems.push(...state.pairsDropped);
          state.pairsDropped = [];
          const servedMap = SourceMap.of(servedDef);
-         if (rerootsLosing(state, copy, map, servedMap, leftOut)) continue;
+         if (
+            rerootsLosing(state, copy, map, servedMap, this.ancestorReach(map))
+         ) {
+            continue;
+         }
          return this.compiledCopy(state, {
             key,
             generation,
@@ -2132,11 +2032,7 @@ export class ServedCopyServe {
             servedDef,
             servedRuntime,
             materializer,
-            leftOut,
-            files,
-            config,
             rerooted,
-            aliased,
             throughBase,
          });
       }
@@ -2146,20 +2042,82 @@ export class ServedCopyServe {
          over,
          lane,
          rerooted: [],
-         aliased: [],
          problems,
       };
    }
 
    /**
-    * Forget the failures remembered for this package's connections: the
-    * destinations or the warehouse changed, so a copy that failed may not.
+    * The package files whose extract targets the package's compile re-roots,
+    * each by its overlay key, with its re-rooted text.
     */
-   forgetFailures(): void {
-      const config = this.packageConfig;
-      if (typeof config === "object" && config) {
-         knownRerootFailures.delete(config);
-      }
+   private async extractRerootedFiles(
+      packagePath: string,
+      packageConfig: ModelConnectionInput,
+   ): Promise<Map<string, string>> {
+      const texts = await extractRerooterOf(packageConfig)?.rerootedTexts?.();
+      if (!texts || texts.size === 0) return new Map();
+      return rerootedOverlay(
+         [packagePath, await realpath(packagePath).catch(() => packagePath)],
+         texts,
+      );
+   }
+
+   /**
+    * How a pass's files are compiled into a model: on the host's other
+    * thread when it takes them ({@link ServedCopyHost.compileElsewhere}),
+    * else here, as `packagePath`'s model over them with `config`'s
+    * connections and the copy's `virtualMap`, which a `.sql()` source's
+    * `%{}` of a re-rooted source reads when its schema is fetched.
+    */
+   private passLoader(
+      packagePath: string,
+      config: MalloyConfig,
+      /** The pass's re-roots. */
+      rerooted: Binding[],
+   ): CopyLoad {
+      // A `.sql()` source's `%{ x -> … }` is expanded when the copy compiles
+      // (its schema is fetched then), and a re-rooted `x` is a `virtual()`
+      // source: its handle must resolve at compile time too.
+      const virtualMap = buildVirtualMap(rerooted);
+      const modelPath = this.host.modelPath();
+      const compiler = packageFiles(packagePath, modelPath, config);
+      return async (files) => {
+         const offThread = compileStarted("served");
+         let elsewhere: Awaited<ReturnType<CopyLoad>> | undefined;
+         try {
+            elsewhere = await this.host.compileElsewhere?.({
+               packagePath,
+               modelPath,
+               config,
+               files: keyedOverlay(files),
+               virtualMap,
+            });
+         } catch (err) {
+            offThread("worker", "failed");
+            throw err;
+         }
+         if (elsewhere) {
+            offThread("worker", "compiled");
+            return elsewhere;
+         }
+         const inline = compileStarted("served");
+         try {
+            const { runtime, materializer } = await compiler.loadModel(files, {
+               virtualMap,
+            });
+            const model = await materializer.getModel();
+            inline("inline", "compiled");
+            return {
+               materializer,
+               // eslint-disable-next-line @typescript-eslint/no-explicit-any
+               def: modelDefOf(model as any),
+               runtime: runtime as unknown as GraftRuntime,
+            };
+         } catch (err) {
+            inline("inline", "failed");
+            throw err;
+         }
+      };
    }
 
    /** The failure remembered for a copy's key, while it is held. */
@@ -2217,9 +2175,8 @@ export class ServedCopyServe {
 
    /**
     * Load one pass's copy. On a failure, take the step down the ladder it
-    * calls for (a left-out column's source, containment, cross-connection
-    * joins left out, inlined joins kept, pair tables or extension tables
-    * dropped) and ask for another pass (`retry`), or give the copy up
+    * calls for (a left-out column's source, containment, inlined joins
+    * kept, pair tables or extension tables dropped) and ask for another pass (`retry`), or give the copy up
     * (`failed`, with the problem reported).
     */
    private async loadCopy(
@@ -2227,14 +2184,11 @@ export class ServedCopyServe {
       copy: ServedCopyText,
       overlay: ReadonlyMap<string, string>,
       load: CopyLoad,
-      lift: ReturnType<typeof authorModelLiftContext>,
    ): Promise<LoadedCopy | "retry" | "failed"> {
       const { withoutKept, problems } = state;
       let materializer: ModelMaterializer;
       let servedDef: unknown;
       let servedRuntime: GraftRuntime;
-      let leftOut: LeftOutDefinition[] = [];
-      let files: ReadonlyMap<string, string> = overlay;
       const failureKey = this.packagePath
          ? rerootFailureKey(
               this.packagePath,
@@ -2252,77 +2206,49 @@ export class ServedCopyServe {
             runtime: servedRuntime,
          } = await load(overlay));
       } catch (err) {
-         if (withoutLeftOutColumn(state, copy, err)) return "retry";
-         if (this.contain(state, copy, err, copy.files, "precise", !!known)) {
-            if (!known) this.rememberFailure(failureKey, err, state.asOf);
-            return "retry";
-         }
-         // A reference join the re-root moved across connections (question
-         // 11): leave it out, with what reads it, so every other query
-         // still reads the table.
-         const byURL = new Map(
-            [...copy.files].map(([url, text]) => [url, text] as const),
-         );
-         const kept = await leaveOutCrossConnectionJoins({
-            firstError: err,
-            overlay: byURL,
-            readText: (u) => lift.fileText(u),
-            compile: async (files) => {
-               await load(keyedOverlay(files));
-            },
-         }).catch(() => undefined);
-         if (!kept) {
-            if (keepInlinedJoins(state, err)) return "retry";
-            const detail = err instanceof Error ? err.message : String(err);
-            if (withoutPairs(state, detail)) return "retry";
-            if (withoutKept.size > 0) {
-               // Try again without the extension tables' own re-roots,
-               // reporting each, before giving up the whole copy.
-               for (const c of withoutKept.keys()) {
-                  problems.push({
-                     sourceName: c.reroot.sourceName,
-                     reason: "compile_failed",
-                     detail,
-                  });
-               }
-               state.candidates = state.candidates.flatMap((c) => {
-                  if (!withoutKept.has(c)) return [c];
-                  const fallback = withoutKept.get(c);
-                  return fallback ? [fallback] : [];
-               });
-               withoutKept.clear();
-               return "retry";
-            }
-            if (this.contain(state, copy, err, copy.files, "last_resort"))
-               return "retry";
+         // A DuckLake catalog the worker lost (connection.ts reopens it)
+         // is not the copy's text: neither contained to a source nor
+         // remembered, or a failure recorded while the catalog reopens
+         // would outlive the invalidation that reopen triggers. A compile
+         // reports it as a `failed-to-fetch-table-schema` problem quoting the
+         // typed error, which the check reads too.
+         if (isDuckLakeCatalogUnavailable(err)) {
             problems.push({
-               reason: classifyServedCopyFailure(err),
-               detail,
+               reason: "compile_failed",
+               detail: err instanceof Error ? err.message : String(err),
             });
             return "failed";
          }
-         try {
-            files = keyedOverlay(kept.overlay);
-            ({
-               materializer,
-               def: servedDef,
-               runtime: servedRuntime,
-            } = await load(files));
-         } catch (again) {
-            if (this.contain(state, copy, again, kept.overlay, "precise"))
-               return "retry";
-            if (keepInlinedJoins(state, again)) return "retry";
-            const detail =
-               again instanceof Error ? again.message : String(again);
-            if (withoutPairs(state, detail)) return "retry";
-            if (this.contain(state, copy, again, kept.overlay, "last_resort"))
-               return "retry";
-            problems.push({ reason: "compile_failed", detail });
-            return "failed";
+         if (withoutLeftOutColumn(state, copy, err)) return "retry";
+         if (this.contain(state, copy, err, copy.files, !!known)) {
+            if (!known) this.rememberFailure(failureKey, err, state.asOf);
+            return "retry";
          }
-         leftOut = kept.leftOut;
+         if (keepInlinedJoins(state, err)) return "retry";
+         const detail = err instanceof Error ? err.message : String(err);
+         if (withoutPairs(state, detail)) return "retry";
+         if (withoutKept.size > 0) {
+            // Try again without the extension tables' own re-roots,
+            // reporting each, before giving up the whole copy.
+            for (const c of withoutKept.keys()) {
+               problems.push({
+                  sourceName: c.reroot.sourceName,
+                  reason: "compile_failed",
+                  detail,
+               });
+            }
+            state.candidates = state.candidates.flatMap((c) => {
+               if (!withoutKept.has(c)) return [c];
+               const fallback = withoutKept.get(c);
+               return fallback ? [fallback] : [];
+            });
+            withoutKept.clear();
+            return "retry";
+         }
+         problems.push({ reason: "compile_failed", detail });
+         return "failed";
       }
-      return { materializer, servedDef, servedRuntime, leftOut, files };
+      return { materializer, servedDef, servedRuntime };
    }
 
    /**
@@ -2340,13 +2266,12 @@ export class ServedCopyServe {
       copy: ServedCopyText,
       error: unknown,
       files: ReadonlyMap<string, string>,
-      mode: TraceMode,
       /** The failure was remembered, not compiled now: warned of already. */
       remembered = false,
    ): boolean {
       const { withoutKept, problems } = state;
       const failing = new Map(
-         failingReroots(error, files, copy.spans, mode).map((f) => [
+         failingReroots(error, files, copy.spans).map((f) => [
             rerootKey(f.url, f.sourceName),
             f,
          ]),
@@ -2363,7 +2288,9 @@ export class ServedCopyServe {
             {
                modelPath: this.host.modelPath(),
                sourceName: c.reroot.sourceName,
-               problem: f.message,
+               // The compiler's message: without it the warning names the
+               // source but not why, and only a patched build could say.
+               detail,
             },
          );
          if (c.reroot.inlinedJoins?.length) {
@@ -2408,22 +2335,19 @@ export class ServedCopyServe {
    private compiledCopy(state: CopyPassState, built: BuiltCopy): Compiled {
       const { candidates, problems } = state;
       const { key, generation, over, lane, modelDef, servedMap } = built;
-      const { servedDef, servedRuntime, materializer, leftOut } = built;
-      const { files, config, rerooted, aliased, throughBase } = built;
+      const { servedDef, servedRuntime, materializer } = built;
+      const { rerooted, throughBase } = built;
+      // Each record that stands for a join (an inlined join_one, a pair
+      // table's join_many) gets the joined fields' notes, before any query
+      // compiles against the copy, so a query that returns one returns
+      // live's column (checkRecordJoins declines one that still does not).
+      carryJoinedAnnotationsByName(servedDef, modelDef);
       // Every declaration the model reaches, imported ones included.
       const optOutIDs = new Set<string>();
       for (const node of servedMap.nodes()) {
          if (optsOutOfPersist(node.def as DerivedSourceDef)) {
             optOutIDs.add(node.sourceID);
          }
-      }
-      for (const l of leftOut) {
-         if (!l.crossConnection) continue;
-         problems.push({
-            sourceName: l.declaration ?? l.name,
-            reason: "cross_connection_join",
-            join: l.name,
-         });
       }
       const unsafeIDs = classificationCeiling(
          this.host.modelPath(),
@@ -2432,7 +2356,8 @@ export class ServedCopyServe {
          servedMap,
          problems,
       );
-      return {
+      problems.push(...baseDroppedProblems(throughBase, candidates, problems));
+      const compiled: Compiled = {
          key,
          generation,
          over,
@@ -2462,7 +2387,7 @@ export class ServedCopyServe {
                .map((c) => c.binding.tablePath),
          ),
          // A stored computed dimension of the source's own, unless the probe
-         // compiler found it the same in every zone (P9), holds the value
+         // compiler found it the same in every zone, holds the value
          // the build computed in the source's zone; a restated timestamp
          // truncation is truncated again at read. Each is declined only
          // where a query reads it in another zone (`checkZonedColumns`).
@@ -2485,6 +2410,19 @@ export class ServedCopyServe {
                .filter((c) => c.reroot.zonedLeftOut?.length)
                .map((c) => [c.reroot.sourceID, new Set(c.reroot.zonedLeftOut)]),
          ),
+         stageZonedTruncations: new Map(
+            candidates.flatMap((c) => {
+               const s = c.reroot.stageZonedTruncations;
+               return s
+                  ? [
+                       [
+                          c.reroot.sourceID,
+                          { zone: s.zone, names: new Set(s.names) },
+                       ] as const,
+                    ]
+                  : [];
+            }),
+         ),
          leftOutTables: new Set(
             candidates
                .filter((c) => (c.reroot.columnsLeftOut ?? []).length > 0)
@@ -2494,6 +2432,11 @@ export class ServedCopyServe {
             candidates
                .filter((c) => (c.reroot.columnsLeftOut ?? []).length > 0)
                .map((c) => [c.reroot.sourceID, c.reroot.columnsLeftOut!]),
+         ),
+         leftOutWhy: new Map(
+            candidates
+               .filter((c) => c.reroot.leftOutWhy !== undefined)
+               .map((c) => [c.reroot.sourceID, c.reroot.leftOutWhy!]),
          ),
          inlinedJoins: new Map(
             candidates
@@ -2514,8 +2457,8 @@ export class ServedCopyServe {
          optOutIDs,
          unsafeIDs,
          rerooted,
+         rerootedSourceIDs: rerootedSourceIDsOf(candidates, throughBase),
          ...(throughBase.length > 0 ? { throughBase } : {}),
-         aliased,
          problems,
          pairs: candidates.flatMap((c) =>
             c.reroot.pair
@@ -2538,1410 +2481,183 @@ export class ServedCopyServe {
                  ]
                : [],
          ),
-         ...(leftOut.length > 0 ? { leftOut } : {}),
-         files,
-         config,
       };
+      compiled.sourceDeclines = this.sourceDeclinesOf(compiled);
+      return compiled;
    }
-}
 
-/** A served copy's text, as {@link buildServedCopy} writes it. */
-type ServedCopyText = ReturnType<typeof buildServedCopy>;
-
-/** A pass's copy, read into a runtime. */
-type CopyLoad = (files: ReadonlyMap<string, string>) => Promise<{
-   materializer: ModelMaterializer;
-   def: unknown;
-   runtime: GraftRuntime;
-}>;
-
-/** A pass's copy, loaded: what the bind guard and the compile read. */
-interface LoadedCopy {
-   materializer: ModelMaterializer;
-   servedDef: unknown;
-   servedRuntime: GraftRuntime;
-   leftOut: LeftOutDefinition[];
-   files: ReadonlyMap<string, string>;
-}
-
-/** What a compiled copy is built from, past its last pass. */
-interface BuiltCopy extends LoadedCopy {
-   key: string;
-   generation: number;
-   over: readonly Binding[];
-   lane: number;
-   modelDef: unknown;
-   servedMap: SourceMap;
-   config: ReturnType<typeof servedCopyConfig>;
-   rerooted: Binding[];
-   aliased: Binding[];
-   throughBase: NonNullable<Compiled["throughBase"]>[number][];
-}
-
-/**
- * The served copy compile's passes: the sources still re-rooted, and what
- * each step down their ladders has to report once the copy compiles.
- */
-interface CopyPassState {
-   /** The pin's time, in ms: what a remembered failure is held against. */
-   asOf: number;
-   candidates: { binding: Binding; reroot: AuthorReroot }[];
-   /** An extension table's re-root, to its fallback without kept blocks. */
-   withoutKept: Map<
-      { binding: Binding; reroot: AuthorReroot },
-      { binding: Binding; reroot: AuthorReroot } | undefined
-   >;
    /**
-    * Inlined joins kept as written because the copy did not compile with
-    * their records (see keepInlinedJoins, below), and pair tables dropped
-    * because it did not compile with them: each reported only once it
-    * compiles without them (when it still does not, they were not the
-    * cause).
+    * The declines that depend only on the source a query runs on and this
+    * compile, for each source the copy names: a gate it cannot graft, an
+    * opted-out or unsafe source on its chain, a zone it computes in that
+    * differs from the author's. Recorded at the copy's compile, so a query
+    * on a named source looks its declines up; only one on a source written
+    * inline (`orders extend { … }`) walks.
     */
-   inlinedKept: ServedCopyProblem[];
-   pairsDropped: ServedCopyProblem[];
-   problems: ServedCopyProblem[];
-}
-
-/**
- * The record that replaces an inlined join is the one text the
- * served copy writes over a join's place; when the copy does not
- * compile with it (the source's own text reads the join in a way
- * the record cannot answer), compile again with every inlined join
- * kept as written, which reads the joined source through the join.
- * Each join kept is reported once the copy compiles without the
- * records: when it still does not, they were not the cause.
- */
-function keepInlinedJoins(state: CopyPassState, error: unknown): boolean {
-   if (!state.candidates.some((c) => c.reroot.inlinedJoins)) return false;
-   const detail = error instanceof Error ? error.message : String(error);
-   // Added to, not replaced: a join containment already kept as
-   // written for its own source (see `contain`) stays reported.
-   const reported = new Set(
-      state.inlinedKept.map((p) => `${p.sourceName}\u0000${p.join}`),
-   );
-   state.inlinedKept = [
-      ...state.inlinedKept,
-      ...state.candidates.flatMap((c) =>
-         (c.reroot.inlinedJoins ?? [])
-            .filter(
-               (j) => !reported.has(`${c.reroot.sourceName}\u0000${j.join}`),
-            )
-            .map((j) => ({
-               sourceName: c.reroot.sourceName,
-               reason: "inline_join_kept" as const,
-               join: j.join,
-               detail,
-            })),
-      ),
-   ];
-   state.candidates = state.candidates.map((c) => {
-      if (!c.reroot.inlinedJoins) return c;
-      const { inlinedJoins: _kept, ...reroot } = c.reroot;
-      return { ...c, reroot };
-   });
-   return true;
-}
-
-/**
- * A column left out of its source's `type:` (a v1 column no cast
- * makes faithful; a big-integer column no native cast reads
- * exactly, known limitation 12). When the model's own text names it
- * (a dimension or measure over it, an extension's dimension), the
- * copy cannot compile with it gone: that source is left as written
- * and answers live, and every other source keeps its table.
- */
-function withoutLeftOutColumn(
-   state: CopyPassState,
-   copy: ServedCopyText,
-   error: unknown,
-): boolean {
-   const { withoutKept, problems } = state;
-   const message = error instanceof Error ? error.message : String(error);
-   const named = new Set(
-      [
-         ...message.matchAll(
-            /'([^']+)' is not defined|Reference to undefined (?:value|object) `?([^`\s]+)/g,
-         ),
-      ].map((m) => m[1] ?? m[2]),
-   );
-   if (named.size === 0) return false;
-   const naming = state.candidates.filter((c) =>
-      (c.reroot.columnsLeftOut ?? []).some((n) => named.has(n)),
-   );
-   if (naming.length === 0) return false;
-   // The re-root the failure is placed in, when it is one of them:
-   // another source that leaves out a column of the same name keeps
-   // its table. A failure placed elsewhere (an extension left as
-   // written) costs every source that leaves the name out.
-   const traced = new Set(
-      failingReroots(error, copy.files, copy.spans, "precise").map((f) =>
-         rerootKey(f.url, f.sourceName),
-      ),
-   );
-   const placed = naming.filter((c) =>
-      traced.has(rerootKey(c.reroot.url, c.reroot.sourceName)),
-   );
-   const failing = placed.length > 0 ? placed : naming;
-   for (const c of failing) {
-      problems.push({
-         sourceName: c.reroot.sourceName,
-         sourceID: c.reroot.sourceID,
-         reason: "column_types",
-      });
-      withoutKept.delete(c);
-   }
-   state.candidates = state.candidates.filter((c) => !failing.includes(c));
-   return true;
-}
-
-/**
- * A pair table's served source drops what its record cannot carry
- * (the joined source's measures and views): author text that reads
- * one through the join does not compile there. When the copy does
- * not compile, try again without the pair tables first, so the
- * model's other tables still serve.
- */
-function withoutPairs(state: CopyPassState, detail: string): boolean {
-   const pairs = state.candidates.filter((c) => c.reroot.pair);
-   if (pairs.length === 0) return false;
-   state.pairsDropped = pairs.map((c) => ({
-      sourceName: c.reroot.sourceName,
-      reason: "pair_not_compiled" as const,
-      detail,
-   }));
-   state.candidates = state.candidates.filter((c) => !c.reroot.pair);
-   return true;
-}
-
-/**
- * The bind guard (`proveReroot`): a re-rooted source keeps every
- * field the author's has, each exactly as hidden (P3), and applies
- * every filter the author's applies at read. One that does not is
- * left as written, and the copy compiled again. A field it inherited
- * from a base the re-root replaced (a measure, a view, a join
- * declared on the base) is not in its own text, so it is lost; what
- * a cross-connection join took with it is reported on its own, when
- * it was left out of this source or one it is built from. A given-
- * reading `where:` term the re-root dropped would answer every
- * caller with every caller's rows. A source the served compile holds
- * only as a join is read from that join; one that applies a
- * `where:` is left as written too, since the governor proves a
- * joined source's filters against its declaring file's live compile,
- * whose text the re-root changed.
- *
- * Returns whether a source was left as written, so the copy compiles again.
- */
-function rerootsLosing(
-   state: CopyPassState,
-   copy: ServedCopyText,
-   map: SourceMap,
-   servedMap: SourceMap,
-   leftOut: readonly LeftOutDefinition[],
-): boolean {
-   const { withoutKept, problems } = state;
-   const keptAsWritten = (c: (typeof state.candidates)[number]) =>
-      (copy.spans.get(c.reroot.url) ?? []).find(
-         (s) => s.sourceName === c.reroot.sourceName,
-      )?.termsKeptAsWritten ?? [];
-   const lossOf = (c: (typeof state.candidates)[number]) => {
-      const node = map.node(c.reroot.sourceID);
-      const chain = new Set(
-         (node ? map.chainOf(node.def) : [c.reroot.sourceID])
-            .map((id) => map.node(id)?.name)
-            .filter((n): n is string => n !== undefined),
-      );
-      chain.add(c.reroot.sourceName);
-      return proveReroot({
-         author: c.reroot.authorDef,
-         served: servedDefOf(servedMap, c.reroot.sourceID),
-         servedHasOwnNode: hasOwnNode(servedMap, c.reroot.sourceID),
-         excused: new Set([
-            ...leftOut
-               .filter((l) => chain.has(l.declaration ?? l.name))
-               .map((l) => l.name),
-            ...(c.reroot.columnsLeftOut ?? []),
-         ]),
-         termsKeptAsWritten: keptAsWritten(c),
-         givenTerms: givenReadingFilterTerms,
-      });
-   };
-   const losses = new Map(state.candidates.map((c) => [c, lossOf(c)]));
-   const lost = state.candidates.filter((c) => {
-      const loss = losses.get(c);
-      return loss === "fields" || loss === "access";
-   });
-   const unscoped = state.candidates.filter((c) => {
-      const loss = losses.get(c);
-      return (
-         loss === "given_terms" ||
-         loss === "terms_as_written" ||
-         loss === "filtered_join"
-      );
-   });
-   for (const c of [...lost, ...unscoped]) withoutKept.delete(c);
-   if (lost.length > 0 || unscoped.length > 0) {
-      for (const c of lost) {
-         problems.push({
-            sourceName: c.reroot.sourceName,
-            sourceID: c.reroot.sourceID,
-            reason: "fields_not_carried",
-         });
-      }
-      for (const c of unscoped) {
-         problems.push({
-            sourceName: c.reroot.sourceName,
-            sourceID: c.reroot.sourceID,
-            reason: "read_terms_not_kept",
-         });
-      }
-      state.candidates = state.candidates.filter(
-         (c) => !lost.includes(c) && !unscoped.includes(c),
-      );
-      return true;
-   }
-   return false;
-}
-
-/**
- * One binding's author declaration, as each phase of its re-root
- * ({@link ServedCopyServe}'s `rerootFor`) reads it.
- */
-interface RerootSubject {
-   binding: Binding;
-   node: { sourceID: string; def: unknown };
-   sourceName: string;
-   def: {
-      fields?: unknown[];
-      location?: { url?: string; range?: ServedCopyRange };
-   };
-   /** The author's field of each name. */
-   fieldsByName: ReadonlyMap<
-      string,
-      { name?: unknown; as?: unknown; timeframe?: unknown }
-   >;
-   /** The timeframe a truncation carries, to restore on the field. */
-   timeframeOf(name: string): { timeframe?: string };
-   problems: ServedCopyProblem[];
-}
-
-/**
- * A `#(materialize)` re-root's columns: exactly what the build stored, the
- * plan's columns, and its inlined joins' records. Undefined, with a
- * `column_types` problem, when the table does not hold what the plan says
- * or a joined column has no faithful read.
- */
-function materializedColumnsOf(
-   subject: RerootSubject,
-   plan: MaterializePlan,
-):
-   | {
-        columns: ServedColumn[];
-        columnsLeftOut: string[];
-        inlinedJoins: InlinedJoin[];
-     }
-   | undefined {
-   const { binding, node, sourceName, def, fieldsByName, timeframeOf } =
-      subject;
-   const { problems } = subject;
-   let inlinedJoins: InlinedJoin[] = [];
-   // Exactly what the build stored: the plan's columns (the source's
-   // atomic dimensions, computed ones too, each under its own name, a
-   // hidden one with its access modifier), typed as stored, with each
-   // field's annotations.
-   const stored = new Map(binding.schema.map((c) => [c.name, c.type]));
-   // Each field's class as the compile of record reads it, so a stored
-   // column whose field infers its class (a dimension computed from a
-   // classified one) declares it: the column has no expression to read
-   // it from.
-   const lineage = readSourceClassifications(
-      def.fields as IrField[] | undefined,
-   );
-   const columns: ServedColumn[] = [];
-   const columnsLeftOut: string[] = [];
-   for (const c of plan.columns) {
-      // An inlined join's columns are read under the join's name
-      // (inlinedJoinsOf, below), not as fields of the source.
-      if (c.join !== undefined) continue;
-      const type = stored.get(c.column);
-      // A column live types as warehouse-native (a UUID) has no stored
-      // spelling, so a colocated table's captured columns leave it out: it is
-      // left out here too, so only a query reading it answers live, as a
-      // `storage=` table's is (declarableColumns).
-      if (
-         type === undefined &&
-         isColocated(binding) &&
-         liveTypesAsNative(fieldsByName.get(c.dimension))
-      ) {
-         columnsLeftOut.push(c.column);
-         continue;
-      }
-      // A build that stored a dimension under another name cannot be
-      // read back as that field.
-      if (type === undefined || c.column !== c.dimension) {
-         problems.push({
-            sourceName,
-            sourceID: node.sourceID,
-            reason: "column_types",
-         });
-         return undefined;
-      }
-      const notes = storedColumnNotes(
-         fieldsByName.get(c.dimension),
-         lineage.get(c.dimension),
-      );
-      columns.push({
-         name: c.column,
-         type,
-         ...(notes.length > 0 ? { notes } : {}),
-         ...timeframeOf(c.dimension),
-         ...(c.access ? { access: c.access } : {}),
-         // A zoned timestamp whose field live types `timestamptz` is
-         // declared as one, as a v1 table's is.
-         ...((fieldsByName.get(c.dimension) as { type?: unknown })?.type ===
-            "timestamptz" &&
-         /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim())
-            ? { timestamptz: true as const }
-            : {}),
-      });
-   }
-   const joined = inlinedJoinsOf(plan, def.fields, stored, lineage);
-   if (
-      joined === undefined ||
-      joined.some((j) =>
-         j.columns.some((c) => storedMalloyType(c.type) === undefined),
-      )
-   ) {
-      problems.push({
-         sourceName,
-         sourceID: node.sourceID,
-         reason: "column_types",
-      });
-      return undefined;
-   }
-   // A joined big-integer field is read through its native type in the
-   // record; one no cast reads exactly leaves the source to its
-   // fallback (known limitation 12).
-   const joinedReads = joined.map((j) => {
-      const fields = joinedFieldsAt(def.fields, [j.join]);
-      const reads = new Map<string, string | undefined>();
-      for (const c of j.columns) {
-         const read = bigIntegerReadOf(
-            fields.find((f) => fieldNameOf(f) === c.name),
-            { name: c.column, type: c.type },
-            bigIntegerOptionsOf(def, binding),
+   private sourceDeclinesOf(
+      compiled: Compiled,
+   ): ReadonlyMap<string, SourceDeclines> {
+      const out = new Map<string, SourceDeclines>();
+      const contents = (compiled.modelDef as ModelDef | undefined)?.contents;
+      for (const name of Object.keys(contents ?? {})) {
+         const struct = resolveStructRefSource<{ as?: string; name?: string }>(
+            name,
+            compiled.modelDef as never,
          );
-         if (read) reads.set(c.name, read.castTo);
-      }
-      return reads;
-   });
-   // A joined field live types as a warehouse-native type has no
-   // stored declaration that reads back as live's either.
-   const joinedNative = joined.some((j) => {
-      const fields = joinedFieldsAt(def.fields, [j.join]);
-      return j.columns.some((c) =>
-         liveTypesAsNative(fields.find((f) => fieldNameOf(f) === c.name)),
-      );
-   });
-   if (
-      joinedNative ||
-      joinedReads.some((reads) => [...reads.values()].some((r) => !r))
-   ) {
-      problems.push({
-         sourceName,
-         sourceID: node.sourceID,
-         reason: "column_types",
-      });
-      return undefined;
-   }
-   inlinedJoins = joined.map((j, i) => ({
-      ...j,
-      columns: j.columns.map((c) => {
-         const nativeCast = joinedReads[i].get(c.name);
-         return nativeCast ? { ...c, nativeCast } : c;
-      }),
-   }));
-   return { columns, columnsLeftOut, inlinedJoins };
-}
-
-/**
- * A v1 table's columns: the stored columns its source's fields read, each
- * cast on read or left out (`columnsLeftOut`) where its stored type is not
- * the field's. Undefined, with a `column_types` problem, when none is left.
- */
-function v1ColumnsOf(
-   subject: RerootSubject,
-): { columns: ServedColumn[]; columnsLeftOut: string[] } | undefined {
-   const { binding, node, sourceName, def, fieldsByName, timeframeOf } =
-      subject;
-   const { problems } = subject;
-   let columnsLeftOut: string[] = [];
-   // A v1 table, colocated or `storage=`, holds the columns its build query
-   // emits, hidden ones too: its columns are every column it holds, with no
-   // access modifier, and the author's own text after the query (kept
-   // whole, `keepsIncludes`) renames, drops and re-hides them, so a measure
-   // over a hidden column compiles and the column stays exactly as hidden as
-   // live. A `storage=` table leaves out a column `except:` drops; a kept
-   // `include` that hides one the table lacks is refused (`hiddenUnstored`)
-   // and the source answers live.
-   const named = storedColumnsWithAccess(binding.schema, def.fields).map(
-      ({ name, type }) => ({ name, type }),
-   );
-   // A stored column no field of the source names is one its own
-   // `extend` block drops (`except:`, `accept:`) or an `include`
-   // re-hides under another name: it stays on the stored table so the
-   // author's text compiles and removes it again. Should
-   // the text not remove it, the access check below finds a public
-   // field the author's source lacks and leaves the source as written.
-   const narrowed = [
-      ...named,
-      ...unnamedStoredColumns(binding.schema, def.fields),
-   ];
-   const mismatches = storedColumnTypeMismatches(
-      narrowed,
-      declaredColumnsOf(def.fields),
-   );
-   // A column the served copy cannot read as its declared type: cast
-   // on read when a cast is faithful, else left out so only a query
-   // reading it answers live.
-   const typePlan =
-      mismatches.length > 0
-         ? serveTypePlan(mismatches, {
-              queryTimezone: queryTimezoneOf(def),
-           })
-         : undefined;
-   const castTo = new Map(
-      (typePlan?.casts ?? []).map((c) => [
-         c.column,
-         c.castTo === "BOOLEAN" ? ("boolean" as const) : ("date" as const),
-      ]),
-   );
-   const leftOut = new Set((typePlan?.unservable ?? []).map((m) => m.column));
-   columnsLeftOut = [...leftOut];
-   // A nest of the persisted query a destination did not store (a lake
-   // that cannot hold a repeated record): left out like a column no
-   // type reads, so only a query through it answers live, as the serve
-   // shape kept the traversal local.
-   const stored = new Set(binding.schema.map((c) => c.name.toLowerCase()));
-   for (const f of (def.fields ?? []) as {
-      name?: unknown;
-      as?: unknown;
-      join?: unknown;
-      type?: unknown;
-   }[]) {
-      const name = String(f.as ?? f.name ?? "");
-      // A nest is a repeated (or single) record; a join the source
-      // declares (`join_one: c is …`) is never a stored column, and
-      // its re-root keeps it as written.
-      if (
-         typeof f.join === "string" &&
-         (f.type === "array" || f.type === "record") &&
-         name !== "" &&
-         !stored.has(name.toLowerCase())
-      ) {
-         columnsLeftOut.push(name);
-      }
-   }
-   // Each with its field's annotations (`#(doc)`, `# label`, `#
-   // percent` on the query's output field), as a `#(materialize)` column
-   // carries them, so the stored field reads back as the author's.
-   const columns: ServedColumn[] = narrowed
-      .filter((c) => !leftOut.has(c.name))
-      .map((c) => {
-         const notes = fieldNotes(fieldsByName.get(c.name));
-         const cast = castTo.get(c.name);
-         const field = fieldsByName.get(c.name) as
-            | { type?: unknown }
-            | undefined;
-         return {
-            ...c,
-            ...(notes.length > 0 ? { notes } : {}),
-            ...timeframeOf(c.name),
-            ...(cast ? { castTo: cast } : {}),
-            ...(field?.type === "timestamptz" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(c.type.trim())
-               ? { timestamptz: true as const }
-               : {}),
-         };
-      });
-   if (columns.length === 0) {
-      problems.push({
-         sourceName,
-         sourceID: node.sourceID,
-         reason: "column_types",
-      });
-      return undefined;
-   }
-   return { columns, columnsLeftOut };
-}
-
-/**
- * A backstop under every answer: the source the query runs on, and each one
- * on its chain the author's model declares, must compute in the same zone in
- * the copy as in the author's model (their `queryTimezone`, which Malloy
- * gives a query's first stage). A re-root that dropped a zone (one the source
- * inherits from the base it replaces) would compute every query on it in
- * another zone than live: declined, never served. Fails closed on a source
- * that cannot be resolved.
- */
-async function checkSourceZone(attempt: AnswerAttempt): Promise<void> {
-   const { compiled, decline, prepared } = attempt;
-   const author = compiled.authorModelDef;
-   if (author === undefined) return;
-   const zoneOf = (def: unknown) => {
-      const z = (def as { queryTimezone?: unknown } | undefined)?.queryTimezone;
-      return typeof z === "string" ? z : undefined;
-   };
-   let differs: boolean;
-   try {
-      const view = await prepared();
-      const struct = resolveStructRefSource<unknown>(
-         view.structRef as never,
-         compiled.modelDef as never,
-      );
-      if (struct === undefined) {
-         differs = true;
-      } else {
-         const served = SourceMap.of(compiled.modelDef);
-         const authored = SourceMap.of(author);
-         const name = structRefName(view.structRef);
-         const authorStruct =
-            name !== undefined
-               ? resolveStructRefSource<unknown>(name as never, author as never)
-               : undefined;
-         differs =
-            (authorStruct !== undefined &&
-               !sameZone(zoneOf(struct), zoneOf(authorStruct))) ||
-            served.chainOf(struct).some((id) => {
-               const a = authored.node(id);
-               return (
-                  a !== undefined &&
-                  !sameZone(zoneOf(served.node(id)?.def), zoneOf(a.def))
-               );
-            });
-      }
-   } catch {
-      differs = true;
-   }
-   if (differs) {
-      decline(
-         "the source the query runs on computes in another time zone in the served copy than in the author's model",
-         "served_copy_time_zone",
-      );
-   }
-}
-
-/**
- * The zones a query reads its stored tables in: `read`, the zone its first
- * stage computes in (its own `timezone:`, which overrides the source's, else
- * the zone the source it runs on sets or inherits from anything on its chain,
- * `ny is orders extend { timezone: … }`, which its text never names, else the
- * default); `set`, every zone its text sets, a later stage's or a nest's
- * included; and `chain`, the `sourceID`s the source derives from. A joined
- * source's own `timezone:` is not applied through the join, so a table read
- * through one is read in `read` too. Undefined when the source cannot be
- * resolved.
- */
-interface ReadZones {
-   read: string | undefined;
-   set: string[];
-   chain: ReadonlySet<string>;
-}
-
-function readZonesOf(
-   compiled: Compiled,
-   view: Pick<PreparedQueryView, "query" | "structRef" | "pipeline">,
-): ReadZones | undefined {
-   try {
-      const struct = resolveStructRefSource<unknown>(
-         view.structRef as never,
-         compiled.modelDef as never,
-      );
-      if (struct === undefined) return undefined;
-      const map = SourceMap.of(compiled.modelDef);
-      const chain = map.chainOf(struct);
-      const first = (
-         Array.isArray(view.pipeline) ? view.pipeline[0] : undefined
-      ) as { queryTimezone?: unknown } | undefined;
-      const own =
-         typeof first?.queryTimezone === "string"
-            ? first.queryTimezone
-            : undefined;
-      // The author's source of the same name keeps a zone it inherits, which
-      // its re-root in the copy can drop.
-      const name = structRefName(view.structRef);
-      const author =
-         name !== undefined && compiled.authorModelDef !== undefined
-            ? resolveStructRefSource<unknown>(
-                 name as never,
-                 compiled.authorModelDef as never,
-              )
-            : undefined;
-      return {
-         read:
-            own ??
-            chainZoneOf(map, struct) ??
-            (author !== undefined
-               ? chainZoneOf(SourceMap.of(compiled.authorModelDef), author)
-               : undefined),
-         set: queryTimezones(view.query),
-         chain: new Set(chain),
-      };
-   } catch {
-      return undefined;
-   }
-}
-
-/**
- * The zone a source computes in: its own, or the one it inherits from
- * anything on its chain (`ny is orders extend { timezone: … }`).
- */
-function chainZoneOf(map: SourceMap, struct: unknown): string | undefined {
-   return (
-      queryTimezoneOf(struct) ??
-      map
-         .chainOf(struct)
-         .map((id) => queryTimezoneOf(map.node(id)?.def))
-         .find((z) => z !== undefined)
-   );
-}
-
-/**
- * Whether a query whose zones are `zones` ({@link readZonesOf}) reads `table`
- * in another time zone than the one it was built in (`builtZones`);
- * an explicit `'UTC'` is the default zone ({@link sameZone}). One rule
- * for every zone-dependent stored value: a computed dimension, a rolling
- * window's cut-off, and a restated timestamp truncation. Fails closed on a
- * source that cannot be resolved, and on a table whose stored source is not
- * known.
- */
-function readsInAnotherZone(
-   compiled: Compiled,
-   zones: ReadZones | undefined,
-   table: Binding,
-): boolean {
-   const id = table.sourceIDs?.[0];
-   if (
-      zones === undefined ||
-      id === undefined ||
-      !compiled.builtZones?.has(id)
-   ) {
-      return true;
-   }
-   const built = compiled.builtZones.get(id);
-   return (
-      !sameZone(zones.read, built) || zones.set.some((z) => !sameZone(z, built))
-   );
-}
-
-/**
- * One query's answer in progress in one compiled copy, as each of
- * {@link ServedCopyServe}'s answer checks reads it.
- */
-interface AnswerAttempt {
-   compiled: Compiled;
-   queryString: string;
-   givens: Record<string, unknown> | undefined;
-   runnable: QueryMaterializer;
-   virtualMap: VirtualMap;
-   /** Decline the query, remembered on the compile; never returns. */
-   decline(
-      reason: string,
-      code: ServedCopyDeclineCode,
-      callerDetail?: string,
-   ): never;
-   /** Run `work`, declining a query that reads a join left out across connections. */
-   compiling<T>(work: () => Promise<T>): Promise<T>;
-   /** The prepared query, read once. */
-   prepared(): ReturnType<typeof readPreparedQuery>;
-}
-
-/**
- * `#@ -persist` means recompute rather than read the pre-built table. In
- * the served copy every name reads its re-rooted base, so a query whose
- * source is an opted-out reader, or derives from one, is declined here
- * and answered by the next candidate (which never carries one).
- * A source whose served surface the load-time classification checks
- * flag is declined the same way: answered live, or refused there.
- */
-async function checkOptOut(attempt: AnswerAttempt): Promise<void> {
-   const { compiled, decline, compiling, prepared } = attempt;
-   if (
-      (compiled.optOutIDs && compiled.optOutIDs.size > 0) ||
-      (compiled.unsafeIDs && compiled.unsafeIDs.size > 0)
-   ) {
-      const { structRef } = await compiling(prepared);
-      const struct = resolveStructRefSource<unknown>(
-         structRef,
-         compiled.modelDef as never,
-      );
-      const chain = SourceMap.of(compiled.modelDef).chainOf(struct);
-      if (chain.some((id) => compiled.unsafeIDs?.has(id))) {
-         decline(
-            "the query reads a source whose served copy exposes a field the compile of record does not classify or carry",
-            "served_copy_not_served",
-         );
-      }
-      if (chain.some((id) => compiled.optOutIDs?.has(id))) {
-         decline(
-            "the query reads a source that opts out of persist",
-            "served_copy_opt_out",
-         );
-      }
-   }
-}
-
-/**
- * A table of several inlined paths is read one block at a time: the
- * block of the one path the query reads, from that block's copy. A
- * query that reads two paths is answered live: live aggregates each of
- * the two joins by its own key over their cross product, which no
- * block holds.
- * Returns the block the query reads when it is not this copy's lane: the
- * query is answered from that block's copy.
- */
-async function pairBlockLane(
-   attempt: AnswerAttempt,
-   pairsRead: readonly NonNullable<Compiled["pairs"]>[number][],
-): Promise<number | undefined> {
-   const { compiled, decline, prepared } = attempt;
-   const multi = pairsRead.find((p) => p.blocks);
-   if (multi?.blocks && pairsRead.length === 1) {
-      const { structRef, query } = await prepared();
-      const struct = resolveStructRefSource<{
-         fields?: unknown;
-         filterList?: unknown;
-      }>(structRef, compiled.modelDef as never);
-      const levels = multi.blocks.map((b) =>
-         pairQueryReadLevel(query, struct, b),
-      );
-      if (levels.some((l) => l === undefined)) {
-         decline(
-            "the query could not be read to tell which inlined join_many it reads",
-            "served_copy_pair_shape",
-            PAIR_BLOCKS_DETAIL,
-         );
-      }
-      const read = levels.flatMap((l, i) => ((l ?? 0) > 0 ? [i] : []));
-      if (read.length > 1) {
-         decline(
-            "the query reads more than one inlined join_many of a pair table",
-            "served_copy_pair_shape",
-            PAIR_BLOCKS_DETAIL,
-         );
-      }
-      if (read.length === 1 && read[0] !== compiled.lane) {
-         return read[0];
-      }
-   }
-   return undefined;
-}
-
-/** The queried source's struct, and the sourceIDs on its chain. */
-async function queriedChain(attempt: AnswerAttempt): Promise<{
-   struct: { fields?: unknown; filterList?: unknown } | undefined;
-   chain: readonly string[];
-}> {
-   const { compiled, prepared } = attempt;
-   const { structRef } = await prepared();
-   const struct = resolveStructRefSource<{
-      fields?: unknown;
-      filterList?: unknown;
-   }>(structRef, compiled.modelDef as never);
-   const chain = struct
-      ? SourceMap.of(compiled.modelDef).chainOf(struct as never)
-      : [];
-   return { struct, chain };
-}
-
-/**
- * The pair tables a query reads, one entry per table. Sources whose build SQL
- * is identical (differing only in gates or `name=`) share one colocated table
- * at their one content address, so each is a pair at that one path. Read
- * once, that table is read as the queried source's own when the queried
- * source is one of them, as on `storage=`, where each source has a table of
- * its own. Read more than once, or by a source that is none of them, every
- * sharer is kept, and {@link checkPairTables} declines it as a read through
- * a join.
- */
-async function pairsReadPerTable(
-   attempt: AnswerAttempt,
-   sql: string,
-   pairsRead: NonNullable<Compiled["pairs"]>,
-): Promise<NonNullable<Compiled["pairs"]>> {
-   const byPath = new Map<string, NonNullable<Compiled["pairs"]>>();
-   for (const p of pairsRead) {
-      byPath.set(p.tablePath, [...(byPath.get(p.tablePath) ?? []), p]);
-   }
-   if (byPath.size === pairsRead.length) return pairsRead;
-   const { chain } = await queriedChain(attempt);
-   return [...byPath].flatMap(([tablePath, sharers]) => {
-      const own = sharers.find((p) => chain.includes(p.sourceID));
-      return sharers.length > 1 && own && sqlTableReads(sql, tablePath) === 1
-         ? [own]
-         : sharers;
-   });
-}
-
-/**
- * A pair table (an inlined join_many) is read flat: exact only for the
- * aggregates pair_flat_query.ts proves, and only as the queried
- * source's own table, never through a join to it (its rows would fan
- * out the joining source).
- */
-async function checkPairTables(
-   attempt: AnswerAttempt,
-   pairsRead: readonly NonNullable<Compiled["pairs"]>[number][],
-): Promise<void> {
-   const { compiled, decline, prepared } = attempt;
-   if (pairsRead.length > 0) {
-      const { query } = await prepared();
-      const { struct, chain } = await queriedChain(attempt);
-      const own = pairsRead.find((p) => chain.includes(p.sourceID));
-      const verdict =
-         pairsRead.length > 1 || !own
-            ? {
-                 kind: "refused" as const,
-                 reason:
-                    "the query reads a pair table other than as the source it stores (through a join to it, whose rows would fan out the joining source, or from a source built on it)",
-              }
-            : await (async () => {
-                 const gates = await pairGatesRead(compiled, struct, own.pair);
-                 return gates.fansOut
-                    ? {
-                         kind: "refused" as const,
-                         reason:
-                            "a row-level gate on the queried source reads through a join that fans out the pair table's rows",
-                      }
-                    : flatPairQueryVerdict(
-                         query,
-                         struct,
-                         own.pair,
-                         gates.level,
-                      );
-              })();
-      if (verdict.kind !== "served") {
-         // A query that reads no child field goes to the next candidate
-         // (another stored table, or live) even when the flat rows would
-         // answer it exactly: they hold each parent once per child.
-         if (verdict.kind === "parent_only") {
-            decline(
-               "the query reads nothing through the inlined join_many, so its pair table is not read for it",
-               "served_copy_pair_parent_only",
-               "The table stores this source once per child of its inlined join_many and the query reads no child field, so it is answered without this table, which would read every child row to count each parent once.",
-            );
-         } else {
-            decline(
-               `the pair table cannot answer this query exactly: ${verdict.reason}`,
-               "served_copy_pair_shape",
-               `The table stores an inlined join_many flat, which cannot answer this query exactly (${verdict.reason}), so it is answered without this table.`,
-            );
-         }
-      }
-   }
-}
-
-/**
- * The checks for a join the copy answers from a record of stored columns (an
- * inlined join_one, or a pair table's join_many read flat), on one query
- * compiled over the copy: an aggregate at such a join's grain is declined
- * (`count_semantics`), and so is a query that returns one of its annotated
- * fields as a column (`joined_annotations`). `inlined` are the inlined
- * join_ones the query's tables answer from records, `annotated` each record
- * join's annotated fields; `modelDef` resolves the query's source.
- */
-async function checkRecordJoins(args: {
-   inlined: ReadonlySet<string>;
-   annotated: ReadonlyMap<string, ReadonlySet<string>>;
-   prepared: () => ReturnType<typeof readPreparedQuery>;
-   modelDef: unknown;
-   queryString: string;
-   decline: (
-      reason: string,
-      code: ServedCopyDeclineCode,
-      callerDetail?: string,
-   ) => never;
-}): Promise<void> {
-   const { inlined, annotated, prepared, decline } = args;
-   if (inlined.size > 0) {
-      const grain = joinGrainAggregatePaths(await prepared());
-      if (
-         grain.unreadable ||
-         grain.paths.some((p) => p.some((name) => inlined.has(name))) ||
-         readsJoinStar(args.queryString, inlined)
-      ) {
-         decline(
-            "the query aggregates at the grain of a join the served copy answers from stored columns",
-            "served_copy_count_semantics",
-            JOIN_GRAIN_DETAIL,
-         );
-      }
-   }
-   // A record literal's field carries no annotation onto a result, so a
-   // query that returns an annotated joined field as a column (its
-   // `#(doc)`, `#(classification)`, render tags) is answered live, and
-   // every other query keeps the table: one check for both legs, before
-   // the pair table's own.
-   if ([...annotated.values()].some((f) => f.size > 0)) {
-      const { structRef, pipeline } = await prepared();
-      const struct = resolveStructRefSource<{ fields?: unknown }>(
-         structRef,
-         args.modelDef as never,
-      );
-      const out = annotatedJoinedOutput(pipeline, struct?.fields, annotated);
-      if (out.unreadable || out.output) {
-         decline(
-            out.output
-               ? `the query returns ${out.output.path.join(".")}, whose annotations the served copy's record of stored columns cannot carry`
-               : "the query's output columns cannot be read",
-            "served_copy_joined_annotations",
-            JOINED_ANNOTATIONS_DETAIL,
-         );
-      }
-   }
-}
-
-/**
- * What the row-level gates (`#(access_filter)`) on the queried entry point
- * read of a pair table: the deepest level of its inlined path, and whether
- * one reads through a join that fans out its rows (another join_many, or
- * another block's record). The governor grafts the gate on the served copy
- * after the router chose it, so the pair check never sees it in the query: a
- * gate that filters on a child field would drop a parent's flagged row while
- * its other rows stay, and its parent measures would undercount; one that
- * reads another join_many joins it into every pair row, which no aggregate
- * over the flat rows survives. Each gate is compiled as the governor's own
- * probe and read from its IR; one that does not compile or cannot be read
- * counts as reading through such a join.
- */
-async function pairGatesRead(
-   compiled: Compiled,
-   struct: unknown,
-   pair: FlatPair,
-): Promise<{ level: number; fansOut: boolean }> {
-   const gates = collectEntryPointGates(
-      struct as never,
-      compiled.modelDef as never,
-   ).filter((g) => g.route === "access_filter");
-   if (gates.length === 0) return { level: 0, fansOut: false };
-   const materializer = compiled.materializer;
-   const unreadable = { level: 0, fansOut: true };
-   if (!materializer) return unreadable;
-   const reads = async (): Promise<{ level: number; fansOut: boolean }> => {
-      let level = 0;
-      for (const gate of gates) {
-         const target = gate.struct?.as ?? gate.struct?.name;
-         if (typeof target !== "string") return unreadable;
-         const filterText = gateFilterText(gate.exprs);
-         try {
-            const prepared = await materializer
-               .loadQuery(buildRowLevelProbe(target, filterText))
-               .getPreparedQuery();
-            const lifted = liftProbeFilterCondition(
-               prepared,
-               `row-level probe for "${target}"`,
-               filterText,
-            );
-            // The gate reads the entry point's fields, as it is grafted there.
-            const source = (gate.struct ?? struct) as { fields?: unknown };
-            const read = pairConditionReads(lifted, source, pair);
-            if (read === undefined || read.fansOut) return unreadable;
-            level = Math.max(level, read.level);
-         } catch {
-            return unreadable;
-         }
-      }
-      return { level, fansOut: false };
-   };
-   const key = [
-      pair.join,
-      ...gates.map(
-         (g) =>
-            `${g.struct?.as ?? g.struct?.name}\u0000${g.exprs.join("\u0000")}`,
-      ),
-   ].join("\u0001");
-   const memo = (compiled.pairGatesRead ??= new Map());
-   let answer = memo.get(key);
-   if (answer === undefined) {
-      answer = reads();
-      memo.set(key, answer);
-   }
-   return answer;
-}
-
-/** The query check's view of a served pair table ({@link FlatPair}). */
-function flatPairOf(pair: PairReroot): FlatPair {
-   return {
-      join: pair.join,
-      parentRowField: pair.parentRowField,
-      ...(pair.hops ? { hops: pair.hops.map((h) => h.join) } : {}),
-      ...(pair.levelRows
-         ? { levelRowFields: pair.levelRows.map((l) => l.field) }
-         : {}),
-      ...(pair.oneParentLevels
-         ? { oneParentLevels: pair.oneParentLevels }
-         : {}),
-      // A stored computed child field need not be null on a childless
-      // parent's null-extended row, so a sum of one reads that row: at the
-      // leaf as above it.
-      ...(pair.childStoredDimensions.length > 0
-         ? {
-              computedFields: pair.childStoredDimensions.map(
-                 (d) => `${pair.join}.${d}`,
-              ),
-           }
-         : {}),
-      ...(pair.levelPresent?.some((p) => p !== undefined)
-         ? { levelPresentFields: pair.levelPresent.map((p) => p?.field) }
-         : {}),
-      ...(pair.leafKeyChecked ? { leafKeyChecked: true } : {}),
-      ...(pair.block
-         ? { otherRecords: pair.block.others.map((o) => o.join) }
-         : {}),
-   };
-}
-
-/** Each block's path of a multi-path pair table, by block number. */
-function blockPaths(
-   plan: MaterializePlan | undefined,
-): { join: string; hops?: string[] }[] {
-   return (plan?.pairBlocks?.blocks ?? []).map((b) => ({
-      join: b.join,
-      ...(b.hops ? { hops: b.hops.map((h) => h.join) } : {}),
-   }));
-}
-
-/**
- * How the served copy reads one pair table (P5), from its plan, the stored
- * schema, the author's compiled source (`sourceFields`) and the joined
- * sources': each stored child column renamed internally under a name no
- * field of the model has (`taken`), and each measure over one level above the
- * leaf re-declared over that level's rows. `lane` picks the block a table of
- * several inlined paths is read for (its first, otherwise). Undefined when
- * the table does not store what the plan says (a column missing).
- * `leafKeyChecked` says whether the run that wrote the table recorded the
- * leaf's key unique and never null, for the leaf source's sourceID.
- */
-function pairRerootOf(
-   plan: MaterializePlan,
-   pair: MaterializePair,
-   sourceFields: readonly unknown[],
-   stored: ReadonlyMap<string, string>,
-   map: SourceMap,
-   taken: readonly string[],
-   lineage: ReadonlyMap<string, FieldClassification>,
-   lane = 0,
-   bigRead: (
-      field: unknown,
-      column: { name: string; type: string },
-   ) => BigIntegerRead | undefined = () => undefined,
-   leafKeyChecked: (sourceID: string) => boolean = () => false,
-): PairReroot | undefined {
-   const blocks = plan.pairBlocks;
-   const block = blocks
-      ? blocks.blocks[Math.min(Math.max(0, lane), blocks.blocks.length - 1)]
-      : pair;
-   const parentRow = stored.get(block.parentRowColumn);
-   if (!parentRow) return undefined;
-   const used = new Set(taken);
-   const fresh = (base: string) => {
-      let name = `${base}__pair`;
-      for (let n = 2; used.has(name); n++) name = `${base}__pair_${n}`;
-      used.add(name);
-      return name;
-   };
-   const records = pairRecordsOf(
-      plan,
-      block,
-      sourceFields,
-      stored,
-      map,
-      lineage,
-      bigRead,
-      fresh,
-   );
-   if (!records) return undefined;
-   const { own, others, childStoredDimensions, annotatedFields } = records;
-   const parentRowField = fresh(block.parentRowColumn);
-   const levelRows: { column: ServedColumn; field: string }[] = [];
-   for (const hop of block.hops ?? []) {
-      const type = stored.get(hop.rowColumn);
-      if (type === undefined) return undefined;
-      levelRows.push({
-         column: { name: hop.rowColumn, type },
-         field: fresh(hop.rowColumn),
-      });
-   }
-   let blockReroot: PairBlockReroot | undefined;
-   if (blocks) {
-      const type = stored.get(blocks.laneColumn);
-      if (type === undefined) return undefined;
-      blockReroot = {
-         lane: blocks.blocks.indexOf(block),
-         laneColumn: { name: blocks.laneColumn, type },
-         laneField: fresh(blocks.laneColumn),
-         others,
-      };
-   }
-   // Each level of the path has a row where its primary key, read through
-   // the record, is not null: the test Malloy makes of a joined source's own
-   // rows (Malloy 0.0.438 on). Declared only where the build checked
-   // that key unique and never null, so the test fails on a childless row's
-   // null-extended row alone: a level above the leaf on every build (its
-   // check fails the build), the leaf only where its recorded check passed.
-   const path = {
-      join: block.join,
-      hops: (block.hops ?? []).map((h) => h.join),
-   };
-   const leaf = 1 + path.hops.length;
-   const levelKeys = [
-      { key: block.childKey, sourceID: block.childSourceID },
-      ...(block.hops ?? []).map((h) => ({ key: h.key, sourceID: h.sourceID })),
-   ];
-   const leafChecked = leafKeyChecked(levelKeys[leaf - 1].sourceID);
-   const levelPresent: ({ field: string; keyPath: string[] } | undefined)[] =
-      levelKeys.map(({ key }, i) => {
-         const level = i + 1;
-         const columns =
-            level === 1 ? own.childColumns : (own.hops ?? [])[i - 1]?.columns;
-         if (!columns?.some((c) => c.name === key)) return undefined;
-         if (level === leaf && !leafChecked) return undefined;
-         const names = [path.join, ...path.hops.slice(0, i)];
-         return {
-            field: fresh(`__${names.join("__")}__present`),
-            keyPath: [...names, key],
-         };
-      });
-   const parentMeasures = pairParentMeasures(
-      sourceFields,
-      path,
-      block,
-      childStoredDimensions,
-      levelPresent,
-      leaf,
-      fresh,
-   );
-   // Only a level a re-declared measure reads its presence field at
-   // declares one: no query can name it.
-   const presentUsed = levelPresent.map((p, i) =>
-      parentMeasures.some((m) => m.present && m.level === i + 1)
-         ? p
-         : undefined,
-   );
-   return {
-      join: block.join,
-      parentRowColumn: { name: block.parentRowColumn, type: parentRow },
-      parentRowField,
-      childColumns: own.childColumns,
-      annotatedFields,
-      parentMeasures,
-      childStoredDimensions,
-      ...(own.hops ? { hops: own.hops } : {}),
-      ...(levelRows.length > 0 ? { levelRows } : {}),
-      ...(block.oneParentLevels && block.oneParentLevels.length > 0
-         ? { oneParentLevels: block.oneParentLevels }
-         : {}),
-      ...(presentUsed.some((p) => p !== undefined)
-         ? { levelPresent: presentUsed }
-         : {}),
-      ...(leafChecked ? { leafKeyChecked: true as const } : {}),
-      ...(blockReroot ? { block: blockReroot } : {}),
-      ...(own.access ? { access: own.access } : {}),
-   };
-}
-
-/**
- * The records of one pair table's blocks: `block`'s own, and the other
- * blocks' of a table of several inlined paths, each with its stored child
- * columns renamed internally (`fresh`), with the block's child fields that
- * carry annotations and its stored computed dimensions. Undefined when the
- * table does not store a column the plan names, or a child column has no
- * faithful read.
- */
-function pairRecordsOf(
-   plan: MaterializePlan,
-   block: MaterializePair,
-   sourceFields: readonly unknown[],
-   stored: ReadonlyMap<string, string>,
-   map: SourceMap,
-   lineage: ReadonlyMap<string, FieldClassification>,
-   bigRead: (
-      field: unknown,
-      column: { name: string; type: string },
-   ) => BigIntegerRead | undefined,
-   fresh: (base: string) => string,
-) {
-   const blocks = plan.pairBlocks;
-   const childStoredDimensions: string[] = [];
-   const annotatedFields: string[] = [];
-   let missing = false;
-   // The stored fields of the joined source at one point of a path: `names`
-   // from the source down to it, `sourceID` its declaration.
-   const levelColumns = (
-      names: readonly string[],
-      sourceID: string,
-      own: boolean,
-   ): (JoinedColumn & { internalName: string })[] => {
-      const fieldsOf = new Map(
-         (
-            ((map.node(sourceID)?.def as { fields?: unknown[] })?.fields ??
-               []) as {
-               name?: unknown;
-               as?: unknown;
-               e?: unknown;
-               timeframe?: unknown;
-            }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
-      );
-      const at = names.join(".");
-      const out: (JoinedColumn & { internalName: string })[] = [];
-      for (const c of plan.columns) {
-         if (c.join === undefined || (c.path ?? [c.join]).join(".") !== at) {
-            continue;
-         }
-         const type = stored.get(c.column);
-         if (type === undefined) {
-            missing = true;
-            continue;
-         }
-         const field = fieldsOf.get(c.dimension);
-         // A big-integer child field is read through its native type in the
-         // record (known limitation 12); one no cast reads exactly leaves
-         // the table to its fallback.
-         const big = bigRead(field, { name: c.column, type });
-         // So does one live types as a warehouse-native type, which no
-         // stored declaration reads back as.
-         if ((big && !big.castTo) || liveTypesAsNative(field)) {
-            missing = true;
-            continue;
-         }
-         const { notes, annotated } = joinedColumnNotes(
-            field,
-            lineage.get(`${at}.${c.dimension}`),
-         );
-         // A field read only through another block's record never reaches a
-         // result from this block, which declines any query reading it.
-         if (annotated && own) {
-            annotatedFields.push(
-               names.length > 1
-                  ? `${names.slice(1).join(".")}.${c.dimension}`
-                  : c.dimension,
-            );
-         }
-         if (own && field?.e !== undefined) {
-            childStoredDimensions.push(
-               `${names.slice(1).concat(c.dimension).join(".")}`,
-            );
-         }
-         out.push({
-            name: c.dimension,
-            column: c.column,
-            internalName: fresh(c.column),
-            type,
-            ...(big?.castTo ? { nativeCast: big.castTo } : {}),
-            ...(notes.length > 0 ? { notes } : {}),
-            ...(typeof field?.timeframe === "string"
-               ? { timeframe: field.timeframe }
-               : {}),
-         });
+         if (struct === undefined) continue;
+         out.set(name, this.declinesFor(compiled, name));
       }
       return out;
-   };
-   // A join the author hides keeps its modifier on its record (known
-   // limitation 24), read off the author's compiled source.
-   const joinAccess = (join: string) => {
-      const def = (
-         sourceFields as {
-            name?: unknown;
-            as?: unknown;
-            join?: unknown;
-            accessModifier?: unknown;
-         }[]
-      ).find((f) => f.join !== undefined && String(f.as ?? f.name) === join);
-      return def ? hiddenAccess(def) : undefined;
-   };
-   const recordOf = (p: MaterializePair, own: boolean) => {
-      const names = [p.join];
-      const access = joinAccess(p.join);
-      const childColumns = levelColumns(names, p.childSourceID, own);
-      const hops: PairHopColumns[] = [];
-      for (const hop of p.hops ?? []) {
-         names.push(hop.join);
-         hops.push({
-            join: hop.join,
-            columns: levelColumns(names, hop.sourceID, own),
-         });
-      }
+   }
+
+   /** {@link sourceDeclinesOf} for the source `structRef` names: the walk. */
+   private declinesFor(compiled: Compiled, structRef: unknown): SourceDeclines {
+      const struct = resolveStructRefSource<{ as?: string; name?: string }>(
+         structRef,
+         compiled.modelDef as never,
+      );
+      const name = struct?.as ?? struct?.name;
+      const graft =
+         this.mayHaveRowLevelGates(compiled) &&
+         name !== undefined &&
+         this.gateCannotGraft(compiled, name)
+            ? GATE_GRAFT_DECLINE
+            : undefined;
+      const optOut = readsOptOuts(compiled)
+         ? optOutDeclineOf(compiled, structRef)
+         : undefined;
+      const zone =
+         compiled.authorModelDef !== undefined &&
+         sourceZoneDiffers(compiled, structRef)
+            ? SOURCE_ZONE_DECLINE
+            : undefined;
       return {
-         join: p.join,
-         childColumns,
-         ...(hops.length > 0 ? { hops } : {}),
-         ...(access ? { access } : {}),
+         ...(graft ? { graft } : {}),
+         ...(optOut ? { optOut } : {}),
+         ...(zone ? { zone } : {}),
       };
+   }
+}
+
+/** The decline for a row-level gate the copy cannot graft (checkGateGraft). */
+const GATE_GRAFT_DECLINE: SourceDecline = {
+   reason:
+      "a row-level gate on the queried source was declared on a source the served copy re-roots, so it cannot be grafted here",
+   code: "served_copy_not_served",
+};
+
+/** How deep {@link sourceIDsReadThrough} follows joins of joins. */
+const JOIN_DEPTH_LIMIT = 8;
+
+/**
+ * The `sourceID`s a query on `struct` can read, each with the join path it is
+ * reached through: "" for `struct` and every source it derives from
+ * ({@link SourceMap.chainOf}), `a` or `a.b` for a join's (and what it derives
+ * from). The first path found for an id is kept.
+ */
+export function sourceIDsReadThrough(
+   struct: unknown,
+   modelDef: unknown,
+): Map<string, string> {
+   const map = SourceMap.of(modelDef);
+   const out = new Map<string, string>();
+   const walk = (def: unknown, path: string, depth: number) => {
+      for (const id of map.chainOf(def)) {
+         if (!out.has(id)) out.set(id, path);
+      }
+      if (depth >= JOIN_DEPTH_LIMIT) return;
+      const fields = (def as { fields?: unknown } | undefined)?.fields;
+      if (!Array.isArray(fields)) return;
+      for (const f of fields as {
+         join?: unknown;
+         as?: string;
+         name?: string;
+      }[]) {
+         if (f?.join === undefined) continue;
+         const name = f.as ?? f.name;
+         if (!name) continue;
+         walk(f, path ? `${path}.${name}` : name, depth + 1);
+      }
    };
-   const own = recordOf(block, true);
-   const others = (blocks?.blocks ?? [])
-      .filter((b) => b !== block)
-      .map((b) => recordOf(b, false));
-   if (missing) return undefined;
-   return { own, others, childStoredDimensions, annotatedFields };
+   walk(struct, "", 0);
+   return out;
 }
 
 /**
- * A measure over one level is re-declared over that level's rows: above
- * the leaf under its flag, and at any level of the path under its
- * presence field where it needs one (it counts, or sums a value not null
- * on a childless row's null-extended row). One at the leaf that needs
- * none reads every row as it stands. One reading several levels, one that
- * needs a presence field it cannot have (none declared, or a `min` or
- * `max` beside the count), or anything else, is left as it is, so a query
- * that reads it is answered live (pair_flat_query.ts).
+ * The caller's detail and the tables of a query whose compile on the copy
+ * failed for a stored column a re-root leaves out of its table's type;
+ * undefined when the failure is not that. With `readIDs` (the sources the
+ * query reads, by {@link sourceIDsReadThrough}), only those sources' tables
+ * are named, a joined one's column by its join path; another source in the
+ * same model that leaves out a column of the same name is not. When none of
+ * them leaves the column out, or `readIDs` is unknown, every table that does
+ * is named.
  */
-function pairParentMeasures(
-   sourceFields: readonly unknown[],
-   path: { join: string; hops: string[] },
-   block: MaterializePair,
-   childStoredDimensions: readonly string[],
-   levelPresent: readonly ({ field: string; keyPath: string[] } | undefined)[],
-   leaf: number,
-   fresh: (base: string) => string,
-): PairMeasure[] {
-   const levels = pairMeasureLevels(sourceFields, path);
-   const presence = pairMeasurePresence(sourceFields, {
-      ...path,
-      computedFields: childStoredDimensions.map((d) => `${block.join}.${d}`),
-   });
-   const parentMeasures: PairMeasure[] = [];
-   for (const f of sourceFields as {
-      name?: unknown;
-      as?: unknown;
-      accessModifier?: unknown;
-   }[]) {
-      const name = String(f.as ?? f.name);
-      const level = levels.get(name);
-      if (!level || level.size !== 1) continue;
-      const only = [...level][0];
-      const present =
-         only > 0 &&
-         presence.get(name) === "needed" &&
-         levelPresent[only - 1] !== undefined;
-      if (only === leaf && !present) continue;
-      // A private measure cannot be renamed by an extension; a public one
-      // that reads it carries the flag to it.
-      if (f.accessModifier === "private") continue;
-      const notes = fieldNotes(f);
-      parentMeasures.push({
-         name,
-         internalName: fresh(name),
-         ...(notes.length > 0 ? { notes } : {}),
-         ...(f.accessModifier === "internal"
-            ? { access: "internal" as const }
-            : {}),
-         ...(only > 0 ? { level: only } : {}),
-         ...(present ? { present: true as const } : {}),
-      });
+export function columnLeftOutDecline(
+   compiled: Pick<Compiled, "leftOutColumns" | "leftOutWhy" | "rerooted">,
+   error: unknown,
+   queryString: string,
+   readIDs?: ReadonlyMap<string, string>,
+): { detail: string; tableIds: string[] } | undefined {
+   const storedLeftOut = new Set(
+      [...(compiled.leftOutColumns?.values() ?? [])].flatMap((n) => [...n]),
+   );
+   if (
+      storedLeftOut.size === 0 ||
+      !readsMissingName(storedLeftOut, error, queryString)
+   ) {
+      return undefined;
    }
-   return parentMeasures;
+   // The names the compile could not find, where it says.
+   const missing = new Set(
+      [
+         ...String(error instanceof Error ? error.message : error).matchAll(
+            /'([^']+)' is not defined/g,
+         ),
+      ].map((m) => m[1]),
+   );
+   const read = [...storedLeftOut].filter((n) => missing.has(n));
+   const named = read.length > 0 ? read : [...storedLeftOut];
+   // The tables whose re-root leaves one of those columns out: those the
+   // query reads, when it is known which, and any of them leaves one out.
+   const leaving = [...(compiled.leftOutColumns ?? [])]
+      .filter(([, names]) => names.some((n) => named.includes(n)))
+      .map(([sourceID]) => sourceID);
+   const scoped = readIDs ? leaving.filter((id) => readIDs.has(id)) : [];
+   const sourceIDs = new Set(scoped.length > 0 ? scoped : leaving);
+   const pathOf = (id: string) => (scoped.length > 0 ? readIDs?.get(id) : "");
+   const tableIds = compiled.rerooted
+      .filter((b) => b.sourceIDs?.some((id) => sourceIDs.has(id)))
+      .map((b) => b.virtualHandle);
+   // Each column named with why a table leaves it out (its declared and
+   // stored types, or that the table lacks it): each distinct reason of the
+   // tables that leave it out, a joined source's column by its join path.
+   const why = [
+      ...new Set(
+         named.flatMap((c) => {
+            const reasons = [...sourceIDs].flatMap((id) => {
+               const phrase = compiled.leftOutWhy?.get(id)?.get(c);
+               if (phrase === undefined) return [];
+               const path = pathOf(id);
+               const own = `column \`${c}\``;
+               return [
+                  path && phrase.startsWith(own)
+                     ? `column \`${path}.${c}\`${phrase.slice(own.length)}`
+                     : phrase,
+               ];
+            });
+            // Every re-root records why for each column it leaves out; one
+            // that did not is never named, as it may be hidden.
+            return reasons.length > 0
+               ? reasons
+               : [noCastPhrase("a stored column")];
+         }),
+      ),
+   ];
+   return {
+      detail: `the stored table cannot answer with live's columns: ${why.join("; ")}`,
+      tableIds,
+   };
 }
 
 /**
@@ -3980,73 +2696,6 @@ export function classificationCeiling(
    return unsafe;
 }
 
-/**
- * The notes a stored column carries in the `type:`: its field's own
- * ({@link fieldNotes}), and, when the field declares no class but the
- * compile of record infers one from what its expression reads, that class
- * declared, since the column stands in for the expression. A malformed
- * declaration is left as written.
- */
-export function storedColumnNotes(
-   field: unknown,
-   classified: FieldClassification | undefined,
-): string[] {
-   const notes = fieldNotes(field);
-   if (
-      !classified ||
-      classified.declared.length > 0 ||
-      classified.malformed !== undefined ||
-      classified.classifications.length === 0
-   ) {
-      return notes;
-   }
-   const classes = classified.classifications.map(annotationValue).join(", ");
-   return [...notes, `#(classification) [${classes}]`];
-}
-
-/**
- * A joined field's stored column, as both records of stored columns read it
- * (an inlined join_one's and a pair table's child columns): `notes` go on
- * the column in the `type:` ({@link storedColumnNotes}, an inferred class
- * included), so the record's field, which reads it, keeps its class; and
- * `annotated` says the author's field carries notes of its own (inherited
- * ones included), which a result column of the record's field cannot carry,
- * so a query returning it is answered live (`joined_annotations`). An
- * inferred class is not a note on the result either way, so it alone does
- * not make the field annotated.
- */
-function joinedColumnNotes(
-   field: unknown,
-   classified: FieldClassification | undefined,
-): { notes: string[]; annotated: boolean } {
-   return {
-      notes: storedColumnNotes(field, classified),
-      annotated: fieldNotes(field).length > 0,
-   };
-}
-
-/**
- * A declaration's definition in the served copy's compile: its node, or, for
- * a source this model reaches only as a join (an index that imports the file
- * joining it, not the file declaring it), the joined definition a join
- * holds, which carries the declaration's fields and filters. Undefined when
- * neither has it, which the guards read as everything lost.
- */
-function servedDefOf(map: SourceMap, sourceID: string): unknown {
-   const node = map.node(sourceID);
-   if (hasOwnNode(map, sourceID)) return node?.def;
-   for (const n of map.nodes()) {
-      const join = joinedDefinitionOf(n.def, sourceID);
-      if (join !== undefined) return join;
-   }
-   return node?.def;
-}
-
-/** Whether the compile holds `sourceID` as a node with fields of its own. */
-function hasOwnNode(map: SourceMap, sourceID: string): boolean {
-   return Array.isArray(map.node(sourceID)?.def.fields);
-}
-
 /** Every field name any source in the model declares. */
 function modelFieldNames(map: SourceMap): string[] {
    const names = new Set<string>();
@@ -4068,230 +2717,9 @@ function fieldNames(def: unknown): Set<string> {
 }
 
 /**
- * Why a served copy did not compile. A join across origin connections compiles
- * only once both sides are re-rooted onto one destination; until the other
- * side is built, Malloy refuses the join ("Cannot join … on connection …"),
- * and that is a coded wait, not a broken model.
- */
-export function classifyServedCopyFailure(
-   error: unknown,
-): "cross_connection_unbuilt" | "compile_failed" {
-   return isCrossConnectionRefusal(error)
-      ? "cross_connection_unbuilt"
-      : "compile_failed";
-}
-
-/** A compiled field's name on its source (`as`, else `name`). */
-function fieldNameOf(field: unknown): string | undefined {
-   const f = (field ?? {}) as { name?: unknown; as?: unknown };
-   const name = f.as ?? f.name;
-   return typeof name === "string" ? name : undefined;
-}
-
-/**
- * The fields of the source reached through `path` (join names from the
- * re-rooted source down), read off the author's compiled fields; empty when
- * the path does not resolve.
- */
-function joinedFieldsAt(
-   fields: readonly unknown[] | undefined,
-   path: readonly string[],
-): unknown[] {
-   let level: readonly unknown[] = fields ?? [];
-   for (const join of path) {
-      const next = level.find(
-         (f) =>
-            (f as { join?: unknown }).join !== undefined &&
-            fieldNameOf(f) === join,
-      ) as { fields?: unknown } | undefined;
-      if (!next || !Array.isArray(next.fields)) return [];
-      level = next.fields;
-   }
-   return [...level];
-}
-
-/**
- * The big-integer columns among `columns` (known limitation 12), by name, to
- * the native type each is read through, or to undefined when no cast reads it
- * exactly ({@link bigIntegerReads}). Decided by the author's source's dialect
- * (the one live answers on) and where the binding's table is.
- */
-function bigIntegerReadsOf(
-   columns: readonly { name: string; type: string }[],
-   fields: readonly unknown[] | undefined,
-   def: unknown,
-   binding: Binding,
-   /** A build reads the stored column in SQL, where no digit is lost. */
-   asStored?: boolean,
-): Map<string, string | undefined> {
-   if (asStored) return new Map();
-   return new Map(
-      bigIntegerReads(columns, fields, bigIntegerOptionsOf(def, binding)).map(
-         (r) => [r.column, r.castTo] as const,
-      ),
-   );
-}
-
-/**
- * What decides a big-integer column's read for a binding: the author's
- * source's dialect, where the table is, and, for a colocated table, the
- * warehouse types its build captured (`nativeSchema`).
- */
-function bigIntegerOptionsOf(
-   def: unknown,
-   binding: Binding,
-): BigIntegerReadOptions {
-   return {
-      dialect: (def as { dialect?: unknown }).dialect,
-      colocated: isColocated(binding),
-      ...(isColocated(binding)
-         ? { nativeTypeOf: nativeTypeLookup(binding.nativeSchema) }
-         : {}),
-   };
-}
-
-/**
- * The join_ones a `#(materialize)` plan inlines, as the served copy answers
- * them from stored columns: each stored `<join>__<field>` column with its
- * stored type and the joined field's timeframe, and the join's own access
- * modifier when the author hides it, read off the author's compiled source. A join whose joined source
- * filters by a given is left out (kept as written, so each caller's read
- * applies the filter through the join). Undefined when the table lacks a
- * column the plan stores.
- */
-function inlinedJoinsOf(
-   plan: MaterializePlan,
-   fields: unknown[] | undefined,
-   stored: ReadonlyMap<string, string>,
-   lineage: ReadonlyMap<string, FieldClassification>,
-): InlinedJoin[] | undefined {
-   const joinDefs = new Map(
-      (
-         (fields ?? []) as {
-            name?: unknown;
-            as?: unknown;
-            join?: unknown;
-            fields?: unknown;
-            accessModifier?: unknown;
-         }[]
-      )
-         // A join the author hides is replaced by a record under the
-         // join's own modifier ({@link InlinedJoin.access}).
-         .filter((f) => f.join === "one")
-         .map((f) => [String(f.as ?? f.name), f] as const),
-   );
-   const out: InlinedJoin[] = [];
-   for (const join of plan.inline ?? []) {
-      const def = joinDefs.get(join);
-      if (!def || givenReadingFilterTerms(def).length > 0) continue;
-      const joinedFields = new Map(
-         (
-            (Array.isArray(def.fields) ? def.fields : []) as {
-               name?: unknown;
-               as?: unknown;
-               timeframe?: unknown;
-            }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
-      );
-      const columns: JoinedColumn[] = [];
-      const annotatedFields: string[] = [];
-      for (const c of plan.columns) {
-         if (c.join !== join) continue;
-         const type = stored.get(c.column);
-         if (type === undefined) return undefined;
-         const field = joinedFields.get(c.dimension);
-         const timeframe = field?.timeframe;
-         const { notes, annotated } = joinedColumnNotes(
-            field,
-            lineage.get(`${join}.${c.dimension}`),
-         );
-         if (annotated) annotatedFields.push(c.dimension);
-         columns.push({
-            name: c.dimension,
-            column: c.column,
-            type,
-            ...(notes.length > 0 ? { notes } : {}),
-            ...(typeof timeframe === "string" ? { timeframe } : {}),
-         });
-      }
-      const access = hiddenAccess(def);
-      if (columns.length > 0) {
-         out.push({
-            join,
-            columns,
-            annotatedFields,
-            ...(access ? { access } : {}),
-         });
-      }
-   }
-   return out;
-}
-
-/**
- * Whether a query reads `<join>.*` through any of `joins`: a star expands to
- * the joined source's fields, which a record of its stored fields may not all
- * be. Unlexable text counts.
- */
-function readsJoinStar(
-   queryString: string,
-   joins: ReadonlySet<string>,
-): boolean {
-   const tokens = lexAll(queryString);
-   if (!tokens) return true;
-   return tokens.some(
-      (t, i) =>
-         joins.has(t.text.startsWith("`") ? t.text.slice(1, -1) : t.text) &&
-         tokens[i + 1]?.text === "." &&
-         tokens[i + 2]?.text === "*",
-   );
-}
-
-/**
- * A v1 table's columns as its source's fields: every stored
- * column matched to the author's field of its name (exactly, else one field
- * whose name folds to it, a warehouse folding the case DESCRIBE reports), with the
- * field's access modifier when it is `internal` or `private`. Malloy built
- * the table from the source's own query, hidden columns included, so a column
- * no field names is left out (the served copy finds it missing).
- */
-export function storedColumnsWithAccess(
-   schema: readonly { name: string; type: string }[],
-   fields: readonly unknown[] | undefined,
-): { name: string; type: string; access?: "private" | "internal" }[] {
-   const byName = new Map<string, { accessModifier?: unknown }>();
-   const byFold = new Map<string, string[]>();
-   for (const f of fields ?? []) {
-      const name = (f as { name?: unknown }).name;
-      if (typeof name !== "string") continue;
-      byName.set(name, f as { accessModifier?: unknown });
-      const folded = name.toLowerCase();
-      byFold.set(folded, [...(byFold.get(folded) ?? []), name]);
-   }
-   const out: {
-      name: string;
-      type: string;
-      access?: "private" | "internal";
-   }[] = [];
-   const emitted = new Set<string>();
-   for (const c of schema) {
-      const fold = byFold.get(c.name.toLowerCase());
-      const name = byName.has(c.name)
-         ? c.name
-         : fold?.length === 1
-           ? fold[0]
-           : undefined;
-      if (name === undefined || emitted.has(name)) continue;
-      emitted.add(name);
-      const access = hiddenAccess(byName.get(name)!);
-      out.push({ name, type: c.type, ...(access ? { access } : {}) });
-   }
-   return out;
-}
-
-/**
  * Whether a compiled source declares (or inherits) a measure, a view or a
  * join: what a re-root that replaces it as a base would lose unless it keeps
- * its blocks (G8).
+ * its blocks.
  */
 function declaresBlocks(def: unknown): boolean {
    const fields = (def as { fields?: unknown[] } | undefined)?.fields ?? [];
@@ -4306,24 +2734,37 @@ function declaresBlocks(def: unknown): boolean {
 }
 
 /**
- * The stored columns no field of the source names, exactly or by a unique
- * case-fold (see {@link storedColumnsWithAccess}): what the source's own text
- * drops or renames away after the build.
+ * Whether `node` is declared by refinement (`extend` or rename), through
+ * refinements that carry no filter and no gate of their own, of a named
+ * query (`query: q is base -> { … }`, then `x is q extend { … }`): its
+ * stored table holds that query's output, as a `->` declaration's does, so
+ * it is re-rooted on its table with its own `extend` run kept, by the same
+ * rules. The text of its declaration names the query, not a `->`, so the
+ * re-root's text reading alone does not see it query-shaped. A `->`
+ * declaration answers true too, which changes nothing for it.
  */
-function unnamedStoredColumns(
-   schema: readonly { name: string; type: string }[],
-   fields: readonly unknown[] | undefined,
-): { name: string; type: string }[] {
-   const names = new Set<string>();
-   for (const f of fields ?? []) {
-      const x = f as { name?: unknown; as?: unknown };
-      for (const n of [x.name, x.as]) {
-         if (typeof n === "string") names.add(n.toLowerCase());
-      }
+// A given read in an intermediate refinement (`y is q extend { where: org_id
+// = $ORG }`) is a filter, so this answers false for it; one read elsewhere
+// (a dimension) is not this flag's to catch: the plan refuses a table built
+// over a given (`reads_given`, `inherited_where_with_given`), and the served
+// copy's field check drops a re-root that loses a field (`fields_not_carried`).
+export function refinesNamedQuery(
+   node:
+      | { base?: { hop: string; sourceID?: string; def?: unknown } }
+      | undefined,
+   map: SourceMap,
+): boolean {
+   let at = node;
+   for (let hops = 0; at && hops < 64; hops++) {
+      const base = at.base;
+      if (!base) return false;
+      if (base.hop === "query") return true;
+      // A refinement between it and the query applies a filter or gate its
+      // table (the query's rows) does not hold: as written.
+      if (!refinesUnfilteredBase(at, map)) return false;
+      at = base.sourceID === undefined ? undefined : map.node(base.sourceID);
    }
-   return schema
-      .filter((c) => !names.has(c.name.toLowerCase()))
-      .map((c) => ({ name: c.name, type: c.type }));
+   return false;
 }
 
 /**
@@ -4356,6 +2797,32 @@ export function refinesUnfilteredBase(
  * place, in order. Two compiles of one query that agree on it return the
  * same columns.
  */
+/**
+ * The top-level field names of one result shape ({@link resultShapeOf}) the
+ * other lacks: `live`'s names not in `served`. Empty when either does not
+ * parse.
+ */
+function namesLacking(live: string, served: string): string[] {
+   const names = (shape: string): string[] | undefined => {
+      try {
+         const parsed: unknown = JSON.parse(shape);
+         if (!Array.isArray(parsed)) return undefined;
+         return parsed.flatMap((f) =>
+            typeof f === "string"
+               ? [f]
+               : f !== null && typeof f === "object"
+                 ? Object.keys(f)
+                 : [],
+         );
+      } catch {
+         return undefined;
+      }
+   };
+   const had = names(served);
+   if (had === undefined) return [];
+   return (names(live) ?? []).filter((n) => !had.includes(n));
+}
+
 export function resultShapeOf(prepared: { resultExplore: unknown }): string {
    type Field = {
       name: string;
@@ -4374,22 +2841,14 @@ export function resultShapeOf(prepared: { resultExplore: unknown }): string {
 }
 
 /**
- * Whether live types a field as a warehouse-native type Malloy has no type
- * of its own for (`sql native`, or `json`): no `type:` declaration of a
- * stored scalar reads back as that.
- */
-function liveTypesAsNative(field: unknown): boolean {
-   const type = (field as { type?: unknown } | undefined)?.type;
-   return type === "sql native" || type === "json";
-}
-
-/**
  * A stored list or struct column's declaration in the shape live answers its
  * field in (`storedMalloyTypeFor`), or undefined when none reads it back as
  * live does: a field live types as `sql native` (a Postgres composite type,
  * stored by DuckDB as a STRUCT), or one holding such a leaf or a `bigint`
- * number live keeps every digit of. Any other column, or one whose field is
- * not known here, keeps the stored type's own declaration.
+ * number live keeps every digit of. A list or record live answers, stored as
+ * a scalar (its text, say), is fitted the same way, so it is left out rather
+ * than declared as that scalar. Any other column, or one whose field is not
+ * known here, keeps the stored type's own declaration.
  */
 function nestedDeclarationOf(
    storedType: string,
@@ -4398,76 +2857,36 @@ function nestedDeclarationOf(
 ): string | undefined {
    const declared = storedMalloyType(storedType);
    if (declared === undefined) return undefined;
-   const nested = declared.startsWith("{") || declared.endsWith("[]");
+   const liveType = (field as { type?: unknown } | undefined)?.type;
+   const nested =
+      declared.startsWith("{") ||
+      declared.endsWith("[]") ||
+      liveType === "array" ||
+      liveType === "record";
    if (!nested || field === undefined) return declared;
    return storedMalloyTypeFor(storedType, field, keepsBigIntegers);
 }
 
-/** What the chained build's text is written from, for one model. */
-interface ChainBuildModel {
-   modelPath: string;
-   modelDef: unknown;
-   context: Parameters<ServedCopyServe["setContext"]>;
-}
-
 /**
- * The served copy's answer to a chained `storage=` build, for the host
- * port's `chainBuildText` (through `Model.chainBuildText` and the facade):
- * the text a downstream builds from on its destination alone, with every
- * stored upstream re-rooted as the served copy re-roots it. It binds exactly
- * the upstream entries the request carries, in a served copy of its own that
- * it discards, so the package's bound tables are neither read nor changed. A
- * binding whose name means another source in this model is not bound, as on
- * the serve path. Undefined when this model does not declare the downstream.
+ * A query-shaped source's output names: each field its query outputs, by the
+ * name it has before its `extend` renames it (`name`, beside `as`). A
+ * dimension the `extend` computes (`e`) is none.
  */
-export function chainBuildText(
-   request: ChainBuildRequest,
-   model: ChainBuildModel,
-): ChainBuildText | undefined {
-   const lift = authorModelLiftContext(
-      model.modelDef,
-      compiledTextReader(model.modelDef, model.context[0]),
-   );
-   if (!lift.sourceNameById.has(request.downstream.sourceID)) return undefined;
-   const entries: Record<string, ManifestEntry> = {};
-   const aliases: Record<string, string[]> = {};
-   const sourceIDs = new Map<string, readonly string[] | undefined>();
-   for (const upstream of request.upstreams) {
-      const address = upstream.entry.sourceEntityId;
-      entries[address] = upstream.entry;
-      const names = Object.keys(upstream.names);
-      for (const name of names) {
-         aliases[name] = names;
-         sourceIDs.set(`${name}\u0000${address}`, upstream.names[name]);
-      }
-   }
-   // Without a plan's sourceIDs a binding names its source by name alone.
-   const known = [...sourceIDs.values()].some((ids) => ids !== undefined);
-   const bindings = deriveServeBindings(
-      entries,
-      aliases,
-      () => request.destination.schema,
-      known
-         ? (name, address) => [
-              ...(sourceIDs.get(`${name}\u0000${address}`) ?? []),
-           ]
-         : undefined,
-   ).filter(
-      (b) =>
-         b.destinationName === request.destination.name &&
-         b.kind !== "rollup" &&
-         bindingServesModelSource(b, lift.contents),
-   );
-   const copy = new ServedCopyServe({
-      modelPath: () => model.modelPath,
-      modelDef: () => model.modelDef,
-      // Nothing is compiled here: the build compiles the text on its session.
-      serveDestinationConfig: () => undefined,
-      quiet: true,
-      readsStoredIntegers: true,
+function queryOutputNames(fields: readonly unknown[] | undefined): string[] {
+   return (fields ?? []).flatMap((f) => {
+      const { name, e, join, type } = (f ?? {}) as {
+         name?: unknown;
+         e?: unknown;
+         join?: unknown;
+         type?: unknown;
+      };
+      return typeof name === "string" &&
+         e === undefined &&
+         join === undefined &&
+         type !== "turtle"
+         ? [name]
+         : [];
    });
-   copy.setContext(...model.context);
-   return copy.chainBuildFiles(request.downstream.sourceID, bindings);
 }
 
 /** Whether a stale binding stores a source on `chain` (the queried source's). */
@@ -4487,10 +2906,14 @@ export function staleOnChain(
  * from the base its query runs on, `ev_ny -> { … }`) reads in another zone
  * than it was built in (its query's stage zone ends with the
  * query, and its own applies only at read, not to the query that built the
- * table), so each such column is left out (`leftOut`) and a query reading it
- * answers live. Otherwise the columns stay (`restated`), built in the
- * source's own zone, and a query that reads one in another zone is declined
- * (`checkZonedColumns`).
+ * table). With `restatesStageZoned`, when its query's stages computed in one
+ * zone ({@link queryStageZone}), each such column stays, restated
+ * (`stageZoned`), and a query reads one only where it truncates it again in
+ * that zone (`checkZonedColumns`): `DATE_TRUNC` of a value already truncated
+ * in a zone, in that zone, is that value. Otherwise each is left out
+ * (`leftOut`) and a query reading it answers live. A source with no zone
+ * keeps its columns (`restated`), built in the source's own zone, and a
+ * query that reads one in another zone is declined (`checkZonedColumns`).
  */
 function zonedTruncations(
    columns: readonly ServedColumn[],
@@ -4498,7 +2921,13 @@ function zonedTruncations(
    fieldsByName: ReadonlyMap<string, unknown>,
    /** The zone the source's chain sets, which its query's stage inherits. */
    chainZone?: string,
-): { columns: ServedColumn[]; leftOut: string[]; restated: string[] } {
+   restatesStageZoned = false,
+): {
+   columns: ServedColumn[];
+   leftOut: string[];
+   restated: string[];
+   stageZoned?: { zone: string | undefined; names: string[] };
+} {
    const truncation = (c: ServedColumn) => {
       const type = (fieldsByName.get(c.name) as { type?: unknown } | undefined)
          ?.type;
@@ -4514,119 +2943,20 @@ function zonedTruncations(
    if (queryShaped === undefined || !(queryTimezoneOf(def) ?? chainZone)) {
       return { columns: [...columns], leftOut: [], restated: truncated };
    }
+   const stage = restatesStageZoned ? queryStageZone(def) : undefined;
+   if (stage !== undefined) {
+      return {
+         columns: [...columns],
+         leftOut: [],
+         restated: [],
+         ...(truncated.length > 0
+            ? { stageZoned: { zone: stage.zone, names: truncated } }
+            : {}),
+      };
+   }
    return {
       columns: columns.filter((c) => !truncation(c)),
       leftOut: truncated,
       restated: [],
    };
-}
-
-/**
- * A query that reads a table's zone-dependent column (a stored computed
- * dimension, a restated timestamp truncation) in another zone than the table
- * was built in ({@link readsInAnotherZone}) is answered live. Decided per
- * column: a query that reads none of them stays on the table, whatever zone it
- * reads in. A column of the table the query runs on is read by a field path of
- * one name; a joined table's, by a longer path ending in its name (an
- * unrelated field of the same name is declined too, never served wrong).
- * Fails closed on a query whose field reads cannot be listed.
- */
-async function checkZonedColumns(
-   attempt: AnswerAttempt,
-   tablesRead: readonly Binding[],
-): Promise<void> {
-   const { compiled, decline, prepared } = attempt;
-   const zonedOf = (b: Binding) =>
-      compiled.zonedColumns?.get(b.sourceIDs?.[0] ?? "");
-   const zoned = tablesRead.filter((b) => zonedOf(b) !== undefined);
-   if (zoned.length === 0) return;
-   const view = await prepared();
-   const zones = readZonesOf(compiled, view);
-   const elsewhere = zoned.filter((b) =>
-      readsInAnotherZone(compiled, zones, b),
-   );
-   if (elsewhere.length === 0) return;
-   const usage = queryFieldUsagePaths(view);
-   if (usage === undefined) {
-      decline(ZONED_COLUMN_REASON, "served_copy_time_zone");
-   }
-   // A table reached only through one of the query's source's joins is read
-   // by a path through that join, never by a field path of one name. Any
-   // other table may be the query's own (an extension of a table-backed or
-   // query-shaped source names no base to tell), so any path may read it.
-   const joinedOnly = joinedOnlyIDs(compiled, view, zones);
-   for (const b of elsewhere) {
-      const names = zonedOf(b) ?? new Set<string>();
-      const joined = joinedOnly.has(b.sourceIDs?.[0] ?? "");
-      if (
-         usage!.some(
-            (p) =>
-               (p.length > 1 || !joined) && readsColumn(names, p[p.length - 1]),
-         )
-      ) {
-         decline(ZONED_COLUMN_REASON, "served_copy_time_zone");
-      }
-   }
-}
-
-/**
- * The `sourceID`s the query's source reaches only through one of its own
- * joins: on a joined source's chain, and not on its own.
- */
-function joinedOnlyIDs(
-   compiled: Compiled,
-   view: Pick<PreparedQueryView, "structRef">,
-   zones: ReadZones | undefined,
-): Set<string> {
-   const out = new Set<string>();
-   if (zones === undefined) return out;
-   try {
-      const struct = resolveStructRefSource<{ fields?: unknown[] }>(
-         view.structRef as never,
-         compiled.modelDef as never,
-      );
-      const map = SourceMap.of(compiled.modelDef);
-      for (const f of struct?.fields ?? []) {
-         if ((f as { join?: unknown }).join === undefined) continue;
-         for (const id of map.chainOf(f)) {
-            if (!zones.chain.has(id)) out.add(id);
-         }
-      }
-   } catch {
-      out.clear();
-   }
-   return out;
-}
-
-/**
- * Whether a field path's last name reads one of `names`: the column itself,
- * or a restated truncation's stored column under the internal name the
- * served copy renames it to (`<name>__stored`, `__stored_2`, …), which a
- * wildcard reads.
- */
-function readsColumn(
-   names: ReadonlySet<string>,
-   field: string | undefined,
-): boolean {
-   if (field === undefined) return false;
-   return [...names].some((n) => {
-      const internal = `${n}__stored`;
-      return (
-         field === n ||
-         field === internal ||
-         (field.startsWith(`${internal}_`) &&
-            /^\d+$/.test(field.slice(internal.length + 1)))
-      );
-   });
-}
-
-/**
- * Whether two query time zones are one: unset is `'UTC'`, Malloy's default,
- * which compiles to the same SQL. Only that spelling: an alias such as
- * `'Etc/UTC'` is another zone, since a dialect may not know it (MySQL without
- * its time zone tables converts it to NULL).
- */
-function sameZone(a: string | undefined, b: string | undefined): boolean {
-   const utc = (z: string | undefined) => (z === "UTC" ? undefined : z);
-   return utc(a) === utc(b);
 }

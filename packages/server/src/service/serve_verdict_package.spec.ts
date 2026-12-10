@@ -29,10 +29,9 @@ import {
 } from "./materialization/package_materialization";
 import { MATERIALIZATION_UNREACHABLE_CODE } from "./materialization/serve/serve_verdict";
 import { recordConnectionsAsForTests } from "./connection_type";
+import { contractFor } from "../test_helpers/contract_fixture";
 
-// The package sandbox stands in for a warehouse in these fixtures: a
-// `storage=` build cannot read the sandbox, and the plan refuses a `storage=`
-// source on it (storage_source_unsupported).
+// The package sandbox stands in for a warehouse in these fixtures.
 let restoreConnectionTypes: () => void;
 beforeAll(() => {
    restoreConnectionTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
@@ -42,10 +41,10 @@ afterAll(() => restoreConnectionTypes());
 const ROWS = `duckdb.sql("select * from (values (1, 'east', 10), (2, 'west', 20)) as t(id, region, amount)")`;
 
 const ORDERS = `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
 
 source: orders_public is orders extend {
@@ -78,10 +77,10 @@ describe("a package's serve verdicts", () => {
          "orders.malloy": ORDERS,
          "index.malloy": `import "orders.malloy"\nexport { orders_public }\n`,
       });
-      const verdicts = byName(loaded.pkg.getServeVerdicts());
+      const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
       expect(verdicts.orders).toMatchObject({
-         tier: "colocated",
-         verdict: "not_built",
+         tier: "database",
+         verdict: "awaiting_build",
       });
       expect(verdicts.staging).toMatchObject({
          verdict: "live",
@@ -102,18 +101,78 @@ describe("a package's serve verdicts", () => {
 
    it("finds every source reached when nothing is curated", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
-      const verdicts = loaded.pkg.getServeVerdicts();
-      // orders_public extends a persisted source, so it inherits #@ persist.
+      const verdicts = loaded.pkg.materialization().serveVerdicts();
+      // orders_public only extends a persisted source: it has no table of
+      // its own, and is served through orders' table.
       expect(verdicts.map((v) => [v.sourceName, v.verdict])).toEqual([
-         ["orders", "not_built"],
-         ["orders_public", "not_built"],
-         ["staging", "not_built"],
+         ["orders", "awaiting_build"],
+         ["staging", "awaiting_build"],
       ]);
       expect(
          (loaded.pkg.getPackageMetadata().warnings ?? []).some(
             (w) => w.code === MATERIALIZATION_UNREACHABLE_CODE,
          ),
       ).toBe(false);
+   });
+
+   it("reads which entry points reach a source past an empty or markdown-only notebook", async () => {
+      loaded = await loadTempPackage({
+         "orders.malloy": ORDERS,
+         "empty.malloynb": "",
+         "notes.malloynb": ">>>markdown\n# Notes\nProse only.\n",
+      });
+      const models = (loaded.pkg as unknown as { models: Map<string, object> })
+         .models;
+      const verdicts = (
+         loaded.pkg.materialization() as unknown as {
+            verdicts: {
+               entryPointIndex(models: Map<string, object>): unknown;
+            };
+         }
+      ).verdicts;
+      // Neither notebook has a model definition. Before, either one left the
+      // whole index unknown, which silences `unreachable` and the gate check.
+      expect(verdicts.entryPointIndex(models)).toBeDefined();
+      expect(
+         loaded.pkg
+            .materialization()
+            .serveVerdicts()
+            .map((v) => [v.sourceName, v.verdict]),
+      ).toEqual([
+         ["orders", "awaiting_build"],
+         ["staging", "awaiting_build"],
+      ]);
+   });
+
+   it("leaves which entry points reach a source unknown past a model that failed to compile", async () => {
+      loaded = await loadTempPackage({
+         "orders.malloy": ORDERS,
+         "empty.malloynb": "",
+      });
+      const models = (loaded.pkg as unknown as { models: Map<string, object> })
+         .models;
+      // A load refuses a model that does not compile, so stand one in: a
+      // placeholder a failed reload leaves has no definition and names
+      // nothing, as an empty notebook does, but carries its error.
+      const placeholder = loaded.pkg.getModel("empty.malloynb")!;
+      const failed = spyOn(placeholder, "getCompilationError").mockReturnValue(
+         new Error("did not compile"),
+      );
+      const verdicts = (
+         loaded.pkg.materialization() as unknown as {
+            verdicts: {
+               buildEntryPointIndex(models: Map<string, object>): unknown;
+            };
+         }
+      ).verdicts;
+      try {
+         // Unknown, not empty: a source it might reach is never called
+         // unreachable on its account.
+         expect(verdicts.buildEntryPointIndex(models)).toBeUndefined();
+      } finally {
+         failed.mockRestore();
+      }
+      expect(verdicts.buildEntryPointIndex(models)).toBeDefined();
    });
 
    it("reaches a source only an exported query-source or join reads", async () => {
@@ -127,9 +186,9 @@ source: joined is ${ROWS} extend {
 export { by_region, joined }
 `,
       });
-      const verdicts = byName(loaded.pkg.getServeVerdicts());
-      expect(verdicts.staging.verdict).toBe("not_built");
-      expect(verdicts.orders.verdict).toBe("not_built");
+      const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
+      expect(verdicts.staging.verdict).toBe("awaiting_build");
+      expect(verdicts.orders.verdict).toBe("awaiting_build");
    });
 
    it("reaches a source only a published named query reads", async () => {
@@ -140,8 +199,8 @@ query: top_regions is staging -> { group_by: region; aggregate: t is total.sum()
 export { orders_public, top_regions }
 `,
       });
-      const verdicts = byName(loaded.pkg.getServeVerdicts());
-      expect(verdicts.staging.verdict).toBe("not_built");
+      const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
+      expect(verdicts.staging.verdict).toBe("awaiting_build");
       expect(
          (loaded.pkg.getPackageMetadata().warnings ?? []).some(
             (w) => w.code === MATERIALIZATION_UNREACHABLE_CODE,
@@ -153,31 +212,35 @@ export { orders_public, top_regions }
       const GATED = `##! experimental { persistence givens }
 given: ROLE :: string[]
 
-#@ persist name="orders_t" storage="lake"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 #(authorize) 'finance' in $ROLE
 source: secure_orders is orders -> { select: * }
 `;
 
-      it("sends a stored source live when every published entry point over it is gated", async () => {
+      // g-mixed (question 14): an ungated table read only through gated
+      // entry points is a G3 table: the gate is grafted on the answer, so
+      // the verdict is that it serves.
+      it("serves a stored source holding only ungated rows when every published entry point over it is gated (g-mixed)", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          loaded = await loadTempPackage({
             "orders.malloy": GATED,
             "index.malloy": `import "orders.malloy"\nexport { secure_orders }\n`,
          });
-         expect(byName(loaded.pkg.getServeVerdicts()).orders).toMatchObject({
-            tier: "storage",
-            verdict: "live",
-            reason: "row_level_gate",
+         expect(
+            byName(loaded.pkg.materialization().serveVerdicts()).orders,
+         ).toMatchObject({
+            tier: "database",
+            verdict: "awaiting_build",
          });
       });
 
       it("serves it under G3 when the gated entry point shares its table, as an extension that inherits the annotation does", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          // `secure_orders` inherits `#@ persist` and stores into the same
          // table under its own lock: plan admits that table past it.
@@ -188,21 +251,45 @@ source: secure_orders is orders -> { select: * }
             ),
             "index.malloy": `import "orders.malloy"\nexport { secure_orders }\n`,
          });
-         expect(byName(loaded.pkg.getServeVerdicts()).orders).toMatchObject({
-            tier: "storage",
-            verdict: "not_built",
+         expect(
+            byName(loaded.pkg.materialization().serveVerdicts()).orders,
+         ).toMatchObject({
+            tier: "database",
+            verdict: "awaiting_build",
+         });
+      });
+
+      it("serves it when the only entry point is a named query over a gated source written inline (g-mixed)", async () => {
+         restoreSettings = installSettings({
+            env: {},
+         }).restore;
+         // The query's run target extends the gated source in place, so it
+         // has no name of its own: its gate is the one it inherits, as the
+         // router's walk finds it.
+         loaded = await loadTempPackage({
+            "orders.malloy": GATED,
+            "index.malloy": `import "orders.malloy"
+query: by_one is secure_orders extend { dimension: one is 1 } -> { group_by: one }
+export { by_one }
+`,
+         });
+         expect(
+            byName(loaded.pkg.materialization().serveVerdicts()).orders,
+         ).toMatchObject({
+            tier: "database",
+            verdict: "awaiting_build",
          });
       });
 
       it("serves it when an ungated entry point reaches it too", async () => {
          restoreSettings = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          // Nothing curated: `orders` itself is queryable, with no gate.
          loaded = await loadTempPackage({ "orders.malloy": GATED });
-         expect(byName(loaded.pkg.getServeVerdicts()).orders.verdict).toBe(
-            "not_built",
-         );
+         expect(
+            byName(loaded.pkg.materialization().serveVerdicts()).orders.verdict,
+         ).toBe("awaiting_build");
       });
    });
 
@@ -219,12 +306,11 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
       const warnings = loaded.pkg.getPackageMetadata().warnings ?? [];
       const refused = warnings.filter((w) => w.code === "persist-not-built");
       expect(refused).toHaveLength(1);
-      expect(refused[0]).toMatchObject({ subject: "orders", severity: "warn" });
-      // Its former code, beside it with the same message, for one release.
-      const alias = warnings.filter((w) => w.code === "persist-source-refused");
-      expect(alias).toEqual([
-         { ...refused[0], code: "persist-source-refused" },
-      ]);
+      expect(refused[0]).toMatchObject({
+         subject: "orders",
+         severity: "warn",
+         reason: "reads_given",
+      });
    });
 
    // GET …/status reads the verdicts on every poll: the entry-point walk is
@@ -234,7 +320,7 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          "orders.malloy": ORDERS,
          "index.malloy": `import "orders.malloy"\nexport { orders_public }\n`,
       });
-      const first = loaded.pkg.getServeVerdicts();
+      const first = loaded.pkg.materialization().serveVerdicts();
       const models = [
          ...(
             loaded.pkg as unknown as { models: Map<string, object> }
@@ -245,7 +331,7 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
       );
       try {
          for (let i = 0; i < 3; i++) {
-            expect(loaded.pkg.getServeVerdicts()).toEqual(first);
+            expect(loaded.pkg.materialization().serveVerdicts()).toEqual(first);
          }
          for (const spy of spies) expect(spy).not.toHaveBeenCalled();
       } finally {
@@ -253,38 +339,25 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
       }
    });
 
-   it("follows a bind: a colocated source serves once its table is bound", async () => {
+   it("follows a bind: a database source serves once its table is bound", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       const plan = loaded.pkg.getBuildPlan();
       const orders = Object.values(plan?.sources ?? {}).find(
          (s) => s.name === "orders",
       );
       expect(orders).toBeDefined();
-      loaded.pkg.bindColocatedServeManifest({
-         [orders!.sourceEntityId]: { tableName: "orders_t" },
+      await loaded.pkg.materialization().bindCompiled({
+         database: {
+            [orders!.sourceEntityId]: {
+               tableName: "orders_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+            },
+         },
       });
-      const verdicts = byName(loaded.pkg.getServeVerdicts());
+      const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
       expect(verdicts.orders.verdict).toBe("serves");
-      expect(verdicts.staging.verdict).toBe("not_built");
-   });
-
-   it("serves nothing from storage while PERSIST_STORAGE_MODE is off", async () => {
-      restoreSettings = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
-      }).restore;
-      loaded = await loadTempPackage({
-         "orders.malloy": ORDERS.replace(
-            '#@ persist name="orders_t"',
-            '#@ persist name="orders_t" storage="lake"',
-         ),
-      });
-      const verdicts = byName(loaded.pkg.getServeVerdicts());
-      expect(verdicts.orders).toMatchObject({
-         tier: "storage",
-         verdict: "live",
-         reason: "storage_mode",
-      });
-      expect(verdicts.staging.tier).toBe("colocated");
+      expect(verdicts.staging.verdict).toBe("awaiting_build");
    });
 });
 
@@ -301,10 +374,7 @@ describe("a serve verdict that cannot be computed", () => {
          models: () => new Map([["m.malloy", broken]]),
          packageName: () => "pkg",
       } as unknown as PackageMaterializationOwner);
-      (materialization as unknown as { buildPlan: unknown }).buildPlan = {
-         graphs: [],
-         sources: {},
-      };
+      materialization.plan.buildPlan = { graphs: [], sources: {} };
       const warn = spyOn(logger, "warn");
       try {
          expect(materialization.serveVerdicts()).toEqual([]);
@@ -327,15 +397,12 @@ describe("the deployment facts (P13) on the memoized path-report verdicts", () =
    it("re-reads a fact that changes under a loaded package, with no reload", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       let canHold: boolean | undefined = true;
-      loaded.pkg.setDeploymentFacts({
-         destinationNames: () => [],
+      loaded.pkg.materialization().setDeploymentFacts({
          connectionCanHoldTable: () => canHold,
       });
-      const materialization = (
-         loaded.pkg as unknown as { materialization: PackageMaterialization }
-      ).materialization;
+      const materialization = loaded.pkg.materialization();
       const reasons = () =>
-         [...(materialization.materializedTableCatalog().sourceVerdicts ?? [])]
+         [...(materialization.verdicts.tableCatalog().sourceVerdicts ?? [])]
             .filter(([, v]) => v.sourceName === "orders")
             .map(([, v]) => v.reason);
 

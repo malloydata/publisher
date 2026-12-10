@@ -5,7 +5,7 @@
  * Which names share one stored table, and which of a plan's sources a
  * manifest entry stands for, matched by name and content address.
  *
- * Read by the build's plan facts (run/materialization_run_support.ts) and by
+ * Read by the build's plan facts (run/build_upstreams.ts) and by
  * the facade when it derives serve bindings. A name declared at more than one
  * address is never an alias; a source matches an entry only at the exact
  * address its plan computed.
@@ -18,8 +18,7 @@
  * the build plan's sources (keyed by sourceID).
  *
  * Both sides of the comparison come from this server's compile: the plan's
- * sourceIDs here, and each model's `contents[name].sourceID` in
- * {@link bindingServesModelSource}. A sourceID embeds an absolute model URL, so
+ * sourceIDs here, and each model's `contents[name].sourceID`. A sourceID embeds an absolute model URL, so
  * one from another process would not compare; matching the manifest entry to
  * the plan by name and content address is what lets a binding the host supplied
  * carry this server's identity.

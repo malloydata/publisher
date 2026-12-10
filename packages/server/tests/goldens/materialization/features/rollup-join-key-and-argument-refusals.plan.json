@@ -1,0 +1,268 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": [],
+          "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy": []
+        },
+        "order": [
+          "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy",
+          "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy": "rollup"
+    },
+    "materializePlans": {},
+    "rollupPlans": {
+      "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "lines",
+        "baseGated": false,
+        "baseSourceID": "lines@<pkg>/m.malloy",
+        "baseSourceName": "lines",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "order_id"
+        ],
+        "internalGrain": [],
+        "keyCheck": {
+          "keyColumn": "order_id",
+          "sql": "SELECT \n   base.\"order_id\" as \"order_id\",\n   COUNT(1) as \"key_rows__check\"\nFROM (\n  SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n         sku, CAST(qty AS BIGINT) AS qty\n  FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"order_id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+        },
+        "measures": [
+          {
+            "name": "qty_total",
+            "partialName": "qty_total__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "parentKeyChecks": [
+          {
+            "connectionName": "duckdb",
+            "keyColumn": "line_id",
+            "sourceID": "lines@<pkg>/m.malloy",
+            "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"line_id\" as \"key__check\",\n     COUNT(1) as \"key_rows__check\"\n  FROM (\n    SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n           sku, CAST(qty AS BIGINT) AS qty\n    FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n  ) as base\n  GROUP BY 1\n)\nSELECT \n   base.\"key__check\" as \"key__check\"\nFROM __stage0 as base\nWHERE (base.\"key_rows__check\">1) or (base.\"key__check\" IS NULL)\nLIMIT 1\n"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "qty_total__partial",
+              "kind": "partial",
+              "reaggregate": "sum"
+            },
+            "name": "qty_total",
+            "partials": [
+              {
+                "column": "qty_total__partial",
+                "leaf": {
+                  "aggregate": "sum",
+                  "expr": {
+                    "args": [],
+                    "fn": "sum",
+                    "kind": "method",
+                    "path": [
+                      "qty"
+                    ]
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "qty"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "lines__rollup__order_id__906dde44",
+        "variant": true
+      },
+      "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "lines_in",
+        "baseGated": false,
+        "baseSourceID": "lines_in@<pkg>/m.malloy",
+        "baseSourceName": "lines_in",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "order_id"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "qty_total",
+            "partialName": "qty_total__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "parentKeyChecks": [
+          {
+            "connectionName": "duckdb",
+            "keyColumn": "id",
+            "sourceID": "orders_args@<pkg>/m.malloy",
+            "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"id\" as \"key__check\",\n     COUNT(1) as \"key_rows__check\"\n  FROM (\n    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n           region, status,\n           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n           CAST(order_date AS DATE) AS order_date,\n           CAST(created_at AS TIMESTAMP) AS created_at,\n           CAST(\"order\" AS BIGINT) AS \"order\"\n    FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n  ) as base\n  GROUP BY 1\n)\nSELECT \n   base.\"key__check\" as \"key__check\"\nFROM __stage0 as base\nWHERE (base.\"key_rows__check\">1) or (base.\"key__check\" IS NULL)\nLIMIT 1\n"
+          },
+          {
+            "connectionName": "duckdb",
+            "keyColumn": "id",
+            "sourceID": "orders_defaults@<pkg>/m.malloy",
+            "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"id\" as \"key__check\",\n     COUNT(1) as \"key_rows__check\"\n  FROM (\n    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n           region, status,\n           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n           CAST(order_date AS DATE) AS order_date,\n           CAST(created_at AS TIMESTAMP) AS created_at,\n           CAST(\"order\" AS BIGINT) AS \"order\"\n    FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n  ) as base\n  GROUP BY 1\n)\nSELECT \n   base.\"key__check\" as \"key__check\"\nFROM __stage0 as base\nWHERE (base.\"key_rows__check\">1) or (base.\"key__check\" IS NULL)\nLIMIT 1\n"
+          },
+          {
+            "connectionName": "duckdb",
+            "keyColumn": "line_id",
+            "sourceID": "lines_in@<pkg>/m.malloy",
+            "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"line_id\" as \"key__check\",\n     COUNT(1) as \"key_rows__check\"\n  FROM (\n    SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n           sku, CAST(qty AS BIGINT) AS qty\n    FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n  ) as base\n  WHERE base.\"sku\"='sku-1'\n  GROUP BY 1\n)\nSELECT \n   base.\"key__check\" as \"key__check\"\nFROM __stage0 as base\nWHERE (base.\"key_rows__check\">1) or (base.\"key__check\" IS NULL)\nLIMIT 1\n"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "qty_total__partial",
+              "kind": "partial",
+              "reaggregate": "sum"
+            },
+            "name": "qty_total",
+            "partials": [
+              {
+                "column": "qty_total__partial",
+                "leaf": {
+                  "aggregate": "sum",
+                  "expr": {
+                    "args": [],
+                    "fn": "sum",
+                    "kind": "method",
+                    "path": [
+                      "qty"
+                    ]
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "qty"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "lines_in__rollup__order_id__167673e5",
+        "variant": true
+      }
+    },
+    "sourceGateOutcomes": {
+      "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {},
+        "columns": [
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "qty_total__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "lines__rollup__order_id__906dde44",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "lines",
+          "grainDimensions": [
+            "order_id"
+          ],
+          "measures": [
+            "qty_total"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91",
+        "sourceID": "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:fe69180d79e5b9a9"
+      },
+      "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {},
+        "columns": [
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "qty_total__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "lines_in__rollup__order_id__167673e5",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "lines_in",
+          "grainDimensions": [
+            "order_id"
+          ],
+          "measures": [
+            "qty_total"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0",
+        "sourceID": "lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:e3e3dc99debcb179"
+      }
+    }
+  }
+}

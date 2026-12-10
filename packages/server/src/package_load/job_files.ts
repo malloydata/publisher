@@ -2,15 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What one package load shares across the `.malloy` models it compiles
- * (#1566).
- *
- * Each model used to compile in a Runtime of its own, so every file that
- * imports another re-read and re-translated it. A root `index.malloy` that
- * imports every model translated the whole package a second time, and all of
- * it ran at once on the load worker's one thread: the slowest translations
- * of a large package took most of a minute, and the pool's other loads queued
- * behind it.
+ * What one package load shares across the `.malloy` models it compiles,
+ * so a file that another imports is translated once: without it a root
+ * `index.malloy` that imports every model translates the whole package a
+ * second time, all on the load worker's one thread.
  *
  * Here one store of translations serves every model's imports (see
  * ModelCacheView), so each file is translated once per load, and each model
@@ -24,12 +19,17 @@ import {
    type URLReader,
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
+import { createHash } from "crypto";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MODEL_FILE_SUFFIX } from "../constants";
 import { dataStylesForFile } from "../data_styles";
 
-type TextReader = { readURL: (url: URL) => Promise<string> };
+type TextReader = {
+   readURL: (url: URL) => Promise<string>;
+   /** The text a url was read as before a rewrite: what the load records. */
+   original?: (url: URL) => string | undefined;
+};
 
 /**
  * A model whose imports come from the cache never reads them, so what a
@@ -41,10 +41,18 @@ type TextReader = { readURL: (url: URL) => Promise<string> };
 export interface JobFiles {
    /** Reads each URL once, however many models ask for it at once. */
    reader: TextReader;
-   /** Every text read in the load, by URL. */
+   /** Every text read in the load, by URL: each file's own text. */
    texts: Map<string, string>;
+   /**
+    * The text the compiler was handed for a file the load re-rooted (an
+    * extract's readers), by URL; the IR's locations index it, not the
+    * file's own text. Absent for a file read as it is.
+    */
+   compiledTexts: Map<string, string>;
    /** Each file's own `--! styles` data styles, by URL. */
    stylesByUrl: Map<string, DataStyles>;
+   /** The sha256 of each notebook's text, by `urlKey`; kept out of `texts` so no digest-keyed serving decision reads it. */
+   notebookShas: Map<string, string>;
    /**
     * The load's translations, by URL as Malloy spells it; give each model a
     * ModelCacheView over them.
@@ -61,6 +69,7 @@ export interface JobFiles {
 
 export function jobFiles(inner: TextReader): JobFiles {
    const texts = new Map<string, string>();
+   const compiledTexts = new Map<string, string>();
    const stylesByUrl = new Map<string, DataStyles>();
    const reads = new Map<string, Promise<string>>();
    const reader: TextReader = {
@@ -70,7 +79,11 @@ export function jobFiles(inner: TextReader): JobFiles {
          if (!read) {
             read = (async () => {
                const contents = await inner.readURL(url);
-               texts.set(key, contents);
+               // The file's own text, never a rewrite of it; a rewrite is
+               // kept apart, for slicing the IR's locations out of.
+               const own = inner.original?.(url) ?? contents;
+               texts.set(key, own);
+               if (own !== contents) compiledTexts.set(key, contents);
                stylesByUrl.set(
                   key,
                   await dataStylesForFile(key, contents, inner as URLReader),
@@ -87,7 +100,9 @@ export function jobFiles(inner: TextReader): JobFiles {
    return {
       reader,
       texts,
+      compiledTexts,
       stylesByUrl,
+      notebookShas: new Map<string, string>(),
       models: new Map<string, CachedModel>(),
       imported: new Set<string>(),
       stats: { stored: 0, reused: 0 },
@@ -136,11 +151,11 @@ function decodedUrl(url: string): string {
  * nothing imports (a root `index.malloy`, a report) would never be read back,
  * and is often the package's largest. A file that is not a package model (an
  * import from outside the package, a dotfile) is translated by each importer,
- * as before the cache, so each importer reports its problems: one cached by
+ * so each importer reports its problems: one cached by
  * its first importer would report them nowhere if that importer then failed.
  * That costs reuse: a package built around a shared file outside its models
  * (a `.lib/` dotfile imported by many models) translates it once per
- * importer, as it did before #1566.
+ * importer.
  *
  * It keeps its own store rather than a Malloy `CacheManager`: within a load
  * the files cannot change, so the `CacheManager`'s invalidation checks (a
@@ -197,24 +212,52 @@ export class ModelCacheView extends CacheManager {
 
 /**
  * The texts a model's own compile read, by file path: its file and the files
- * it imports, as a Runtime of its own captured them. The entity plan splits
- * each one into lines, so it is given only these rather than every file the
- * load read.
+ * it imports, as the compiler was handed them (a re-rooted file's rewrite,
+ * which the IR's locations index). The entity plan splits each one into
+ * lines, so it is given only these rather than every file the load read.
  */
 export function modelFileTexts(
-   files: Pick<JobFiles, "texts">,
+   files: Pick<JobFiles, "texts" | "compiledTexts">,
    modelUrl: string,
    dependencies: unknown,
 ): Map<string, string> {
    const byPath = new Map<string, string>();
    for (const url of [modelUrl, ...importReadOrder(dependencies)]) {
       const key = urlKey(url);
-      const text = files.texts.get(key);
+      const text = files.compiledTexts.get(key) ?? files.texts.get(key);
       if (text !== undefined && key.startsWith("file:")) {
          byPath.set(fileURLToPath(key), text);
       }
    }
    return byPath;
+}
+
+/**
+ * The sha256 of every `file:` text the load read, by {@link urlKey}: what each
+ * compile read, failed ones included (first read wins, so every model of one
+ * load reads the same text). See `LoadPackageResult.fileDigests`.
+ */
+export function fileTextDigests(
+   files: Pick<JobFiles, "texts">,
+): Record<string, string> {
+   const digests: Record<string, string> = {};
+   for (const [url, text] of files.texts) {
+      const key = urlKey(url);
+      if (!key.startsWith("file:")) continue;
+      digests[key] = createHash("sha256").update(text).digest("hex");
+   }
+   return digests;
+}
+
+/**
+ * The {@link urlKey} of every file a compiled model read: its own file and
+ * each file it imports, transitively (`modelDef.dependencies`).
+ */
+export function modelReadKeys(
+   modelUrl: string,
+   dependencies: unknown,
+): string[] {
+   return [modelUrl, ...importReadOrder(dependencies)].map(urlKey);
 }
 
 /**
@@ -241,7 +284,8 @@ export function dataStylesForModel(
  * its whole subtree before the next (`ImportsAndTablesStep` in
  * `lang/parse-malloy`): a pre-order walk that lists a node's imports before
  * descending into them, reading each URL and descending into each file once.
- * This models Malloy's internals; the pool spec pins it against real loads.
+ * This models Malloy's internals; the pool and load-shapes specs pin it
+ * against real loads.
  */
 export function importReadOrder(tree: unknown): string[] {
    const order: string[] = [];

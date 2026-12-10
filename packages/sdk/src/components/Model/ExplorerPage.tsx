@@ -31,9 +31,7 @@ import { useModelData } from "./useModelData";
 /**
  * The model page on a server whose `PUBLISHER_MODEL_PAGE` is `explorer`, the
  * default: the Malloy Explorer over the model's sources, and its named
- * queries. The Explorer writes the queries it builds back to Malloy text
- * through `@malloydata/malloy-interfaces`, which puts a string value in
- * unescaped, so a drilled value holding a double quote rewrites its query.
+ * queries.
  */
 export function ExplorerPage({
    onChange,
@@ -44,7 +42,7 @@ export function ExplorerPage({
    onGivensChange,
 }: ModelProps) {
    const { modelPath } = parseResourceUri(resourceUri);
-   const { data, isError, isLoading, error } = useModelData(resourceUri);
+   const { data, isLoadingError, isLoading, error } = useModelData(resourceUri);
    const [dialogOpen, setDialogOpen] = React.useState(false);
    const [sharedQuery, setSharedQuery] = React.useState<
       QueryExplorerResult | undefined
@@ -82,7 +80,8 @@ export function ExplorerPage({
       return <Loading text="Fetching Model..." />;
    }
 
-   if (isError) {
+   // A failed refetch keeps the model already on screen.
+   if (isLoadingError) {
       console.log("error", error);
       return <ApiErrorDisplay error={error} context={`Model > ${modelPath}`} />;
    }

@@ -26,11 +26,6 @@
  * location comes from the compiled model (a top-level source's range starts
  * after `source: ` and covers `<name> is <definition>`), and every emitted name
  * and string goes through `malloy_text.ts`.
- *
- * `<alias>` is a connection name only the server knows (see
- * served_copy_config.ts), so an author's file can never name a storage
- * destination: the served copy reaches the destination only through
- * `virtual()` handles the server mapped.
  */
 
 import {
@@ -39,12 +34,14 @@ import {
    nowComparison,
    stringLiteral,
 } from "../../malloy_text";
+import { governanceRouteOf } from "../../annotation_reader";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
-import { storedMalloyType, storedTypeText } from "../stored_column_types";
+import { storedMalloyType } from "../stored_column_types";
 
 export { storedMalloyType };
 import {
+   afterModelHeader,
    declarationSpans,
    declaredBaseName,
    dropDimensions,
@@ -55,12 +52,11 @@ import {
    rewriteDimensions,
 } from "../text/declaration_text";
 import {
-   isName,
    lexAll,
-   offsetOf,
    statementHead,
    statementStarts,
-} from "../text/malloy_lexer";
+} from "../../malloy_lexer_core";
+import { isName, offsetOf } from "../text/malloy_lexer";
 import {
    dropJoinDefinition,
    inlinedJoinRenames,
@@ -95,7 +91,7 @@ export interface Reroot {
    range: ServedCopyRange;
    /** The source's name in its declaring file. */
    sourceName: string;
-   /** The connection name the served copy reaches the destination by. */
+   /** The connection the stored table is read on: its source's own. */
    connectionAlias: string;
    /** The virtualMap handle for the stored table. */
    virtualHandle: string;
@@ -111,7 +107,7 @@ export interface Reroot {
    zone?: string;
    /**
     * The stored table's columns, under the author's spelling (a hidden one
-    * with its access modifier, P3), each with
+    * with its access modifier), each with
     * the annotation lines its field carries (`#(doc) "…"`, `#(classification)
     * …`), written on the field in the `type:` so they read back on it.
     */
@@ -144,13 +140,20 @@ export interface Reroot {
    /**
     * The trailing `extend` runs of the bases the source is built from in this
     * file, root first, as their own declarations wrote them
-    * (kept_ancestors.ts). For an extension table (P10), whose table holds
+    * (kept_ancestors.ts). For an extension table, whose table holds
     * every one of their rows and stored columns, and for a source whose bases
-    * declare a measure, view or join it inherits (G8). The re-root keeps their
+    * declare a measure, view or join it inherits. The re-root keeps their
     * blocks ahead of its own, and their measures, joins and views stay the
     * source's.
     */
    keptBlocks?: string;
+   /**
+    * The selective imports the kept blocks need in this file: a name a base
+    * declared in another file reads, which this file does not bind
+    * (kept_ancestors.ts, `keptRunImports`). Written once at the top of the
+    * file, ahead of every declaration.
+    */
+   keptImports?: readonly string[];
    /**
     * A v1 query-shaped source's re-root: the
     * run it keeps is everything after its query, `include { … }` blocks
@@ -160,12 +163,21 @@ export interface Reroot {
     */
    keepsIncludes?: true;
    /**
-    * With {@link keepsIncludes}: an `except:` item naming no stored column
-    * (a v1 `storage=` table does not store one its source drops) is deleted
-    * from the kept text, since the re-rooted source has nothing of that name
-    * to exclude and Malloy refuses the statement (`dropExceptItems`).
+    * An `except:` item naming no stored column (no build stores a column its
+    * source drops) is deleted from the kept text, ancestors' kept blocks
+    * included, since the re-rooted source has nothing of that name to
+    * exclude and Malloy refuses the statement (`dropExceptItems`). Set on
+    * every re-root; an item naming a stored column is kept.
     */
    dropsUnstoredExcepts?: true;
+   /**
+    * With {@link keepsIncludes}: the query's own output names, under which a
+    * v1 query-shaped table stores its columns. The kept `rename:`s read
+    * those names as written, so no column stored under one is renamed back
+    * first, even when a rename's new name is also an output name (a swap,
+    * `rename: n is total; rename: total is n` by way of a third name).
+    */
+   outputNames?: readonly string[];
    /**
     * A v1 `#@ persist` source declared by refinement alone (`high_value is
     * raw extend { where: … }`) whose base chain carries no filter and no
@@ -175,8 +187,17 @@ export interface Reroot {
     */
    refinementRooted?: true;
    /**
+    * A v1 `#@ persist` source declared by refinement of a named query
+    * (`query: q is base -> { … }`, then `x is q extend { … }`), through
+    * refinements that filter nothing and carry no gate: its table holds the
+    * query's output, as a `->` declaration's does, so it is re-rooted with
+    * its own `extend` run kept. Without it such a declaration is left as
+    * written (`not_query_shaped`), and its table is never read.
+    */
+   queryRooted?: true;
+   /**
     * For a `#(materialize)` source that inlines a join_many: its stored table
-    * is a pair table (P5), read as the source itself with no join
+    * is a pair table, read as the source itself with no join
     * ({@link PairReroot}).
     */
    pair?: PairReroot;
@@ -188,7 +209,7 @@ export interface Reroot {
    inlinedJoins?: readonly InlinedJoin[];
    /**
     * The hidden dimensions the kept text defines, computed at read rather
-    * than read from a stored column (set by the rewriter, P3). A rolling
+    * than read from a stored column (set by the rewriter). A rolling
     * window over one cannot be written on the stored table, where it is not
     * yet defined: the kept text's own `where:` applies it
     * ({@link ServedCopySpan.termsKeptAsWritten}).
@@ -197,7 +218,7 @@ export interface Reroot {
 }
 
 /**
- * How the served copy reads a pair table (an inlined join_many, P5): as the
+ * How the served copy reads a pair table (an inlined join_many): as the
  * source itself, one row per row of live's LEFT JOIN, with no join at read.
  * The join's name is a record of the joined source's stored columns, so
  * `<join>.<field>` reads the column on the same row; the join_many statement
@@ -227,7 +248,8 @@ export interface PairReroot {
    childColumns: readonly (JoinedColumn & { internalName: string })[];
    /**
     * The child fields the author annotated, as {@link InlinedJoin}'s
-    * `annotatedFields`: a query that returns one as a column is answered live.
+    * `annotatedFields`: a query that returns one as a column without its
+    * notes is answered live.
     */
    annotatedFields?: readonly string[];
    /**
@@ -274,8 +296,8 @@ export interface PairReroot {
     */
    levelPresent?: readonly ({ field: string; keyPath: string[] } | undefined)[];
    /**
-    * The leaf's key check, recorded beside the table by the run that wrote
-    * it, passed: the key is unique and never null on a row of the leaf
+    * The leaf's key check, recorded in the table's contract by the build
+    * that wrote it, passed: the key is unique and never null on a row of the leaf
     * source. Without it the copy declines every count, sum or average at the
     * leaf (governance/ir/pair_flat_query.ts, `FlatPair.leafKeyChecked`).
     */
@@ -287,7 +309,7 @@ export interface PairReroot {
    block?: PairBlockReroot;
    /**
     * The join_many's access modifier on the author's source, when it is not
-    * public (known limitation 24), read off the author's compiled source. The
+    * public, read off the author's compiled source. The
     * record is declared under it in place of the join_many statement, and
     * the stored columns it reads (every level of a path) are renamed
     * `private` in that same block, the only one that reads them, so a caller
@@ -354,9 +376,11 @@ export interface InlinedJoin {
    columns: readonly JoinedColumn[];
    /**
     * The joined fields the author annotated. Their notes are on the stored
-    * columns, so the record's fields keep their class, but a result column
-    * that is one of them comes back without them; such a query is answered
-    * live (governance/ir/joined_field_output.ts).
+    * columns, so the record's fields keep their class, and the compiled
+    * copy gives the record's fields the same notes before any query
+    * compiles, so a result column that is one of them comes back with
+    * them. A column that still comes back without them (a view compiled
+    * before) is answered live (governance/ir/joined_field_output.ts).
     */
    annotatedFields?: readonly string[];
    /**
@@ -403,7 +427,7 @@ export interface ServedColumn {
    notes?: readonly string[];
    /**
     * The access modifier the author's source gives the field, when it is not
-    * public (P3). The re-root writes it again on the stored table,
+    * public. The re-root writes it again on the stored table,
     * `include { public: *; private: org_id }`, so a caller cannot select the
     * column, and the source's own `extend` reads it as it read the field.
     */
@@ -420,7 +444,7 @@ export interface ServedColumn {
    timeframe?: string;
    /**
     * The native SQL type the stored column is read through (`HUGEINT`), for a
-    * big-integer field (`bigIntegerReads`, known limitation 12): a `type:`
+    * big-integer field (`bigIntegerReads`): a `type:`
     * field can only be a `number`, which Malloy reads through a JavaScript
     * number and rounds above 2^53, so the column is renamed internally, as a
     * timeframe column is, and the field redefined as it cast to that type,
@@ -583,11 +607,7 @@ interface RerootRefusal {
     * not keep, or the `include { … }` it keeps hides a column its table does
     * not store ({@link hiddenUnstored}).
     */
-   reason:
-      | "range_not_found"
-      | "definition_not_parsed"
-      | "not_query_shaped"
-      | "pair_join_not_found";
+   reason: "definition_not_parsed" | "not_query_shaped" | "pair_join_not_found";
    /**
     * With `definition_not_parsed`: the columns the declaration's kept
     * `include { … }` hides that its table does not store.
@@ -630,7 +650,7 @@ export const SERVED_COPY_FLAG = "##! experimental { virtual_source }";
 
 /**
  * The flag for a served copy that writes access modifiers again on a stored
- * table (P3): `include { … }` needs `access_modifiers` too.
+ * table: `include { … }` needs `access_modifiers` too.
  */
 export const SERVED_COPY_ACCESS_FLAG =
    "##! experimental { virtual_source access_modifiers }";
@@ -660,7 +680,7 @@ export function buildServedCopy(
             refused.push({
                sourceName: r.sourceName,
                url,
-               reason: "range_not_found",
+               reason: "definition_not_parsed",
             });
          }
          continue;
@@ -687,7 +707,7 @@ export function buildServedCopy(
             refused.push({
                sourceName: r.sourceName,
                url,
-               reason: "range_not_found",
+               reason: "definition_not_parsed",
             });
             continue;
          }
@@ -704,7 +724,8 @@ export function buildServedCopy(
             !spans.queryShaped &&
             !spans.connectionRooted &&
             !r.storedDimensions &&
-            !r.refinementRooted
+            !r.refinementRooted &&
+            !r.queryRooted
          ) {
             refused.push({
                sourceName: r.sourceName,
@@ -719,8 +740,8 @@ export function buildServedCopy(
             continue;
          }
          // A kept `include { … }` that hides a column the table does not
-         // hold (a v1 `storage=` table that does not hold every column its
-         // source declares) cannot compile on it: refused before the
+         // hold (a v1 table that does not hold every column its source
+         // declares) cannot compile on it: refused before the
          // re-root, saying why.
          const hiddenUnstored =
             r.keepsIncludes && spans?.extendStart !== undefined
@@ -748,7 +769,7 @@ export function buildServedCopy(
             spans &&
             // Without the pair it re-roots: what failed is the pair's join,
             // not the declaration (an inverse rename block behind an
-            // include, known limitation 30, fails either way).
+            // include, fails either way).
             rerootDeclaration(declaration, {
                ...effective,
                pair: undefined,
@@ -809,14 +830,14 @@ export function buildServedCopy(
 /**
  * The re-root with each hidden stored dimension the kept text defines (the
  * declaration's own trailing `extend`, and for an extension table the kept
- * blocks of its ancestors, P10) left to that definition (P3): its column is left
+ * blocks of its ancestors) left to that definition: its column is left
  * out of the `type:` and its definition is kept as written, access modifier
  * and all, and computed at read from the stored columns it reads. Dropping
  * it instead would leave the stored column in its place, public. A hidden
  * column the kept text does not define (one an `include` in a replaced base
  * hides, or one it inherits from outside the kept blocks) stays a stored
  * column, and the
- * re-root writes its modifier again ({@link hiddenInclude}). Undefined when
+ * re-root writes its modifier again ({@link accessInclude}). Undefined when
  * the declaration does not lex.
  */
 function keepHiddenDefinitions(
@@ -833,7 +854,7 @@ function keepHiddenDefinitions(
       spans.extendStart === undefined
          ? ""
          : declaration.slice(spans.extendStart);
-   // Every block the re-root keeps: an extension table's ancestors' (P10),
+   // Every block the re-root keeps: an extension table's ancestors',
    // then its own. A hidden dimension an ancestor's kept block defines is
    // kept as that block wrote it, as one the source's own block defines is.
    const extend = [r.keptBlocks?.trim() ?? "", own].filter(Boolean).join(" ");
@@ -856,17 +877,13 @@ function keepHiddenDefinitions(
 
 /**
  * The `include { … }` that writes the author's access modifiers again on the
- * stored table's hidden columns (P3), or "" when it has none. Every other
- * column stays public (`public: *`; an `include` makes what it does not list
- * private). It sits just before the author's own `extend`, which reads a
- * field the `include` hides as it read the field on the author's source.
+ * stored table's hidden columns (names and their access, public when absent),
+ * or "" when it has none. Every other column stays public (`public: *`; an
+ * `include` makes what it does not list private). It sits just before the
+ * author's own `extend`, which reads a field the `include` hides as it read
+ * the field on the author's source.
  */
-export function hiddenInclude(columns: readonly ServedColumn[]): string {
-   return accessInclude(columns);
-}
-
-/** {@link hiddenInclude} over names and their access, public when absent. */
-function accessInclude(
+export function accessInclude(
    columns: readonly { name: string; access?: "private" | "internal" }[],
 ): string {
    const byAccess = (access: "private" | "internal") =>
@@ -919,6 +936,7 @@ export function rerootDeclaration(
       | "computedAtRead"
       | "keepsIncludes"
       | "dropsUnstoredExcepts"
+      | "outputNames"
       | "zone"
    > & { columns?: Reroot["columns"] },
 ): string | undefined {
@@ -927,8 +945,7 @@ export function rerootDeclaration(
    });
    if (!spans) return undefined;
    const virtual =
-      `${identifier(r.connectionAlias)}.virtual(${stringLiteral(r.virtualHandle)})` +
-      `::${identifier(r.typeName)}` +
+      rerootBase(r) +
       (r.zone ? ` extend { timezone: ${stringLiteral(r.zone)} }` : "");
    const name = declaration.slice(0, spans.nameEnd).trimEnd();
    const inlined = r.inlinedJoins ?? [];
@@ -953,22 +970,22 @@ export function rerootDeclaration(
       if (edited === undefined) return undefined;
       kept = edited.text;
    }
-   // The table stores a renamed field under its new name; the kept text
-   // renames it from the old one, so the old name is given back first.
-   const renames = inverseRenameBlocks(
-      kept,
-      new Set((r.columns ?? []).map((c) => c.name)),
+   // A table that stores a renamed field under its new name: the kept text
+   // renames it from the old one, so the old name is given back first. A
+   // column stored under the query's own output name is read by the kept
+   // renames as it is, and is never renamed back.
+   const outputs = new Set(r.outputNames ?? []);
+   const renamedStore = new Set(
+      (r.columns ?? []).map((c) => c.name).filter((n) => !outputs.has(n)),
    );
+   const renames = inverseRenameBlocks(kept, renamedStore);
    if (renames === undefined) return undefined;
    const columns = r.columns ?? [];
    const redefined = timeframedColumns(columns, reserved);
    // A cast column the inverse renames give an old name back cannot be read
    // under its stored name after them: it is cast in a block of its own just
    // ahead of them, and the renames then rename the cast field.
-   const renamedBack = inverselyRenamedColumns(
-      kept,
-      new Set(columns.map((c) => c.name)),
-   );
+   const renamedBack = inverselyRenamedColumns(kept, renamedStore);
    const early = redefined.filter(
       (c) => c.nativeCast !== undefined && renamedBack.has(c.name),
    );
@@ -987,8 +1004,8 @@ export function rerootDeclaration(
       ...joinRenames,
    ];
    // The author's access modifiers written again on the stored hidden
-   // columns (P3), on the stored table under its stored names, so before the
-   // inverse renames and every kept block (an ancestor's, P10, and the
+   // columns, on the stored table under its stored names, so before the
+   // inverse renames and every kept block (an ancestor's, and the
    // author's own), which read them as they read the author's fields. Only a
    // hidden column kept under its own name needs that `include`: when the
    // re-root writes one, every internal name is renamed ahead of it and the
@@ -1038,8 +1055,8 @@ export function rerootDeclaration(
       }
       if (replaced === undefined) return undefined;
       // Behind an include, the pair's renames go ahead of it with the
-      // others (Malloy refuses a rename in the block just after an include,
-      // known limitation 30), and the include hides each internally.
+      // others (Malloy refuses a rename in the block just after an include),
+      // and the include hides each internally.
       if (ahead) {
          generated.push(
             ...pairStoredColumns(r.pair).map((c) => ({
@@ -1080,6 +1097,16 @@ export function rerootDeclaration(
         ])}`
       : "";
    return `${name} is ${virtual}${reread}${hide}${pairHead}${castAhead}${renames}${extend ? ` ${extend}` : ""}`;
+}
+
+/** The stored table a re-root reads, as a virtual source of its `type:`. */
+function rerootBase(
+   r: Pick<Reroot, "connectionAlias" | "virtualHandle" | "typeName">,
+): string {
+   return (
+      `${identifier(r.connectionAlias)}.virtual(${stringLiteral(r.virtualHandle)})` +
+      `::${identifier(r.typeName)}`
+   );
 }
 
 /**
@@ -1377,7 +1404,7 @@ function readTimeTermText(term: MaterializeReadTimeTerm): string | undefined {
             term.window.offset,
          );
       case "given":
-         // Kept, not written: a given-reading term (P2) is in the
+         // Kept, not written: a given-reading term is in the
          // declaration's own trailing `extend` or a kept base's
          // (`keptBlocks`), which the re-root keeps as the author wrote it (the
          // build generator takes a term out only there).
@@ -1457,7 +1484,7 @@ function timeframedColumns(
 function timeframeExpression(c: Timeframed): string {
    const stored = identifier(c.internalName);
    // A big-integer column read as its native type, which Malloy types as a
-   // `bigint` number (known limitation 12).
+   // `bigint` number.
    if (c.nativeCast) return `${stored}::${doubleQuotedString(c.nativeCast)}`;
    const read =
       c.castTo === "date"
@@ -1541,9 +1568,9 @@ function storedRenameAccess(
    return storedDimensions?.includes(c.name) ? "internal" : "private";
 }
 
-/** Whether an annotation line is a `#(classification)`. */
+/** Whether an annotation is a `#(classification)`, read wide so a near-miss spelling fails closed. */
 function isClassificationNote(note: string): boolean {
-   return /^#\(classification\)/.test(note.trimStart());
+   return governanceRouteOf(note) === "classification";
 }
 
 /** The emitted `type:` declaration for one re-rooted source. */
@@ -1565,8 +1592,15 @@ export function typeDeclaration(
    );
    // malloy-text: the author's own notes, then names through identifier and a Malloy type name
    const fields = [...r.columns, ...joined]
-      .map(
-         (c) =>
+      .flatMap((c) => {
+         // A column no Malloy type declares (a BLOB, an INTERVAL, a MAP) is
+         // left out, so a query reading it finds no field and answers live:
+         // there is no type to write (`json` is not one a `type:` takes).
+         const type = c.timestamptz
+            ? "timestamptz"
+            : (c.declaredType ?? storedMalloyType(c.type));
+         if (type === undefined) return [];
+         return [
             // A timeframe or cast column's notes go on its redefined field
             // instead, all but its `#(classification)`, which stays on the
             // column too: the internal name it is renamed to keeps it, so a
@@ -1579,9 +1613,9 @@ export function typeDeclaration(
                : (c.notes ?? [])
             )
                .map((note) => noteSource(note, "   "))
-               .join("") +
-            `   ${identifier(c.name)}::${c.timestamptz ? "timestamptz" : (c.declaredType ?? storedTypeText(c.type))}`,
-      )
+               .join("") + `   ${identifier(c.name)}::${type}`,
+         ];
+      })
       .join(",\n");
    return `type: ${identifier(r.typeName)} is {\n${fields}\n}`;
 }
@@ -1634,20 +1668,11 @@ function withTypes(
    types: { start: number; end: number }[];
 } {
    const lines = text.split("\n");
-   let i = 0;
-   while (i < lines.length) {
-      const t = lines[i].trim();
-      if (
-         t === "" ||
-         t.startsWith("##") ||
-         t.startsWith("--") ||
-         t.startsWith("//")
-      ) {
-         i++;
-         continue;
-      }
-      break;
-   }
+   const header = afterModelHeader(text);
+   const i =
+      header >= text.length
+         ? lines.length
+         : text.slice(0, header).split("\n").length - 1;
    const declarations = applied.map((r) =>
       typeDeclaration(
          r.pair
@@ -1669,7 +1694,8 @@ function withTypes(
    const flag = applied.some(hasHiddenColumns)
       ? SERVED_COPY_ACCESS_FLAG
       : SERVED_COPY_FLAG;
-   const prefix = `${head}${head ? "\n" : ""}${flag}\n`;
+   const imports = [...new Set(applied.flatMap((r) => r.keptImports ?? []))];
+   const prefix = `${head}${head ? "\n" : ""}${flag}\n${imports.map((line) => `${line}\n`).join("")}`;
    const out = `${prefix}${types}\n\n${rest}`;
    const restAt = i === 0 ? 0 : head.length + 1;
    const typeSpans: { start: number; end: number }[] = [];

@@ -4,18 +4,23 @@
 import { unrecordedAudit } from "./access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
-import { internalErrorToHttpError, PackageVersionError } from "../errors";
+import {
+   internalErrorToHttpError,
+   PackageVersionError,
+   VersionFilesMissingError,
+} from "../errors";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
-import { createDuckDBRepository } from "../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
-import { initializeSchema } from "../storage/duckdb/schema";
 import { withSettings } from "../test_helpers/settings_env";
 import { Environment } from "./environment";
 import { Package } from "./package";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName, VersionRef } from "./identity";
+import {
+   openTempStorage,
+   disposeTempStorage,
+} from "../test_helpers/temp_storage";
 
 // Loading published versions through a real Environment: real packages
 // compiled from real folders, a real registry, and real queries, so what each
@@ -74,20 +79,6 @@ async function newEnvironment(): Promise<Environment> {
          restoreDownloads += 1;
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      ensurePackageRecord: async (packageName, description) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            description,
-            manifestPath: "",
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    return env;
 }
@@ -119,25 +110,18 @@ async function refusal(promise: Promise<unknown>) {
 }
 
 beforeEach(async () => {
-   root = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), "environment-versions-")),
-   );
-   envPath = path.join(root, "env");
+   ({ root, envPath, db, repo } = await openTempStorage(
+      "environment-versions-",
+      {
+         id: ENV_ID,
+         name: "testEnv",
+      },
+   ));
    sourcesPath = path.join(root, "sources");
-   fs.mkdirSync(envPath);
-   db = new DuckDBConnection(":memory:");
-   await db.initialize();
-   await initializeSchema(db);
-   await db.run(
-      "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, 'testEnv', ?, now(), now())",
-      [ENV_ID, envPath],
-   );
-   repo = createDuckDBRepository(db);
 });
 
 afterEach(async () => {
-   await db.close();
-   fs.rmSync(root, { recursive: true, force: true });
+   await disposeTempStorage({ db, root });
 });
 
 describe("Environment loading of published versions", () => {
@@ -246,16 +230,31 @@ describe("Environment loading of published versions", () => {
 
       const restarted = await newEnvironment();
       await expect(restarted.getPackage(parsePackageName(PKG))).rejects.toThrow(
-         /missing and could not be fetched again/,
+         /no longer holds what was published/,
       );
       expect(fs.existsSync(path.join(envPath, PKG, "1.0.0"))).toBe(false);
+   });
+
+   it("leaves a versioned package whose latest failed to load out of the listing, which reports it by its error", async () => {
+      const location = source("1.0.0", 1);
+      await publish(await newEnvironment(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      writePackage(location, { version: "1.0.0" }, 99);
+
+      const restarted = await newEnvironment();
+      restarted.registerConfiguredPackage(PKG);
+      await restarted.loadRegisteredPackages();
+      expect(restarted.getFailedPackages().has(PKG)).toBe(true);
+
+      const listed = (await restarted.listPackages()).map((p) => p.name);
+      expect(listed).not.toContain(PKG);
    });
 
    it("refuses an unknown, an archived and a malformed version", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
       await publish(env, source("2.0.0", 2));
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
 
       expect(
          await refusal(
@@ -356,6 +355,39 @@ describe("Environment loading of published versions", () => {
       await expect(env.getPackage(parsePackageName(PKG))).rejects.toThrow();
       expect(fs.existsSync(path.join(envPath, PKG))).toBe(false);
       expect(await env.listPackages()).toEqual([]);
+   });
+
+   it("reclaims every version a package delete removed, one that committed while it ran included", async () => {
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0", 1));
+      const reclaimed: string[] = [];
+      env.setVersionDeletedHook(
+         (_pkg, versionId) => void reclaimed.push(versionId),
+      );
+      await env.deletePackage(PKG, {
+         removeRecords: async () => {
+            // A further version committing between the delete's read of the
+            // versions and the transaction that removes the rows: it does not
+            // take the package lock the delete holds.
+            await repo.commitPublish(
+               {
+                  versionId: "2.0.0",
+                  environmentId: ENV_ID,
+                  packageName: PKG,
+                  dirName: "2.0.0",
+                  contentHash: "hash-2",
+                  sourceLocation: "/src/2.0.0",
+                  manifestPath: null,
+                  description: null,
+               },
+               () => false,
+            );
+            const row = await repo.getPackageByName(ENV_ID, PKG);
+            return repo.deletePackage(row!.id);
+         },
+      });
+      expect(reclaimed.sort()).toEqual(["1.0.0", "2.0.0"]);
+      expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
    });
 
    it("keeps the folder of a package that is not versioned and failed to load", async () => {
@@ -494,6 +526,72 @@ describe("Environment loading: races, listings and bookkeeping", () => {
       return { release, reached, restore: () => spy.mockRestore() };
    }
 
+   it("a crash during a new package's first publish leaves no package row for the restart to load", async () => {
+      const env = await newEnvironment();
+      const held = holdCompile(true);
+      try {
+         const publishing = publish(env, source("1.0.0", 1)).then(
+            () => "published",
+            () => "failed",
+         );
+         // Inside the compile, before the commit: what a crash here leaves
+         // is what the store holds now.
+         await held.reached;
+         expect(await repo.listPackages(ENV_ID)).toEqual([]);
+         expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
+
+         // A restart registers a package for each row, as the store does.
+         const restarted = await newEnvironment();
+         for (const row of await repo.listPackages(ENV_ID)) {
+            restarted.registerConfiguredPackage(row.name);
+         }
+         expect(await restarted.listPackages()).toEqual([]);
+         expect(restarted.getFailedPackages().size).toBe(0);
+
+         held.release();
+         expect(await publishing).toBe("failed");
+      } finally {
+         held.release();
+         held.restore();
+      }
+      expect(await repo.listPackages(ENV_ID)).toEqual([]);
+   });
+
+   it("a package an earlier release left with a row and no version is cleared by publishing it again", async () => {
+      // What an earlier release left after a crash during a first publish.
+      await repo.createPackage({
+         environmentId: ENV_ID,
+         name: PKG,
+         description: "",
+         manifestPath: "",
+      });
+      const restarted = await newEnvironment();
+      for (const row of await repo.listPackages(ENV_ID)) {
+         restarted.registerConfiguredPackage(row.name);
+      }
+      await restarted.listPackages();
+
+      await publish(restarted, source("1.0.0", 7));
+      expect(
+         await answerOf(await restarted.getPackage(parsePackageName(PKG))),
+      ).toBe(7);
+      expect(restarted.getFailedPackages().has(PKG)).toBe(false);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toMatchObject({
+         latestVersion: "1.0.0",
+      });
+      expect((await repo.listPackages(ENV_ID)).length).toBe(1);
+   });
+
+   it("writes a new package's row with its first version", async () => {
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0", 1));
+      const row = await repo.getPackageByName(ENV_ID, PKG);
+      expect(row).toMatchObject({ name: PKG, latestVersion: "1.0.0" });
+      expect(
+         (await repo.listVersions(ENV_ID, PKG)).map((v) => v.versionId),
+      ).toEqual(["1.0.0"]);
+   });
+
    it("a read of an unversioned package during its first publish waits, then serves the version", async () => {
       unversionedOverAFile(0);
       const env = await newEnvironment();
@@ -565,7 +663,10 @@ describe("Environment loading: races, listings and bookkeeping", () => {
          expect(
             (await env.listVersionEntries({ includeLoading: true })).size,
          ).toBe(0);
-         const [listed] = await env.listPackages({ includeLoading: true });
+         const [listed] = await env.listPackages({
+            includeLoading: true,
+            operational: true,
+         });
          expect(listed.status).toMatchObject({ serving: true, loading: true });
          held.release();
          await publishing;
@@ -602,8 +703,79 @@ describe("Environment loading: races, listings and bookkeeping", () => {
       for (let i = 0; i < 3; i++) {
          await expect(
             restarted.getPackage(parsePackageName(PKG)),
-         ).rejects.toThrow(/missing and could not be fetched again/);
+         ).rejects.toThrow(/no longer holds what was published/);
       }
+      expect(restoreDownloads).toBe(1);
+   });
+
+   it("a version whose location no longer hashes to it is not fetched again, past the retry window or a restart, until it is published again", async () => {
+      const location = source("1.0.0", 1);
+      await publish(await newEnvironment(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      // The location now holds other content under the same version.
+      const original = fs.mkdtempSync(path.join(root, "original-"));
+      fs.cpSync(location, original, { recursive: true });
+      writePackage(location, { version: "1.0.0" }, 99);
+      const restarted = await newEnvironment();
+      restoreDownloads = 0;
+      await expect(restarted.getPackage(parsePackageName(PKG))).rejects.toThrow(
+         /no longer holds what was published/,
+      );
+      expect(restoreDownloads).toBe(1);
+      // Recorded on the version: not fetched again an hour later, nor after
+      // another restart.
+      const now = Date.now();
+      const later = spyOn(Date, "now").mockReturnValue(now + 60 * 60_000);
+      try {
+         await expect(
+            restarted.getPackage(parsePackageName(PKG)),
+         ).rejects.toThrow(/no longer holds what was published/);
+         await expect(
+            (await newEnvironment()).getPackage(parsePackageName(PKG)),
+         ).rejects.toThrow(/no longer holds what was published/);
+      } finally {
+         later.mockRestore();
+      }
+      expect(restoreDownloads).toBe(1);
+      // Publishing the same content again puts the folder back, and serves.
+      fs.rmSync(location, { recursive: true });
+      fs.cpSync(original, location, { recursive: true });
+      const env = await newEnvironment();
+      await publish(env, location);
+      expect(await answerOf(await env.getPackage(parsePackageName(PKG)))).toBe(
+         1,
+      );
+      expect(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.restoreStatus ?? null,
+      ).toBeNull();
+   });
+
+   it("a mismatch whose status write fails is still not fetched again on every read", async () => {
+      const location = source("1.0.0", 1);
+      await publish(await newEnvironment(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      writePackage(location, { version: "1.0.0" }, 99);
+      const restarted = await newEnvironment();
+      const write = spyOn(repo, "setVersionRestoreStatus").mockImplementation(
+         async () => {
+            throw new Error("store write failed");
+         },
+      );
+      restoreDownloads = 0;
+      try {
+         for (let i = 0; i < 3; i++) {
+            const error = await restarted
+               .getPackage(parsePackageName(PKG))
+               .then(
+                  () => undefined,
+                  (err: unknown) => err,
+               );
+            expect(error).toBeInstanceOf(VersionFilesMissingError);
+         }
+      } finally {
+         write.mockRestore();
+      }
+      // The in-memory backoff covers it while the status cannot be written.
       expect(restoreDownloads).toBe(1);
    });
 
@@ -679,14 +851,14 @@ describe("a version's serving state", () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
       await publish(env, source("2.0.0", 2));
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
 
       const latest = await env.describeServingState(PKG);
       expect(latest).toMatchObject({
          name: PKG,
          versionId: "2.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          status: { serving: true, loading: false },
       });
       expect(latest.servedRevision).toBeString();
@@ -699,7 +871,7 @@ describe("a version's serving state", () => {
       );
       expect(archived).toMatchObject({
          versionId: "1.0.0",
-         archiveStatus: "archive",
+         archived: true,
       });
 
       expect(
@@ -727,7 +899,8 @@ describe("a version's serving state", () => {
             const [entry] = (await env.listVersionEntries()).get(PKG)!;
             expect(Object.keys(entry).sort()).toEqual(
                [
-                  "archiveStatus",
+                  "archived",
+                  "boundManifestDigest",
                   "boundManifestUri",
                   "latestVersion",
                   "loaded",

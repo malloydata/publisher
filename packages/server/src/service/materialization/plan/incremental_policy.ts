@@ -36,6 +36,11 @@ import {
    describeDialects,
    dialectsWith,
 } from "../domain/dialect";
+import { DURATION_UNIT_TEXT } from "../domain/freshness";
+import {
+   MAX_LOOKBACK_SECONDS,
+   STORED_LOOKBACK_TYPES,
+} from "../domain/watermark";
 import type {
    IncrementalDeclaration,
    ResolvedName,
@@ -57,8 +62,6 @@ export interface IncrementalPolicySource {
    modelPath?: string;
    /** The source's Malloy dialect name (`postgres`, `standardsql`, …). */
    dialect?: string;
-   /** The source's `#@ persist storage=` destination, when it declares one. */
-   storageDestination?: string;
    /**
     * The source's content address, for {@link sharedAddressAdvisories}; absent
     * when the plan could not report it, which silences that check.
@@ -73,9 +76,13 @@ const MODE = `refresh="incremental"`;
 
 /** How a message names the declaration: the author's source, or view. */
 function declaredOn(source: IncrementalPolicySource): string {
+   const route =
+      source.invalidCode === "materialize-invalid"
+         ? "#(materialize)"
+         : "#@ persist";
    // malloy-text: names quoted in a rejection message, not generated Malloy
    return source.viewName === undefined
-      ? `#@ persist source "${source.sourceName}"`
+      ? `${route} source "${source.sourceName}"`
       : `#@ persist on view "${source.viewName}" of source "${source.sourceName}"`;
 }
 
@@ -111,17 +118,19 @@ function malformedMessage(
    problem: string,
    detail: string | undefined,
 ): string {
+   if (key === "lookback" && (problem === "array" || problem === "empty")) {
+      return (
+         `${where} declares lookback=${problem === "array" ? "[…] as a tag ARRAY" : '"" (empty)'}. ` +
+         `Write ONE quoted duration, such as lookback="2d", or remove the ` +
+         `key (use -lookback to strip one inherited from a parent source).`
+      );
+   }
    switch (problem) {
       case "array":
          return (
             `${where} declares ${key}=[…] as a tag ARRAY. Write ONE quoted ` +
-            `string instead: ${key}="order_date"` +
-            (key === "merge_key"
-               ? `, and separate a compound key with commas inside that one ` +
-                 `string — merge_key="order_id, region".`
-               : `.`) +
-            ` An array value is dropped from the annotation's scalar fields, so ` +
-            `the key would otherwise read as undeclared.`
+            `string instead: ${key}="order_date". A list is read only on ` +
+            `merge_key=, as merge_key=["order_id","region"].`
          );
       case "empty":
          return (
@@ -132,7 +141,7 @@ function malformedMessage(
       case "empty-entry":
          return (
             `${where} declares a merge_key= list with an empty entry (e.g. ` +
-            `merge_key="order_id,,region"). Remove the stray comma — an empty ` +
+            `merge_key=["order_id","","region"]). Remove it — an empty ` +
             `entry would silently narrow row identity to fewer columns than ` +
             `intended.`
          );
@@ -177,19 +186,28 @@ export function incrementalUnbuildableReason(
 }
 
 /**
- * A source's incremental rules, split by outcome: `invalid` (the
- * declaration says something wrong; it fails the load) and `unbuildable`
- * (valid, but this deployment cannot honour it; the source is refused alone).
+ * The rejections of a declaration's own keys, read as written with no
+ * compiled source (rules 4, 5, 1, 3 and 2): a refresh mode that is not one,
+ * a malformed value, and each broken link of the chain merge_key ⇒
+ * watermark ⇒ incremental. `where` names the declaration, as the message's
+ * subject. The first rules {@link incrementalPolicyRejections} runs, and the
+ * ones a source with no build source (an unbound parameter) is judged by, so
+ * an incoherent declaration fails the load whatever else refuses it.
  */
-function judgeSource(source: IncrementalPolicySource): {
-   invalid: string[];
-   unbuildable: string[];
-} {
-   const { declaration: d } = source;
-   const where = declaredOn(source);
+export function incrementalDeclarationRejections(
+   where: string,
+   d: Pick<
+      IncrementalDeclaration,
+      | "refresh"
+      | "incremental"
+      | "invalidRefresh"
+      | "declaredWatermark"
+      | "declaredMergeKey"
+      | "declaredLookback"
+      | "malformed"
+   >,
+): string[] {
    const out: string[] = [];
-   const unbuildable: string[] = [];
-
    // Rule 4: the mode itself must be one of the two known values. Checked first
    // because a misspelled mode is why the coherence rules below see no mode.
    if (d.invalidRefresh !== undefined) {
@@ -212,10 +230,14 @@ function judgeSource(source: IncrementalPolicySource): {
 
    // Rule 1: a key that only means something in incremental mode, on a source
    // that is not in it.
-   if (!d.incremental && (d.declaredWatermark || d.declaredMergeKey)) {
+   if (
+      !d.incremental &&
+      (d.declaredWatermark || d.declaredMergeKey || d.declaredLookback)
+   ) {
       const keys = [
          d.declaredWatermark ? "watermark=" : undefined,
          d.declaredMergeKey ? "merge_key=" : undefined,
+         d.declaredLookback ? "lookback=" : undefined,
       ].filter((k): k is string => k !== undefined);
       out.push(
          `${where} declares ${keys.join(" and ")} but is not ${MODE}` +
@@ -251,6 +273,38 @@ function judgeSource(source: IncrementalPolicySource): {
             `boundary to advance and nothing to bound the delta.`,
       );
    }
+
+   return out;
+}
+
+/**
+ * {@link incrementalDeclarationRejections} of one source, named as the gate
+ * names it: the rules a source refused before it is built is judged by.
+ */
+export function writtenDeclarationRejections(
+   source: IncrementalPolicySource,
+): string[] {
+   return incrementalDeclarationRejections(
+      declaredOn(source),
+      source.declaration,
+   );
+}
+
+/**
+ * A source's incremental rules, split by outcome: `invalid` (the
+ * declaration says something wrong; it fails the load) and `unbuildable`
+ * (valid, but this deployment cannot honour it; the source is refused alone).
+ */
+function judgeSource(source: IncrementalPolicySource): {
+   invalid: string[];
+   unbuildable: string[];
+} {
+   const { declaration: d } = source;
+   const where = declaredOn(source);
+   const out: string[] = [];
+   const unbuildable: string[] = [];
+
+   out.push(...incrementalDeclarationRejections(where, d));
 
    // The remaining rules are about machinery; on a non-incremental source rule 1
    // has already named the real problem.
@@ -338,6 +392,8 @@ function judgeSource(source: IncrementalPolicySource): {
       );
    }
 
+   out.push(...lookbackRejections(d, where));
+
    // Rule 12: any window field. Conservative on purpose; the message states the
    // eventual criterion.
    if (d.calculateFields.length > 0) {
@@ -358,6 +414,65 @@ function judgeSource(source: IncrementalPolicySource): {
    }
 
    return { invalid: out, unbuildable };
+}
+
+/**
+ * Rule 13: `lookback=` moves a delta's start back by a duration, below the
+ * newest stored watermark, and re-reads rows the table already holds. A
+ * duration is time, so the watermark must be a date or timestamp, and the
+ * rows read again must be matched to their stored copies by row identity.
+ * At most {@link MAX_LOOKBACK_SECONDS}: past it a bound would leave the
+ * range a date can hold, and every refresh would re-read a year anyway.
+ */
+function lookbackRejections(
+   d: IncrementalDeclaration,
+   where: string,
+): string[] {
+   if (d.lookback === undefined) return [];
+   const out: string[] = [];
+   if (
+      d.lookback.seconds !== undefined &&
+      d.lookback.seconds > MAX_LOOKBACK_SECONDS
+   ) {
+      out.push(
+         `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
+            `longer than the most it takes, 365 days. Every refresh re-reads ` +
+            `its whole lookback; to recompute that much history, rebuild the ` +
+            `table (reseed) instead.`,
+      );
+   }
+   if (d.lookback.seconds === undefined) {
+      out.push(
+         `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
+            `which is not a duration. Write a positive whole number and one ` +
+            `unit of ${DURATION_UNIT_TEXT}, such as lookback="2d" or ` +
+            `lookback="36h".`,
+      );
+   }
+   if (!d.declaredMergeKey) {
+      out.push(
+         `${where} declares lookback= without merge_key=. lookback= re-reads ` +
+            `rows the table already holds, below the newest stored ` +
+            `watermark, and merge_key= is what matches each one to its stored ` +
+            `copy instead of applying it again. Declare merge_key= with the ` +
+            `row's identity dimensions, or remove lookback=.`,
+      );
+   }
+   const watermark = d.watermark;
+   if (
+      watermark !== undefined &&
+      watermark.kind !== "unresolved" &&
+      !STORED_LOOKBACK_TYPES.has(watermark.malloyType)
+   ) {
+      out.push(
+         `${where} declares lookback= with watermark="${watermark.name}", of ` +
+            `type ${watermark.malloyType}. lookback= is a span of time, so it ` +
+            `needs a date or timestamp watermark; a ${watermark.malloyType} ` +
+            `watermark's delta already starts at the newest value the source ` +
+            `held at the last refresh. Remove lookback=.`,
+      );
+   }
+   return out;
 }
 
 /**
@@ -433,11 +548,10 @@ function sharedAddressAdvisories(
 }
 
 /** The code on the advisory for an incremental source with no `merge_key=`. */
-export const INCREMENTAL_NO_MERGE_KEY_CODE = "persist-incremental-no-merge-key";
+export const INCREMENTAL_NO_MERGE_KEY_CODE = "incremental-no-merge-key";
 
 /** The code on the advisory for sources that share one content address. */
-export const INCREMENTAL_SHARED_ADDRESS_CODE =
-   "persist-incremental-shared-address";
+export const INCREMENTAL_SHARED_ADDRESS_CODE = "incremental-shared-address";
 
 /**
  * Advisory findings: surfaced on the package's warnings array, never blocking.
@@ -457,15 +571,11 @@ export function incrementalPolicyAdvisories(
       // `persist-unknown-key`, by the annotation reader; not again here.
 
       if (d.incremental && d.watermark !== undefined && !d.declaredMergeKey) {
-         // Per-engine cost: a warehouse prunes a range DELETE by partitioning; a
-         // `storage=` DuckLake table has no such knob and rewrites touched files.
-         const rangeDeleteCost = source.storageDestination
-            ? `(b) the range DELETE rewrites every stored file the range ` +
-              `touches, so a wide range costs more than its row count suggests — ` +
-              `a narrower refresh interval keeps each one small.`
-            : `(b) if the destination table is not partitioned or clustered on ` +
-              `"${d.watermark.name}", the range DELETE may re-read the whole ` +
-              `table on every run.`;
+         // A warehouse prunes a range DELETE by partitioning.
+         const rangeDeleteCost =
+            `(b) if the destination table is not partitioned or clustered on ` +
+            `"${d.watermark.name}", the range DELETE may re-read the whole ` +
+            `table on every run.`;
          warnings.push({
             ...at,
             code: INCREMENTAL_NO_MERGE_KEY_CODE,

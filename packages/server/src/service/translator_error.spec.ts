@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The translator's plain Error on an author's text (`d ~ @2025`) is a compile
- * problem on every path that compiles, not a server fault. This file covers
- * the classifier and `Model.create`, the in-process load path; the worker
- * load path is in tests/component/package_worker_path.component.spec.ts and `/compile` at each scope is
- * in curated_compile_errors.integration.spec.ts.
+ * The translator's plain Error on an author's text is a compile problem on
+ * every path that compiles, not a server fault. Through Malloy 0.0.438,
+ * `d ~ @2025` threw one ("mysterious error in range computation"); 0.0.439
+ * reads it as a range test (malloydata/malloy#3225, #3261), and no known input
+ * throws one now, so the classifier is covered with a translator stack here.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type Connection, MalloyError } from "@malloydata/malloy";
@@ -15,11 +15,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
-import { ModelCompilationError } from "../errors";
 import { Model } from "./model";
 import { translatorMalloyError } from "./translator_error";
-
-const HINT = "Use `=` to match the whole year, month or day";
 
 describe("translator errors", () => {
    let dir: string;
@@ -35,7 +32,7 @@ describe("translator errors", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("loads a model whose query compares a date to @2025 with ~ as a compile error carrying the hint", async () => {
+   it("loads a model whose query tests a date against @2025 with ~, which Malloy 0.0.439 reads as a range test", async () => {
       fs.writeFileSync(
          path.join(dir, "tilde.malloy"),
          `source: s is duckdb.sql("select DATE '2025-03-01' as d") extend {
@@ -50,16 +47,7 @@ run: s -> { where: d ~ @2025 aggregate: n }
          "tilde.malloy",
          new Map<string, Connection>([["duckdb", duckdb]]),
       );
-      const error = model.getCompilationError();
-      expect(error).toBeInstanceOf(ModelCompilationError);
-      expect(error?.message).toBe(
-         "Malloy could not compile this query: mysterious error in range " +
-            "computation. This comes from comparing a date or timestamp to a " +
-            "date literal such as @2025 with `~`, which Malloy cannot compile. " +
-            "Use `=` to match the whole year, month or day " +
-            "(`order_date = @2025`), or an explicit range " +
-            "(`order_date ? @2025-01-01 to @2026-01-01`).",
-      );
+      expect(model.getCompilationError()).toBeUndefined();
    });
 
    it("leaves an Error that did not come from the translator alone", () => {
@@ -79,6 +67,8 @@ run: s -> { where: d ~ @2025 aggregate: n }
       expect(error).toBeInstanceOf(MalloyError);
       expect(error?.problems).toHaveLength(1);
       expect(error?.problems[0].code).toBe("translator-error");
-      expect(error?.problems[0].message).toContain(HINT);
+      expect(error?.problems[0].message).toBe(
+         "Malloy could not compile this query: mysterious error in range computation.",
+      );
    });
 });
