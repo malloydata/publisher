@@ -3482,7 +3482,8 @@ function versionContractStoreOf(
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
       repository.setVersionContractLocation &&
-      repository.deleteVersionContract
+      repository.deleteVersionContract &&
+      repository.deletePackageContracts
       ? (repository as VersionContractStore)
       : undefined;
 }

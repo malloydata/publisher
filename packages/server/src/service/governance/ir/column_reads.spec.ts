@@ -190,4 +190,26 @@ source: v is lake.virtual('shop.orders')::OrdersT`,
          (read?.declaredFields as { name: string }[]).map((f) => f.name),
       ).toEqual(["id", "amount"]);
    });
+
+   it("covers an anonymous run: query, and a table a count() alone reads", async () => {
+      expect(
+         await readsOf(
+            `source: o is lake.table('orders')
+source: c is lake.table('customers')
+run: o -> { group_by: note }
+query: n is c -> { aggregate: k is count() }`,
+            new Set(),
+         ),
+      ).toEqual({ "lake customers": [], "lake orders": ["note"] });
+   });
+
+   it("surfaces an internal field, which a caller may re-expose, and not a private one", async () => {
+      expect(
+         await readsOf(
+            `##! experimental.access_modifiers
+source: o is lake.table('orders') include { public: id; internal: amount; private: cid }`,
+            "all",
+         ),
+      ).toEqual({ "lake orders": ["amount", "id"] });
+   });
 });

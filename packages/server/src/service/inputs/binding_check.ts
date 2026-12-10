@@ -168,6 +168,49 @@ function fieldsOf(schema: unknown): { name?: unknown }[] {
    return Array.isArray(fields) ? (fields as { name?: unknown }[]) : [];
 }
 
+/** The captured schema field named `name` of `input`. */
+function capturedField(input: InputContract, name: string): unknown {
+   return fieldsOf(input.schema).find(
+      (f) =>
+         typeof f.name === "string" &&
+         f.name.toLowerCase() === name.toLowerCase(),
+   );
+}
+
+/** The live schema field named `name`. */
+function liveField(live: LiveRelation, name: string): unknown {
+   return fieldsOf(live.schema).find(
+      (f) =>
+         typeof f.name === "string" &&
+         f.name.toLowerCase() === name.toLowerCase(),
+   );
+}
+
+/** A record's or array's nested fields, by name, type and kind, as text. */
+function nestedShape(field: unknown): string {
+   const shape = (f: unknown): unknown => {
+      const x = f as {
+         name?: unknown;
+         type?: unknown;
+         numberType?: unknown;
+         rawType?: unknown;
+         fields?: unknown;
+         elementTypeDef?: unknown;
+      };
+      return {
+         name: x?.name,
+         type: x?.type,
+         numberType: x?.numberType,
+         rawType: x?.rawType,
+         ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
+         ...(Array.isArray(x?.fields) && x?.type !== "array"
+            ? { fields: (x.fields as unknown[]).map(shape) }
+            : {}),
+      };
+   };
+   return JSON.stringify(shape(field));
+}
+
 /** Which code a failed read of a bound relation is. */
 function unreadCode(error: string): string {
    if (
@@ -257,6 +300,15 @@ export function checkInferred(
          continue;
       }
       if (got.type !== want.type) {
+         mismatched.push(want.name);
+         continue;
+      }
+      // A record's or an array's own fields, compared by name and type.
+      if (
+         (want.type === "record" || want.type === "array") &&
+         nestedShape(capturedField(input, want.name)) !==
+            nestedShape(liveField(live, want.name))
+      ) {
          mismatched.push(want.name);
          continue;
       }

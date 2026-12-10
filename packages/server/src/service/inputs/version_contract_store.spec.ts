@@ -190,6 +190,13 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("refuses, as the caller's, a contractLocation with nothing at it", async () => {
+      const env = await newEnvironment();
+      await expect(
+         publish(env, source("1.0.0"), path.join(root, "absent.json")),
+      ).rejects.toBeInstanceOf(BadRequestError);
+   });
+
    it("refuses a contractLocation that holds no contract", async () => {
       const bad = path.join(root, "not-a-contract.json");
       fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));

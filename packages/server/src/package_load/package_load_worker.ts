@@ -472,9 +472,11 @@ class ProxyConnection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
-      return this.fetchSchemaForTablesFromMain(tables, {
-         refreshTimestamp: Date.now(),
-      });
+      return this.fetchSchemaForTablesFromMain(
+         tables,
+         { refreshTimestamp: Date.now() },
+         true,
+      );
    }
 
    /** {@link fetchLiveTables} for an `.sql()` source's output. */
@@ -484,9 +486,11 @@ class ProxyConnection {
       | { structDef: SQLSourceDef; error?: undefined }
       | { error: string; structDef?: undefined }
    > {
-      return this.fetchSchemaForSQLStructFromMain(sentence, {
-         refreshTimestamp: Date.now(),
-      });
+      return this.fetchSchemaForSQLStructFromMain(
+         sentence,
+         { refreshTimestamp: Date.now() },
+         true,
+      );
    }
 
    private async fetchTables(
@@ -615,6 +619,8 @@ class ProxyConnection {
    private async fetchSchemaForTablesFromMain(
       tables: Record<string, string>,
       options: FetchSchemaOptions,
+      /** The binding check's read: never the load's refusal. */
+      diagnostic = false,
    ): Promise<{
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
@@ -630,6 +636,7 @@ class ProxyConnection {
                   connectionName: this.name,
                   tables,
                   options: serializeFetchOptions(options),
+                  ...(diagnostic ? { diagnostic: true as const } : {}),
                };
                port.postMessage(req);
             },
@@ -705,6 +712,7 @@ class ProxyConnection {
    private async fetchSchemaForSQLStructFromMain(
       sentence: SQLSourceRequest,
       options: FetchSchemaOptions,
+      diagnostic = false,
    ): Promise<
       | { structDef: SQLSourceDef; error?: undefined }
       | { error: string; structDef?: undefined }
@@ -720,6 +728,7 @@ class ProxyConnection {
                connectionName: this.name,
                sentence: sentence as unknown,
                options: serializeFetchOptions(options),
+               ...(diagnostic ? { diagnostic: true as const } : {}),
             };
             port.postMessage(req);
          });
@@ -1935,6 +1944,11 @@ async function loadPackage(
    const models = await Promise.all(modelPaths.map(compile));
 
    const compileEnd = performance.now();
+   const schemaFetchDurationMs = schemaWait.waitMs;
+   const schemaFetchCount = schemaWait.fetches;
+   const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
+   // After the compile's counters are read: the check's own reads are not
+   // the compile's.
    const inputs = !jobInputs
       ? undefined
       : job.inputs?.contract && liveInputs
@@ -1947,9 +1961,6 @@ async function loadPackage(
              models,
           )
         : await captureContract(job.requestId, jobInputs, models);
-   const schemaFetchDurationMs = schemaWait.waitMs;
-   const schemaFetchCount = schemaWait.fetches;
-   const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
    // Only a published version's tables are named per version.
    const versionScoped =
       !!job.publishedVersion && packageMetadata.scope === "version";

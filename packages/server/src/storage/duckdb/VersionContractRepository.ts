@@ -84,15 +84,28 @@ export class VersionContractRepository {
       packageName: string,
       versionId: string,
       location: string | null,
+      contentHash: string | null,
    ): Promise<void> {
       const now = new Date().toISOString();
       await this.db.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, contract_location, updated_at)
-          VALUES (?, ?, ?, ?, ?)
+         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+             content_hash = coalesce(excluded.content_hash, version_contracts.content_hash),
              contract_location = excluded.contract_location,
              updated_at = excluded.updated_at`,
-         [environmentId, packageName, versionId, location, now],
+         [environmentId, packageName, versionId, contentHash, location, now],
+      );
+   }
+
+   /** Every version's row of one package. */
+   async deletePackage(
+      environmentId: string,
+      packageName: string,
+   ): Promise<void> {
+      await this.db.run(
+         "DELETE FROM version_contracts WHERE environment_id = ? AND package_name = ?",
+         [environmentId, packageName],
       );
    }
 

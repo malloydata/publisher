@@ -157,6 +157,12 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
+   /** Record where a host keeps a version's contract, named on a placement of a version already published. */
+   recordContractLocation?(
+      packageName: string,
+      versionId: string,
+      location: string,
+   ): Promise<void>;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -893,6 +899,15 @@ export class VersionService<P = unknown> {
          }
          return loaded;
       });
+      // A placement of a version already published may name where its host
+      // keeps its contract: read at its next load (docs/inputs.md, §2).
+      if (options.contractLocation) {
+         await host.recordContractLocation?.(
+            packageName,
+            versionId,
+            options.contractLocation,
+         );
+      }
       if (options.description !== undefined) {
          // Never creates the row, as after a commit.
          await this.registry.setPackageDescription(

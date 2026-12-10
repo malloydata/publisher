@@ -425,6 +425,18 @@ export function decodeContract(raw: unknown): VersionContract {
       if (x.kind !== "virtual" && !isRecord(x.schema)) {
          fail(`inputs[${i}] has no schema`);
       }
+      if (
+         x.schema !== undefined &&
+         !(
+            isRecord(x.schema) &&
+            Array.isArray(x.schema.fields) &&
+            x.schema.fields.every(
+               (f) => isRecord(f) && typeof f.name === "string",
+            )
+         )
+      ) {
+         fail(`inputs[${i}].schema is not a schema with named fields`);
+      }
    }
    return raw as VersionContract;
 }

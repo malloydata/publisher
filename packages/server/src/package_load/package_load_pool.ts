@@ -1542,11 +1542,12 @@ export class PackageLoadPool {
                     )
                   : conn.fetchSchemaForTables(tables, options),
          );
-         this.noteRefusal(
-            ctx,
-            msg.connectionName,
-            Object.values(result.errors),
-         );
+         if (!msg.diagnostic)
+            this.noteRefusal(
+               ctx,
+               msg.connectionName,
+               Object.values(result.errors),
+            );
          reply({
             type: "schema-for-tables-response",
             requestId: msg.requestId,
@@ -1555,7 +1556,8 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         this.noteRefusal(ctx, msg.connectionName, [error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1725,7 +1727,8 @@ export class PackageLoadPool {
             read.errors.sql !== undefined
                ? { error: read.errors.sql }
                : { structDef: read.schemas.sql };
-         this.noteRefusal(ctx, msg.connectionName, [result.error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -1742,7 +1745,8 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         this.noteRefusal(ctx, msg.connectionName, [error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,

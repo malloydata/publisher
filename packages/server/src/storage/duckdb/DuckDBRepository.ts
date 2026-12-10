@@ -139,8 +139,17 @@ export function createDuckDBRepository(
          packageName,
          versionId,
          location,
+         contentHash,
       ) =>
-         contracts.setLocation(environmentId, packageName, versionId, location),
+         contracts.setLocation(
+            environmentId,
+            packageName,
+            versionId,
+            location,
+            contentHash,
+         ),
+      deletePackageContracts: (environmentId, packageName) =>
+         contracts.deletePackage(environmentId, packageName),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
       markVersionHostOwned: (environmentId, packageName, versionId) =>

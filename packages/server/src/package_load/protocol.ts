@@ -143,9 +143,10 @@ export interface LoadInputsRequest {
     */
    capture?: boolean;
    /**
-    * The version's stored contract, in the machine form: every table and
-    * `.sql()` read it holds compiles against it, never a live schema fetch
-    * (docs/inputs.md, §8).
+    * The version's stored contract, in the machine form (docs/inputs.md,
+    * §8). The binding check reads each input's live schema; the compile
+    * answers from the contract every input it holds (under `enforce`), or
+    * only those whose live schema is the captured one (under `observe`).
     */
    contract?: VersionContract;
    /** The check file of the contract's declared inputs, written on the main thread. */
@@ -734,6 +735,11 @@ export interface SchemaForTablesRequest {
    jobId: string;
    connectionName: string;
    tables: Record<string, string>;
+   /**
+    * The binding check's read (docs/inputs.md, §4): a failure is reported as
+    * a finding, never taken as the load's refusal.
+    */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -753,6 +759,8 @@ export interface SchemaForSqlRequest {
    jobId: string;
    connectionName: string;
    sentence: unknown;
+   /** See {@link SchemaForTablesRequest.diagnostic}. */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };

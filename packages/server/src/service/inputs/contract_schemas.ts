@@ -3,8 +3,10 @@
 
 /**
  * The contract-backed connection's answers (docs/inputs.md, §8): a served
- * version compiles every table and `.sql()` read its stored contract holds
- * against the schema captured for it, never a live fetch. Malloy fetches every
+ * version compiles a table or `.sql()` read its stored contract holds
+ * against the schema captured for it, not a live fetch (in observe mode only
+ * where the binding check's live read found that schema unchanged; see
+ * {@link ContractSchemas.answerOnlyUnchanged}). Malloy fetches every
  * table schema through `fetchSchemaForTables` and every `.sql()` output
  * through `fetchSchemaForSQLStruct`; the package-load worker's connection
  * answers both from here, so the version compiles as it did when the

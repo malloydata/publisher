@@ -57,6 +57,7 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE id = ?",
       // One version's contract row: a single statement, nothing to keep in step.
       "storage/duckdb/VersionContractRepository.ts :: DELETE FROM version_contracts WHERE ${KEY}",
+      "storage/duckdb/VersionContractRepository.ts :: DELETE FROM version_contracts WHERE environment_id = ? AND package_name = ?",
       "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE environment_id = ?",
       "storage/duckdb/IncrementalLedgerRepository.ts :: DELETE FROM incremental_ledger WHERE environment_id = ? AND connection_name = ? AND storage_destination_name = ? AND physical_table_name = ?",
       "storage/duckdb/IncrementalLedgerRepository.ts :: DELETE FROM incremental_ledger WHERE environment_id = ?",

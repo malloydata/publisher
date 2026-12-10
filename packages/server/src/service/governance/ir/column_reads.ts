@@ -154,6 +154,19 @@ export class ColumnReads {
             this.surface(entry, contents, name, 0);
          }
       }
+      // A model's anonymous `run:` queries (a notebook cell's, a report's).
+      for (const query of Array.isArray(modelDef.queryList)
+         ? (modelDef.queryList as unknown[]).filter(isObj)
+         : []) {
+         const ref = query.structRef;
+         const name =
+            typeof ref === "string"
+               ? ref
+               : isObj(ref) && typeof ref.as === "string"
+                 ? ref.as
+                 : "query";
+         this.walkQuery(query, contents, name, 0);
+      }
       for (const [name, paths] of options.gateUsage ?? []) {
          const struct = contents[name];
          if (!isObj(struct) || !isSourceStruct(struct)) continue;
@@ -329,6 +342,9 @@ export class ColumnReads {
       depth: number,
    ): void {
       if (depth > MAX_DEPTH) return;
+      // A source reads its relation even when nothing names a column of it
+      // (a `count()`): the table must exist.
+      if (isRelation(struct)) this.relationOf(struct, sourceName);
       if (struct.type === "query_source" && isObj(struct.query)) {
          this.walkQuery(struct.query, contents, sourceName, depth + 1);
       }
@@ -403,8 +419,9 @@ export class ColumnReads {
       if (depth > MAX_DEPTH || this.surfaced.has(struct)) return;
       this.surfaced.add(struct);
       for (const field of fieldsOf(struct)) {
-         // A private or internal field is not a caller's to name.
-         if (field.accessModifier !== undefined) continue;
+         // A private field is not a caller's to name; an internal one is,
+         // once a caller's query re-exposes it (`include { public: x }`).
+         if (field.accessModifier === "private") continue;
          const name = nameOf(field);
          if (name === undefined || field.type === "turtle") continue;
          if (isJoin(field)) {

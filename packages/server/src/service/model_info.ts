@@ -14,11 +14,12 @@ type Givens = NonNullable<ModelDef["givens"]>;
  * given throws. The SQL is discarded, so a placeholder default yields the same
  * schema; the retry runs on a copy and the caller's `modelDef` is never touched.
  *
- * It reads only `modelDef`, never a connection. A served version's model info
- * is therefore its contract's: the package-load worker compiles a version
- * that has a stored contract against it (docs/inputs.md, §8,
- * `inputs/contract_schemas.ts`), models and notebooks alike, and computes
- * this from that compile.
+ * It reads only `modelDef`, never a connection, so it describes whatever the
+ * load compiled. A served version with a stored contract compiles against it
+ * (docs/inputs.md, §8, `inputs/contract_schemas.ts`), models and notebooks
+ * alike; in observe mode an input that changed since capture compiles live,
+ * so only under enforce is model info the contract's whatever the warehouse
+ * holds.
  */
 export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
    try {

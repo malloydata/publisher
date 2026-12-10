@@ -293,7 +293,7 @@ source: drilled is shop -> { drill: by_customer.name = 'a'; select: id }`,
       expect(names(reads)).toEqual(tablesIn(sql));
    });
 
-   it("for a gated query over a bound virtual() handle", async () => {
+   it("for a query over a bound virtual() handle, as Malloy compiles it (no gate graft)", async () => {
       const { materializer } = await load(`##! experimental.virtual_source
 type: OrdersT is { id :: number, amount :: number, cid :: number }
 #(access_filter) cid = 1

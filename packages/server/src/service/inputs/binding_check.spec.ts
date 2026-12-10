@@ -15,6 +15,7 @@ import {
    writeTempPackage,
 } from "../../test_helpers/temp_package";
 import {
+   checkInferred,
    INPUT_CHECK_MODE,
    loadFindingId,
    setInputCheckModeForTests,
@@ -219,5 +220,35 @@ describe("the binding check's rules", () => {
             ],
          }),
       ).toBe("type: chk_0_type is {\n   n::number,\n   j::'JSON'\n}");
+   });
+
+   it("sees a change inside a record", () => {
+      const record = (childType: string) => ({
+         fields: [
+            {
+               name: "payload",
+               type: "record",
+               join: "one",
+               fields: [{ name: "child", type: childType }],
+            },
+         ],
+      });
+      const input = {
+         connectionName: "lake",
+         handle: "sql:q",
+         kind: "sql" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "payload", type: "record" }],
+         wholeRelation: true as const,
+         schema: record("number"),
+      };
+      expect(checkInferred(input, { schema: record("number") }, ["s"])).toEqual(
+         [],
+      );
+      expect(
+         checkInferred(input, { schema: record("string") }, ["s"]).map(
+            (f) => f.code,
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
    });
 });

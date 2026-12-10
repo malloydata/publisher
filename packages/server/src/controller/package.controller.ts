@@ -1,7 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   readContractLocation,
+   requestContractLocation,
+} from "../service/inputs/contract_location";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -273,6 +276,13 @@ export class PackageController {
       versionId: VersionRef,
       inputs: { strict?: boolean; contractLocation?: string },
    ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      // Each records something for the version: a write, refused on a
+      // frozen server as a publish is.
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "recording a version's input contract",
+      );
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -294,10 +304,12 @@ export class PackageController {
          );
       }
       if (!inputs.strict) return {};
+      // The version resolved above, not `latest` again: a promotion between
+      // the two reads would capture another version under this one's id.
       const served = await environment.getPackage(
          parsePackageName(packageName),
          false,
-         { versionId },
+         { versionId: VersionRef.parse(version.versionId) },
       );
       return environment.captureVersionContract(packageName, version, served);
    }
@@ -632,7 +644,13 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      versionedPublishFields(body);
+      const { contractLocation } = versionedPublishFields(body);
+      // A host's contract, loaded with as the publish would (docs/inputs.md,
+      // §2): one that holds no contract fails the dry run as it fails the
+      // publish.
+      const contract = contractLocation
+         ? await readContractLocation(contractLocation)
+         : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -649,6 +667,7 @@ export class PackageController {
                validate: (loaded) => formatPublishRejections(loaded),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
+               ...(contract ? { inputs: { contract } } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.

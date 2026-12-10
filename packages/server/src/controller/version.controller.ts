@@ -139,25 +139,27 @@ export class VersionController {
               (body as Record<string, unknown> | null | undefined)
                  ?.contractLocation,
            );
-      // Read before anything is bound: a location holding no contract is
-      // refused, and binds nothing.
-      if (contractLocation) await readContractLocation(contractLocation);
+      // Read and recorded before anything is bound: a location holding no
+      // contract is refused and binds nothing, and the bind's load (a
+      // version not loaded yet) reads the new location, not the old.
       const { versions, environment } = await this.service(environmentName);
+      if (contractLocation) {
+         await readContractLocation(contractLocation);
+         const resolved = await versions.resolve(packageName, version);
+         if (resolved) {
+            await environment.recordVersionContractLocation(
+               packageName,
+               resolved.versionId,
+               contractLocation,
+               true,
+            );
+         }
+      }
       const loaded: Package = await versions.setManifest(
          packageName,
          version,
          location as string | null,
       );
-      if (contractLocation) {
-         const boundVersion = loaded.getVersionId();
-         if (boundVersion !== undefined) {
-            await environment.recordVersionContractLocation(
-               packageName,
-               boundVersion,
-               contractLocation,
-            );
-         }
-      }
       return environment.describePackage(loaded);
    }
 

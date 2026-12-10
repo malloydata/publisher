@@ -3572,7 +3572,27 @@ export class Environment {
                ? (packageName, tx) =>
                     hooks.purgeWithPackageRow!(packageName, tx)
                : undefined,
+            recordContractLocation: (packageName, versionId, location) =>
+               this.recordVersionContractLocation(
+                  packageName,
+                  versionId,
+                  location,
+               ),
             packageRemoved: (packageName, purgeAttempted) => {
+               // Its versions' contracts go with it.
+               void this.contractStore
+                  ?.deletePackageContracts(environmentId, packageName)
+                  .catch((error) =>
+                     logger.warn("Could not delete a package's contracts", {
+                        packageName,
+                        code: errorCodeOf(error),
+                     }),
+                  );
+               for (const [key, v] of this.versionInputFindings) {
+                  if (v.packageName === packageName) {
+                     this.versionInputFindings.delete(key);
+                  }
+               }
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {
                      this.hostOwnedVersionKeys.delete(key);
@@ -3640,8 +3660,10 @@ export class Environment {
       packageName: string,
       versionId: string,
       location: string,
+      /** Already read by the caller, which need not be read again. */
+      validated = false,
    ): Promise<void> {
-      await readContractLocation(location);
+      if (!validated) await readContractLocation(location);
       const store = this.contractStore;
       const environmentId = this.boundEnvironmentId;
       if (!store || environmentId === null) return;
@@ -3650,6 +3672,7 @@ export class Environment {
          packageName,
          versionId,
          location,
+         null,
       );
    }
 
@@ -3668,6 +3691,11 @@ export class Environment {
    ): Promise<ReturnType<Package["inputsAnswer"]>> {
       const { versionId } = version;
       const stored = await this.storedContractOf(packageName, versionId);
+      if (stored === "unread") {
+         throw new Error(
+            `Could not read whether version ${versionId} of package ${packageName} has a contract; retry.`,
+         );
+      }
       if (
          stored?.contractLocation ||
          stored?.contract ||
@@ -3726,12 +3754,21 @@ export class Environment {
       version: { versionId: string; hostOwned: boolean; contentHash?: string },
       contractLocation: string | undefined,
    ): Promise<{ load: PackageLoadInputs; location?: string }> {
-      const stored = await this.storedContractOf(
-         packageName,
-         version.versionId,
-      );
-      const location =
-         contractLocation ?? stored?.contractLocation ?? undefined;
+      const read = await this.storedContractOf(packageName, version.versionId);
+      // A store that could not be read is not a version with no contract:
+      // compile live, and capture nothing that would replace its contract.
+      if (read === "unread") return { load: { capture: false } };
+      const stored = read;
+      // A recorded location is read only for the content it was recorded
+      // for (a publish refused after its load leaves one behind).
+      const recorded =
+         stored?.contractLocation &&
+         (stored.contentHash === null ||
+            version.contentHash === undefined ||
+            stored.contentHash === version.contentHash)
+            ? stored.contractLocation
+            : undefined;
+      const location = contractLocation ?? recorded;
       if (location !== undefined) {
          return {
             load: { contract: await readContractLocation(location) },
@@ -3765,7 +3802,7 @@ export class Environment {
    private async storedContractOf(
       packageName: string,
       versionId: string,
-   ): Promise<StoredVersionContract | null> {
+   ): Promise<StoredVersionContract | null | "unread"> {
       const store = this.contractStore;
       const environmentId = this.boundEnvironmentId;
       if (!store || environmentId === null) return null;
@@ -3781,7 +3818,7 @@ export class Environment {
             versionId,
             error: errMessage(error),
          });
-         return null;
+         return "unread";
       }
    }
 
@@ -3807,6 +3844,7 @@ export class Environment {
                packageName,
                version.versionId,
                location,
+               version.contentHash ?? null,
             );
             return;
          }
@@ -5025,6 +5063,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** A host's contract to load with, in place of a capture. */
+         inputs?: PackageLoadInputs;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -5062,6 +5102,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** A host's contract to load with, in place of a capture. */
+         inputs?: PackageLoadInputs;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -5083,7 +5125,11 @@ export class Environment {
             packageName,
             stagingPath,
             options.validate,
-            { dryRun: true, ...(versionId !== undefined ? { versionId } : {}) },
+            {
+               dryRun: true,
+               ...(versionId !== undefined ? { versionId } : {}),
+               ...(options.inputs ? { inputs: options.inputs } : {}),
+            },
          );
          try {
             // Awaited here: a preview compiles against the staged files.
@@ -5145,7 +5191,11 @@ export class Environment {
       packageName: string,
       treePath: string,
       validate: ((pkg: Package) => string | undefined) | undefined,
-      options: { dryRun: boolean; versionId?: string },
+      options: {
+         dryRun: boolean;
+         versionId?: string;
+         inputs?: PackageLoadInputs;
+      },
    ): Promise<Package> {
       const pkg = await Package.create(
          this.environmentName,
@@ -5165,6 +5215,7 @@ export class Environment {
             // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
+            ...(options.inputs ? { inputs: options.inputs } : {}),
          },
       );
       this.attachDeploymentFacts(pkg);

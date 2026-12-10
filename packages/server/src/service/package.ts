@@ -2368,7 +2368,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ? {
                     ...row,
                     findings: this.inputFindings.filter(
-                       (f) => f.detail?.virtualName === row.handle,
+                       (f) =>
+                          f.detail?.virtualName === row.handle &&
+                          f.detail?.connection === row.connectionName,
                     ),
                  }
                : row,
