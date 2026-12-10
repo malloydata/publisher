@@ -172,14 +172,16 @@
 .trend-key__swatch--soft { background: var(--text-soft); }
 .trend-key__swatch--hollow { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--accent); background: var(--surface); }
 .trend-key__swatch--dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.fx-ref-hit:hover, .fx-ref-hit:focus { outline: none; }
+/* A chart's reference link: no box on hover or a mouse click, but a keyboard focus shows, as an outlined strip. */
+.fx-ref-hit:hover, .fx-ref-hit:focus:not(:focus-visible) { outline: none; }
+.fx-ref-hit:focus-visible { outline: none; stroke: var(--accent); stroke-width: 2px; }
 /* An Overview section: what it is measured on, now, and what was kept, as three short lines. */
 .loop-facts { margin: 0 0 10px; }
 .misses td { vertical-align: top; }
 
 /* Latency: one before-and-after pair per candidate, oldest first. Each pair opens its candidate. */
 .lpairs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 14px; }
-.lpair { padding: 10px 14px; border-left: 3px solid var(--text-soft); background: var(--hover); border-radius: 4px; }
+.lpair { min-width: 0; padding: 10px 14px; border-left: 3px solid var(--text-soft); background: var(--hover); border-radius: 4px; }
 .lpair--kept { border-left-color: var(--accent); }
 .lpair__head { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .lpair__at { color: var(--text-muted); font-size: 13px; }
@@ -213,7 +215,7 @@
 .ba__bar--before { background: var(--muted); }
 .ba__bar--after { background: var(--accent); }
 .ba__value { font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.ba-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 40px; }
+.ba-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px 40px; }
 .needs { margin: 14px 0 0; font-size: 14px; color: var(--body); }
 
 /* More detail: everything past the lead, closed until a reader opens it. */
@@ -283,6 +285,8 @@
 /* The Overview's numbers, first → latest, each with its trend. */
 .sparks { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 4px 0 14px; }
 .sparks__item { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; font-size: 14px; white-space: nowrap; }
+/* A phone: a spark's value wraps under its name rather than pushing the page sideways. */
+@media (max-width: 480px) { .sparks__item { flex: 1 1 100%; flex-wrap: wrap; white-space: normal; } }
 .sparks__name { color: var(--muted); }
 .sparks__value { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
 .spark { display: inline-flex; }

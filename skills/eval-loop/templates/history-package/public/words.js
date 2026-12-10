@@ -1026,13 +1026,25 @@ export function tableAnnotations(diff) {
 const fieldWords = (g) => String(g).split('.').at(-1).replace(/_/g, ' ')
 const listWords = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
 /**
+ * The #(rollup) annotation a rollup build came from. With one rollup in the diff, it is that one. With several, the
+ * build's source is matched, named `<source>__rollup__<grain, cut short>_<hash>` in the recorded builds. None that matches
+ * gives undefined, and the build is said from its own fields.
+ */
+function rollupNote(b, notes) {
+  const rollups = notes.filter((n) => n.kind === 'rollup')
+  if (rollups.length < 2) return rollups[0]
+  const [src, rest = ''] = String(b.source ?? '').split('__rollup__')
+  const tail = rest.replace(/_+[0-9a-f]{8}$/, '').replace(/_+$/, '')
+  return tail ? rollups.find((n) => n.source === src && n.grain.map((g) => g.replace(/\W/g, '_')).join('_').startsWith(tail)) : undefined
+}
+/**
  * One built table in words, matched to the annotation that asked for it: "A stored copy of checklists", "Species
  * richness, rolled up by season, species level code and state province". `b` is a built_tables row; `notes` is
  * tableAnnotations(diff). A value not recorded is said as "not recorded", never guessed.
  */
 export function builtTableWords(b, notes = []) {
   const persist = b.kind === 'persist' || b.kind === 'materialize'
-  const note = persist ? notes.find((n) => n.kind === 'persist' && n.source === b.source) : notes.find((n) => n.kind === 'rollup')
+  const note = persist ? notes.find((n) => n.kind === 'persist' && n.source === b.source) : rollupNote(b, notes)
   const what = persist ? `A stored copy of ${b.source}`
     : note?.field ? `${cap1(fieldWords(note.field))}, rolled up by ${listWords(note.grain.map(fieldWords))}`
     : `A rolled-up table${b.grain ? ` by ${b.grain}` : ''}`
@@ -1291,8 +1303,11 @@ export function latencySentence(p) {
     const lead = parts.sort((x, y) => Number(/about the same/.test(x)) - Number(/about the same/.test(y)))
     return `With the stored tables, ${lead.join('; ')}.`
   }
-  const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : 'it is not decided yet'
-  return `Not kept because ${why}, though the typical query went from ${typical}.`
+  // The reason comes from the pair's label (latencyPairs): each decided status has its own, and only a candidate with
+  // no decision is "not decided yet".
+  const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : /slower/.test(p.label) ? 'a query was slower'
+    : /not kept/.test(p.label) ? null : 'it is not decided yet'
+  return why ? `Not kept because ${why}, though the typical query went from ${typical}.` : `Not kept, though the typical query went from ${typical}.`
 }
 /**
  * The Overview's lead, from the newest kept quality candidate and the newest kept latency pair: "Answers right went
@@ -1372,12 +1387,14 @@ export const moreShareLine = (rest) => `${rest.length} more, ${pct(rest.reduce((
 export const isTile = (tags) => String(tags || '').split(/[,\s]+/).some((t) => /^(surface:)?dashboard$/i.test(t))
 /**
  * A latency candidate's result, from its confirm replay's query_pairs rows. `tabled` is the set of query ids whose
- * confirm-replay calls carry a table_id; `tiles` the set of query ids that are the dashboard's tiles (may be empty).
- * Before is the baseline replay: a pair whose base is the baseline wins over any other base for the same query.
- * Returns { total: { before, after, n, of: 'tiles' | 'workload' }, stored, live, max }: stored is sorted by time saved,
- * live by time before; max is the longest bar of either, so every bar shares one scale.
+ * confirm-replay calls carry a table_id; `tiles` the set of query ids that are the dashboard's tiles (may be empty);
+ * `tabledBefore` the same set for the baseline replay. Before is the baseline replay: a pair whose base is the
+ * baseline wins over any other base for the same query.
+ * Returns { total: { before, after, n, of: 'tiles' | 'workload' }, stored, live, lost, max }: stored is sorted by time
+ * saved; live (live before and after) and lost (a stored table answered it before, and it ran live after) by time
+ * before; max is the longest bar of any, so every bar shares one scale.
  */
-export function latencyResult(pairs, tabled, tiles = new Set()) {
+export function latencyResult(pairs, tabled, tiles = new Set(), tabledBefore = new Set()) {
   const by = new Map()
   for (const p of pairs || []) {
     const had = by.get(p.query_id)
@@ -1386,12 +1403,14 @@ export function latencyResult(pairs, tabled, tiles = new Set()) {
   const rows = [...by.values()].filter((p) => num(p.base_ms) !== null && num(p.candidate_ms) !== null)
     .map((p) => ({ ...p, before: num(p.base_ms), after: num(p.candidate_ms), saved: num(p.base_ms) - num(p.candidate_ms) }))
   const stored = rows.filter((p) => tabled.has(p.query_id)).sort((x, y) => y.saved - x.saved || String(x.query_id).localeCompare(String(y.query_id)))
-  const live = rows.filter((p) => !tabled.has(p.query_id)).sort((x, y) => y.before - x.before || String(x.query_id).localeCompare(String(y.query_id)))
+  const byBefore = (x, y) => y.before - x.before || String(x.query_id).localeCompare(String(y.query_id))
+  const live = rows.filter((p) => !tabled.has(p.query_id) && !tabledBefore.has(p.query_id)).sort(byBefore)
+  const lost = rows.filter((p) => !tabled.has(p.query_id) && tabledBefore.has(p.query_id)).sort(byBefore)
   const tileRows = rows.filter((p) => tiles.has(p.query_id))
   const counted = tileRows.length ? tileRows : rows
   const total = rows.length ? { before: counted.reduce((n, p) => n + p.before, 0), after: counted.reduce((n, p) => n + p.after, 0), n: counted.length, of: tileRows.length ? 'tiles' : 'workload' } : null
   const max = Math.max(0, ...rows.flatMap((p) => [p.before, p.after]))
-  return { total, stored, live, max }
+  return { total, stored, live, lost, max }
 }
 /**
  * The result's headline: "The dashboard's 10 tiles, added up: 27.1 s → 1.51 s." With no tiles recorded, the whole
@@ -1408,6 +1427,9 @@ export const savedWords = (p) => `${secsChange(p.before, p.after)}, ${secs(Math.
 /** A query still answered live: its time, labelled unchanged whatever the noise did. */
 export const UNCHANGED_LIVE = 'unchanged (still live)'
 export const unchangedWords = (p) => `${secs(p.before)} → ${secs(p.after)}, ${UNCHANGED_LIVE}`
+/** A query a stored table answered before, that ran live with the candidate: its real change, never "unchanged". */
+export const LOST_TABLE = 'answered live, a stored table answered it before'
+export const lostWords = (p) => `${secsChange(p.before, p.after)}, ${LOST_TABLE}`
 
 // ---- What a set of tables left slow, and why ----
 /** Each reason code the simulator gives for a query no table answers, in one plain line. */
@@ -1509,7 +1531,7 @@ export function tablesCard(builds) {
 /** Latency › Queries: how many a stored table made faster, against how many stayed live. */
 export function queriesCard(r) {
   if (!r || !r.total) return { numbers: [], say: 'No replay with stored tables yet.' }
-  return { numbers: [['Faster, from a stored table', String(r.stored.length)], ['Unchanged, still live', String(r.live.length)]],
+  return { numbers: [['Faster, from a stored table', String(r.stored.length)], ['Unchanged, still live', String(r.live.length)], ...(r.lost?.length ? [['Live now, from a table before', String(r.lost.length)]] : [])],
     say: 'A query a stored table answers is faster; every other query runs live, as before.' }
 }
 /** Latency › What it left slow: the live queries over a second, and the biggest reason. */
@@ -1592,8 +1614,10 @@ export function repairMarks(events) {
  */
 export function placeRepairs(points, marks) {
   const byRun = (m) => (m.workflow_run_id ? points.findIndex((p) => p.workflow_run_id === m.workflow_run_id) : -1)
-  const byDay = marksOn(points.map((p) => p.at), marks)
-  return marks.map((m, k) => ({ ...m, index: byRun(m) >= 0 ? byRun(m) : byDay[k]?.index ?? -1 }))
+  // Each mark is placed on its own: a repair after the last point, or with no day, has no point and is left off.
+  const t = (v) => new Date(v).getTime()
+  const byDay = (m) => (m.at && !Number.isNaN(t(m.at)) ? points.findIndex((p) => t(p.at) >= t(m.at)) : -1)
+  return marks.map((m) => ({ ...m, index: byRun(m) >= 0 ? byRun(m) : byDay(m) }))
     .filter((m) => m.index > 0).map(({ at, after, ...m }) => m)
 }
 /**

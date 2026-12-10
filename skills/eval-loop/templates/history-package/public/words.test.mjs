@@ -394,6 +394,14 @@ test('a missed question says what went wrong, who owns the fix, and whether the 
   assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a candidate can target it.', 'The judge marked it wrong and gave no reason.'])
   assert.equal(missWords({ split: 'test', judge_reason: 'x.' }).act, 'No: test questions are never targeted, by design.')
 })
+// The source of app.js or words.js, less the RETIRED_WORDS list itself: that list names every retired word, and is the
+// only place one may appear. Taking out its text, not every string equal to an entry, leaves a retired word used
+// anywhere else to be found.
+const withoutRetiredList = (src) => {
+  const out = src.replace(/export const RETIRED_WORDS = \[[\s\S]*?\]\]\n/, '')
+  assert.ok(!/export const RETIRED_WORDS/.test(out), 'the RETIRED_WORDS list was not found whole')
+  return out
+}
 // One word per idea: every string the app shows says "candidate" and "run", never a retired synonym.
 test('no string the app shows uses a retired word', async () => {
   const { readFileSync } = await import('node:fs')
@@ -404,9 +412,8 @@ test('no string the app shows uses a retired word', async () => {
     for (const m of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) out.push(m[1] ?? m[2] ?? m[3])
     return out
   }
-  const own = new Set(RETIRED_WORDS.flat())
   for (const file of ['app.js', 'words.js']) {
-    const shown = strings(readFileSync(new URL(file, import.meta.url), 'utf8')).filter((t) => !own.has(t))
+    const shown = strings(withoutRetiredList(readFileSync(new URL(file, import.meta.url), 'utf8')))
     for (const [word, use] of RETIRED_WORDS) {
       const hit = shown.find((t) => t.toLowerCase().includes(word))
       assert.equal(hit, undefined, `${file} shows "${word}"; say "${use}" instead: ${hit}`)
@@ -418,9 +425,9 @@ test('no string the app shows uses a retired word', async () => {
 test('no string the app shows says confirm', async () => {
   const { readFileSync } = await import('node:fs')
   for (const file of ['app.js', 'words.js']) {
-    const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+    const code = withoutRetiredList(readFileSync(new URL(file, import.meta.url), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
     const shown = [...code.matchAll(/'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)].map((m) => (m[1] ?? m[2]).replace(/\$\{[^}]*\}/g, ''))
-    const hit = shown.find((t) => / /.test(t) && /confirm/i.test(t) && !RETIRED_WORDS.flat().includes(t))
+    const hit = shown.find((t) => / /.test(t) && /confirm/i.test(t))
     assert.equal(hit, undefined, `${file} shows "${hit}"; say After (the measurement) or "kept, built and checked" (the status)`)
   }
 })
@@ -1048,4 +1055,36 @@ test('a latency line says faster only of a measure that moved', async () => {
   assert.equal(movedBy(30, 240), 'slower')
   assert.equal(latencySentence({ kept: true, label: 'confirmed', before: { p50: 25, p95: 2020 }, after: { p50: 26, p95: 820 } }),
     'With the stored tables, the slowest 5% got faster, 2.02 s to 0.82 s; the typical query stayed about the same (25 ms to 26 ms).')
+})
+
+// ---- Fixes from review (issue 2450) ----
+test('a latency candidate that was slower, or not kept, is never said to be undecided', async () => {
+  const { latencySentence } = await import('./words.js')
+  const cand = (status) => ({ kind: 'latency', candidate_id: `c-${status}`, status, last_event_at: '2026-12-10T16:23:00Z', baseline_p50_ms: 1000, confirm_p50_ms: 2000 })
+  const said = (status) => latencySentence(latencyPairs([cand(status)]).list[0])
+  assert.equal(said('slower'), 'Not kept because a query was slower, though the typical query went from 1.00 s to 2.00 s.')
+  assert.equal(said('rejected'), 'Not kept, though the typical query went from 1.00 s to 2.00 s.')
+  assert.equal(said('undecided'), 'Not kept because it is not decided yet, though the typical query went from 1.00 s to 2.00 s.')
+})
+test('repairs with no run on the chart each go on the first point on or after their own day', () => {
+  const pts = [{ at: '2026-12-10T12:00:00Z' }, { at: '2026-12-12T12:00:00Z' }, { at: '2026-12-14T12:00:00Z' }]
+  // Newest first, the order set_events.by_day gives them.
+  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-20', n: 1 }, { what: 'key_revised', on_day: '2026-12-13', n: 1 }, { what: 'key_revised', on_day: '2026-12-11', n: 2 }])
+  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '1 key repaired'], [1, '2 keys repaired']])
+})
+test('two rollups: each built table is said from its own annotation', () => {
+  const diff = ['diff --git a/m.malloy b/m.malloy', '--- a/m.malloy', '+++ b/m.malloy', '@@ -1,6 +1,8 @@ source: observations is base extend {', '   measure:',
+    '+    #(rollup) grain=["season", "state_province"]', '     richness is count(species)',
+    '+    #(rollup) grain=["species.species_level_code"]', '     birds is sum(how_many)', ' }', ''].join('\n')
+  const notes = tableAnnotations(diff)
+  assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__species_species_level_code_1d789bf8' }, notes).what, 'Birds, rolled up by species level code')
+  assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__season_state_province_0a1b2c3d' }, notes).what, 'Richness, rolled up by season and state province')
+  assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__month_0a1b2c3d' }, notes).what, 'A rolled-up table')
+})
+test('a query a stored table answered before, and that ran live with the candidate, shows its real change', async () => {
+  const { lostWords, LOST_TABLE } = await import('./words.js')
+  const r = latencyResult([pair('dash-decade', 14, 3583), pair('heavy', 16234, 16039), pair('dash-a', 11477, 51)], new Set(['dash-a']), new Set(), new Set(['dash-decade', 'dash-a']))
+  assert.deepEqual([r.stored, r.live, r.lost].map((g) => g.map((p) => p.query_id)), [['dash-a'], ['heavy'], ['dash-decade']])
+  assert.equal(lostWords(r.lost[0]), `0.01 s → 3.58 s, ${LOST_TABLE}`)
+  assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '1'], ['Live now, from a table before', '1']])
 })
