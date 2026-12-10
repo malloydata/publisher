@@ -1034,6 +1034,11 @@ through the serve router, and waits for it in the build graph. It has no live an
 stored downstream answers live, an extract over a refused upstream is refused, and one no stored
 table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)).
 
+The other direction is refused: no stored table is built over an extract's copy, so an extract's
+new generation rebuilds nothing stored. A stored source over an extract's reader is refused
+alone (`extract_reader_stored`) and answers from the extract's bound generation
+([Stored tables over an extract](extracts.md#stored-tables-over-an-extract)).
+
 `strictUpstreams` in `buildInstructions` is accepted and ignored. It is still validated (a
 non-boolean is a 400), and a request that sends it logs one warning, `buildInstructions options
 are deprecated and ignored`. A later release removes it. `warehouseReach` is removed: a request
