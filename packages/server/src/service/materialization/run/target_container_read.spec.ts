@@ -70,6 +70,7 @@ describe("BigQuery: a dataset's metadata", () => {
       });
       expect(await readTargetContainer(connection, "analytics")).toEqual({
          found: true,
+         location: "US",
       });
       expect(reads).toEqual([{ id: "analytics", projectId: "home" }]);
    });
@@ -80,6 +81,7 @@ describe("BigQuery: a dataset's metadata", () => {
       });
       expect(await readTargetContainer(connection, "other.reports")).toEqual({
          found: true,
+         location: "US",
       });
       expect(reads).toEqual([{ id: "reports", projectId: "other" }]);
    });
@@ -117,6 +119,7 @@ describe("BigQuery: a dataset's metadata", () => {
          });
          expect(await readTargetContainer(connection, "analytics")).toEqual({
             found: true,
+            location: "US",
          });
          expect(reads).toEqual([{ id: "analytics", projectId: "billing" }]);
       });
@@ -139,7 +142,7 @@ describe("BigQuery: a dataset's metadata", () => {
          });
          expect(
             await readTargetContainer(connection, "data.analytics"),
-         ).toEqual({ found: true });
+         ).toEqual({ found: true, location: "US" });
          expect(reads).toEqual([{ id: "analytics", projectId: "data" }]);
       });
    });
@@ -161,12 +164,14 @@ describe("BigQuery: a dataset's metadata", () => {
       });
       expect(await readTargetContainer(connection, "ds")).toEqual({
          found: true,
+         location: "us",
       });
       const undeclared = bigQuery({
          datasets: { "home.ds": { location: "EU" } },
       });
       expect(await readTargetContainer(undeclared.connection, "ds")).toEqual({
          found: true,
+         location: "EU",
       });
    });
 });
@@ -187,6 +192,7 @@ describe("readTargetContainers", () => {
       expect(reads).toHaveLength(1);
       expect(readings[targetContainerKey(containers[0])]).toEqual({
          found: true,
+         location: "US",
       });
    });
 

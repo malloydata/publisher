@@ -13703,6 +13703,7 @@ components:
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
+              cross_connection_location,
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
@@ -13833,6 +13834,14 @@ components:
             fails refuses nothing, and a build checks again before it writes
             anything. Planned again once a reload, or a plan refresh, finds
             the container).
+            `cross_connection_location` (name pending; a BigQuery build whose
+            reads span two dataset locations, which no one query can read:
+            each distinct dataset its build reads is read once per connection
+            when the package is planned, and `message` names the locations
+            and advises declaring an `#(extract)` of each side into one
+            database. Publisher never moves a source on its own. A dataset
+            whose location cannot be read refuses nothing; other dialects are
+            not checked).
 
 
             A persisted view or named query: `materialization_off` (retained,
