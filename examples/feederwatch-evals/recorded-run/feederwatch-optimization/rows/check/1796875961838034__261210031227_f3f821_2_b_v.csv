@@ -1,0 +1,2 @@
+key,workflow_run_id,target,check_n,role,candidate_id,verdict,failed_test,cases,unscored,no_golden,doubted,compared,flips,run_failed_flips,passed_a,passed_b,at,flip_low,flip_high
+261210031227_f3f821|2,261210031227_f3f821,feederwatch,2,baseline,,VALID,,88,0,0,0,88,7,0,80,77,2026-12-10T03:52:59+00:00,0.03906485712225405,0.15519881257322346

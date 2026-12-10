@@ -145,5 +145,8 @@
   "recovered": [],
   "abortReason": null,
   "judgeErrors": [],
-  "status": "complete"
+  "status": "complete",
+  "diagnoserModel": "sonnet",
+  "diagnoserManifest": "publisher-local#modeling",
+  "diagnoseCostUsd": 4.8028
 }

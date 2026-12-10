@@ -350,9 +350,35 @@ semantic search. The app opens on this run.
   was not edited.
 - The key audit found no read of a held-out key.
 
+**The same run, continued: the check recovered, then one candidate, void (2026-12-10).** The
+failed run was not a failed run. Both runs of `places-1000-2021` had finished and been judged;
+the flip classifier's agent had called it a failed run on its own. The harness now reads a
+failed run only from the run's record. `R check --recover` found no answer to answer again and
+took the same two runs again as check 2, which was VALID: 80 and 77 of 88 (working 56 and 55 of
+63, holdout 24 and 22 of 25). No answer was answered a second time, so none is marked recovered.
+
+- Judge check of run b: 0 of 86 sure verdicts changed; 1 split (`top-species-birds-2023`).
+- The seven flips, sorted: no wrong key; one rubric the judge grades inconsistently
+  (`top-species-birds-2023`, left for the repair agent); three readings the model leaves open
+  (`foxspa-top-places-2022`, `top-species-checklists-2023`, `yerwar-by-season`); one slip
+  (`species-10k-checklists-2023`, a count read off by eye); two holdout questions, not
+  diagnosed.
+- Diagnose: the largest model cluster was six species questions answered by filtering on the
+  species name or code, which misses a species' subspecies groups and domestic types (Mallard
+  has a "Mallard (Domestic type)" code; Yellow-rumped Warbler has four codes).
+- Candidate 1 (`edits/quality-88-c1-void.diff`): three docs in `species.malloy` that point a
+  species total at `species_level_code`. Targets `mallard-2022`, `top-species-checklists-2023`
+  and `yerwar-by-season` passed 2 of 6 tries before and 6 of 6 with the edit. Its focus check
+  (47 questions) was VALID: 44 and 45 of 47, holdout 21 and 22 of 22.
+- `R decide` refused it. The key audit found the conductor had read run `events.jsonl` files in
+  the same session, first while finding why the holdout flip was called a failed run. Those
+  files hold the judge's notes on each answer, which can quote its key. The audit voids the run's
+  candidates by design, and that stands: the edit is recorded as void, not kept, and the model
+  was not changed. Rerun it from a fresh session that never opens a run's events.
+
 ## What it cost
 
-About $186 of model spend:
+About $226 of model spend:
 
 | Part | Cost |
 |---|---|
@@ -363,6 +389,7 @@ About $186 of model spend:
 | The planted-flaw run: six full runs, two diagnoses, judge check, twelve reruns | $39.91 (plus the judge check: about $8, estimated) |
 | The 75-question baseline: two runs, diagnose, judge check, three repairs | $43.25 (runs $25.18, diagnose $3.01, judge check $14.92, repair rejudging $0.14) |
 | The 88-question improve run: two runs, then stopped | $29.40 |
+| The same run, continued: judge check, diagnose, candidate 1's two runs | $37.92 (judge check $17.51, diagnose $4.80, runs $15.61; flip triage not printed, about $1.50) |
 
 The conducting agents' own model use is not in these figures.
 
