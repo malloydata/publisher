@@ -100,9 +100,8 @@ function routeReads(file: string): number {
 
 /** The reads kept on purpose, by file. */
 const KEPT: Record<string, number> = {
-   // Not a note: a `#` in a path's character class, a database's
-   // "not authorized" error text, and credential-redaction patterns.
-   "mcp/tools/search_database_schema_tool.ts": 1,
+   // Not a note: a database's "not authorized" error text, and
+   // credential-redaction patterns.
    "redaction.ts": 1,
    "service/materialization/serve/leg.ts": 1,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
