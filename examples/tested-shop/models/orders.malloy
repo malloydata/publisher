@@ -58,7 +58,7 @@ source: orders is shop.table('orders') extend {
 }
 
 #(doc) Orders as an analyst sees them: staff only, and only their regions.
-#(test) rows.min=1 description="Analysts have orders to see"
+#(test) rows.min=1 run_as="caller" givens.ROLE="analyst" givens.REGIONS=["emea"] description="An emea analyst has orders to see"
 #(authorize) 'analyst' = $ROLE
 #(access_filter) region_code in $REGIONS
 source: governed_orders is orders extend {}

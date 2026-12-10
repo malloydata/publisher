@@ -109,6 +109,15 @@ beforeAll(async () => {
    fs.mkdirSync(envDir, { recursive: true });
    const warehouse = path.join(envDir, "warehouse.duckdb");
    await writeWarehouse(warehouse);
+   // The example, plus one test that runs as the system on a gated source:
+   // the case the bypass rules are about. The example's own gated test runs
+   // as an analyst, which needs no bypass.
+   const pkg = path.join(root, "tested-shop");
+   fs.cpSync(EXAMPLE, pkg, { recursive: true });
+   fs.appendFileSync(
+      path.join(pkg, "models", "orders.malloy"),
+      "\n#(test) rows.min=1\n#(authorize) 'analyst' = $ROLE\nsource: gated_orders is orders extend {}\n",
+   );
    const config = path.join(root, "publisher.config.json");
    fs.writeFileSync(
       config,
@@ -116,7 +125,7 @@ beforeAll(async () => {
          environments: [
             {
                name: "shop",
-               packages: [{ name: "tested-shop", location: EXAMPLE }],
+               packages: [{ name: "tested-shop", location: pkg }],
                connections: [
                   {
                      name: "shop",
@@ -246,8 +255,10 @@ describe("data runs on a serving server (e2e)", () => {
          audience: "maintainers",
       });
       expect(byName["orders.region_code.not_null"].status).toBe("passed");
-      // A gated source, read through the bypass the request presented.
+      // A gated source: read as an analyst, and as the system through the
+      // bypass the request presented.
       expect(byName["governed_orders.rows"].status).toBe("passed");
+      expect(byName["gated_orders.rows"].status).toBe("passed");
       expect(byName["customers.unique"].status).toBe("passed");
       // Query tests are fixture tests: a data run does not run them.
       expect(byName["gross_revenue"]).toBeUndefined();
@@ -304,12 +315,12 @@ describe("data runs on a serving server (e2e)", () => {
    it("runs a system test on a gated source only with the bypass, as any query", async () => {
       const started = await json(`${rest}${BASE}/testRuns`, {
          method: "POST",
-         body: JSON.stringify({ select: ["governed_orders.*"] }),
+         body: JSON.stringify({ select: ["gated_orders.*"] }),
       });
       const run = await finished(started.body.id);
       expect(run.results).toEqual([
          expect.objectContaining({
-            name: "governed_orders.rows",
+            name: "gated_orders.rows",
             status: "not_run",
             message: "did not run (no-bypass)",
          }),
@@ -321,9 +332,7 @@ describe("data runs on a serving server (e2e)", () => {
       expect(run.recorded).toBe(false);
       const latest = await json(`${rest}${BASE}/testResults`);
       expect(
-         latest.body.results.find(
-            (r: any) => r.name === "governed_orders.rows",
-         ),
+         latest.body.results.find((r: any) => r.name === "gated_orders.rows"),
       ).toMatchObject({ status: "passed" });
    }, 60_000);
 
@@ -343,7 +352,7 @@ describe("data runs on a serving server (e2e)", () => {
       const reply = await mcpCall("run_tests", {
          environmentName: "shop",
          packageName: "tested-shop",
-         select: ["orders.unique", "governed_orders.rows"],
+         select: ["orders.unique", "gated_orders.rows"],
       });
       expect(reply.status).toBe("failed");
       const byName = Object.fromEntries(
@@ -353,11 +362,11 @@ describe("data runs on a serving server (e2e)", () => {
          status: "failed",
          failures: 1,
       });
-      expect(byName["governed_orders.rows"]).toMatchObject({
+      expect(byName["gated_orders.rows"]).toMatchObject({
          status: "not_run",
          message: "did not run (no-bypass)",
       });
       // MCP replies carry the shared record only.
-      expect(byName["governed_orders.rows"].detail).toBeUndefined();
+      expect(byName["gated_orders.rows"].detail).toBeUndefined();
    }, 60_000);
 });
