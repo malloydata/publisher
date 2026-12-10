@@ -11,7 +11,7 @@ guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now reports differently.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request parameters and response fields.
-3. [Operators](#3-operators): configuration that fails at startup, and tables that change name.
+3. [Operators](#3-operators): configuration that fails at startup, and how written table names are read.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 Each row cites the pull request that made the change. The release notes on the
@@ -62,6 +62,13 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | Configured | 0.23.x | 0.24.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | `managed: true` on a connection whose `type` is not `ducklake` | Loaded; raw SQL on it ran only as a single `SELECT`, while builds treated it as unmanaged | The connection is refused when its configuration loads, naming it and its type: the environment's load fails (`/status` `loadErrors`), and an API create or update is refused | Remove `managed`, or set it to `false` | #2423 |
+
+### Table names Publisher writes
+
+| Table | 0.23.x | 0.24.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| An incremental (`refresh="incremental"`) table whose plain name has lower-case letters on Snowflake (`analytics.orders`), or upper-case letters on Postgres (`Analytics.Orders`) | Built case-exact (`"analytics"."orders"`), but probed folded (`ANALYTICS.ORDERS`), so not found: every run reseeded the whole table (`table_unreadable`) | Probed by the name the build wrote: the run applies its delta | Nothing. Expect the next run to apply a delta rather than rebuild | #2423 |
+| Any other read of a table Publisher built | Already case-exact | Unchanged, now by the same rule: a plain dotted name is case-exact, a name written as SQL folds its unquoted parts, a table an author or caller names folds as the warehouse does | Quote such a table's name (`"analytics"."orders"`) in your own SQL on Snowflake | #2423 |
 
 ## 4. Check before you upgrade
 

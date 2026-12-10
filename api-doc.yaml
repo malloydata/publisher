@@ -14336,7 +14336,10 @@ components:
             `mydataset.engaged_events_<sourceEntityId>_v0`. The publisher dialect-quotes
             each segment when it emits the DDL, so quote-requiring names (a
             hyphenated BigQuery project id, a container path) are valid, and
-            echoes this logical name back in the manifest.
+            echoes this logical name back in the manifest. Each segment is
+            case-exact, in the DDL and in every read of the table:
+            `analytics.orders` is `"analytics"."orders"` on Snowflake, never
+            `ANALYTICS.ORDERS`.
         realization:
           allOf:
             - $ref: "#/components/schemas/Realization"

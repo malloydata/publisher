@@ -4619,7 +4619,9 @@ components:
           description: The caller's own id for the table, echoed on the manifest entry's and the source failure's `callerTableId`.
         tableName:
           type: string
-          description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect.
+          description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect,
+            case-exact, in the DDL and in every read of the table (`analytics.orders` is `"analytics"."orders"` on
+            Snowflake).
         destinationName:
           type: string
           description: An extract's instruction only, the storage destination over the extract's target catalog that its

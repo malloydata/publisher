@@ -394,19 +394,39 @@ export function foldUnquoted(identifier: string, dialect: string): string {
 }
 
 /**
- * Quote a physical table path for a manifest entry. The single quoting
- * authority for both `FROM` bind sites (serve-side
- * {@link Package.quoteBoundTableNames} and the build-side chained-persist
- * manifest), and the DDL that writes and drops the table.
+ * The parts of a table name this server or its host WROTE (a build target, a
+ * manifest entry), as the warehouse's catalog stores them: the one rule for
+ * both the statements that write such a table and the reads that look for it.
  *
- * - A plain dotted path (every name Publisher and the control plane write) is
- *   {@link quoteTablePath}: each segment quoted, its case kept, so a
- *   case-folding engine (Snowflake) resolves the table the builder wrote.
- * - A path written as SQL (it holds a quote character: a legacy manifest's
- *   entry, or an author's own `manifestLocation` manifest) is parsed by
- *   {@link tablePathParts} and each part re-quoted, an unquoted part folded
- *   as the dialect folds it, so it names the same table it named as written.
- *   It is never inlined as given.
+ * - A plain dotted name (every name Publisher and the control plane write) is
+ *   case-exact: it is split on its dots and each part kept as written, since
+ *   the build creates it quoted. So `analytics.orders` on Snowflake names
+ *   `analytics` and `orders`, never `ANALYTICS` and `ORDERS`.
+ * - A name written as SQL (it holds a quote character: a legacy manifest's
+ *   entry, or an author's own `manifestLocation` manifest) is read as SQL, an
+ *   unquoted part folded as the dialect folds it, so it names the same table
+ *   it named as written.
+ *
+ * Author and caller text that names a table (`.table('...')`, the table
+ * route) is read by {@link foldedTablePathParts} instead. Undefined when the
+ * name does not parse or holds a part the dialect cannot quote.
+ */
+export function writtenTablePathParts(
+   tableName: string,
+   dialect: string,
+): string[] | undefined {
+   const asSql = isQuotedIdentifierPath(tableName);
+   return parseTablePath(tableName, dialect)?.map((p) =>
+      p.quoted || !asSql ? p.value : foldUnquoted(p.value, dialect),
+   );
+}
+
+/**
+ * Quote a physical table path for a manifest entry: {@link
+ * writtenTablePathParts}, each part quoted. The single quoting authority for
+ * both `FROM` bind sites (serve-side {@link Package.quoteBoundTableNames} and
+ * the build-side chained-persist manifest), and the DDL that writes and drops
+ * the table.
  *
  * Throws {@link UnquotableIdentifierError} for a path that does not parse or
  * holds a part the dialect cannot quote.
@@ -415,10 +435,7 @@ export function quoteManifestTablePath(
    tableName: string,
    dialect: string,
 ): string {
-   if (!isQuotedIdentifierPath(tableName)) {
-      return quoteTablePath(tableName, dialect);
-   }
-   const parts = parseTablePath(tableName, dialect);
+   const parts = writtenTablePathParts(tableName, dialect);
    if (parts === undefined) {
       throw new UnquotableIdentifierError(
          tableName,
@@ -426,12 +443,5 @@ export function quoteManifestTablePath(
          "it is not a table path the dialect can read and quote",
       );
    }
-   return parts
-      .map((p) =>
-         quoteIdentifier(
-            p.quoted ? p.value : foldUnquoted(p.value, dialect),
-            dialect,
-         ),
-      )
-      .join(".");
+   return quotePathParts(parts, dialect);
 }

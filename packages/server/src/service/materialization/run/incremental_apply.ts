@@ -32,7 +32,7 @@ import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface"
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
-import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
+import { quoteIdentifier, writtenTablePathParts } from "../../quoting";
 import {
    deltaColumnTypesSql,
    inOneTransaction,
@@ -457,22 +457,19 @@ export type SqlRunner = (
 ) => Promise<{ rows: unknown[] }>;
 
 /**
- * The raw identifier segments of a physical table path, as its catalog stores
+ * The raw identifier segments of the target table, as its catalog stores
  * them, or undefined when the path cannot be decoded for this dialect (one
- * without `decodedTablePath`, which leads to a SEED, not a throw). The
- * physical name arrives as SQL (bare or quoted segments) while
- * `information_schema` compares RAW identifier text,
- * so it is decoded by the one parser of a table name
- * ({@link foldedTablePathParts}): a bare segment folded as the engine folds
- * it (Postgres to lower case, Snowflake to UPPER, ASCII only; BigQuery and
- * DuckDB not at all), a quoted one kept.
+ * without `decodedTablePath`, which leads to a SEED, not a throw).
+ * `information_schema` compares RAW identifier text, and the target is a
+ * name this server wrote, so it is read by {@link writtenTablePathParts}:
+ * a plain dotted name case-exact, as the build created it.
  */
 export function decodeTablePathSegments(
    dialect: string,
    tablePath: string,
 ): string[] | undefined {
    if (!capabilitiesOf(dialect).decodedTablePath) return undefined;
-   return foldedTablePathParts(tablePath, dialect);
+   return writtenTablePathParts(tablePath, dialect);
 }
 
 /** A probe's rows as plain objects (see {@link probeSelect}). */

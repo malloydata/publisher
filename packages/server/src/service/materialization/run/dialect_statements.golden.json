@@ -237,9 +237,9 @@
     },
     "postgres": {
       "bare": [
-        "cat",
-        "sch",
-        "orders"
+        "Cat",
+        "Sch",
+        "Orders"
       ],
       "quoted": [
         "Cat",
@@ -277,9 +277,9 @@
     },
     "snowflake": {
       "bare": [
-        "CAT",
-        "SCH",
-        "ORDERS"
+        "Cat",
+        "Sch",
+        "Orders"
       ],
       "quoted": [
         "Cat",
@@ -363,7 +363,7 @@
     },
     "snowflake": {
       "statements": [
-        "SELECT column_name AS \"column_name\", data_type AS \"column_type\"\n           FROM \"LAKE\".information_schema.columns\n           WHERE table_schema = 'SCH'\n             AND table_name = 'T__M1'\n           ORDER BY ordinal_position"
+        "SELECT column_name AS \"column_name\", data_type AS \"column_type\"\n           FROM \"lake\".information_schema.columns\n           WHERE table_schema = 'sch'\n             AND table_name = 't__m1'\n           ORDER BY ordinal_position"
       ],
       "error": null
     },

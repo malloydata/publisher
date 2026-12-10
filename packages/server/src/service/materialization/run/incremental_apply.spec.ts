@@ -13,6 +13,7 @@ import {
    compilePersistSources,
    duckdbTestConnections,
 } from "../../../test_helpers/incremental_test_harness";
+import { quoteManifestTablePath, quotePathParts } from "../../quoting";
 import { probeSelect, snowflakeScriptingBlock } from "./warehouse_sql";
 import {
    canonicalBoundValue,
@@ -456,14 +457,17 @@ describe("decodeTablePathSegments", () => {
       ]);
    });
 
-   it("case-folds a bare Postgres segment and preserves a quoted one", () => {
+   it("reads a plain Postgres name case-exact, as the build created it, and folds a bare part of a name written as SQL", () => {
       expect(decodeTablePathSegments("postgres", "MySchema.MyTable")).toEqual([
-         "myschema",
-         "mytable",
+         "MySchema",
+         "MyTable",
       ]);
       expect(
          decodeTablePathSegments("postgres", '"MySchema"."MyTable"'),
       ).toEqual(["MySchema", "MyTable"]);
+      expect(decodeTablePathSegments("postgres", 'MySchema."MyTable"')).toEqual(
+         ["myschema", "MyTable"],
+      );
    });
 
    it("leaves a BigQuery segment's case alone", () => {
@@ -474,17 +478,37 @@ describe("decodeTablePathSegments", () => {
       ).toEqual(["proj-x", "MyDataset", "MyTable"]);
    });
 
-   it("folds a bare Snowflake segment to UPPER case and preserves a quoted one", () => {
-      // Snowflake folds the opposite way from Postgres, and information_schema
-      // stores the folded form — lowercase folding here would probe a table
-      // that does not exist.
-      expect(decodeTablePathSegments("snowflake", "MySchema.MyTable")).toEqual([
-         "MYSCHEMA",
-         "MYTABLE",
+   it("reads a plain Snowflake name case-exact, as the build created it, and folds a bare part of a name written as SQL to UPPER case", () => {
+      // The build writes `analytics.orders` as "analytics"."orders", so the
+      // probe must look for `analytics` and `orders`, not ANALYTICS.ORDERS.
+      expect(decodeTablePathSegments("snowflake", "analytics.orders")).toEqual([
+         "analytics",
+         "orders",
       ]);
       expect(
          decodeTablePathSegments("snowflake", '"MySchema"."MyTable"'),
       ).toEqual(["MySchema", "MyTable"]);
+      // Snowflake folds the opposite way from Postgres.
+      expect(
+         decodeTablePathSegments("snowflake", 'MySchema."MyTable"'),
+      ).toEqual(["MYSCHEMA", "MyTable"]);
+   });
+
+   it("names the table the serve side and the DDL quote, for every name", () => {
+      for (const dialect of ["snowflake", "postgres", "duckdb"]) {
+         for (const name of [
+            "analytics.orders",
+            "Analytics.Orders",
+            'analytics."orders"',
+            '"Analytics".orders',
+         ]) {
+            expect([
+               dialect,
+               name,
+               quotePathParts(decodeTablePathSegments(dialect, name)!, dialect),
+            ]).toEqual([dialect, name, quoteManifestTablePath(name, dialect)]);
+         }
+      }
    });
 
    it("returns undefined for a path it cannot decode, rather than guessing", () => {
@@ -573,10 +597,11 @@ describe("probeTargetColumns", () => {
          "analytics.reporting.daily",
       );
       expect(result.columns).toEqual(["a"]);
-      expect(seen[0]).toContain(`"ANALYTICS".information_schema.columns`);
+      // The target is a name Publisher wrote, case-exact.
+      expect(seen[0]).toContain(`"analytics".information_schema.columns`);
       expect(seen[0]).toContain(`AS "column_name"`);
-      expect(seen[0]).toContain("table_schema = 'REPORTING'");
-      expect(seen[0]).toContain("table_name = 'DAILY'");
+      expect(seen[0]).toContain("table_schema = 'reporting'");
+      expect(seen[0]).toContain("table_name = 'daily'");
       expect(seen[0]).not.toContain("row_to_json");
    });
 
@@ -592,7 +617,7 @@ describe("probeTargetColumns", () => {
       );
       expect(sql).toContain("information_schema.columns");
       expect(sql).toContain("table_schema = current_schema()");
-      expect(sql).toContain("table_name = 'DAILY'");
+      expect(sql).toContain("table_name = 'daily'");
    });
 
    it("refuses an unqualified BigQuery name, which has no dataset to look in", async () => {
