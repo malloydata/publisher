@@ -168,19 +168,19 @@ function utf16Offsets(text: string): (index: number) => number {
  * measured as tags. Never shorter, shallower or fewer than the lexer's.
  */
 function conservativeNotes(text: string): Note[] {
+   // One forward pass: from each line's first `#` to its end, then on to the
+   // next `#` after that line.
    const notes: Note[] = [];
-   let lineStart = 0;
-   while (lineStart <= text.length) {
-      const newline = text.indexOf("\n", lineStart);
+   let hash = text.indexOf("#");
+   while (hash !== -1) {
+      const newline = text.indexOf("\n", hash);
       const lineEnd = newline === -1 ? text.length : newline;
-      const hash = text.indexOf("#", lineStart);
-      if (hash !== -1 && hash < lineEnd) {
-         const opensBlock = /##?\|/.test(text.slice(hash, lineEnd));
-         const end = opensBlock ? text.length : lineEnd;
-         notes.push({ start: hash, end, prose: false });
-         if (opensBlock) return notes;
+      if (/##?\|/.test(text.slice(hash, lineEnd))) {
+         notes.push({ start: hash, end: text.length, prose: false });
+         return notes;
       }
-      lineStart = lineEnd + 1;
+      notes.push({ start: hash, end: lineEnd, prose: false });
+      hash = newline === -1 ? -1 : text.indexOf("#", newline + 1);
    }
    return notes;
 }

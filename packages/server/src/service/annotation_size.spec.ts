@@ -207,6 +207,32 @@ describe("annotationLimitProblem", () => {
       }
    });
 
+   it("reads each character of the text a bounded number of times without Malloy's lexer", () => {
+      const text = `${"\n".repeat(20_000)}# a=1\n${"x\n# b=2\n".repeat(50)}`;
+      const indexOf = String.prototype.indexOf;
+      let scanned = 0;
+      setMalloyParserLoaderForTest(() => null);
+      String.prototype.indexOf = function (
+         this: string,
+         search: string,
+         from?: number,
+      ): number {
+         const found = indexOf.call(this, search, from);
+         const begin = Math.max(0, from ?? 0);
+         if (this.length === text.length)
+            scanned += (found === -1 ? this.length : found + 1) - begin;
+         return found;
+      };
+      try {
+         expect(annotationLimitProblem([text])).toBeUndefined();
+      } finally {
+         String.prototype.indexOf = indexOf;
+         setMalloyParserLoaderForTest();
+      }
+      expect(scanned).toBeGreaterThan(0);
+      expect(scanned).toBeLessThanOrEqual(2 * text.length);
+   });
+
    it("is fast on a megabyte of annotation", () => {
       const text = `# ${properties(100_000)}\n`;
       const started = performance.now();
