@@ -9,13 +9,15 @@
  * A site is one of, in the server's and the SDK's non-test sources:
  * - a property read of `_modelDef`, `_structDef`, `_sourceDef`, `_query`,
  *   `_explore`, `_model`, `_queryResult` or `_internal` (`x._modelDef`,
- *   `x?._query`, `x["_model"]`, `const { _modelDef } = x`,
- *   `const { _structDef: s } = x`);
+ *   `x?._query`, `x["_model"]`, and destructured: `const { _modelDef } = x`,
+ *   `const { ["_structDef"]: s } = x`, `({ _model: m } = x)`);
  * - an identifier `fieldTypeDef`, `turtleDef`, `parseStep`, `tokenStream`,
  *   `vocabulary`, `MalloyTranslator`, `makeBuildId` or `_compileSQL`;
  * - `new Explore(`, `new Model(` or `new PersistSource(` on the class imported
  *   from `@malloydata/*` (Publisher's own `Model` is not one);
- * - a module path into `@malloydata/<pkg>/dist/`.
+ * - a module path into `@malloydata/<pkg>/dist/` that is loaded: an `import`
+ *   or `export ... from`, `require`, `import()`, an `import("…")` type, or a
+ *   `mock`/`mock.module` path. The same text in a plain string is prose.
  *
  * It reads the code with the TypeScript parser, so comments and prose in
  * strings do not count, and an identifier counts only as a whole word.
@@ -33,7 +35,6 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 
@@ -150,10 +151,95 @@ function malloyBindings(sf: ts.SourceFile): {
    return { classes, namespaces };
 }
 
-function sitesIn(file: string): number {
+/** A property name's text: `x`, `"x"` or `["x"]`; undefined when computed from a value. */
+function propertyNameText(
+   name: ts.PropertyName | ts.BindingName,
+): string | undefined {
+   if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+   if (
+      ts.isComputedPropertyName(name) &&
+      ts.isStringLiteralLike(name.expression)
+   ) {
+      return name.expression.text;
+   }
+   return undefined;
+}
+
+/**
+ * Whether an object literal is the target of a destructuring assignment
+ * (`({ _modelDef: d } = m)`), directly or nested in a larger pattern.
+ */
+function isAssignedTo(node: ts.ObjectLiteralExpression): boolean {
+   let at: ts.Node = node;
+   for (;;) {
+      const parent = at.parent;
+      if (
+         ts.isParenthesizedExpression(parent) ||
+         ts.isArrayLiteralExpression(parent)
+      ) {
+         at = parent;
+      } else if (ts.isPropertyAssignment(parent) && parent.initializer === at) {
+         at = parent.parent;
+      } else if (
+         ts.isBinaryExpression(parent) &&
+         parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+         return parent.left === at;
+      } else if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
+         return parent.initializer === at;
+      } else {
+         return false;
+      }
+   }
+}
+
+/** The module path a node loads, when it is an import, a require or a mock. */
+function loadedModulePath(node: ts.Node): string | undefined {
+   if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+   ) {
+      return node.moduleSpecifier.text;
+   }
+   if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+   ) {
+      return node.moduleReference.expression.text;
+   }
+   if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+   ) {
+      return node.argument.literal.text;
+   }
+   if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const loads =
+         callee.kind === ts.SyntaxKind.ImportKeyword ||
+         (ts.isIdentifier(callee) && callee.text === "require") ||
+         (ts.isPropertyAccessExpression(callee) &&
+            ((ts.isIdentifier(callee.expression) &&
+               callee.expression.text === "require" &&
+               callee.name.text === "resolve") ||
+               callee.name.text === "mock" ||
+               callee.name.text === "module"));
+      const first = node.arguments[0];
+      if (loads && first && ts.isStringLiteralLike(first)) return first.text;
+   }
+   return undefined;
+}
+
+function sitesIn(
+   file: string,
+   text: string = fs.readFileSync(file, "utf8"),
+): number {
    const sf = ts.createSourceFile(
       file,
-      fs.readFileSync(file, "utf8"),
+      text,
       ts.ScriptTarget.Latest,
       true,
       file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
@@ -176,12 +262,19 @@ function sitesIn(file: string): number {
          ts.isBindingElement(node) &&
          ts.isObjectBindingPattern(node.parent) &&
          INTERNAL_PROPERTIES.has(
-            (node.propertyName ?? node.name)
-               .getText(sf)
-               .replace(/^["']|["']$/g, ""),
+            propertyNameText(node.propertyName ?? node.name) ?? "",
          )
       ) {
          n++;
+      } else if (ts.isObjectLiteralExpression(node) && isAssignedTo(node)) {
+         for (const property of node.properties) {
+            const name =
+               ts.isPropertyAssignment(property) ||
+               ts.isShorthandPropertyAssignment(property)
+                  ? propertyNameText(property.name)
+                  : undefined;
+            if (name !== undefined && INTERNAL_PROPERTIES.has(name)) n++;
+         }
       } else if (ts.isIdentifier(node) && INTERNAL_NAMES.has(node.text)) {
          n++;
       } else if (ts.isNewExpression(node)) {
@@ -195,9 +288,9 @@ function sitesIn(file: string): number {
          ) {
             n++;
          }
-      } else if (ts.isStringLiteralLike(node) && DEEP_IMPORT.test(node.text)) {
-         n++;
       }
+      const loaded = loadedModulePath(node);
+      if (loaded !== undefined && DEEP_IMPORT.test(loaded)) n++;
       ts.forEachChild(node, visit);
    };
    visit(sf);
@@ -247,32 +340,57 @@ describe("Malloy internals", () => {
       // Parsing every file is slow on a cold, loaded machine.
    }, 30_000);
 
-   it("counts a site in code and not in a comment", () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ratchet-"));
-      const file = path.join(dir, "probe.ts");
-      fs.writeFileSync(
-         file,
+   const HEADER =
+      'import { Explore, Model as M } from "@malloydata/malloy";\nclass Model {}\n';
+   const cases: [string, string, number][] = [
+      [
+         "a comment",
+         "// m._modelDef, tokenStream, new M()\n/* vocabulary */",
+         0,
+      ],
+      [
+         "property reads",
+         "const a = m._modelDef ?? m?._query ?? m['_model'];",
+         3,
+      ],
+      ["a longer name", "const f = m._modelDefs; const g = vocabularyOf;", 0],
+      ["internal names", "const d = p.tokenStream.tokenSource.vocabulary;", 2],
+      ["Malloy's constructors", "new M(d, [], []); new Explore(d);", 2],
+      ["Publisher's own Model", "new Model();", 0],
+      [
+         "declaration destructuring",
+         'const { _modelDef } = m; const { _structDef: s, other } = m; const { "_sourceDef": t } = m;',
+         3,
+      ],
+      ["computed-literal destructuring", 'const { ["_modelDef"]: d } = m;', 1],
+      [
+         "assignment destructuring",
+         "let d, e; ({ _modelDef: d } = m); [{ _query: e }] = [m];",
+         2,
+      ],
+      ["an object literal", "const o = { _modelDef: 1, _query };", 0],
+      ["a plain destructure", "const { modelDef } = m;", 0],
+      [
+         "module paths",
          [
-            'import { Explore, Model as M } from "@malloydata/malloy";',
             'import { x } from "@malloydata/malloy/dist/model";',
-            "// m._modelDef, tokenStream and new M() in a comment",
-            "/* vocabulary */",
-            "class Model {}",
-            "const a = m._modelDef ?? m?._query ?? m['_model'];",
-            "const b = new M(d, [], []); const c = new Explore(d);",
-            "const d = p.tokenStream.tokenSource.vocabulary;",
-            "const e = new Model(); const f = m._modelDefs; const g = vocabularyOf;",
-            "const h = 'domain/vocabulary';",
-            "const { _modelDef } = m; const { _structDef: s, other } = m;",
-            'const { "_sourceDef": t } = m; const { modelDef } = m;',
+            'export * from "@malloydata/malloy/dist/lang";',
+            'const r = require("@malloydata/malloy/dist/a");',
+            'const l = import("@malloydata/malloy/dist/b");',
+            'mock.module("@malloydata/malloy/dist/c", () => ({}));',
+            'type T = typeof import("@malloydata/malloy/dist/d");',
          ].join("\n"),
-      );
-      try {
-         // _modelDef, _query, ['_model'], new M, new Explore, the dist
-         // import, tokenStream, vocabulary, and three destructured.
-         expect(sitesIn(file)).toBe(11);
-      } finally {
-         fs.rmSync(dir, { recursive: true, force: true });
-      }
-   });
+         6,
+      ],
+      [
+         "a dist path in prose",
+         'const message = "Avoid @malloydata/malloy/dist/model"; const h = "domain/vocabulary";',
+         0,
+      ],
+   ];
+   for (const [name, code, expected] of cases) {
+      it(`counts ${expected} in ${name}`, () => {
+         expect(sitesIn("probe.ts", HEADER + code)).toBe(expected);
+      });
+   }
 });
