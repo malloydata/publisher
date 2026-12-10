@@ -464,6 +464,12 @@ class Compare(unittest.TestCase):
         self.assertIn("not verified, not blocking", said)
         self.assertNotIn("BLOCKED", said)
 
+    def test_a_rewritten_query_blocks_when_its_old_source_was_touched(self):
+        old = [{**result("w1", 1000), "source": "orders", "rows_capped": 100000}]
+        new = [{**result("w1", 500), "source": "daily", "rows_capped": 100000}]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        self.assertEqual((c.get("rows_capped"), c.get("rows_capped_untouched"), c["blocked"]), (["w1"], None, True))
+
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
         new = [result("a", 1270), result("b", 95), result("tiny", 6)]

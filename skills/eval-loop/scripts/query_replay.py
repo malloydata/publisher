@@ -1132,7 +1132,9 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             # Only the first rows came back, on one side or both: the same
             # hash over them says nothing about the rest.
             by_table = any((x.get("served_by") or {}).get("kind") not in (None, "live") for x in (a, b))
-            if touched is None or (b.get("source") or a.get("source")) in touched or by_table:
+            # Both sides' sources: a rewritten query can read a new source
+            # where the old text read one the edit touched.
+            if touched is None or touched & {a.get("source"), b.get("source")} or by_table:
                 out["compared"] += 1
                 out["rows_unverifiable"].append(qid)
                 out.setdefault("rows_capped", []).append(qid)
