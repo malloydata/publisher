@@ -1588,13 +1588,14 @@ export class RollupVariantServe {
          table.binding
             ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : `database${(table.leftOut ?? []).map((c) => `\u0001${c}`).join("")}`,
+         // The file a called named query is declared in, kept on the overlay.
+         calledQueryURL ?? "",
          // The views and derived measures vary by query; an extension's
          // dimensions follow from its name and the plan.
          // A view and a measure never share a name on one source.
          ...(use.kind === "base"
             ? [...use.views, ...use.measures.map((m) => m.name)]
             : []),
-         `query:${calledQueryURL ?? ""}`,
       ].join("\u0000");
       return this.compiled.get(
          key,
