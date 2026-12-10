@@ -60,7 +60,7 @@ function isObj(value: unknown): value is Obj {
  * overload's per-dialect template as one, which is the compiler's SQL, so a
  * call's `overload` is skipped and its arguments walked.
  */
-function holdsRawSqlExpression(def: unknown): boolean {
+export function holdsRawSqlExpression(def: unknown): boolean {
    const seen = new Set<object>();
    const walk = (node: unknown, depth: number): boolean => {
       if (depth > MAX_DEPTH) return true;

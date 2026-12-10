@@ -1,0 +1,193 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Real-compiler contract for the column reads an inferred contract is built
+// from (docs/inputs.md, §2): which columns of which input a compiled model
+// depends on, through views, named queries, expressions, joins, the
+// published surface after accept:/except:, gates and opaque reads.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   FixedConnectionMap,
+   InMemoryURLReader,
+   Runtime,
+} from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { extractCheckedModel } from "../../model_load_checks";
+import { ColumnReads, inputKey, type ColumnReadOptions } from "./column_reads";
+import { modelDefOf } from "./compiled_model";
+import { testFileURL } from "../../../test_helpers/test_file_url";
+
+const ROOT = testFileURL("reads") + "/";
+let connections: FixedConnectionMap;
+let lake: DuckDBConnection;
+let dir: string;
+
+beforeAll(async () => {
+   dir = fs.mkdtempSync(path.join(os.tmpdir(), "column-reads-"));
+   lake = new DuckDBConnection("lake", path.join(dir, "lake.duckdb"));
+   await lake.runSQL(
+      "CREATE TABLE orders AS SELECT 1 AS id, 10 AS amount, 1 AS cid, 'x' AS note, 5 AS unused, 7 AS org, {'a': 1, 'b': 2} AS rec",
+   );
+   await lake.runSQL(
+      "CREATE TABLE customers AS SELECT 1 AS id, 'a' AS name, 3 AS spare",
+   );
+   connections = new FixedConnectionMap(new Map([["lake", lake]]), "lake");
+});
+
+afterAll(async () => {
+   await lake.close();
+   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** The column reads of `model`, as `{ "conn handle": columns }`. */
+async function readsOf(
+   model: string,
+   surface: ColumnReadOptions["surface"],
+   withGates = false,
+): Promise<Record<string, string[] | "all">> {
+   const urlReader = new InMemoryURLReader(
+      new Map([[`${ROOT}m.malloy`, model]]),
+   );
+   const runtime = new Runtime({ urlReader, connections });
+   const mm = runtime.loadModel(new URL(`${ROOT}m.malloy`), {
+      importBaseURL: new URL(ROOT),
+   });
+   const compiled = await mm.getModel();
+   const gateUsage = withGates
+      ? (
+           await extractCheckedModel(mm, compiled, undefined, {
+              recordMetrics: false,
+           })
+        ).gateUsage
+      : undefined;
+   const reads = new ColumnReads();
+   reads.addModel(modelDefOf(compiled), { surface, gateUsage });
+   return Object.fromEntries(
+      [...reads.inputs.values()].map((r) => [
+         `${r.connectionName} ${r.handle}`,
+         r.columns === "all" ? "all" : [...r.columns].sort(),
+      ]),
+   );
+}
+
+describe("column reads", () => {
+   it("covers a surfaced source's every column, after accept:", async () => {
+      expect(
+         await readsOf(
+            `source: o is lake.table('orders') extend { accept: id, amount, rec }`,
+            "all",
+         ),
+      ).toEqual({ "lake orders": ["amount", "id", "rec"] });
+   });
+
+   it("covers a hidden source only by what reads it: a view, through an expression", async () => {
+      expect(
+         await readsOf(
+            `source: o is lake.table('orders') extend {
+   dimension: doubled is amount * 2
+   view: v is { group_by: doubled }
+}`,
+            new Set(),
+         ),
+      ).toEqual({ "lake orders": ["amount"] });
+   });
+
+   it("covers a named query, a source where:, a join's on and the joined columns it reads", async () => {
+      expect(
+         await readsOf(
+            `source: c is lake.table('customers')
+source: o is lake.table('orders') extend {
+   where: note != 'q'
+   join_one: cc is c on cid = cc.id
+}
+query: by_name is o -> { group_by: cc.name; aggregate: n is count() }`,
+            new Set(),
+         ),
+      ).toEqual({
+         "lake customers": ["id", "name"],
+         "lake orders": ["cid", "note"],
+      });
+   });
+
+   it("surfaces a joined source's fields through the surfaced one", async () => {
+      expect(
+         await readsOf(
+            `source: c is lake.table('customers')
+source: o is lake.table('orders') extend {
+   accept: id, cid
+   join_one: cc is c on cid = cc.id
+}`,
+            new Set(["o"]),
+         ),
+      ).toEqual({
+         "lake customers": ["id", "name", "spare"],
+         "lake orders": ["cid", "id"],
+      });
+   });
+
+   it("reads a gate's columns from its compiled where:", async () => {
+      const model = `##! experimental.givens
+given: ORG :: number
+#(access_filter) org = $ORG
+source: gated is lake.table('orders') extend { accept: id, org }
+query: q is gated -> { group_by: id }`;
+      // Not surfaced: only the query and the gate read it.
+      const without = await readsOf(model, new Set());
+      const withGate = await readsOf(model, new Set(), true);
+      expect(withGate["lake orders"]).toEqual(["id", "org"]);
+      expect(without["lake orders"]).toEqual(["id"]);
+   });
+
+   it("gives an .sql() source a whole-output contract", async () => {
+      const reads = await readsOf(
+         `source: s is lake.sql("""SELECT id, amount FROM orders""")`,
+         "all",
+      );
+      expect(Object.values(reads)).toEqual(["all"]);
+      expect(Object.keys(reads)[0]).toStartWith("lake sql:");
+   });
+
+   it("widens a relation a raw SQL expression reads", async () => {
+      expect(
+         await readsOf(
+            `##! experimental.sql_functions
+source: o is lake.table('orders') extend {
+   dimension: n is sql_number("\${amount} + 1")
+   view: v is { group_by: n }
+}`,
+            new Set(),
+         ),
+      ).toEqual({ "lake orders": "all" });
+   });
+
+   it("keys a virtual() handle by its handle, with its declared fields", async () => {
+      const urlReader = new InMemoryURLReader(
+         new Map([
+            [
+               `${ROOT}m.malloy`,
+               `##! experimental.virtual_source
+type: OrdersT is { id :: number, amount :: number }
+source: v is lake.virtual('shop.orders')::OrdersT`,
+            ],
+         ]),
+      );
+      const runtime = new Runtime({ urlReader, connections });
+      const compiled = await runtime
+         .loadModel(new URL(`${ROOT}m.malloy`))
+         .getModel();
+      const reads = new ColumnReads();
+      reads.addModel(modelDefOf(compiled), { surface: "all" });
+      const read = reads.inputs.get(inputKey("lake", "shop.orders"));
+      expect(read?.kind).toBe("virtual");
+      expect([...(read?.columns as Set<string>)].sort()).toEqual([
+         "amount",
+         "id",
+      ]);
+      expect(
+         (read?.declaredFields as { name: string }[]).map((f) => f.name),
+      ).toEqual(["id", "amount"]);
+   });
+});
