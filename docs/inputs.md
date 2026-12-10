@@ -158,6 +158,12 @@ the same question and shares the codes. Each finding carries `detail.provider`:
 | `load-type-field-mismatch` | the field is present with another type |
 | `load-type-field-precision` | a warning, not an error: a `number` declared over a bigint, or over a decimal beyond 2^53. The input is accepted, and values beyond 2^53 are rounded when read through `virtual()::T` ([§9](#9-decided-and-open), item 6) |
 
+A dbt input reports these codes with `detail.provider: "dbt"`. Provider codes (`dbt-*`, `ingest-*`,
+`extract-*`) cover only a provider's own declaration and build failures. A fixture has two checks:
+`fixture-*` reports a fixture file checked against its type on its own, when it is captured or
+edited and by the static check; once a test run loads with it, its contract check reports `load-*`,
+as for any provider. Findings use the [check format](check-format.md).
+
 **Refusal is whole-source.** When an input does not satisfy its contract, the source that reads it
 is refused, with everything that depends on it: its views, the sources that extend or join it, the
 named queries over it, and the indexes built from it. Every query on them fails. Each refused source
@@ -168,12 +174,7 @@ which fails the load.
 **Built tables keep their last good table.** A table already built from a refused source while its
 contract held (a `#(materialize)` table, a rollup, an extract) keeps serving its last good table,
 marked stale, while that table still satisfies the contract. Rebuilds fail until the source is
-fixed. A dbt
-input reports these codes with `detail.provider: "dbt"`. Provider codes (`dbt-*`, `ingest-*`,
-`extract-*`) cover only a provider's own declaration and build failures. A fixture has two checks:
-`fixture-*` reports a fixture file checked against its type on its own, when it is captured or
-edited and by the static check; once a test run loads with it, its contract check reports `load-*`,
-as for any provider. Findings use the [check format](check-format.md).
+fixed.
 
 **A provider that writes a table checks before it commits.** Ingest and extracts check the staged
 data against the type and fail that build with their own code, so a mismatch never lands in a table
