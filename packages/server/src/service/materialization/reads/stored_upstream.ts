@@ -22,10 +22,11 @@ import { createHash } from "crypto";
  * state kept outside the model would break those recorded answers: keep this
  * type as narrow as it is.
  *
- * The recording checks it too: it keeps each source's walks as a tree of
- * their questions, and drops a source whose walks ask different questions
- * after the same answers. A walk it takes only once per path cannot show
- * that, so the check catches what it can and the type does the rest.
+ * The recording checks it too: it takes each source's first walk twice and
+ * drops a source whose two walks ask or read otherwise, and it keeps each
+ * source's walks as a tree of their questions, dropping a source whose
+ * walks ask different questions after the same answers. A dropped source
+ * records nothing, so read admission walks it live.
  */
 export type IdMembership = { has(id: string): boolean };
 

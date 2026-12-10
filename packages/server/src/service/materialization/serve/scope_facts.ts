@@ -32,10 +32,13 @@
  * does the same descent for each pair of sets and walks only where it stops
  * short.
  *
- * The tree checks the invariant as well as resting on it: a walk whose
- * questions leave the path its answers lead to was not decided by them, and
- * that source's gate reads are not recorded (its flags, read without a
- * walk, still are; see {@link RecordedScopeFacts}).
+ * The recording checks the invariant as well as resting on it, two ways:
+ * each source's first walk is taken twice and must ask the same questions
+ * and read the same (which a walk reading state outside the model fails
+ * whatever the bound sets), and a walk whose questions leave the path its
+ * answers lead to was not decided by them. Either way that source records
+ * nothing, flags included, and read admission walks it live (see
+ * {@link RecordedScopeFacts}): never an answer the walk would not give.
  */
 
 import type { ModelDef } from "@malloydata/malloy";
@@ -150,6 +153,22 @@ function descend(
       node = next;
    }
    return { leaf: node };
+}
+
+/** Whether two walks asked the same questions, in order, with the same answers. */
+function sameQuestions(
+   a: QuestionLog["asked"],
+   b: QuestionLog["asked"],
+): boolean {
+   return (
+      a.length === b.length &&
+      a.every(
+         (q, i) =>
+            q.which === b[i].which &&
+            q.id === b[i].id &&
+            q.answer === b[i].answer,
+      )
+   );
 }
 
 /** Whether `set` holds none of `ids`. */
@@ -303,12 +322,12 @@ export function takeScopeFactWalksForTesting(): {
 /** What a recording left out, for its caller to report. */
 export interface RecordedScopeFacts {
    /**
-    * Sources a walk of which was not decided by its answers (it asked a
-    * question the tree's path did not, or stopped or went on where the
-    * path did not): the invariant on `IdMembership` does not hold for
-    * them, so no gate-read tree is recorded and read admission walks their
-    * gate reads live. Their flags, read without a walk, are still recorded
-    * (unlike a failed source's).
+    * Sources a walk of which was not decided by its answers: its first
+    * walk taken again asked or read otherwise, or a walk asked a question
+    * the tree's path did not, or stopped or went on where the path did
+    * not. The invariant on `IdMembership` does not hold for them, so
+    * nothing is recorded for them, flags included, and read admission
+    * walks them live.
     */
    readonly undecided: readonly string[];
    /**
@@ -381,6 +400,21 @@ export async function recordScopeFacts(
             compositeRowFilter: compositeOf(struct, modelDef),
          });
          const first = walk(struct, { stored: empty, rerooted: empty });
+         // The same walk again, over the same sets: a walk decided by the
+         // model and its answers asks the same questions and reads the
+         // same. One that reads state outside the model shows here whatever
+         // the bound sets, even where its walks never meet on a question
+         // (one bound set), so it is dropped before anything is recorded.
+         const again = walk(struct, { stored: empty, rerooted: empty });
+         if (
+            !sameQuestions(first.log.asked, again.log.asked) ||
+            !sameReads(first.out, again.out)
+         ) {
+            flags.delete(name);
+            walks.undecided++;
+            undecided.push(name);
+            continue;
+         }
          if (readsNothing(first.out)) {
             reads.set(name, { any: true, reads: first.out });
             continue;
@@ -431,6 +465,7 @@ export async function recordScopeFacts(
          if (decided) {
             reads.set(name, { any: false, root });
          } else {
+            flags.delete(name);
             walks.undecided++;
             undecided.push(name);
          }

@@ -370,23 +370,15 @@ describe("scope facts behaviour", () => {
             ),
          );
          expect(live.size).toBeGreaterThan(1);
-         if (col === "storage-1set") {
-            // A known gap: over one bound set the source is walked once
-            // per path, so its walks never meet on a question to
-            // disagree, and the recording still answers it. A guard that
-            // catches it fails these two lines: update them with it.
-            expect(undecided).toBe(0);
-            expect(recordedReads(facts, "hub", new Set(), new Set())).not.toBe(
+         // The recording dropped that one source, flags and all, in every
+         // bind shape (over one bound set too, where its walks never meet
+         // on a question: the replayed first walk shows it).
+         expect(undecided).toBe(1);
+         expect(facts.flags.has("hub")).toBe(false);
+         for (const [stored, rerooted] of shape.pairs) {
+            expect(recordedReads(facts, "hub", stored, rerooted)).toBe(
                "unrecorded",
             );
-         } else {
-            // The recording dropped that one source.
-            expect(undecided).toBe(1);
-            for (const [stored, rerooted] of shape.pairs) {
-               expect(recordedReads(facts, "hub", stored, rerooted)).toBe(
-                  "unrecorded",
-               );
-            }
          }
          // Other sources are unaffected.
          expect(recordedReads(facts, "stored", new Set(), new Set())).not.toBe(
