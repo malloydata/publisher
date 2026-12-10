@@ -24,6 +24,7 @@ import { useNarrowScreen } from "../../hooks/useNarrowScreen";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import { AddButton } from "../buttons";
 import { PackageProblems } from "./PackageProblems";
+import { PackageTests } from "./PackageTests";
 import { ApiErrorDisplay } from "../ApiErrorDisplay";
 import { Loading } from "../Loading";
 import { chooseWorkspace } from "../ReportBuilder/documentSession";
@@ -480,6 +481,8 @@ export default function Package({
          </Box>
 
          <PackageProblems warnings={pkgQuery.data?.data?.warnings} />
+
+         <PackageTests resourceUri={resourceUri} />
 
          {versionListing.isError && (
             <Box sx={{ mb: 4 }}>

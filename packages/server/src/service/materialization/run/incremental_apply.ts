@@ -1410,6 +1410,8 @@ export type IncrementalStep =
         statements: string[];
         /** A merge's NULL-key read, run before its statements ({@link mergeKeyNullProbeSql}). */
         nullKeyProbe?: string;
+        /** The delta's rows, for a check run before its statements (the build gate). */
+        deltaSQL?: string;
      };
 
 /**
@@ -1551,6 +1553,11 @@ export interface DeltaTarget {
    logicalTablePath: string;
    /** The rows-yielding SELECT for one bounded range, executable on the TARGET. */
    deltaRows(start: WatermarkBound, end: WatermarkBound): Promise<string>;
+   /**
+    * Run before a delta's statements, over its rows (`deltaSQL`): a throw
+    * leaves the table as it was. The build gate's row checks.
+    */
+   beforeApply?(deltaSQL: string): Promise<void>;
    /**
     * The SOURCE's rows from `start` through `end`, only `columns` of them (stored
     * names), as a SELECT executable on the TARGET: what the late-row check
@@ -1874,6 +1881,7 @@ export async function planIncrementalStep(inputs: {
       ).bound!,
       statements,
       ...(nullKeyProbe ? { nullKeyProbe } : {}),
+      deltaSQL,
    };
 }
 

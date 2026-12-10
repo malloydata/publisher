@@ -8,6 +8,20 @@
  * 1 when either does not, and 2 when it could not run.
  */
 
+import { coverageLines, coverageOf } from "./coverage";
+import {
+   mutationLines,
+   mutationSummaryLine,
+   runMutation,
+   type MutationReport,
+} from "./mutation";
+import {
+   defaultStatePath,
+   parseShard,
+   readState,
+   stateKey,
+   writeState,
+} from "./selection";
 import fs from "fs";
 import path from "path";
 import {
@@ -81,6 +95,23 @@ export async function runCheckWithTests(
       cwd,
       identity: { testRun: id },
    };
+   // T6: the last run's state, for `changed` and `last-failed`, and a shard.
+   const statePath =
+      loaded.get("checkTestsState") ?? defaultStatePath(configPath);
+   options.state = readState(statePath);
+   const shardText = loaded.get("checkTestsShard");
+   if (shardText !== undefined) {
+      try {
+         options.shard = parseShard(shardText);
+      } catch (error) {
+         return printCheckReport(
+            couldNotCheck(
+               error instanceof Error ? error.message : String(error),
+            ),
+            checkOptions,
+         );
+      }
+   }
    if (options.update && ci) {
       return printCheckReport(
          couldNotCheck(
@@ -186,6 +217,30 @@ export async function runCheckWithTests(
    }
    await write(process.stdout, lines.map((l) => `${l}\n`).join(""));
 
+   // What this run learned, kept beside what it did not run.
+   const now = new Date().toISOString();
+   for (const r of summary.results) {
+      if (r.address === undefined) continue;
+      options.state.tests[stateKey(r.environment, r.package, r.name)] = {
+         address: r.address,
+         status: r.status,
+         ranAt: now,
+      };
+   }
+   try {
+      writeState(statePath, options.state);
+   } catch (error) {
+      await write(
+         process.stderr,
+         `publisher: warning: the test state did not write to ${statePath}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+   }
+
+   // Which sources and named queries no test is written on (T4).
+   const coverage = planned.plans.map((p) =>
+      coverageOf(p.environment, p.name, p.models),
+   );
+
    const writeReport = async (
       setting: string | undefined,
       text: () => string,
@@ -200,7 +255,8 @@ export async function runCheckWithTests(
       await writeReport(loaded.get("checkTestsJunit"), () => junitXml(summary));
       await writeReport(
          loaded.get("checkTestsJson"),
-         () => `${JSON.stringify(resultsDocument(summary, id), null, 2)}\n`,
+         () =>
+            `${JSON.stringify({ ...resultsDocument(summary, id), coverage }, null, 2)}\n`,
       );
    } catch (error) {
       reportProblems.push({
@@ -220,16 +276,130 @@ export async function runCheckWithTests(
       process.stderr,
       [
          ...summaryBlock(summary, color),
+         ...coverageLines(coverage),
          testsSummaryLine(summary),
          checkSummaryLine(report, checkOptions),
       ]
          .map((l) => `${l}\n`)
          .join(""),
    );
+   await mutate(loaded, options, summary, planned.plans, configPath, color);
    if (report.couldNotCheck !== undefined) return CHECK_COULD_NOT_RUN;
    const ok =
       checkPassed(report, checkOptions) &&
       runPassed(summary) &&
       reportProblems.length === 0;
    return ok ? 0 : 1;
+}
+
+/**
+ * `--check-tests-mutate N` (T4): after a passing fixture run, plant up to N
+ * small bugs in each package's models, one per check, and report the ones
+ * no test caught. Informational: the exit code stays the tests' own.
+ */
+async function mutate(
+   loaded: Settings,
+   options: TestRunOptions,
+   summary: RunSummary,
+   plans: { environment: string; name: string; dir: string }[],
+   configPath: string,
+   color: boolean,
+): Promise<void> {
+   const count = loaded.get("checkTestsMutate");
+   if (!count) return;
+   if (options.on !== "fixtures" || !runPassed(summary)) {
+      await write(
+         process.stderr,
+         `publisher: note: mutation testing runs after a passing fixture run, so it did not run\n`,
+      );
+      return;
+   }
+   const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      environments?: { name: string }[];
+   };
+   const reports: MutationReport[] = [];
+   for (const plan of plans) {
+      const environmentConfig = (raw.environments ?? []).find(
+         (e) => e.name === plan.environment,
+      );
+      if (!environmentConfig) continue;
+      const report = await runMutation(
+         {
+            environment: plan.environment,
+            packageName: plan.name,
+            packageDir: plan.dir,
+            environmentConfig: {
+               ...environmentConfig,
+               connections: (
+                  environmentConfig as { connections?: unknown[] }
+               ).connections?.map((c) => resolveRelative(c, configPath)),
+            },
+         },
+         count,
+         options.seed,
+         (mutantConfig) => checkOnce(mutantConfig, options.seed),
+      );
+      reports.push(report);
+      await write(
+         process.stderr,
+         mutationLines(`${plan.environment}/${plan.name}`, report, color)
+            .map((l) => `${l}\n`)
+            .join(""),
+      );
+   }
+   await write(process.stderr, `${mutationSummaryLine(reports)}\n`);
+}
+
+/** A connection whose config names a relative file path keeps reading it. */
+function resolveRelative(connection: unknown, configPath: string): unknown {
+   const base = path.dirname(path.resolve(configPath));
+   const walk = (v: unknown, key?: string): unknown => {
+      if (typeof v === "string") {
+         return key &&
+            /path$/i.test(key) &&
+            !path.isAbsolute(v) &&
+            !v.includes("://")
+            ? path.resolve(base, v)
+            : v;
+      }
+      if (Array.isArray(v)) return v.map((x) => walk(x));
+      if (v && typeof v === "object") {
+         return Object.fromEntries(
+            Object.entries(v).map(([k, x]) => [k, walk(x, k)]),
+         );
+      }
+      return v;
+   };
+   return walk(connection);
+}
+
+/** One mutant's check: this same server, as a child process. */
+async function checkOnce(
+   configPath: string,
+   seed: number,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+   const state = path.join(path.dirname(configPath), "state.json");
+   const proc = Bun.spawn(
+      [
+         process.execPath,
+         Bun.main,
+         "--check",
+         "--check-tests",
+         "--config",
+         configPath,
+         "--check-tests-seed",
+         String(seed),
+         "--check-tests-state",
+         state,
+         "--check-tests-mutate",
+         "0",
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+   );
+   const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+   ]);
+   return { exitCode, stdout, stderr };
 }

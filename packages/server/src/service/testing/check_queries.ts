@@ -81,6 +81,15 @@ export function checkQueries(
 
    switch (check.kind) {
       case "not_null":
+         if (check.fields) {
+            const anyNull = check.fields
+               .map((f) => `${quotedPath(f)} = null`)
+               .join(" or ");
+            return {
+               count: `run: ${S} -> { ${scope}where: ${anyNull}; aggregate: failures is count() }`,
+               rows: `run: ${S} -> { ${scope}where: ${anyNull}; select: *; limit: ${limit} }`,
+            };
+         }
          return test.placement === "measure"
             ? { scalar: `run: ${S} -> { ${scope}aggregate: v is ${F} }` }
             : {
@@ -160,6 +169,14 @@ export function checkQueries(
          return {
             scalar: `run: ${S} -> { ${scope}aggregate: newest is max(${quotedPath(check.field)}) }`,
          };
+      case "join_fanout": {
+         const through = `${quotedIdentifier(check.join)}.${quotedIdentifier(check.field)}`;
+         return {
+            scalar: `run: ${S} -> { aggregate: n is count() }`,
+            count: `run: ${S} -> { select: ${through} } -> { aggregate: failures is count() }`,
+            rows: `run: ${S} -> { select: ${through} }`,
+         };
+      }
       case "use": {
          const view = quotedIdentifier(check.target);
          const failing =

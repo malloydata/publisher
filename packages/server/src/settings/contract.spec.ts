@@ -768,6 +768,30 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("out.json"),
       },
    ],
+   checkTestsShard: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-shard 2/4",
+         argv: ["--check-tests-shard", "2/4"],
+         expect: value("2/4"),
+      },
+   ],
+   checkTestsMutate: [
+      { name: "unset", expect: value(0) },
+      {
+         name: "--check-tests-mutate 20",
+         argv: ["--check-tests-mutate", "20"],
+         expect: value(20),
+      },
+   ],
+   checkTestsState: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-state state.json",
+         argv: ["--check-tests-state", "state.json"],
+         expect: value("state.json"),
+      },
+   ],
 
    // ── mcp ───────────────────────────────────────────────────────────────
    "mcp.port": [

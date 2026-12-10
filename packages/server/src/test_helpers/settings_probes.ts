@@ -112,6 +112,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    checkTestsUpdate: () => settings.get("checkTestsUpdate"),
    checkTestsJunit: () => settings.get("checkTestsJunit"),
    checkTestsJson: () => settings.get("checkTestsJson"),
+   checkTestsShard: () => settings.get("checkTestsShard"),
+   checkTestsState: () => settings.get("checkTestsState"),
+   checkTestsMutate: () => settings.get("checkTestsMutate"),
 
    "logs.enabled": () => settings.get("logs.enabled"),
    "logs.retentionDays": () => settings.get("logs.retentionDays"),

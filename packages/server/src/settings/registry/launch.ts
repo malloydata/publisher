@@ -135,6 +135,31 @@ export const launch = [
       notes: "One record per test: its name, subject, kind, status, severity, failure count, threshold, description, audience, run_as, duration and the fields a failure affects. Never row values. The shape the results read (`test-results`) will serve.",
    }),
    setting({
+      key: "checkTestsShard",
+      type: string(),
+      kind: "launch",
+      description:
+         "With {checkTests}: run one slice of the selected tests, written i/n (the i-th of n, from 1).",
+      notes: "Each test lands in a slice by its content address, so it lands in the same slice on every machine while it is unchanged. Run `1/4` to `4/4` on four machines to run every test once.",
+   }),
+   setting({
+      key: "checkTestsMutate",
+      type: integer({ min: 0 }),
+      default: 0,
+      kind: "launch",
+      description:
+         "With {checkTests}: after a passing fixture run, plant up to this many small bugs in the models, one at a time, and report each one no test caught.",
+      notes: "Mutation testing: tests of the tests. Each mutant changes one thing (a comparison, `and` for `or`, a dropped `where:`, `sum` for `max`, `lower` for `upper`, a deleted `#(authorize)` or `#(access_filter)`) in a copy of the package, and the fixture tests run against it. A mutant no test fails survived: the tests would not notice that bug. Chosen by the run's seed. Reports only; the exit code is the tests' own.",
+   }),
+   setting({
+      key: "checkTestsState",
+      type: string(),
+      kind: "launch",
+      description:
+         "With {checkTests}: the file a run reads and writes each test's content address and outcome in, for the selectors changed and last-failed.",
+      notes: "Unset, a file under the system's temporary directory named for the config, so `last-failed` works locally with no setup. In CI, point it at a path your cache restores from the base branch's last green run, so `--check-tests-select changed` runs only the tests a change reaches.",
+   }),
+   setting({
       key: "watchEnvironments",
       type: list(),
       default: [],

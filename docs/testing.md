@@ -60,7 +60,7 @@ written decides what it may say.
 |---|---|---|
 | a named query (`query:`) | unit or access test | one expectation: `expect.rows=[{…}]`, `expect.file="<csv>"`, the flag `expect.empty`, or a refusal, `expect.refused="<outcome>"` and/or `expect.error="<code>"`; `tolerance.abs=`, `tolerance.rel=`; `cases=[{ id="…" … }, …]` |
 | a dimension or measure | field test | the flags `unique` and `not_null`; `accepted_values=["a","b"]`; `relationships="<source>.<field>"`; `range.min=`, `range.max=`; `where="<filter>"` |
-| a source | source test | `unique=["<field>", …]` (a composite key); `relationships.fields=[…]` with `relationships.to=["<source>.<field>", …]`; `rows.min=`, `rows.max=`; `recency.field="<field>"` with `recency.max_age="24h"`; `where=` |
+| a source | source test | `unique=["<field>", …]` (a composite key); `not_null=["<column>", …]`; `relationships.fields=[…]` with `relationships.to=["<source>.<field>", …]`; `rows.min=`, `rows.max=`; `recency.field="<field>"` with `recency.max_age="24h"`; `where=` |
 | any of the four | custom test | `use="<view>"` (on a source or field) or `use="<named query>"` (on a named query): the query returns the failing rows |
 
 `unique`, `accepted_values` and `relationships` check a dimension's values, so
@@ -161,6 +161,26 @@ fixture set, and `recency`, in a set with no frozen clock. Write `on=` to
 choose; a written `on="fixtures"` check runs on fixtures and says why when it
 cannot.
 
+### Generated: join integrity
+
+Every `join_one` is a promise that each row of its source meets at most one
+row of the joined source. When the joined key repeats, the join fans out: a
+row is read twice, and every measure read through the join counts it twice,
+with nothing in the answer to say so. The runner writes one test per
+`join_one` a model declares, named `<source>.<join>.join_one` and tagged
+`generated`, and runs it on fixtures and on data like a written test:
+
+```
+models/orders.malloy:31:13: error: test orders.customer.join_one failed: join_one customer repeats
+rows of orders: 2 rows more through it than without it, so a measure read through customer counts
+them twice: the key it joins customers on is not unique (test-failed) [shop/tested-shop]
+    reproduce: run: `orders` -> { select: `customer`.`customer_id` }  -- 6 orders rows; more here is a fan-out
+```
+
+A source that extends another carries its joins, and each join is tested once.
+`publisher.json` `tests.joins: false` turns them off; an override changes one
+by name (`"orders.customer.join_one": { "severity": "warn" }`).
+
 ## Fixtures
 
 ```
@@ -217,7 +237,10 @@ files.
 |---|---|
 | `--check --check-tests` | run the tests on the check's load |
 | `--check-tests-on data` | run the `on="data"` tests on the config's real connections |
-| `--check-tests-select <s>` | a name glob (`orders.*`), `tag:<t>`, `path:<file>` or `source:<s>`; repeatable |
+| `--check-tests-select <s>` | a name glob (`orders.*`), `tag:<t>`, `path:<file>`, `source:<s>`, `changed` or `last-failed`; repeatable |
+| `--check-tests-shard <i/n>` | run the i-th of n slices of the selected tests |
+| `--check-tests-state <path>` | where each test's last content address and outcome are kept (below) |
+| `--check-tests-mutate <n>` | after a passing run, plant up to n bugs and report the ones no test caught ([Tests of the tests](#tests-of-the-tests)) |
 | `--check-tests-seed <n>` | replay a shuffled order |
 | `--check-tests-update` | write each differing or missing golden as `<file>.new`; refused under `CI` |
 | `--check-tests-junit <path>` | also write JUnit XML |
@@ -267,9 +290,54 @@ the model, by test name, in `publisher.json`:
 }
 ```
 
-`givens` are the default givens of a data run. An override that names no test
+`givens` are the default givens of a data run; `joins: false` turns off the
+generated join tests. An override that names no test
 is reported, with the nearest name. An override's severity also moves a
 defaulted `audience=`: a test lowered to `warn` is for maintainers.
+
+## Tests of the tests
+
+**Coverage.** Every fixture run ends with a line naming the published sources
+and named queries no test is written on:
+
+```
+  coverage  shop/tested-shop: sources 2/3, named queries 1/2; no test on regions, by_region
+```
+
+A source is covered by a test on it, on one of its fields, or on a named
+query over it. Coverage says where a test is missing, not how good one is;
+mutation testing says that.
+
+**Mutation testing.** `--check-tests-mutate 25` runs after a passing fixture
+run. It plants up to 25 small bugs in the models, one at a time, each in a
+copy of the package, and runs the tests against each:
+
+| Mutant | For example |
+|---|---|
+| a comparison flipped | `>` to `>=`, `=` to `!=` |
+| `and` for `or` | `where: a and b` to `where: a or b` |
+| a dropped filter | a `where:` line commented out |
+| an aggregate swapped | `.sum()` to `.max()` |
+| case swapped | `lower(` to `upper(` |
+| an access line deleted | `#(authorize)` or `#(access_filter)` removed |
+
+A bug some test fails is caught. One every test passes survived, and the
+report names it, with the change:
+
+```
+  mutation  shop/tested-shop: 6 of 7 planted bugs caught (86%)  (7 of 7 possible, seed 7)
+    survived  models/orders.malloy:55:24  `<` → `<=`  (no test failed)
+    caught    models/orders.malloy:62  deleted `#(authorize) 'analyst' = $ROLE`  by regions_by_role[no_role]
+    caught    models/orders.malloy:63  deleted `#(access_filter) region_code in $REGIONS`  by regions_by_role[emea_analyst], regions_by_role[two_regions]
+PUBLISHER_MUTATION caught=6 survived=1 not_compiled=0 errors=0 score=0.86
+```
+
+The survivor above is real: no fixture order has a total of exactly 0, so
+nothing tells `< 0` from `<= 0` in `negative_totals`. The access lines are
+always among the mutants: whether the tests would notice a gate removed is
+the question a governed package most needs answered. A mutant that does not
+compile is not counted (the compiler caught it, not a test). Mutants are
+chosen by the run's seed. The run reports only; its exit code is the tests'.
 
 ## In CI
 
@@ -283,6 +351,35 @@ defaulted `audience=`: a test lowered to `warn` is for maintainers.
 
 No secrets are needed for the fixture run, even when the config's connections
 read them: no connection is opened.
+
+**Only what a change reaches.** Every test has a content address: a hash of
+its declaration, every model file it reaches through `import`, its golden
+file, its fixture set's files and the runner's version. `changed` runs the
+tests whose address differs from their last green result, and the tests that
+have none; `last-failed` reruns the tests whose last result did not pass.
+Both read the state file a run writes: keep the main branch's in your CI
+cache and a pull request runs only what it touched.
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: .malloy-test-state.json
+    key: malloy-tests-${{ github.sha }}
+    restore-keys: malloy-tests-
+- name: Malloy tests (what this change reaches)
+  run: >
+    npx @malloy-publisher/server@latest --check --check-tests
+    --config ci/publisher.config.json
+    --check-tests-state .malloy-test-state.json --check-tests-select changed
+```
+
+Locally, with no `--check-tests-state`, the state lives under the system's
+temporary directory, one file per config, so `--check-tests-select
+last-failed` works with no setup.
+
+**Shards.** `--check-tests-shard 2/4` runs the second of four slices. A test's
+slice is chosen by its address, so it lands in the same slice on every
+machine while it is unchanged.
 
 ## On a server
 
@@ -376,8 +473,15 @@ does not have is not gated; a data run still runs it. On a stored table the
 gate runs on the staging table, before the swap; on an extract, inside the
 generation's transaction, before it commits, so a refused generation writes
 nothing; a full generation an incremental extract reseeds is gated too. An
-incremental build of either kind, which writes onto the table that serves,
-is not gated: its tests run in the next data run. A test is gated on the
+incremental extract's delta is gated on the table it leaves, inside its
+transaction. An incremental stored table's delta writes onto the table that
+serves in one script, so its rows are gated before it runs, on the checks one
+row answers (`not_null`, `accepted_values`, `range`); a key, a row count and
+recency are a data run's questions there.
+
+A stored table built from a query holds the query's output columns, which no
+field declares. Test them on the source: `#(test) not_null=["id", "amt"]`
+and `#(test) unique=["id"]` name its columns. A test is gated on the
 build of the source it is written on, by model file, never on a source of the
 same name in another model.
 
@@ -448,6 +552,14 @@ The design left these open, or building showed they needed changing:
   bound to any model, so the gate writes SQL over its columns.
 - **A test run marks its queries' access records** with `testRun`, rather than
   overloading `caller` or the trace id.
+- **CI selection is local state, not a production manifest.** The design's
+  "last green run on the base branch" is the state file a run writes; CI keeps
+  the main branch's in its cache. Selectors join the existing
+  `--check-tests-select` (`changed`, `last-failed`) rather than new flags.
+- **Join integrity is generated, not written**, on fixtures and on data:
+  a model that declares a `join_one` has already said what to test.
+- **`not_null=[…]` on a source**, beside `unique=[…]`, so a stored table's
+  output columns can be tested at all.
 - **Only a privileged run sets the shared results.** A run without the bypass,
   or with givens of its own, reports to its caller and leaves the version's
   latest results alone.
@@ -458,22 +570,43 @@ The design left these open, or building showed they needed changing:
 
 ## What is built, and what is not
 
-Built: the design's T1 and T1b, T2 (data runs on a server, standalone) and
-T2b. That is the route and its load checks, the skip rule, fixture sets with
-defaults, inline rows and a frozen clock, every unit, field, source, custom
-and access test, `cases=`, tolerance, strict `xfail`, golden files with review
-and orphan checks, the shuffled order and seed, key-aligned diffs, JUnit, the
-result records, data runs from the CLI, `POST …/testRuns`, MCP `run_tests`,
-the latest results per version, test warnings on the package and in
-`get_context`, `testRun` on the access record, `publisher.json` overrides and
-givens, `affects`, and the build gate on stored tables and extracts.
+Built:
 
-Not built yet: the results location a hosted deployment with several
-replicas needs, `testRun` as a column of the logs store's `publisher.query`
-event, the gate on an incremental build, declared shapes (T3), contracts and
-coverage (T4), changed-only selection and `--warehouse` (T6), reconciliation
-(T7), generated fixtures and property tests (T8), scheduled runs, history and
-alerts (T9), eval sets and anomaly tests (T10), and inline rewrite of
-`expect.rows` by `--check-tests-update`. A `#(test)` note above
-`primary_key:`, which Malloy drops, is caught by a fixture run as
-`test-invalid`, not yet by the load.
+- **T1 and T1b.** The route and its load checks, the skip rule, and fixture
+  sets with defaults, inline rows and a frozen clock. Every unit, field,
+  source, custom and access test, with `cases=`, tolerance and strict
+  `xfail`. Golden files with review and orphan checks, the shuffled order and
+  seed, key-aligned diffs, JUnit and the result records.
+- **T2, standalone.** Data runs from the CLI, `POST …/testRuns`, MCP
+  `run_tests`, the latest results per version, test warnings on the package
+  and in `get_context`, `testRun` on the access record, and `publisher.json`
+  overrides and givens.
+- **T2b.** The build gate on stored tables and extracts, their incremental
+  builds included.
+- **T4, without contracts.** Test coverage and mutation testing.
+- **T5.** Generated join-integrity tests.
+- **T6, without pull-request schemas.** `changed` and `last-failed`
+  selection from content addresses, and shards.
+
+Not built yet:
+
+- The results location a hosted deployment with several replicas needs, and
+  `testRun` as a column of the logs store's `publisher.query` event.
+- The table checks (`unique`, `rows`, `recency`) on an incremental stored
+  table's delta.
+- Declared shapes (T3), and the contracts, logic coverage and doc tests that
+  build on them (T4).
+- Pull-request-schema data runs with deferral and `--warehouse` (T6), which
+  wait on the dbt roadmap's S10.
+- Reconciliation (T7) and generated fixtures and property tests (T8).
+- Inline rewrite of `expect.rows` by `--check-tests-update`.
+- The managed offering's pieces: scheduled runs, history, alerts and UI (T9),
+  and anomaly tests on that history (T10).
+
+A forced full rebuild (`forceRefresh`) carries no earlier entry forward, so a
+source the gate refuses in one answers live until it builds again, as a source
+any build failure refuses there does. An ordinary run keeps the refused
+source's previous table serving.
+
+A `#(test)` note above `primary_key:`, which Malloy drops, is caught by a
+fixture run as `test-invalid`, not yet by the load.

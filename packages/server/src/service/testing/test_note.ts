@@ -56,13 +56,18 @@ export type Expectation =
 /** One check a field or source test makes. */
 export type FieldCheck =
    | { kind: "unique"; fields?: string[] }
-   | { kind: "not_null" }
+   | { kind: "not_null"; fields?: string[] }
    | { kind: "accepted_values"; values: TestScalar[] }
    | { kind: "relationships"; fields?: string[]; to: string[] }
    | { kind: "range"; min?: number; max?: number }
    | { kind: "rows"; min?: number; max?: number }
    | { kind: "recency"; field: string; maxAgeMs: number; maxAge: string }
-   | { kind: "use"; target: string };
+   | { kind: "use"; target: string }
+   /**
+    * Generated, never written (T5): a `join_one` that repeats no row of its
+    * source. `field` is a field of the joined source to select through it.
+    */
+   | { kind: "join_fanout"; join: string; field: string; target: string };
 
 /** Options a case may set over its test's defaults. */
 export interface TestSetup {
@@ -784,6 +789,17 @@ function readChecks(
             );
          } else if (fields && fields.length > 0) {
             checks.push({ kind: "unique", fields });
+         }
+      }
+      if (value.not_null === true) {
+         invalid(
+            'on a source, `not_null` names its columns: `not_null=["order_id", "amount"]`',
+            "or write `not_null` bare on the field",
+         );
+      } else if (value.not_null !== undefined) {
+         const fields = readStringList("not_null", value.not_null, invalid);
+         if (fields && fields.length > 0) {
+            checks.push({ kind: "not_null", fields });
          }
       }
       const rows = bound("rows");

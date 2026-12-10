@@ -449,7 +449,8 @@ describe("readTestNote: errors", () => {
          "source",
          "o",
       );
-      expect(notNullOnSource.message).toContain("a dimension or measure");
+      // On a source, not_null names columns; bare, it is the field's.
+      expect(notNullOnSource.message).toContain("names its columns");
    });
 
    it("an unparseable note is test-unparseable", () => {
@@ -635,5 +636,20 @@ describe("duplicateNameFindings", () => {
          expect(f.message).toContain("two tests are named `o.id.unique`");
       }
       expect(duplicateNameFindings([a, c])).toEqual([]);
+   });
+});
+
+describe("not_null on a source", () => {
+   it("names the source's columns, as unique=[…] does", () => {
+      const [t] = ok('#(test) not_null=["id", "amt"]', "source", "events");
+      expect(t.check).toEqual({
+         kind: "field",
+         check: { kind: "not_null", fields: ["id", "amt"] },
+      });
+      expect(t.name).toBe("events.not_null");
+   });
+
+   it("is refused bare on a source, naming the list form", () => {
+      bad("#(test) not_null", TEST_INVALID_CODE, "source", "events");
    });
 });

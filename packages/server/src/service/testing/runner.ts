@@ -45,6 +45,14 @@ import {
 import { QuerySlots } from "../../query_concurrency";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
 import { affectsReader } from "./affects";
+import { joinIntegrityTests } from "./join_integrity";
+import {
+   contentAddress,
+   inShard,
+   selectsByState,
+   stateKey,
+   type TestState,
+} from "./selection";
 import type { Row } from "./compare";
 import {
    executeTest,
@@ -95,6 +103,10 @@ export interface TestRunOptions {
     * id, and the caller who started it, when one is known.
     */
    identity?: { caller?: string; testRun?: string };
+   /** The last run's addresses and outcomes, for `changed` and `last-failed`. */
+   state?: TestState;
+   /** Run one slice of the selected tests (`--check-tests-shard i/n`). */
+   shard?: { index: number; count: number };
 }
 
 /** A package the config names, as the runner reads it. */
@@ -121,6 +133,8 @@ interface PackagePlan {
    bypass?: boolean;
    /** Givens the run's request supplies, over `publisher.json`'s (D6). */
    requestGivens?: Record<string, TestScalar>;
+   /** Each picked test's content address, by name (T6). */
+   addresses: Map<string, string>;
    /** Tests that run, each with its group key. */
    planned: { test: TestDeclaration; model: DiscoveredModel; group: string }[];
    results: TestResult[];
@@ -134,11 +148,15 @@ interface DiscoveredModel {
    affects: (subject: string) => string[];
    secureGivens: Set<string>;
    querySource: (queryName: string) => string | undefined;
+   /** The sources and named queries the model exports (coverage, T4). */
+   exported: { sources: string[]; queries: string[] };
 }
 
 /** `publisher.json`'s `tests` block: defaults a deployment sets without editing the model. */
 interface TestsManifest {
    fixtures?: string;
+   /** `false`: no generated join-integrity tests (T5). */
+   joins?: boolean;
    givens: Record<string, TestScalar>;
    overrides: Record<
       string,
@@ -224,23 +242,34 @@ function readManifest(
          severity: "error",
          code: "test-config-invalid",
          message:
-            "publisher.json `tests` holds { fixtures, givens, overrides }",
+            "publisher.json `tests` holds { fixtures, givens, overrides, joins }",
          ...where,
       });
       return manifest;
    }
    const t = tests as Record<string, unknown>;
    for (const key of Object.keys(t)) {
-      if (!["fixtures", "givens", "overrides"].includes(key)) {
+      if (!["fixtures", "givens", "overrides", "joins"].includes(key)) {
          problems.push({
             severity: "error",
             code: "test-config-invalid",
-            message: `publisher.json tests.${key} is not read (it reads fixtures, givens and overrides)`,
+            message: `publisher.json tests.${key} is not read (it reads fixtures, givens, overrides and joins)`,
             ...where,
          });
       }
    }
    if (typeof t.fixtures === "string") manifest.fixtures = t.fixtures;
+   if (t.joins !== undefined) {
+      if (typeof t.joins !== "boolean") {
+         problems.push({
+            severity: "error",
+            code: "test-config-invalid",
+            message:
+               "publisher.json tests.joins is true or false: whether each join_one gets a generated join-integrity test",
+            ...where,
+         });
+      } else manifest.joins = t.joins;
+   }
    if (t.givens && typeof t.givens === "object") {
       manifest.givens = t.givens as Record<string, TestScalar>;
    }
@@ -393,7 +422,12 @@ function discovered(
    modelDef: ModelDef,
    onFinding?: (finding: AnnotationFinding) => void,
 ): DiscoveredModel {
-   const { tests, findings } = modelTests(modelDef);
+   const { tests: written, findings } = modelTests(modelDef);
+   // A model file's own joins get their generated tests; a test file's
+   // sources are the tests' own.
+   const tests = isTestPath(modelPath)
+      ? written
+      : [...written, ...joinIntegrityTests(modelDef)];
    // A model file's findings fail its load, which reports them; a test
    // file's are the run's (the load skips the file).
    if (isTestPath(modelPath)) for (const f of findings) onFinding?.(f);
@@ -405,7 +439,27 @@ function discovered(
       affects: affectsReader(modelDef),
       secureGivens: secureGivensOf(modelDef),
       querySource: querySourceReader(modelDef),
+      exported: exportedOf(modelDef),
    };
+}
+
+/** What a model exports: its sources and its named queries. */
+function exportedOf(modelDef: ModelDef): {
+   sources: string[];
+   queries: string[];
+} {
+   const contents = modelDef.contents as Record<
+      string,
+      { type?: string; fields?: unknown }
+   >;
+   const sources: string[] = [];
+   const queries: string[] = [];
+   for (const name of modelDef.exports ?? []) {
+      const entry = contents[name];
+      if (entry?.type === "query") queries.push(name);
+      else if (Array.isArray(entry?.fields)) sources.push(name);
+   }
+   return { sources, queries };
 }
 
 /** The source a named query runs over, as the model names it. */
@@ -708,6 +762,7 @@ export async function planRun(
             sets: new Map(),
             models: [],
             planned: [],
+            addresses: new Map(),
             results: [],
          };
          if (options.on === "fixtures") {
@@ -774,10 +829,8 @@ export async function planRun(
             for (const test of model.tests) {
                if (!runsOn(test, "fixtures")) continue;
                if (
-                  options.select.length > 0 &&
-                  !options.select.some((s) =>
-                     selects(s, test, model.path, model.querySource),
-                  )
+                  plan.manifest.joins === false &&
+                  test.tags.includes("generated")
                )
                   continue;
                const { set, missing } = setFor(test, plan);
@@ -787,6 +840,7 @@ export async function planRun(
                // why it could not.
                if (
                   !test.onWritten &&
+                  missing === undefined &&
                   (set === undefined ||
                      (test.check.kind === "field" &&
                         test.check.check.kind === "recency" &&
@@ -802,6 +856,7 @@ export async function planRun(
                   );
                   continue;
                }
+               if (!picked(options, plan, test, model, set?.dir)) continue;
                const now = test.setup.now ?? set?.now;
                const timezone = test.setup.timezone ?? set?.timezone;
                const key = groupKey(set, test.setup.fixtureRows, now, timezone);
@@ -824,6 +879,39 @@ export async function planRun(
       }
    }
    return { plans, groups, problems };
+}
+
+/**
+ * Whether the run picks `test`: a selector (a name, `tag:`, `path:`,
+ * `source:`, `changed` or `last-failed`) when any is given, then the shard.
+ * Records the test's content address on the plan, for the state.
+ */
+function picked(
+   options: TestRunOptions,
+   plan: PackagePlan,
+   test: TestDeclaration,
+   model: DiscoveredModel,
+   fixtureDir?: string,
+): boolean {
+   const address = contentAddress({
+      test,
+      packageDir: plan.dir,
+      modelPath: model.path,
+      ...(fixtureDir ? { fixtureDir } : {}),
+   });
+   plan.addresses.set(test.name, address);
+   const entry =
+      options.state?.tests[stateKey(plan.environment, plan.name, test.name)];
+   if (
+      options.select.length > 0 &&
+      !options.select.some(
+         (s) =>
+            selectsByState(s, address, entry) ??
+            selects(s, test, model.path, model.querySource),
+      )
+   )
+      return false;
+   return !options.shard || inShard(address, options.shard);
 }
 
 function runsOn(test: TestDeclaration, on: "fixtures" | "data"): boolean {
@@ -1036,12 +1124,11 @@ export async function runPlanned(
             for (const test of model.tests) {
                if (!runsOn(test, "data")) continue;
                if (
-                  options.select.length > 0 &&
-                  !options.select.some((s) =>
-                     selects(s, test, rel, model.querySource),
-                  )
+                  plan.manifest.joins === false &&
+                  test.tags.includes("generated")
                )
                   continue;
+               if (!picked(options, plan, test, model)) continue;
                work.push({ plan, test, model, environment: plan.environment });
             }
          }
@@ -1132,6 +1219,8 @@ export async function runPlanned(
          });
       }
       result.durationMs = performance.now() - t0;
+      const address = plan.addresses.get(test.name);
+      if (address !== undefined) result.address = address;
       plan.results.push(result);
    }
 
@@ -1284,6 +1373,7 @@ export async function runDataTests(
       sets: new Map(),
       models: [],
       planned: [],
+      addresses: new Map(),
       results: [],
       ...(request.versionId !== undefined
          ? { versionId: request.versionId }

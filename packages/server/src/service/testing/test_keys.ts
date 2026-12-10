@@ -57,9 +57,15 @@ export const FIELD_TEST_KEYS: ReadonlySet<string> = new Set([
    "where",
 ]);
 
-/** A source's own keys: composite keys, row counts and recency. */
+/**
+ * A source's own keys: composite keys, columns that are never null, row
+ * counts and recency. `unique=[…]` and `not_null=[…]` name the source's
+ * columns, so a stored table's output columns, which no field declares, can
+ * be tested.
+ */
 export const SOURCE_TEST_KEYS: ReadonlySet<string> = new Set([
    "unique",
+   "not_null",
    "relationships",
    "rows",
    "recency",

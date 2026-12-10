@@ -120,6 +120,10 @@ const KEPT: Record<string, number> = {
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
    "service/retired_preaggregate.ts": 3,
+   // Mutation testing deletes `#(authorize)` and `#(access_filter)` lines
+   // from a copy of a model, as text, to see whether a test notices: it
+   // edits the text and decides no note's route.
+   "service/testing/mutation.ts": 2,
    // A `#(test)` note above `primary_key:`, which Malloy drops: only the
    // text shows it, and the registry still decides its route.
    "service/testing/runner.ts": 1,

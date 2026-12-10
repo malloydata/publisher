@@ -92,6 +92,8 @@ export interface TestResult {
    affects: string[];
    /** Malloy that shows the failing rows, to run by hand. */
    reproduce?: string;
+   /** Its content address (T6): the state `changed` compares against. */
+   address?: string;
 }
 
 /** Whether a result fails the run. */
@@ -484,10 +486,10 @@ export interface SharedTestResult {
  * A result as a package warning carries it: `test-failed` or
  * `test-not-run`, with the test's name, what happened and what a failure
  * means. Counts and codes only (docs/testing-design.md, "No row values in
- * a warning").
+ * a warning"); the run and its time are on the results read.
  */
 export function testWarningMessage(r: SharedTestResult): string {
-   return `${r.name} ${r.message}${r.description ? `. ${r.description}` : ""} (test run ${r.runId}, ${r.ranAt})`;
+   return `Test ${r.name} ${r.message}${r.description ? `. ${r.description}` : ""}`;
 }
 
 /** {@link SharedTestResult}'s message: counts and codes, no data. */

@@ -1069,6 +1069,7 @@ export async function applyIncrementalStep(params: {
    ) {
       throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
    }
+   if (step.deltaSQL !== undefined) await target.beforeApply?.(step.deltaSQL);
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary

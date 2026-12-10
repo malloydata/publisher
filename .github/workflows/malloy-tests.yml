@@ -1,0 +1,49 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The `#(test)` notes of the bundled tested-shop example, run the way a
+# package's own CI runs them (docs/testing.md, "In CI"): check mode on the
+# example's fixture set, with no warehouse and no credentials. A failing test
+# fails the check, and GitHub annotates the note that declares it.
+
+name: Malloy tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.4.4
+
+jobs:
+  tested-shop:
+    name: Malloy tests (examples/tested-shop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: "true"
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile --no-summary
+      - name: Run the example's tests
+        working-directory: packages/server
+        run: >
+          bun src/server.ts --check --check-tests
+          --config ../../examples/tested-shop/ci/publisher.config.json
+          --check-tests-junit ../../reports/malloy-tests.xml
+      - name: Keep the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: malloy-tests-junit
+          path: reports/malloy-tests.xml
+          if-no-files-found: ignore

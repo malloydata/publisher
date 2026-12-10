@@ -78,6 +78,17 @@ export interface GateTarget {
    read(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
+/**
+ * The checks one row answers alone: what a delta's rows can be gated on
+ * before they reach a table, since a bad row in the delta is a bad row in the
+ * table.
+ */
+export const ROW_LOCAL_CHECKS: ReadonlySet<string> = new Set([
+   "not_null",
+   "accepted_values",
+   "range",
+]);
+
 const GATED = new Set([
    "unique",
    "not_null",
@@ -239,8 +250,12 @@ export function gateSQL(
    const q = (id: string) => quoteIdentifier(id, dialect);
    const check = test.check;
    switch (check.kind) {
-      case "not_null":
-         return `SELECT COUNT(*) AS n FROM ${table} WHERE ${q(test.column!)} IS NULL`;
+      case "not_null": {
+         const anyNull = (check.fields ?? [test.column!])
+            .map((c) => `${q(c)} IS NULL`)
+            .join(" OR ");
+         return `SELECT COUNT(*) AS n FROM ${table} WHERE ${anyNull}`;
+      }
       case "unique": {
          const keys = (check.fields ?? [test.column!]).map(q);
          const present = keys.map((k) => `${k} IS NOT NULL`).join(" AND ");
@@ -275,7 +290,8 @@ export function gateSQL(
 /** The columns a gated test reads. */
 function columnsRead(test: GateTest): string[] {
    const c = test.check;
-   if (c.kind === "unique") return c.fields ?? [test.column!];
+   if (c.kind === "unique" || c.kind === "not_null")
+      return c.fields ?? [test.column!];
    if (c.kind === "recency") return [c.field];
    if (c.kind === "rows") return [];
    return [test.column!];
@@ -381,7 +397,9 @@ function judge(test: GateTest, raw: unknown, now: number): GateVerdict {
          failures: stale ? 1 : 0,
          message: Number.isNaN(newest)
             ? `the table has no ${check.field}`
-            : `the newest ${check.field} is older than ${check.maxAge}`,
+            : stale
+              ? `the newest ${check.field} is older than ${check.maxAge}`
+              : `the newest ${check.field} is within ${check.maxAge}`,
       };
    }
    const n = Number(raw ?? 0);

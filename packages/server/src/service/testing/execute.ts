@@ -525,6 +525,10 @@ async function runFieldTest(
 
    switch (check.kind) {
       case "not_null": {
+         if (check.fields) {
+            const shown = check.fields.join(", ");
+            return counted((n) => `${rows(n)} where one of ${shown} is null`);
+         }
          if (queries.scalar) {
             const got = await scalar("v");
             if ("outcome" in got) return got.outcome;
@@ -626,6 +630,25 @@ async function runFieldTest(
          const age = Date.parse(nowIso) - newest;
          return judge(test, age > check.maxAgeMs ? 1 : 0, {
             message: `the newest ${check.field} is ${humanAge(age)} old; the bound is ${check.maxAge}`,
+            details: [],
+         });
+      }
+      case "join_fanout": {
+         // Each row of the source, selected through the join: one row each,
+         // unless the join matches more than one row of its target.
+         const base = await scalar("n");
+         if ("outcome" in base) return base.outcome;
+         const selected = await run(queries.count!);
+         const r = refused(selected);
+         if (r) return r;
+         const extra = Math.max(0, countOf(selected) - Number(base.value ?? 0));
+         const reproduce = `${queries.rows!}  -- ${Number(base.value ?? 0)} ${source} rows; more here is a fan-out`;
+         return judge(test, extra, {
+            reproduce,
+            message:
+               extra === 0
+                  ? ""
+                  : `join_one ${check.join} repeats rows of ${source}: ${rows(extra)} more through it than without it, so a measure read through ${check.join} counts them twice: the key it joins ${check.target} on is not unique`,
             details: [],
          });
       }

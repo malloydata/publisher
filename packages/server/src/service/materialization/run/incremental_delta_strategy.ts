@@ -13,6 +13,7 @@
  */
 
 import { transactsInScriptingBlock } from "./warehouse_sql";
+import { enforceBuildGate, ROW_LOCAL_CHECKS } from "../../testing/build_gate";
 import { quoteManifestTablePath } from "../../quoting";
 import { ManifestEntry } from "../domain/types";
 import type { DatabaseBuildRequest } from "./tier";
@@ -40,31 +41,58 @@ export async function buildDatabaseDelta(
    } = request;
    if (!incrementalRefresh) return undefined;
    const dialect = persistSource.dialectName;
+   // The build gate on a delta: the checks one row answers alone, over the
+   // delta's rows, before they reach the table that serves. A key, a row
+   // count or recency is a question of the whole table, which a delta writes
+   // in place: a data run answers it.
+   const rowChecks = request.testGate?.filter((t) =>
+      ROW_LOCAL_CHECKS.has(t.check.kind),
+   );
+   const gated =
+      rowChecks && rowChecks.length > 0
+         ? {
+              beforeApply: (deltaSQL: string) =>
+                 enforceBuildGate(persistSource.name, rowChecks, {
+                    table: `(${deltaSQL}) AS __gate_delta`,
+                    dialect,
+                    read: async (sql) => {
+                       const result = await connection.runSQL(sql, {
+                          ...runOptions,
+                          rowLimit: 1,
+                       });
+                       return {
+                          rows: result.rows as Record<string, unknown>[],
+                       };
+                    },
+                 }),
+           }
+         : {};
+   const target = warehouseDeltaTarget({
+      dialect,
+      runner: (sql, options) =>
+         connection.runSQL(sql, { ...runOptions, ...options }),
+      quotedTablePath: quoteManifestTablePath(
+         instruction.physicalTableName,
+         dialect,
+      ),
+      lineage: incrementalRefresh.lineage,
+      // The CTAS's own SQL, so a delta computes what a rebuild would
+      // (see deltaSelect).
+      sourceSQL: buildSQL,
+      // The run's cancel reaches the delta's script, which runs in a
+      // transaction its failure rolls back. Not on Snowflake: there the
+      // script is one EXECUTE IMMEDIATE block whose rollback is its own
+      // EXCEPTION handler, which a cancelled statement is not known to run,
+      // so the delta finishes and the build stops after it.
+      ...(request.signal && !transactsInScriptingBlock(dialect)
+         ? { abortSignal: request.signal }
+         : {}),
+   });
    return refreshOneSourceIncrementally({
       ...incrementalRefresh,
       persistSource,
       instruction,
-      target: warehouseDeltaTarget({
-         dialect,
-         runner: (sql, options) =>
-            connection.runSQL(sql, { ...runOptions, ...options }),
-         quotedTablePath: quoteManifestTablePath(
-            instruction.physicalTableName,
-            dialect,
-         ),
-         lineage: incrementalRefresh.lineage,
-         // The CTAS's own SQL, so a delta computes what a rebuild would
-         // (see deltaSelect).
-         sourceSQL: buildSQL,
-         // The run's cancel reaches the delta's script, which runs in a
-         // transaction its failure rolls back. Not on Snowflake: there the
-         // script is one EXECUTE IMMEDIATE block whose rollback is its own
-         // EXCEPTION handler, which a cancelled statement is not known to run,
-         // so the delta finishes and the build stops after it.
-         ...(request.signal && !transactsInScriptingBlock(dialect)
-            ? { abortSignal: request.signal }
-            : {}),
-      }),
+      target: { ...target, ...gated },
       manifest,
       upstreamReuse: request.upstreamReuse,
    });
