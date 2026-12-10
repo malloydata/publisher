@@ -1376,6 +1376,55 @@ source: locked is duckdb.sql("select 1 as id") extend {
             "source: y is no_such_base extend {\n  measure: c is count()\n  view: hv is { aggregate: c }\n}\nrun: y -> hv",
          );
          expect(missingAlias.message).toBe(lockedAlias.message);
+
+         // A comment, or a string, that spells a connection call after the
+         // name changes nothing: the name after `run:` is judged on the text
+         // with its comments and strings blanked, so a missing name still
+         // reads byte for byte like a hidden one.
+         for (const tail of [
+            " // NAME.table(",
+            " -- NAME.sql(",
+            "\n/* NAME.table( */",
+         ]) {
+            const hiddenTrick = await refusal(
+               model,
+               `run: helper -> hv${tail.replace("NAME", "helper")}`,
+            );
+            const missingTrick = await refusal(
+               model,
+               `run: no_such_source -> hv${tail.replace("NAME", "no_such_source")}`,
+            );
+            expect(hiddenTrick.message).toBe(
+               missingTrick.message.replace("'no_such_source'", "'helper'"),
+            );
+            expect(missingTrick.message).toBe(
+               "No published source named 'no_such_source' in index.malloy. " +
+                  "Published sources: customers. Fix: query one of those.",
+            );
+         }
+         const inString = await refusal(
+            model,
+            `run: no_such_source -> { where: 'x' = 'no_such_source.table(' }`,
+         );
+         expect(inString.message).toBe(
+            "No published source named 'no_such_source' in index.malloy. " +
+               "Published sources: customers. Fix: query one of those.",
+         );
+
+         // A real connection call is not a source name: it is left to the
+         // compiled check, quoted with backticks or not.
+         for (const connection of ["duckdb", "`duckdb`"]) {
+            for (const call of [
+               `${connection}.table('t')`,
+               `${connection} . sql("select 1 as id")`,
+            ]) {
+               const refused = await refusal(
+                  model,
+                  `run: ${call} -> { aggregate: c is count() }`,
+               );
+               expect(refused.message).toBe("Query target is not queryable.");
+            }
+         }
       } finally {
          await duckdb.close();
       }

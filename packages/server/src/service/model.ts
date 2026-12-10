@@ -134,6 +134,7 @@ import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
    extractRunTargetSourceNames,
+   extractRunTargets,
    lastRunStatementText,
    malloyIdentifiers,
    stripMalloyCommentsAndLiterals,
@@ -2022,15 +2023,17 @@ export class Model {
       const admitted = (name: string) =>
          this.isCuratedSource(name) ||
          this.derivesFromCurated(name, query, derivationContext);
-      for (const target of extractRunTargetSourceNames(query)) {
+      for (const { name: target, connectionCall } of extractRunTargets(query)) {
          if (admitted(target)) continue;
          if (this.declaresSource(target)) {
             return { name: target, kind: "source" };
          }
          if (callerDeclared.has(target)) continue;
          // `run: duckdb.table(…)` / `.sql(…)`: a connection, not a name; the
-         // compiled check refuses it.
-         if (connectionCallAfter(query, target)) continue;
+         // compiled check refuses it. Read from the tokens after the target,
+         // so a comment spelling `name.table(` cannot skip this refusal for a
+         // missing name and tell it apart from a hidden one.
+         if (connectionCall) continue;
          const modelQuery = this.queries?.find((q) => q.name === target);
          if (modelQuery) {
             const base = modelQuery.sourceName;
@@ -4573,10 +4576,4 @@ function withoutGeneratedEntries(
       ...info,
       entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
    };
-}
-
-/** Whether `name` in `query` opens a connection call, `name.table(` or `name.sql(`. */
-function connectionCallAfter(query: string, name: string): boolean {
-   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`\\b${escaped}\\s*\\.\\s*(table|sql)\\s*\\(`).test(query);
 }
