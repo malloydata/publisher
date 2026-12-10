@@ -767,17 +767,29 @@ class Main(unittest.TestCase):
         self.assertEqual(sim.sim_label("perf-01", candidate=True), "sim-perf-01-candidate")
 
     def test_stored_results_and_the_pareto_front_are_written_and_can_be_turned_off(self):
-        rows = [{**distinct("slow", ["season"], 3000, 10, source="order_items"), "surfaces": {"dashboard": 10}}]
+        # A slow dashboard tile that calls a view: stored by default, with
+        # #(materialize) on the view, which a replay of `run: order_items ->
+        # by_season` reads. An ad hoc query beside it is not stored.
+        repo = self.root / "model"
+        repo.mkdir()
+        (repo / "m.malloy").write_text(
+            "source: order_items is duckdb.table('o.parquet') extend {\n"
+            "  view: by_season is { group_by: season; aggregate: n is count() }\n}\n")
+        rows = [{**distinct("slow", ["season"], 3000, 10, source="order_items",
+                            query="run: order_items -> by_season"), "surfaces": {"dashboard": 10}},
+                {**distinct("adhoc", ["season"], 2500, 10, source="order_items"), "surfaces": {"adhoc": 1}}]
         (self.root / "w" / "runs" / "perf-01" / "results.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in rows))
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
-                                            .replace('"weighted_ms"', '"latency"'))
+                                            .replace('"weighted_ms"', '"latency"')
+                                            .replace('[model]\n', f'[model]\nrepo = "{repo}"\n'))
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             sim.main(["--set", str(self.set), "--from", "perf-01"])
         got = json.loads((self.root / "w" / "simulations" / "sim-perf-01" / "options.json").read_text())
         fastest = next(o for o in got["options"] if o["option"] == "fastest")
-        self.assertEqual([t["name"] for t in fastest["tables"]], ["stored result of slow"])
-        self.assertEqual(fastest["surfaces"][0]["surface"], "dashboard")
+        self.assertEqual([t["name"] for t in fastest["tables"]], ["stored view order_items.by_season"])
+        self.assertIn("adhoc: an ad hoc query", out.getvalue())
+        self.assertIn("dashboard", [s_["surface"] for s_ in fastest["surfaces"]])
         self.assertIn([], [p["tables"] for p in got["pareto"]])
         self.assertIn("Pareto front of the fastest search", out.getvalue())
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
@@ -2196,9 +2208,17 @@ class StoredResults(unittest.TestCase):
         self.assertEqual([p["predicted_ms"] for p in preds], [10.0, 10.0])
         self.assertTrue(opt["changes_shape"])
 
+    def test_an_ad_hoc_query_is_not_stored_by_default(self):
+        # The answer form serves only the new `run: stored_x`; a confirm
+        # replay sends the query as written and never reads it.
+        q = "run: observations -> { group_by: season; aggregate: checklist_count }"
+        self.assertEqual(sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)],
+                                            [], self.obj), [])
+        self.assertIn("dash-season: an ad hoc query", "\n".join(self.obj["result_skips"]))
+
     def test_an_ad_hoc_query_becomes_a_named_query_with_materialize(self):
         q = "run: observations -> { group_by: season; aggregate: checklist_count }"
-        [t] = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [], self.obj)
+        [t] = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [], self.obj, ad_hoc=True)
         self.assertEqual(t["form"], "answer")
         self.assertEqual(t["annotation"], "#(materialize)\nquery: stored_dash_season is observations -> "
                                           "{ group_by: season; aggregate: checklist_count }")
@@ -2211,7 +2231,7 @@ class StoredResults(unittest.TestCase):
         # name here") until they were added to it.
         q = "run: observations -> { group_by: season; aggregate: checklist_count }"
         [t] = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [],
-                                 {**self.obj, "target_exports": True})
+                                 {**self.obj, "target_exports": True}, ad_hoc=True)
         self.assertIn("add stored_dash_season to its export list", t["change"])
 
     def test_a_stored_result_over_an_inherited_where_is_predicted_refused(self):
@@ -2243,7 +2263,7 @@ class StoredResults(unittest.TestCase):
                 distinct("gated", ["season"], 3000, source="private_obs",
                          query="run: private_obs -> by_season"),
                 distinct("extends-gated", ["season"], 3000, source="obs_view")]
-        self.assertEqual(sim.stored_results(rows, [], self.obj), [])
+        self.assertEqual(sim.stored_results(rows, [], self.obj, ad_hoc=True), [])
         said = "\n".join(self.obj["result_skips"])
         self.assertIn("nests: its result nests (nested_result)", said)
         self.assertIn("adhoc-nest: its result nests", said)
@@ -2257,15 +2277,15 @@ class StoredResults(unittest.TestCase):
         roll = {"kind": "rollup", "source": "observations", "grain": ["season"], "measures": ["total"],
                 "rows": 50}
         slow = distinct("slow", ["season"], 3000)
-        got = sim.stored_results([fast, served, slow], [roll], self.obj)
+        got = sim.stored_results([fast, served, slow], [roll], self.obj, ad_hoc=True)
         self.assertEqual([t["answers"] for t in got], [["slow"]])
         self.assertIn("served: rollup of observations by season serves it in about 10 ms",
                       self.obj["result_skips"])
-        self.assertEqual(sim.stored_results([slow], [], {**self.obj, "stored_results": False}), [])
+        self.assertEqual(sim.stored_results([slow], [], {**self.obj, "stored_results": False}, ad_hoc=True), [])
 
     def test_several_stored_results_on_one_source_are_separate_options(self):
         rows = [distinct("a", ["season"], 3000), distinct("b", ["decade"], 3000)]
-        tables = sim.stored_results(rows, [], self.obj)
+        tables = sim.stored_results(rows, [], self.obj, ad_hoc=True)
         opts, _ = sim.options(rows, tables, self.obj, candidate=False)
         names = [o["option"] for o in opts]
         self.assertIn("answer-stored-result-of-a", names)

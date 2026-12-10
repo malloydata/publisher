@@ -302,9 +302,14 @@ What it proposes, per source:
   (a copy that would leave it slow does not count), a table holding that
   query's own result. A query that calls a named view as written (`run: s
   -> v`) gets `#(materialize)` on that view, which serves only that call;
-  one that calls a named query gets it on that query; any other becomes a
-  named query with `#(materialize)` and its caller is rewritten to `run:`
-  it. None is proposed for a result that nests, a view or query that reads
+  one that calls a named query gets it on that query. An ad hoc query gets
+  none by default: Publisher serves a stored result only to a call of its
+  view or query by name, never to the same query written out, so storing it
+  means a new named query and its callers rewritten to `run:` it, which a
+  replay of the workload as written can never confirm. `--answers` proposes
+  that form. To make an ad hoc query fast as written, use what is matched by
+  shape: a stored copy of its source, or a rollup (and write an average as
+  `sum(x) / count()` so a rollup can add it up). None is proposed for a result that nests, a view or query that reads
   a given, or a source behind a row-level gate (`#(access_filter)`,
   `#(authorize)`, or one it derives from or joins): Publisher builds none of
   those, and the report says which queries were left out and why. Each is a

@@ -116,12 +116,14 @@ effect is measured by a confirm replay over the built tables.
       extract of a source written on a table), say so in the reply as a
       proposal for a person. A stored result `fastest` picks on a view or
       named query the workload already calls is `#(materialize)` on that
-      definition: an annotation, written here. One in the answer form (a new
-      named query, with its caller rewritten to `run:` it) is a model change
-      (`changes_shape: true`): leave it out of this edit and put the lines
-      the report prints under `model changes` in the reply, for a person
-      to approve. Re-simulate with `--no-answers` to see `fastest` without
-      them.
+      definition: an annotation, written here. An ad hoc query gets none by
+      default, because a stored result serves only a call by name; the
+      report says so for each. Only with `--answers` is one proposed in the
+      answer form (a new named query, its caller rewritten to `run:` it), a
+      model change (`changes_shape: true`): leave it out of this edit and put
+      the lines the report prints under `model changes` in the reply, for a
+      person to approve. A dashboard whose tiles are views (`source -> view`,
+      as a report's tiles are) can be made fast by annotation alone.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
       replay> --candidate <copy dir> --count-rows`. It loads the copy on the
       local server without building anything, and says whether each table

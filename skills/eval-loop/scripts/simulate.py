@@ -1362,7 +1362,8 @@ def fast_elsewhere(r: dict[str, Any], tables: list[dict[str, Any]], obj: dict[st
 
 
 def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
-                   obj: dict[str, Any], every: bool = False) -> list[dict[str, Any]]:
+                   obj: dict[str, Any], every: bool = False,
+                   ad_hoc: bool = False) -> list[dict[str, Any]]:
     """An exact stored result for each slow live query (over `slow_query_ms`)
     that no candidate rollup or fast copy serves (fast_elsewhere), proposed
     by default (`[performance] stored_results = false` or `--no-answers`
@@ -1373,8 +1374,10 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
       on that view. It answers only a call of the view as written, so every
       live query that calls it is among its `answers`;
     - a query that calls a named query (`run: q`): `#(materialize)` on that query;
-    - otherwise the answer form: the query becomes a named query with
-      `#(materialize)`, and its caller is rewritten to `run:` it.
+    - otherwise (an ad hoc query) nothing by default: the answer form (a new
+      named query with `#(materialize)`, its caller rewritten to `run:` it)
+      serves only the new call, so a confirm replay of the workload as
+      written never reads it. `--answers` proposes it for every query.
 
     Never proposed for a result that nests, a view or query that reads a
     given, or a source behind a row-level gate (gated_sources): Publisher
@@ -1414,7 +1417,13 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         else:
             form, key = "answer", f"answer:{r['qid']}"
         why = None
-        if key in declared:
+        if form == "answer" and not (every or ad_hoc):
+            # The answer form serves only `run: <new query>`, and the workload
+            # sends the query as written, so a confirm replay can never see
+            # the table: the forecast would promise what no replay confirms.
+            why = ("an ad hoc query: storing it adds a named query and rewrites its callers, "
+                   "which a replay of the workload cannot confirm (--answers proposes it)")
+        elif key in declared:
             why = f"the model already stores {key.split(':', 1)[1]}"
         elif (d["nests"] if d else bool(NESTS.search(code))):
             why = "its result nests (nested_result)"
