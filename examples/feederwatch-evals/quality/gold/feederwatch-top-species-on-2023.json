@@ -1,7 +1,6 @@
 {
  "qid": "feederwatch-top-species-on-2023",
- "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE = 'CA-ON'; group_by: name is s.american_english_name; aggregate: value is HOW_MANY.sum(); order_by: value desc, name; limit: 5 }",
- "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE = 'CA-ON'; group_by: name is s.american_english_name, SUB_ID; aggregate: n is HOW_MANY.sum() } -> { group_by: name; aggregate: value is n.sum(); order_by: value desc, name; limit: 5 }",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code; join_one: p is t_species on s.full_code = p.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE = 'CA-ON' and s.full_code is not null; group_by: name is p.american_english_name; aggregate: value is HOW_MANY.sum(); order_by: value desc, name; limit: 5 }",
  "truthRows": [
   {
    "name": "American Goldfinch",
@@ -9,7 +8,7 @@
   },
   {
    "name": "Dark-eyed Junco",
-   "value": 94405
+   "value": 95564
   },
   {
    "name": "Mourning Dove",
@@ -24,32 +23,89 @@
    "value": 52144
   }
  ],
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE = 'CA-ON' and s.full_code is not null; group_by: code is s.full_code, SUB_ID; aggregate: n is HOW_MANY.sum() } -> { group_by: code; aggregate: value is n.sum(); order_by: value desc, code; limit: 5 }",
  "verifyRows": [
   {
-   "name": "American Goldfinch",
+   "code": "amegfi",
    "value": 118309
   },
   {
-   "name": "Dark-eyed Junco",
-   "value": 94405
+   "code": "daejun",
+   "value": 95564
   },
   {
-   "name": "Mourning Dove",
+   "code": "moudov",
    "value": 66001
   },
   {
-   "name": "House Sparrow",
+   "code": "houspa",
    "value": 62608
   },
   {
-   "name": "Black-capped Chickadee",
+   "code": "bkcchi",
    "value": 52144
   }
  ],
+ "duckdbCrossCheck": {
+  "sql": "with sp as (select species_code, american_english_name, case when alt_full_spp_code is not null then alt_full_spp_code when regexp_matches(american_english_name, '/|\\(hybrid\\)| sp\\.') then null else species_code end as full_code from 'species.parquet') select p.american_english_name as name, sum(o.HOW_MANY) as value from 'observations.parquet' o join sp s on o.SPECIES_CODE = s.species_code join 'species.parquet' p on p.species_code = s.full_code where o.VALID = 1 and o.PROJ_PERIOD_ID = 'PFW_2024' and o.SUBNATIONAL1_CODE = 'CA-ON' group by 1 order by 2 desc, 1 limit 5",
+  "rows": [
+   {
+    "name": "American Goldfinch",
+    "value": 118309
+   },
+   {
+    "name": "Dark-eyed Junco",
+    "value": 95564
+   },
+   {
+    "name": "Mourning Dove",
+    "value": 66001
+   },
+   {
+    "name": "House Sparrow",
+    "value": 62608
+   },
+   {
+    "name": "Black-capped Chickadee",
+    "value": 52144
+   }
+  ],
+  "engine": "duckdb CLI over optimization/data/*.parquet",
+  "junco_split": "daejun 94,405 + slcjun (Dark-eyed Junco (Slate-colored), alt_full_spp_code daejun) 1,159 = 95,564"
+ },
+ "derivedAt": "2026-12-10",
+ "truthPackage": "feederwatch-truth",
+ "independent": {
+  "saw": [
+   "question",
+   "tables"
+  ],
+  "query": "run: t_observations extend { join_one: sp is t_species on SPECIES_CODE = sp.species_code; dimension: binomial is regexp_extract(sp.scientific_name, r'^\\S+ \\S+') } -> { where: PROJ_PERIOD_ID = \"PFW_2024\" and SUBNATIONAL1_CODE = \"CA-ON\" and not (binomial ~ r'/|sp\\.$') and not (sp.scientific_name ~ r' x '); group_by: binomial; aggregate: name is min(sp.american_english_name), value is HOW_MANY.sum(); order_by: value desc; limit: 5 }",
+  "rows": [
+   {
+    "name": "American Goldfinch",
+    "value": 118309
+   },
+   {
+    "name": "Dark-eyed Junco",
+    "value": 95564
+   },
+   {
+    "name": "Mourning Dove",
+    "value": 66001
+   },
+   {
+    "name": "House Sparrow",
+    "value": 62608
+   },
+   {
+    "name": "Black-capped Chickadee",
+    "value": 52144
+   }
+  ]
+ },
  "agreement": {
   "agree": true,
-  "note": "agree on name, value"
- },
- "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+  "note": "agree on name, value; the independent derivation and a direct DuckDB SQL query over the Parquet files agree too"
+ }
 }
