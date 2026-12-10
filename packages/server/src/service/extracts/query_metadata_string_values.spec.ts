@@ -332,6 +332,17 @@ describe("a query_metadata value that is not a string", () => {
             '#(extract) into="credible.orders" query_metadata.team=42 query_metadata.note=" query_metadata.team=1"',
             [team(0, '"42"')],
          ],
+         // …in a later note either: a search of each note's text would
+         // place it there.
+         [
+            '#(extract) into="credible.orders" query_metadata.team=42\n#(extract) query_metadata.note=" query_metadata.team=@true"',
+            [team(0, '"42"')],
+         ],
+         // The block form in a later note writes the value in effect.
+         [
+            '#(extract) into="credible.orders" query_metadata.team="ok"\n#(extract) query_metadata { team=42 }',
+            [team(1, '"42"')],
+         ],
          // Deleted, then set again typed: MOTLY keeps the deletion.
          [
             '#(extract) into="credible.orders" query_metadata.team=42 -query_metadata.team query_metadata.team=@true',
