@@ -1,0 +1,220 @@
+# Inputs: interfaces, providers and one resolution order
+
+> **Status: proposed. A design; nothing in it ships.** Every tag, code, route and event below is a
+> sketch until it is built. It is the one rule that the [testing design](testing-design.md), the
+> [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
+> source's data. Each of them cites this page rather than restating it.
+
+**The rule.** A model depends on interfaces, not on tables. It declares the data it needs as a type
+and an injection point. Providers supply that data. One resolver chooses, at load, the relation
+behind each injection point, and one check holds that relation to its type. The model never changes
+between a test, a dev environment and production. This is dependency injection, or ports and
+adapters: depend on an abstraction, and supply the concrete thing at the boundary.
+
+**A word on "binding".** In this page "binding" is prose only: the act of resolving an injection
+point to a relation. No code, route or event uses the word. Publisher's `Binding` type and
+[materialization](materialization.md)'s "bound table" already own it, and mean a stored table
+serving a materialized source. What a package version reads is its **inputs**, and the read that
+lists them is `…/inputs` ([one read](#7-one-read)).
+
+## 1. The pieces
+
+| Piece | Malloy | Is | Is not |
+| --- | --- | --- | --- |
+| **Interface** | `type: OrdersT is { … }` | fields and their types. It may carry constraints every implementation must meet (`#(column) type=`, `compare=`) | never names a producer, a connection, a table or a refresh policy |
+| **Handle** | the string in `conn.virtual('<handle>')` | a logical name on a connection, resolved by [the order below](#3-one-resolution-order). Only the last step reads it as a table path | |
+| **Injection point** | `source: orders is lake.virtual('shop.orders')::OrdersT` | a source that needs an implementation of `OrdersT`, named `shop.orders` on `lake` | |
+| **Provider** | a fixture, `#(ingest)`, `#(dbt)`, `#(extract) into=`, an environment binding | something that supplies a relation for a handle | |
+| **Input** | resolved, never written in a query | `{connection, handle} → relation`, with its provider, its scope and its contract verdict | |
+
+**Interfaces carry no producer.** Two dlt syncs, a dbt model and a fixture can each implement one
+`ChargesT`, so the type names none of them. Shared types live in a contracts file, or a contracts
+package, that providers and readers both import.
+
+**A constraint on the type binds every provider.** `#(column) type="decimal(10,2)"` on a type's
+field is written by the type's author, or by `malloy-pub dbt import`, never by a provider. Every
+provider must meet it: the load checks a dbt relation against it, and ingest and extracts check
+their staged rows against it before they commit ([§5](#5-one-contract-check-one-code-family)). A
+provider whose own types differ (dlt's raw types, an origin's types) fails that check; it does not
+widen the type.
+
+```malloy
+// contracts/orders.malloy
+##! experimental.virtual_source
+type: OrdersT is {
+  order_id :: string,
+  #(column) type="decimal(10,2)"
+  order_total :: number,
+  ordered_at :: timestamp,
+  region :: string
+}
+```
+
+```malloy
+// orders.malloy
+##! experimental.virtual_source
+import "contracts/orders.malloy"
+
+#(dbt) unique_id="model.jaffle_shop.orders"
+source: orders is shop.virtual('model.jaffle_shop.orders')::OrdersT extend {
+  primary_key: order_id
+  measure: revenue is order_total.sum()
+}
+```
+
+## 2. Providers, their handles, and who may set them
+
+A provider tag sits on the injection point it provides. An extract is the one exception: its tag
+sits on the query that produces it.
+
+| Provider | Declared | Handle | Scope | Who may set it |
+| --- | --- | --- | --- | --- |
+| **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
+| **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#4-ownership)) | whoever publishes the package |
+| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | the dbt `unique_id` (`model.jaffle_shop.orders`). The handle *is* the id, so handles cannot collide | the package | whoever publishes the package |
+| **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
+| **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request |
+| **Identity default** | nothing | the handle, read as a table path | last resort only | nobody: it applies by rule |
+
+**Handle rules.** A handle is unique per connection within its scope. Handles that begin with the
+prefix Publisher reserves for served copies are reserved at every step: an author's handle with that
+prefix is refused, and a served copy's handle never goes through the resolution order. An extract
+handle is one identifier: `into="credible.shop.orders"` is not an extract target, because a
+schema-qualified name reads the database's own schema.
+
+**Reading another package's provider is explicit.** A reader in package B never binds to package
+A's provider by accident. It names it, `credible.virtual('A/orders')::OrdersT` (a proposed
+spelling), and resolves to A's `latest` version. So publishing one package can never redirect
+another package's readers; only an environment admin rebinds what readers see. An ingested table
+needs no such name: its handle is a real table, so a reader in any package reaches it through the
+identity default.
+
+## 3. One resolution order
+
+For each `{connection, handle}` a load resolves, the first match wins:
+
+1. **A test fixture**, in a test run only.
+2. **The package's own provider** of that handle: its `#(ingest)`, `#(dbt)` or `#(extract)`.
+3. **A named provider in another package** (`'<package>/<handle>'`), at that package's `latest`.
+4. **An environment binding.**
+5. **The identity default**, only on a connection where the environment binds nothing. Once an
+   environment binds any handle on a connection, every handle on it that steps 1 to 3 do not
+   resolve must be bound too, or it is `load-virtual-source-unbound`. A dev environment that maps
+   some names to samples can then never fall through to a production table by accident.
+
+A package's own provider comes before the environment because it is the author's explicit choice
+inside the package. The environment binds what no package provides, which is how a dev environment
+swaps a production table for a sample. An environment binding of a handle a package provides does
+not reach that package; it is listed with a warning on the package's inputs.
+
+The resolver's output is the `virtualMap` Malloy compiles with. It is built once per load and merged
+into every per-call map Publisher builds (served copies, view and rollup variants, compile workers).
+It is not a store.
+
+**An extract resolves to a pinned relation, not a path.** A reader of an extract reads one
+generation at one snapshot ([extracts](extracts.md#readers-are-bound-at-load)). A `virtualMap` value
+is a path that Malloy pastes into SQL as written, so resolving a handle to an extract needs the
+resolver to hand Malloy a snapshot-pinned relation, which Malloy cannot take today. And a reader in
+another package that follows the provider's `latest` must count as a reader in that generation's
+retention, so the generation it reads is not reclaimed under it. Until both exist, step 3 does not
+resolve extracts.
+
+## 4. Ownership
+
+Each provider keeps its own ownership rule. This page adds none.
+
+- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
+  package's ingest of the same sync is refused alone at load.
+- **Extract:** none across packages, because the address is per package. Within a package, one
+  declaration per target.
+- **dbt:** none: the `unique_id` is the handle.
+- **Environment binding:** stored by the host with the environment's configuration, not on a
+  table.
+
+Within one package, two providers of one handle fail the load.
+
+## 5. One contract check, one code family
+
+Every input, whatever its provider, is checked against its type in the load worker, once per load
+and off the main thread, and checked again when the input changes ([below](#6-inputs-change-versions-do-not)).
+Malloy does not check a virtual source against the relation it is mapped to: it takes the type on
+trust. So the check is Publisher's, until Malloy offers one. A typed table (`conn.table('t')::T`) is
+the same question and shares the codes. Each finding carries `detail.provider`:
+
+| Code | When |
+| --- | --- |
+| `load-virtual-source-unbound` | no step resolves the handle |
+| `load-table-missing` | the input names a relation that does not exist (`detail.virtualName`) |
+| `load-table-unreadable`, `load-connection-unavailable` | the relation, or its connection, cannot be read at load |
+| `load-type-field-missing` | a field the type declares is absent from the relation |
+| `load-type-field-mismatch` | the field is present with another type, or with a precision `number` would lose (a bigint, a decimal beyond 2^53), until Malloy carries integer types |
+
+A failed input refuses the sources that read its handle, and the rest of the package serves. A dbt
+input reports these codes with `detail.provider: "dbt"`. Provider codes (`dbt-*`, `ingest-*`,
+`extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` covers a
+fixture's own check in a test run. Findings use the [check format](check-format.md).
+
+**A provider that writes a table checks before it commits.** Ingest and extracts check the staged
+data against the type and fail that build with their own code, so a mismatch never lands in a table
+readers can see.
+
+**Before a provider's first build**, a reader answers that provider's awaiting code
+(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`), and past
+`freshness.max` its expired code. Each answer's body carries `{handle, provider, …}` in one shape.
+
+## 6. Inputs change; versions do not
+
+An input changes when an environment rebinds a handle, an ingest commits, an extract's generation
+moves, or a dbt run finishes. Each producer emits one event, **new data arrived**, once per run, as
+a batch: `{changed[], failed[], asOf}`, each item shaped like a `TableRead` plus its handle. A run
+that lands `orders` and then `customers` therefore never rebuilds a reader that joins them in
+between.
+
+The dbt roadmap's [S6](dbt-roadmap.md#the-open-source-primitives) `table-changes` core is the one
+implementation, and every producer calls it: dbt at the end of its run, ingest at the end of its
+run, an extract when a generation binds, and the host when an environment rebinds. The package
+version does not change. The affected inputs are checked again, and their readers rebuild: by the
+data-version rule where one exists (a lake table's snapshot id), and with `forceRefresh` where one
+does not.
+
+Data tests written `on="data"` and a refresh-on-change trigger would subscribe to the event. Both
+are pending the annotation pass on freshness and schedules.
+
+## 7. One read
+
+`GET …/versions/{v}/inputs` lists one row per `{connection, handle}` the version reads: the relation
+it resolved to, the provider's kind and scope, the step that resolved it, the contract verdict and
+its findings, `dataAsOf` and `dataVersion`. The `extracts[]` status rows, and the planned `ingests[]`
+rows, are this row filtered by provider kind. The Console, an agent and lineage read it to answer
+"where does this source's data come from?".
+
+## 8. What it waits on
+
+Each plan that uses this rule waits on the same Malloy work:
+
+- `virtual_source` out of experimental, so `type:`, `::` and `virtual()` need no `##!` flag;
+- a `TableRead` of kind `virtual` in a query's read set, so lineage and rebuilds see a handle;
+- an API to check a relation against a type, which Publisher's own load check stands in for until
+  then;
+- integer types, so an id wider than 2^53 can be declared without losing precision;
+- for extracts, a snapshot-pinned relation in a virtual map ([§3](#3-one-resolution-order)).
+
+## 9. Open
+
+To confirm (open, for Kyle):
+
+1. **A package's own provider before the environment** (steps 2 and 4), with an environment binding
+   of a provided handle only warning.
+2. **Cross-package reads name the package** (`'<package>/<handle>'`), so no publish can redirect
+   another package's readers.
+3. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
+   `string` until Malloy carries integer types, or the load refuses it. The alternative exempts
+   ingest until then.
+
+Open:
+
+4. A contracts package: a convention only, or a package kind with its own versioning?
+5. The cross-package spelling `'<package>/<handle>'`: a handle convention, or a Malloy form? A
+   fixture file for such a handle also needs a way to spell the `/`.
+6. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
+   for the annotation pass.
