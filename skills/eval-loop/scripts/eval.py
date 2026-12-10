@@ -16,6 +16,7 @@
   python3 eval.py improve  --set <set-dir> --label baseline-01 --experiment fix1   # one edit per cluster
   python3 eval.py package  --set <set-dir> --label baseline-01
   python3 eval.py history  --set <set-dir>         # every run as one servable page
+  python3 eval.py optimize --set <set-dir> --budget-usd 80   # a whole improve-quality run, to a decision, unattended
   python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, history, share
   python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, history, share
   python3 eval.py push     --set <set-dir> --label baseline-01   # share a run ([store])
@@ -57,7 +58,7 @@ import config  # noqa: E402
 VERBS = ("check", "serve", "publish", "experiment", "verify", "run", "replay",
          "query-replay", "accept", "diagnose", "improve", "package", "history", "push", "pull",
          "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
-         "history-export")
+         "history-export", "optimize")
 
 
 def flag_value(args: list[str], flag: str) -> str | None:
@@ -256,6 +257,9 @@ def dispatch(argv: list[str]) -> int:
     if verb == "routine":
         import routine
         return routine.main(rest)
+    if verb == "optimize":
+        import optimize
+        return optimize.main(rest)
     if verb == "simulate":
         import simulate
         return simulate.main(rest)

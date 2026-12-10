@@ -1,0 +1,369 @@
+"""`eval.py optimize` end to end on fixture runs, with no model call.
+
+  cd skills/eval-loop/scripts && python3 -m unittest optimize_test
+
+The whole improve-quality flow runs: R's verbs, the real keep rule
+(accept.py), the key audit and the lock. `record.call` is FakeEval (it writes
+the run folders an eval run would), `record.run_agent` is a fake conductor
+and repair agent, and `record.serve_model` records which model is served.
+Every stop the paid runs hit (RUNLOG, 2026-12-10) is planted, and the run
+must reach a decision with nobody watching.
+"""
+import contextlib
+import datetime
+import io
+import json
+import os
+import pathlib
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import record_test  # noqa: E402  (sets the test environment: lock in out, no session transcript)
+from record_test import QIDS, TARGET, FakeEval  # noqa: E402
+import optimize  # noqa: E402
+import record  # noqa: E402
+
+GOLD = {"kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
+
+
+class World(FakeEval):
+    """FakeEval whose answers depend on the model served: the base fails q1;
+    the edit fixes q1 and fails q7, where the judge doubts the key. Under the
+    repaired key q7 passes. Run a of the baseline voids q4 once."""
+
+    def __init__(self, work):
+        super().__init__(work)
+        self.serving = "baseline"
+        self.repaired: set[str] = set()
+        self.void_once = {"q4"}
+        self.attempt = {"cost_usd": 0.1}
+        self.real_accept = True
+
+    def model(self):
+        v = {q: "match" for q in QIDS}
+        if self.serving == "baseline":
+            v["q1"] = "no_match"
+        elif "q7" not in self.repaired:
+            v["q7"] = "no_match"
+        return v
+
+    def __call__(self, words, env_file, capture=False):
+        def flag(f):
+            return words[words.index(f) + 1] if f in words else None
+        if words[:2] == ["EVAL", "run"]:
+            label = flag("--label")
+            d = self.work / "runs" / label
+            if "--rejudge" in words:
+                # Judged again under today's key: only the named questions' verdicts move.
+                only = set(flag("--only").split(","))
+                evs = [json.loads(x) for x in (d / "events.jsonl").read_text().splitlines() if x.strip()]
+                for e in evs:
+                    if e.get("kind") == "score" and e["qid"] in only and e["qid"] in self.repaired:
+                        e["verdict"] = "match"
+                (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
+                meta = json.loads((d / "run.json").read_text())
+                meta["doubtedGoldens"] = [x for x in meta.get("doubtedGoldens") or [] if x["qid"] not in only]
+                (d / "run.json").write_text(json.dumps(meta))
+                self.calls.append(list(words))
+                return 0, ""
+            if "--rebuild" in words and "--recover" in words:
+                voided = [q for q, why in self.reasons.get(label, {}).items() if why]
+                self.reasons[label] = {}
+                self.recovered[label] = voided
+                self.verdicts[label] = {**self.verdicts[label], **{q: "match" for q in voided}}
+            elif not (d / "run.json").is_file():
+                self.verdicts[label] = self.model()
+                self.run_meta[label] = {"modelSha": self.serving, "modelGitSha": self.serving}
+                if self.serving == "candidate" and "q7" not in self.repaired:
+                    self.doubted[label] = ["q7"]
+                if label.endswith("-1a") and self.void_once:
+                    q = self.void_once.pop()
+                    self.verdicts[label] = {**self.verdicts[label], q: None}
+                    self.reasons[label] = {q: "answerer_truncated"}
+        return super().__call__(words, env_file, capture)
+
+
+class OptimizeTest(record_test.Base):
+    def setUp(self):
+        super().setUp()
+        self.fake = World(self.work)
+        record.call = self.fake
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD}) + "\n" for q in QIDS))
+        self.agent_calls: list[dict] = []
+        self.read_held_out = False
+        self._agent, self._serve = record.run_agent, record.serve_model
+        record.run_agent = self.agent
+        record.serve_model = self.serve
+        os.environ["R_AGENT"] = "fake-agent"
+        os.environ["R_HOLDER"] = "conductor-1"
+
+    def tearDown(self):
+        record.run_agent, record.serve_model = self._agent, self._serve
+        os.environ.pop("R_AGENT", None)
+        os.environ.pop("R_HOLDER", None)
+        super().tearDown()
+
+    def serve(self, a, st, c, side):
+        self.fake.serving = side
+        c.update(serving=side, served_by_r=True)
+        st.save()
+        return True
+
+    def agent(self, words):
+        def flag(f):
+            return words[words.index(f) + 1]
+        req = json.loads(pathlib.Path(flag("--request")).read_text())
+        self.agent_calls.append(req)
+        role, tr = flag("--role"), pathlib.Path(flag("--transcript"))
+        calls = []
+        if role == "conductor" and req.get("task") == "candidate":
+            if self.read_held_out:
+                calls.append({"type": "tool_use", "id": "toolu_h", "name": "Read",
+                              "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}})
+            n = sum(1 for r in self.agent_calls if r.get("task") == "candidate")
+            if n == 1:
+                self.fake.serving = "candidate"  # the conductor edits the model
+                resp = {"action": "edit", "targets": ["q1"], "title": "say what q1 counts",
+                        "what": "a doc that names the default", "cost_usd": 0.5}
+            else:
+                resp = {"action": "stop", "why": "nothing else is worth trying", "cost_usd": 0.1}
+        elif role == "repair":
+            self.fake.repaired.add(req["qid"])
+            rows = [{"n": 2}]
+            resp = {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}, "canonicalQuery": "run: t -> n2"},
+                    "record": {"truthRows": rows, "independent": {"saw": ["question", "tables"], "rows": rows},
+                               "direct": {"rows": [{"total": 2}]}},
+                    "reason": "The key summed the wrong grain; three derivations agree on the full total.",
+                    "cost_usd": 0.4}
+        else:
+            resp = {"explain": "the edit fixes the targets and loses nothing that passed before", "cost_usd": 0.1}
+        tr.write_text("".join(json.dumps({"type": "assistant", "message": {"content": [c]}}) + "\n" for c in calls))
+        pathlib.Path(flag("--response")).write_text(json.dumps(resp))
+        return 0
+
+    def optimize(self, *extra):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = optimize.main(["--set", str(self.set), "--out", str(self.out), "--workdir", str(self.work),
+                                "--target", TARGET, "--budget-usd", "100", *extra])
+        self.err = err.getvalue()
+        return rc
+
+    def test_the_whole_flow_reaches_a_decision_unattended(self):
+        # A second conductor holds the lock: refused, and told who.
+        self.out.mkdir(parents=True)
+        lock = {"holder": "conductor-2", "workflow": "261210000000_aaaaaa", "out": str(self.out), "at": record.now()}
+        (self.out / record.LOCK_NAME).write_text(json.dumps(lock))
+        self.assertEqual(self.optimize(), optimize.EXIT_SAFETY)
+        self.assertIn("conductor-2", self.err)
+        self.assertFalse((self.out / "state.json").exists())
+        # Gone for three hours: the lock is stale, taken over, and the run goes on.
+        old = (record.utcnow() - datetime.timedelta(hours=3)).isoformat()
+        (self.out / record.LOCK_NAME).write_text(json.dumps({**lock, "at": old}))
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("took over a stale lock of conductor-2", self.err)
+        st = self.state()
+        wf = st["workflow"]
+        # The voided answer was answered again by R measure itself: the baseline check is VALID.
+        self.assertIn(f"q-{wf}-1a: answering 1 voided answer(s) once more", self.err)
+        self.assertEqual(st["checks"]["1"]["verdict"], "VALID")
+        # Too few tries: R decide ran the reruns, serving each model itself.
+        c = st["candidates"]["1"]
+        self.assertEqual(len(c["reruns"]["candidate"]), 3)
+        self.assertEqual(len(c["reruns"]["baseline"]), 3)
+        # The key doubted only on the candidate halted the first decision; the
+        # repair agent repaired it with three derivations, and the candidate
+        # was reopened on the repaired key and kept.
+        rounds = [(r["round"], r["result"]) for r in self.rows("opt_decision__")]
+        self.assertIn("rejected", [x for _, x in rounds])
+        self.assertEqual(rounds[-1][1], "kept")
+        self.assertEqual(c["last"], "kept")
+        events = [e["event"] for e in self.rows("opt_candidate_event__")]
+        self.assertEqual(sorted(events), ["kept", "open", "rejected", "reopened"])
+        self.assertEqual([x for _, x in sorted(rounds)], ["more_runs", "rejected", "kept"])
+        self.assertIn("repaired", [r["status"] for r in self.rows("opt_golden__") if r["qid"] == "q7"])
+        # The repair judged only q7's stored answers again, and answered nothing.
+        rj = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"] and "--rejudge" in w]
+        self.assertTrue(rj and all(w[w.index("--only") + 1] == "q7" for w in rj))
+        # It decided with nobody watching: two conductor calls (choose, then stop), one repair.
+        roles = [(r["role"], r.get("task")) for r in self.agent_calls]
+        self.assertEqual(roles, [("conductor", "candidate"), ("repair", None), ("conductor", "candidate")])
+        # Ended, pushed, the lock given back, and a summary written.
+        self.assertIsNone(st.get("step"))
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertEqual((summary["exit"], summary["candidates"]), (0, {f"{wf}_c1": "kept"}))
+        self.assertLess(summary["spent_usd"], 100)
+
+    def test_a_held_out_read_before_the_decision_voids_the_run(self):
+        self.read_held_out = True
+        self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
+        st = self.state()
+        self.assertEqual(st["candidates"]["1"]["last"], "key_read")
+        [ev] = [r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]
+        self.assertIn("sealed held-out keys", ev["reason"])
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
+        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
+        self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])
+
+    def test_the_budget_stops_the_run_before_it_spends(self):
+        self.assertEqual(self.optimize("--budget-usd", "0.5"), optimize.EXIT_BUDGET)
+        self.assertFalse([w for w in self.fake.calls if w[:2] == ["EVAL", "run"]])
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
+        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "budget_reached"))
+
+
+class PiecesTest(record_test.Base):
+    """Each autonomy piece on its own: R show, the lock, publish-recording,
+    the cost cap, a reworded question, a repair's three derivations, serving
+    by tree, and the default agent's reply parsing."""
+
+    def setUp(self):
+        super().setUp()
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "question": f"question {q}?", "split": "holdout" if q == "q9" else "dev",
+                        "golden": GOLD}) + "\n" for q in QIDS))
+
+    def test_show_gives_scores_verdicts_clusters_and_what_is_next_and_no_held_out_name(self):
+        self.fake.verdicts = {}
+        self.fake.default = {**{q: "match" for q in QIDS}, "q2": "no_match", "q9": "no_match"}
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("exec", "--", "EVAL", "diagnose", "--set", str(self.set), "--run", f"q-{wf}-1a")
+        self.R("show")
+        rc, out = self.R("show")
+        self.assertIn("check 1 (baseline, the base): VALID", out)
+        self.assertIn("holdout 0 of 1", out)
+        self.assertIn("q2: check 1 fail fail", out)
+        self.assertNotIn("q9", out)
+        self.assertIn("i1 MISSING owner model: q1, q2", out)
+        self.assertIn("waiting for: nothing: open a candidate", out)
+        self.R("candidate", "--targets", "q2", "--title", "t")
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["waiting_for"], [f"{wf}_c1: its check (R measure, R measure, R check)"])
+        self.assertNotIn("q9", json.dumps(rep["working"]))
+
+    def test_publish_recording_waits_for_the_end_and_builds_in_a_subprocess(self):
+        self.baseline(task="measure-quality")
+        self.assertIn("still open", self.refused("publish-recording", "--package", str(self.tmp / "app")))
+        self.R("end")
+        self.R("publish-recording", "--package", str(self.tmp / "app"), "--recording")
+        [w] = [c for c in self.fake.calls if c[:2] == ["SCRIPT", "history_model.py"]]
+        self.assertIn("--recording", w)
+        self.assertEqual(w[w.index("--run") + 1], self.state()["workflow"])
+
+    def test_a_second_conductor_is_refused_by_name_until_the_lock_is_cleared(self):
+        os.environ["R_HOLDER"] = "first"
+        try:
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+            os.environ["R_HOLDER"] = "second"
+            msg = self.refused("measure")
+            self.assertIn("another conductor holds this run's lock: first", msg)
+            self.assertIn("R unlock --force", msg)
+            self.assertIn("first", self.refused("begin", "--task", "improve-quality", "--target", TARGET, "--new"))
+            self.R("show")  # reading is allowed
+            self.R("unlock")
+            self.assertTrue((self.out / record.LOCK_NAME).exists())  # not this conductor's
+            self.R("unlock", "--force")
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertEqual(json.loads((self.out / record.LOCK_NAME).read_text())["holder"], "second")
+            self.R("measure"), self.R("check"), self.R("end")
+            self.assertFalse((self.out / record.LOCK_NAME).exists())
+        finally:
+            os.environ.pop("R_HOLDER", None)
+
+    def test_the_cap_is_the_sets_size_times_the_measured_cost_with_a_margin(self):
+        self.fake.attempt = {"cost_usd": 0.4}
+        self.baseline()
+        runs = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+        # No run measured yet: the default cost of an answer; then the measured one.
+        self.assertEqual(runs[0][runs[0].index("--max-cost-usd") + 1], f"{10 * 0.25 * 1.5:g}")
+        self.assertEqual(runs[1][runs[1].index("--max-cost-usd") + 1], f"{10 * 0.4 * 1.5:g}")
+        st = self.state()
+        st["budget_usd"] = 3
+        (self.out / "state.json").write_text(json.dumps(st))
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("budget_reached", self.refused("measure"))
+
+    def test_a_reworded_question_is_answered_again_alone_and_a_key_only_judged_again(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        n = len(self.fake.calls)
+        self.R("repair", "--qid", "q3", "--question", "how many in the whole of 2024?",
+               "--reason", "The question named a period the data does not hold; reworded to the one it does.")
+        fresh = [c for c in self.fake.calls[n:] if c[:2] == ["EVAL", "run"]]
+        self.assertEqual(sorted(c[c.index("--label") + 1] for c in fresh), [f"q-{wf}-1a-rq1a", f"q-{wf}-1b-rq1a"])
+        self.assertTrue(all(c[c.index("--only") + 1] == "q3" and "--rejudge" not in c for c in fresh))
+        evs = [json.loads(x) for x in (self.work / "runs" / f"q-{wf}-1a-rq1" / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(sorted({e["qid"] for e in evs}), QIDS)  # every other answer kept
+        self.assertEqual(self.state()["rejudged"][f"q-{wf}-1a"], f"q-{wf}-1a-rq1")
+
+    def test_an_automatic_repair_needs_three_derivations_that_agree(self):
+        self.baseline()
+        rows = [{"n": 2}]
+        calls = []
+
+        def agent(words):
+            calls.append(words)
+            pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
+                {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}},
+                 "record": {"truthRows": rows, "independent": {"rows": rows}, "direct": {"rows": [{"n": 3}]}},
+                 "reason": "The key counted subspecies apart; the full species total is the answer."}))
+            return 0
+        old = record.run_agent
+        record.run_agent = agent
+        os.environ["R_AGENT"] = "fake"
+        try:
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                            "--workdir", str(self.work)])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(record.auto_repair(a, record.State.load(self.out), "q5", "doubted"), "held")
+            self.assertIn("did not all agree", (self.set / "cases.jsonl").read_text())
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(any(w.endswith(".jsonl") and "repair-" in w for w in calls[0]))
+        finally:
+            record.run_agent = old
+            os.environ.pop("R_AGENT", None)
+
+    def test_r_serves_each_model_from_the_trees_it_recorded(self):
+        import subprocess
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        g = lambda *x: subprocess.run(["git", "-C", str(repo), *x], capture_output=True, check=True)  # noqa: E731
+        g("init", "-q")
+        g("config", "user.email", "t@example.com")
+        g("config", "user.name", "t")
+        (repo / "m.malloy").write_text("base\n")
+        g("add", "-A")
+        g("commit", "-qm", "base")
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\n')
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                        "--workdir", str(self.work)])
+        base = record.snapshot_tree(a)
+        (repo / "m.malloy").write_text("edit\n")
+        (repo / "new.malloy").write_text("added\n")
+        c = {"id": "w_c1", "base_tree": base}
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(record.serve_model(a, st, c, "candidate"))  # records the edit's tree
+            self.assertTrue(record.serve_model(a, st, c, "baseline"))
+            self.assertEqual(((repo / "m.malloy").read_text(), (repo / "new.malloy").exists()), ("base\n", False))
+            self.assertTrue(record.serve_model(a, st, c, "candidate"))
+        self.assertEqual((repo / "new.malloy").read_text(), "added\n")
+
+    def test_the_default_agent_reads_the_last_json_object_of_its_reply(self):
+        self.assertEqual(optimize.last_json('I chose q1. {"a": 1} then {"action": "edit", "targets": ["q1"]}'),
+                         {"action": "edit", "targets": ["q1"]})
+        self.assertEqual(optimize.last_json("no object"), {})
+        text = optimize.prompt("conductor", {"task": "candidate", "show": {"working": {}}})
+        self.assertIn("held-out/", text)
+        self.assertIn("R show", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

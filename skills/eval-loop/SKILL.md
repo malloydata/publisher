@@ -255,14 +255,14 @@ that includes **improve** needs a local target.
    `provisional` throughout by design (`skill:eval-import`), and the only thing
    that changes that is `verify_goldens.py --promote` after a re-derivation
    through the truth package. A run whose every key is underived goes ahead
-   with a warning and decides nothing (its transcripts may still be useful); a set of bare questions runs, because its answers are
+   with a warning and decides nothing; a set of bare questions runs, because its answers are
    what keys get derived from. A verified golden that holds a value but
    no local artifact stays verified by provenance and is not scorable until you
    have rows or a scalar to compare (the judge needs both sides). A `criteria`
    golden is the exception: it holds no value, so its clauses are both sides. If diagnosis later marks
    `BAD-REFERENCE` or `AMBIGUOUS-REFERENCE`, follow
-   `reference/golden-side-door.md`. Both are expected in the wild; both
-   are the golden side door below, not improve, and not a sixth step.
+   `reference/golden-side-door.md`: the golden side door below, not
+   improve, and not a sixth step.
 
 6. `eval.py run` creates `<workdir>/runs/<runId>/run.json` with the attribution pins
    (`reference/ledger-schema.md`): mode, dataset version, **the target and the
