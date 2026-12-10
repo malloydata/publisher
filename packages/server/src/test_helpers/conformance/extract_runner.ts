@@ -27,6 +27,7 @@ import * as path from "path";
 import { type HttpErrorAnswer, internalErrorToHttpError } from "../../errors";
 import { unrecordedAudit } from "../../service/access_record";
 import { Environment } from "../../service/environment";
+import { packageLoadProblems } from "../../service/environment_store";
 import { parsePackageName } from "../../service/identity";
 import type { Package } from "../../service/package";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";
@@ -85,6 +86,8 @@ export interface ExtractEnvironment {
    extractPlan(name: string): Promise<readonly PlannedExtract[]>;
    /** The finding code of each extract of package `name` that `/status` reports refused. */
    refusedCodes(name: string): Promise<string[]>;
+   /** The environment's `/status` `loadErrors` entries. */
+   loadErrors(): ReturnType<typeof packageLoadProblems>;
    /** A standalone run of package `name`, settled: what it built and failed. */
    build(name: string): Promise<Materialization>;
    /** Statements on the origin connection, `pg` or `wh` (none without one). */
@@ -275,6 +278,7 @@ export async function openExtractEnvironment(options: {
             .filter((s) => s.state === "refused")
             .map((s) => s.finding?.code ?? "(no finding)");
       },
+      loadErrors: () => packageLoadProblems("e1", env!),
       build: (name) => runToSettled(service, repo, "e1", name),
       async origin(...statements) {
          if (statements.length === 0) return;

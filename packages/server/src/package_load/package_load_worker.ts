@@ -111,6 +111,7 @@ import {
    extractTextDigest,
    unboundExtractMessage,
 } from "../service/extracts/extract_scan";
+import { readsRefusedExtractTarget } from "../service/extracts/refused_target_error";
 import { RpcWaitAccountant } from "./rpc_wait_accountant";
 import { acceptBundledExperimentalDialects } from "../service/experimental_dialects";
 import { logger } from "../logger";
@@ -1185,6 +1186,12 @@ interface LoadContext {
    /** A model failed in a load that wants a plan, which fails anyway; stop the work. */
    failed: boolean;
    /**
+    * The models that failed only because they read a refused extract's
+    * target (SerializedModel.readsRefusedExtract): the load serves the
+    * package without them, so its plan leaves them out.
+    */
+   readsRefusedExtract: Set<string>;
+   /**
     * The first model, in model order, whose plan parts could not be
     * collected. Earlier models keep collecting so the reported failure is the
     * one the main thread's model-by-model derivation would report.
@@ -1572,6 +1579,25 @@ function heldInMemory(job: LoadPackageRequest, modelPath: string): boolean {
    );
 }
 
+/**
+ * Whether a model's compile failed because it reads a refused extract's
+ * target: one of its errors is that target's schema error. The others are
+ * what follows from it (a source built on the target is undefined, and so is
+ * each field read through it), so any one marks the file.
+ */
+function readsRefusedExtract(error: unknown): boolean {
+   const problems = (error as { problems?: unknown }).problems;
+   return (
+      Array.isArray(problems) &&
+      problems.some(
+         (p: { severity?: string; message?: unknown }) =>
+            p?.severity === "error" &&
+            typeof p.message === "string" &&
+            readsRefusedExtractTarget(p.message),
+      )
+   );
+}
+
 async function compileOneModel(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
@@ -1610,8 +1636,16 @@ async function compileOneModel(
          },
       };
    } catch (error) {
-      // That load fails anyway; stop the remaining main-thread work.
-      if (job.computeBuildPlan) load.failed = true;
+      // A file that reads a refused extract's target costs only itself (and
+      // its importers, which fail the same way): the load keeps it as a
+      // model answering its error, so the rest of the work goes on.
+      const readsRefused = readsRefusedExtract(error);
+      if (readsRefused) {
+         load.readsRefusedExtract.add(modelPath);
+      } else if (job.computeBuildPlan) {
+         // That load fails anyway; stop the remaining main-thread work.
+         load.failed = true;
+      }
       const modelType: SerializedModel["modelType"] = modelPath.endsWith(
          NOTEBOOK_FILE_SUFFIX,
       )
@@ -1620,6 +1654,7 @@ async function compileOneModel(
       return {
          modelPath,
          modelType,
+         ...(readsRefused ? { readsRefusedExtract: true as const } : {}),
          // Classified before serializing (the check reads the stack), so it
          // crosses as a compile problem rather than an outage.
          compilationError: serializeError(
@@ -1689,6 +1724,7 @@ async function loadPackage(
          : undefined,
       modelOrder: new Map(modelPaths.map((modelPath, i) => [modelPath, i])),
       failed: false,
+      readsRefusedExtract: new Set(),
       planLeftToMainThread: false,
       provisionalEntities: queryBoundaryActive(packageMetadata),
    };
@@ -1903,6 +1939,7 @@ async function finishWorkerBuildPlan(
       for (const modelPath of modelPaths) {
          if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
          const own = load.planParts.get(modelPath);
+         if (!own && load.readsRefusedExtract.has(modelPath)) continue;
          if (!own) throw new Error(`Model ${modelPath} did not compile`);
          mergeBuildPlanParts(parts, own);
       }

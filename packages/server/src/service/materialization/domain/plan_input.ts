@@ -58,6 +58,12 @@ export interface BuildPlanPackage {
    /** The stored sources over extract readers its scan found; none when absent. */
    extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
+   /**
+    * Whether the installed model at `modelPath` failed only because it reads
+    * a refused extract's target (`SerializedModel.readsRefusedExtract`): the
+    * package serves without it, so its plan leaves it out. Absent: none do.
+    */
+   readsRefusedExtract?(modelPath: string): boolean;
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
    getMalloyConnection(name: string): Promise<MalloyConnection>;
