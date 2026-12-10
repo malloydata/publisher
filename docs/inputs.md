@@ -1,7 +1,7 @@
 # Inputs: interfaces, providers and one resolution order
 
 > **Status: proposed. A design; nothing in it ships.** Every tag, code, route and event below is a
-> sketch until it is built. It is the one rule that the [testing design](testing-design.md), the
+> sketch until it is built. It is the one rule that the [testing design](https://github.com/malloydata/publisher/blob/docs/testing-design/docs/testing-design.md), the
 > [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
 > source's data. Each of them cites this page rather than restating it.
 
