@@ -368,7 +368,12 @@ export async function compileDocument(input: {
    }
    const modelDef: ModelDef = model._modelDef;
    const registry = modelDef.givens ?? {};
-   const sources = extractSourcesFromModelDef(modelDef, []).sources;
+   const sources = extractSourcesFromModelDef(
+      modelDef,
+      [],
+      undefined,
+      model.modelAnnotations.texts(),
+   ).sources;
 
    // Phase 3: the compiled backstop, for a name the text could not show.
    const settle = async (

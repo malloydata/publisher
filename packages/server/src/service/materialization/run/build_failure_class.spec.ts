@@ -161,6 +161,15 @@ describe("classifyBuildError", () => {
          name: "AbortError",
       });
       expect(classifyBuildError(aborted)).toBe(true);
+      // An abort is retried even when its cause carries a code that would
+      // otherwise read as a statement wrong in itself.
+      const abortedOverSyntax = Object.assign(
+         new Error("stopped", {
+            cause: Object.assign(new Error("syntax"), { code: "42601" }),
+         }),
+         { name: "AbortError" },
+      );
+      expect(classifyBuildError(abortedOverSyntax)).toBe(true);
    });
 
    describe("a warehouse's own code for a statement wrong in itself", () => {

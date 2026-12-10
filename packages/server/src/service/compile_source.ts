@@ -77,11 +77,8 @@ import {
    assertNoRestrictedConstructs,
    exceedsDocumentBudget,
 } from "./compile_restriction";
-import {
-   assertFilterGivensParse,
-   malloyGivenToApi,
-   type MalloyGiven,
-} from "./given";
+import { malloyGivenToApi, type MalloyGiven } from "./given";
+import { GivenBinder, isRuntimeGivenError } from "./governance/givens";
 import { VersionRef } from "./identity";
 import { Model, RENDER_TAG_CODE } from "./model";
 import { extractCheckedModel } from "./model_load_checks";
@@ -1587,12 +1584,11 @@ async function compileVirtualFile(
       // checked against the submitted text's givens, since this is the only
       // place /compile binds values.
       if (includeSql && givens) {
-         assertFilterGivensParse(
+         GivenBinder.of(
             Array.from(model.givens.values()).map((g) =>
                malloyGivenToApi(g as MalloyGiven),
             ),
-            givens,
-         );
+         ).assertBound(givens);
       }
       // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
       // materializer, and its getSQL fails as a Malloy "compiler-bug"
@@ -1613,11 +1609,7 @@ async function compileVirtualFile(
             // error: a 400, not a silently omitted `sql`. The prefix is
             // pinned to Malloy's codes (as in model.ts); if renamed upstream
             // a bad given would fall through to the omit branch.
-            const givenCode = (error as { code?: string })?.code;
-            if (
-               typeof givenCode === "string" &&
-               givenCode.startsWith("runtime-given-")
-            ) {
+            if (isRuntimeGivenError(error)) {
                throw new BadRequestError(
                   error instanceof Error ? error.message : String(error),
                );

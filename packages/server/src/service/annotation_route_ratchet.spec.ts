@@ -134,7 +134,6 @@ const KEPT: Record<string, number> = {
    "service/materialization/text/persist_companion.ts": 1,
    // Report detection and lint over uncompiled text, and the MOTLY route test.
    "service/model.ts": 1,
-   "service/motly.ts": 1,
    "service/notebook.ts": 1,
    "service/notebook_lint.ts": 6,
    // The given-annotation field kept deliberately narrow for a client.

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { parseSourceID } from "./source_id";
+import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -107,7 +107,8 @@ import {
    type InvalidFilterNote,
    parseFilterNotes,
 } from "./filter";
-import { assertFilterGivensParse, gateGivenSource } from "./given";
+import { gateGivenSource } from "./given";
+import { GivenBinder } from "./governance/givens";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -3676,7 +3677,7 @@ export class Model {
    public assertFilterGivens(
       givens: Record<string, GivenValue> | undefined,
    ): void {
-      assertFilterGivensParse(this.givens, givens);
+      GivenBinder.of(this.givens).assertBound(givens);
    }
 
    /**

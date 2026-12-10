@@ -83,6 +83,8 @@ export function checkDeclaredInputs(
       "sourceContext" | "droppedSources" | "lockedSources" | "givensUnknown"
    >,
 ): DeclaredInputs {
+   // MALLOY-GAP(unfiled): Model.bindGivens. Names only: a value of the wrong
+   // type passes here, where the query route's binding refuses it.
    const givenNames = pkgIndex.givensUnknown
       ? []
       : Object.keys(request.givens ?? {});

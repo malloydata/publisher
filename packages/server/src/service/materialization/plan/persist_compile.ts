@@ -31,7 +31,7 @@
  * caller reports as `persist_companion_failed`.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import {
    MalloyError,
    type BuildTarget,

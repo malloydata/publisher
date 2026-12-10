@@ -15,7 +15,7 @@
 
 import { isFreshnessFallback } from "../domain/freshness";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
-import { isUsableTableName as quotingIsUsableTableName } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import { createHash } from "crypto";
@@ -273,10 +273,10 @@ export async function fetchManifestEntries(
  * other refuses. A quoted name has real writers: an author's own
  * `manifestLocation` manifest, whose entries no `name=` rule checks, and the
  * manifests of Publisher v0.0.229 to v0.2.4. The control plane never sends
- * one. See {@link quotingIsUsableTableName}.
+ * one. See `TablePath.isUsable` (quoting.ts).
  */
 export function isUsableTableName(name: string): boolean {
-   return quotingIsUsableTableName(name);
+   return TablePath.isUsable(name);
 }
 
 /**

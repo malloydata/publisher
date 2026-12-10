@@ -181,7 +181,7 @@ import {
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
-import { quoteIdentifier, tablePathParts } from "./quoting";
+import { quoteIdentifier, TablePath } from "./quoting";
 import { runSQLBounded } from "./bounded_sql";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
@@ -1116,7 +1116,7 @@ class DuckLakeConnection extends DuckDBConnection {
     * is it. Decided on the path's parts as DuckDB reads them, quoted or not.
     */
    private pathInCatalog(tablePath: string): string {
-      const parts = tablePathParts(tablePath, this.dialectName);
+      const parts = TablePath.parts(tablePath, this.dialectName);
       if (
          parts === undefined ||
          parts.length > 2 ||

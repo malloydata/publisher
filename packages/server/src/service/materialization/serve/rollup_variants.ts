@@ -87,7 +87,7 @@
  * the first that answers is used.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
    DerivedMeasure,
@@ -2649,7 +2649,9 @@ function notCompiledDetail(
 function rollupSourceID(plan: RollupVariantPlan): string | undefined {
    const declared = parseSourceID(plan.baseSourceID);
    const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
-   return companion ? `${plan.rollupSourceName}@${companion.href}` : undefined;
+   return companion
+      ? mkSourceID(plan.rollupSourceName, companion.href)
+      : undefined;
 }
 
 /**

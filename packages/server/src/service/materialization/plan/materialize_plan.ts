@@ -15,7 +15,7 @@
  * answers, and returns plans and refusals.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { refusalKey } from "./refusal_key";
 import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
