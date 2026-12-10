@@ -1387,6 +1387,11 @@ from its own tag.
   the error is returned. A rollup answers live this way on any store failure, whatever its
   fallback, since a rollup only accelerates. None is retried live for a bad given or a cancelled query.
 
+> **Design note: this changes in 0.24.0.** This section describes today's behaviour. Under the
+> proposed [freshness](freshness.md) design (Decision 6), `stale_ok` is retired: it is read as
+> `refuse` past the freshness bound, with a load warning (code name pending) telling the author to
+> write `refuse`, and within the bound the table serves, marked stale, as before.
+
 Each key resolves on its own, most specific first: the source's own declaration, then the model
 file's (`## freshness.window="…"`, or inside `## materialization { … }`), then `materialization.freshness`
 in `publisher.json`. A rollup's own declaration comes first, then its base's own, so a rollup and

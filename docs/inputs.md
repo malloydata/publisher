@@ -196,7 +196,12 @@ name reads the database's own schema.
 
 For each `{connection, handle}` a version reads, the first match wins:
 
-1. **A test fixture**, in a test run only.
+1. **A test fixture**, in a test run only. Fixtures are all or nothing per tested source: either
+   every table a tested source reads (its root and its joins) is bound to a fixture, or none is. A
+   partial set is a test-setup error naming the missing fixtures; it never surfaces as Malloy's
+   cross-connection join error ([§9](#9-decided-and-open), item 22). Rebinding to a fixture of
+   another dialect (Snowflake to DuckDB, say) is unprobed (I15), and a source whose model uses
+   dialect-specific SQL cannot run against a fixture of another dialect.
 2. **The package's own provider** of that handle: its `#(ingest)`, `#(dbt)` or `#(extract)`.
 3. **An environment binding.**
 4. **The runtime default**: the handle read as a table path. This is the runtime's explicit choice,
@@ -481,6 +486,9 @@ when the broken binding is upstream, the input a build reads:
 
 `refuse` changes only the case where no stored table satisfies the contract: within the bound,
 the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
+`stale_ok` is retired in 0.24.0: it is read as `refuse` past the bound, with a load warning (code
+name pending) telling the author to write `refuse`; within the bound the table serves stale
+anyway.
 
 This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
 no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
@@ -835,9 +843,9 @@ type and the connection's own name case, so only the last two limits apply to it
 
 ## Appendix D: Publisher work and Malloy asks
 
-**Publisher work,** in dependency order, numbered I1 to I14 (I for inputs, so they are not
+**Publisher work,** in dependency order, numbered I1 to I15 (I for inputs, so they are not
 confused with the dbt roadmap's phases P0 to P5). Probed on Publisher main and Malloy 0.0.442. Sizes are
-relative only: S is the smallest, L the largest; they are not time estimates. I10 to I14 are not
+relative only: S is the smallest, L the largest; they are not time estimates. I10 to I15 are not
 sized yet.
 
 | # | What changes | Depends on | Size |
@@ -856,6 +864,7 @@ sized yet.
 | I12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, with the proposed plan code `cross_connection_location` (name pending), advising an extract of each side into one database. Publisher never moves a database-tier source on its own: the refusal advises, and the author declares the extract | — | not sized |
 | I13 | **A per-version push of bindings and flags.** It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
 | I14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`) and read it in place of inference; a pre-contract version captured once, by the host's capture load (a reload with `strict=true`, allowed only for a version with no contract); standalone, the contract kept in `publisher.db`. Publisher never writes the package format | I3, I4 | not sized |
+| I15 | **A dialect-rebind probe:** compile and run a source bound through the contract-backed connection to a fixture of another dialect (Snowflake to DuckDB, say), and record what holds, what fails to compile and what answers differently | I4 | not sized |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
 `…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector.

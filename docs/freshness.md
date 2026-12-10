@@ -183,7 +183,9 @@ warehouse-backed source opts out with `freshness.fallback="refuse"`, for an auth
 is too costly: when no stored table satisfies its contract it answers `409 SOURCE_REFUSED` instead
 of running live. `refuse` changes only that case; within the bound the table still answers, marked
 stale past the window. `refuse` is a new value, its name signed off; the retired `fail` stays
-retired.
+retired. `stale_ok` is retired in 0.24.0: it is read as `refuse` past the bound, with a load
+warning (code name pending) telling the author to write `refuse`; within the bound the table serves
+stale anyway, so nothing else it said is lost.
 
 **Decision 7 (open, for the maintainers): a reader fresher than its input** (rule 2). Today
 [materialization](materialization.md#freshness-a-window-and-a-fallback), "A table is never fresher
