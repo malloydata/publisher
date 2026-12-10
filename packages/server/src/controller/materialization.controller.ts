@@ -15,6 +15,10 @@ import { MaterializationService } from "../service/materialization/run/materiali
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
 import { queryMetadataViolations } from "../service/query_metadata";
+import {
+   refuseBuiltinEnvironment,
+   type WriteCheckHost,
+} from "../service/logs/builtin_environment";
 
 type RunContext = components["schemas"]["RunContext"];
 
@@ -40,13 +44,24 @@ function toWire(
 }
 
 export class MaterializationController {
-   constructor(private materializationService: MaterializationService) {}
+   constructor(
+      private materializationService: MaterializationService,
+      /** The environment store, for the built-in environment's refusal. A frozen config does not stop a build. */
+      private readonly writeCheck: WriteCheckHost = {
+         publisherConfigIsFrozen: false,
+      },
+   ) {}
+
+   private refuseBuiltin(environmentName: string, action: string) {
+      return refuseBuiltinEnvironment(this.writeCheck, environmentName, action);
+   }
 
    async createMaterialization(
       environmentName: string,
       packageName: string,
       body: Record<string, unknown>,
    ) {
+      await this.refuseBuiltin(environmentName, "starting a materialization");
       return toWire(
          await this.materializationService.createMaterialization(
             environmentName,
@@ -621,6 +636,7 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
+      await this.refuseBuiltin(environmentName, "stopping a materialization");
       return toWire(
          await this.materializationService.stopMaterialization(
             environmentName,
@@ -674,6 +690,10 @@ export class MaterializationController {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<void> {
+      await this.refuseBuiltin(
+         environmentName,
+         "dropping a materialized table",
+      );
       await this.materializationService.dropMaterializedTable(
          environmentName,
          packageName,
@@ -695,6 +715,10 @@ export class MaterializationController {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<void> {
+      await this.refuseBuiltin(
+         environmentName,
+         "dropping a materialized table",
+      );
       await this.materializationService.dropStorageMaterializedTable(
          environmentName,
          packageName,
@@ -710,6 +734,7 @@ export class MaterializationController {
       materializationId: string,
       options: { versionId?: VersionRef } = {},
    ) {
+      await this.refuseBuiltin(environmentName, "deleting a materialization");
       return this.materializationService.deleteMaterialization(
          environmentName,
          packageName,

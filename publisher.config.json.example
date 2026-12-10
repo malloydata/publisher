@@ -70,7 +70,8 @@
     "destinationCacheValidation": null,
     "bulkDeallocationFlushThreshold": "64MB",
     "storageReadStats": true,
-    "tempDirectory": null
+    "tempDirectory": null,
+    "streamStallTimeoutMs": 600000
   },
   "ducklake": {
     "rowGroupSizeBytes": null,
@@ -132,6 +133,16 @@
     "dimensionValues": {
       "enabled": null,
       "givens": null
+    }
+  },
+  "logs": {
+    "enabled": false,
+    "retentionDays": 30,
+    "package": {
+      "enabled": true
+    },
+    "toolArguments": {
+      "enabled": true
     }
   }
 }

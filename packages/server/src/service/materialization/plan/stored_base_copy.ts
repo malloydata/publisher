@@ -10,6 +10,7 @@
  * manifest (rollup_compile.ts, persisted_view_compile.ts).
  */
 
+import { parseSourceID } from "../../source_id";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { routeOfNote } from "../../annotation_reader";
@@ -17,7 +18,7 @@ import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
 import type { SourceMap } from "../text/source_map";
 import { reachedSourceIDsOf } from "./downstream_upstreams";
 import { overlayKey } from "../../overlay_key";
-import { type MaterializePlan, splitSourceID } from "../domain/table_plans";
+import { type MaterializePlan } from "../domain/table_plans";
 import type { TermUse } from "../domain/read_time_terms";
 import { rollupStoredBaseCopyName } from "../text/read_text";
 import {
@@ -177,7 +178,7 @@ export function storedMaterializeUpstream(
    const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
    if (typeof own === "string" && ids.includes(own))
       ids.splice(0, ids.length, own);
-   const nameOf = (id: string) => splitSourceID(id)?.name ?? id;
+   const nameOf = (id: string) => parseSourceID(id)?.name ?? id;
    if (ids.length > 1) {
       return {
          unusable:

@@ -203,7 +203,7 @@ function validateDuckLakeShape(
       }
    }
    // destinationSchema becomes part of every stored table's path, quoted as an
-   // identifier by quoteTablePath; a plain identifier keeps that one grammar.
+   // identifier by quoteManifestTablePath; a plain identifier keeps that one grammar.
    const destinationSchema = connection.ducklakeConnection.destinationSchema;
    if (destinationSchema !== undefined && destinationSchema !== null) {
       if (

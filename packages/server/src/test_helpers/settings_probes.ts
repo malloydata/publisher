@@ -106,6 +106,12 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    check: () => settings.get("check"),
    checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
 
+   "logs.enabled": () => settings.get("logs.enabled"),
+   "logs.retentionDays": () => settings.get("logs.retentionDays"),
+   "logs.package.enabled": () => settings.get("logs.package.enabled"),
+   "logs.toolArguments.enabled": () =>
+      settings.get("logs.toolArguments.enabled"),
+
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
    "mcp.corsOrigins": () => getMcpCorsOrigins(),
@@ -188,6 +194,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckLakeTargetFileSizeBytes();
    },
    "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
+   "duckdb.streamStallTimeoutMs": () =>
+      settings.get("duckdb.streamStallTimeoutMs"),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,

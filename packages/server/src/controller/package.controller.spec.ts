@@ -40,6 +40,23 @@ function versioningOn(): void {
    versioning("on");
 }
 
+/**
+ * An environment `addPackage` that loads `pkg` and runs the controller's
+ * publish checks on it before serving it, as the real one does.
+ */
+function addPackageChecking(pkg: object) {
+   return sinon.fake(
+      async (
+         _name: string,
+         options: { validate?: (p: never) => string | undefined },
+      ) => {
+         const refusal = options.validate?.(pkg as never);
+         if (refusal) throw new BadRequestError(refusal);
+         return pkg;
+      },
+   );
+}
+
 afterEach(() => {
    restoreSettings?.();
    restoreSettings = undefined;
@@ -51,10 +68,11 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       sinon.restore();
    });
 
-   it("no-location: rejects invalid explores and rolls back via unloadPackage (NOT deletePackage)", async () => {
+   it("no-location: rejects invalid explores before the package is served, and never deletes it", async () => {
       // The no-location path registers a PRE-EXISTING user directory, so a bad
-      // manifest must unload it from memory — never deletePackage, which would
-      // delete the user's files.
+      // manifest must never deletePackage, which would delete the user's
+      // files. The checks run inside the load, before the package is served,
+      // so there is nothing to unload either.
       const invalidMsg =
          "Invalid explores entry 'missing.malloy' in publisher.json: file not found";
       const mockPackage = {
@@ -64,7 +82,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
-      const addPackage = sinon.stub().resolves(mockPackage);
+      const addPackage = addPackageChecking(mockPackage);
       const environment = {
          getVersionService: () => null,
          addPackage,
@@ -92,7 +110,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          }),
       ).rejects.toBeInstanceOf(BadRequestError);
 
-      expect(unloadPackage.calledOnceWith("pkg")).toBe(true);
+      expect(unloadPackage.called).toBe(false);
       expect(deletePackage.called).toBe(false);
       expect(addPackageToDatabase.called).toBe(false);
    });
@@ -188,8 +206,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
    it("rejects a publish whose persistence policy is invalid (no-location path)", async () => {
       // An invalid persistence policy (e.g. a schedule on a package-scoped
       // package): the publish must 400 (strict-at-publish; load merely warns)
-      // and roll back via
-      // unloadPackage.
+      // before the package is served.
       const cronMsg =
          'materialization.schedule (cron) in publisher.json requires "scope": ' +
          '"version".';
@@ -199,7 +216,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatLoadGateText: () => "",
       };
       const unloadPackage = sinon.stub().resolves(undefined);
-      const addPackage = sinon.stub().resolves(mockPackage);
+      const addPackage = addPackageChecking(mockPackage);
       const environment = {
          getVersionService: () => null,
          addPackage,
@@ -222,7 +239,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          controller.addPackage("env", { name: "pkg", description: "test" }),
       ).rejects.toThrow(cronMsg);
 
-      expect(unloadPackage.calledOnceWith("pkg")).toBe(true);
+      expect(unloadPackage.called).toBe(false);
       expect(addPackageToDatabase.called).toBe(false);
    });
 
@@ -285,7 +302,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatLoadGateText: () => incrementalMsg,
       };
       const unloadPackage = sinon.stub().resolves(undefined);
-      const addPackage = sinon.stub().resolves(mockPackage);
+      const addPackage = addPackageChecking(mockPackage);
       const getEnvironment = sinon.stub().resolves({
          addPackage,
          unloadPackage,
@@ -312,7 +329,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
 
       expect(error).toBeInstanceOf(BadRequestError);
       expect(error!.message).toBe(`${cronMsg}\n${incrementalMsg}`);
-      expect(unloadPackage.calledOnceWith("pkg")).toBe(true);
+      expect(unloadPackage.called).toBe(false);
       expect(addPackageToDatabase.called).toBe(false);
    });
 

@@ -17,7 +17,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
-import { quoteRenameTarget, quoteTablePath } from "../../quoting";
+import { quoteRenameTarget, quoteManifestTablePath } from "../../quoting";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
@@ -40,7 +40,7 @@ import {
    refreshFields,
    resetLedger,
 } from "./incremental_build";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { ContainerNotFoundError } from "../../../errors";
@@ -118,7 +118,7 @@ export class DatabaseTier {
       const dialect = connection.dialectName;
       const dropTable = async (name: string) => {
          await connection.runSQL(
-            `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
+            `DROP TABLE IF EXISTS ${quoteManifestTablePath(name, dialect)}`,
             runOptions,
          );
       };
@@ -130,10 +130,10 @@ export class DatabaseTier {
       }
       if (table.leftoversOf !== undefined) {
          await dropTable(
-            `${table.physicalTableName}${stagingSuffix(table.leftoversOf)}`,
+            stagingNameOf(table.physicalTableName, table.leftoversOf),
          );
          await dropTable(
-            `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+            backupNameOf(table.physicalTableName, table.leftoversOf),
          );
       }
       if (dropErr !== undefined) throw dropErr;
@@ -170,11 +170,11 @@ export class DatabaseTier {
       const physicalTableName = instruction.physicalTableName;
       const dialect = persistSource.dialectName;
 
-      const stagingTableName = `${physicalTableName}${stagingSuffix(sourceEntityId)}`;
+      const stagingTableName = stagingNameOf(physicalTableName, sourceEntityId);
       // Names arrive logical (unquoted); quote for valid DDL (e.g. a hyphenated
       // BigQuery project id). The manifest echoes the logical name.
-      const quotedStaging = quoteTablePath(stagingTableName, dialect);
-      const quotedPhysical = quoteTablePath(physicalTableName, dialect);
+      const quotedStaging = quoteManifestTablePath(stagingTableName, dialect);
+      const quotedPhysical = quoteManifestTablePath(physicalTableName, dialect);
 
       // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
       // a boundary for data that no longer exists for the next delta to trust.
@@ -256,7 +256,7 @@ export class DatabaseTier {
          dialect,
          physicalTableName,
          stagingTableName,
-         backupTableName: `${physicalTableName}${backupSuffix(sourceEntityId)}`,
+         backupTableName: backupNameOf(physicalTableName, sourceEntityId),
          connectionName: persistSource.connectionName,
       });
 
@@ -356,7 +356,7 @@ export async function capturedDatabaseSchema(args: {
    const key = args.physicalTableName;
    // Read as the build CREATEd it: quoted for the dialect, so a name a
    // case-folding warehouse (Snowflake) keeps in its case is found.
-   const tablePath = quoteTablePath(key, args.dialect);
+   const tablePath = quoteManifestTablePath(key, args.dialect);
    try {
       const read = await args.connection.fetchSchemaForTables(
          { [key]: tablePath },
@@ -417,7 +417,7 @@ async function dropStagingAfterFailure({
 }): Promise<void> {
    try {
       await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteTablePath(stagingTableName, dialect)}`,
+         `DROP TABLE IF EXISTS ${quoteManifestTablePath(stagingTableName, dialect)}`,
          runOptions,
       );
    } catch (cleanupErr) {
@@ -490,8 +490,8 @@ async function swapInTransaction({
       await connection.runSQL(sql, runOptions);
    };
    const swap = transactionalSwapSql(dialect, {
-      quotedPhysical: quoteTablePath(physicalTableName, dialect),
-      quotedStaging: quoteTablePath(stagingTableName, dialect),
+      quotedPhysical: quoteManifestTablePath(physicalTableName, dialect),
+      quotedStaging: quoteManifestTablePath(stagingTableName, dialect),
       renameTarget: quoteRenameTarget(physicalTableName, dialect),
    });
    try {
@@ -593,9 +593,9 @@ async function swapByRenamingAside({
    const run = async (sql: string) => {
       await connection.runSQL(sql, runOptions);
    };
-   const quotedPhysical = quoteTablePath(physicalTableName, dialect);
-   const quotedStaging = quoteTablePath(stagingTableName, dialect);
-   const quotedBackup = quoteTablePath(backupTableName, dialect);
+   const quotedPhysical = quoteManifestTablePath(physicalTableName, dialect);
+   const quotedStaging = quoteManifestTablePath(stagingTableName, dialect);
+   const quotedBackup = quoteManifestTablePath(backupTableName, dialect);
    // Not always the bare name: on some dialects a bare rename target moves
    // the table into the session's default container.
    const renameToPhysical = quoteRenameTarget(physicalTableName, dialect);

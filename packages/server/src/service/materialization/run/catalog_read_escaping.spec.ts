@@ -193,3 +193,10 @@ describe("the catalog reads escape a name part's literal for each dialect", () =
       }
    }
 });
+
+describe("a quoted table path", () => {
+   it("reads the table the build wrote, not its quote characters", () => {
+      const read = nativeTypeCatalogRead('"Sales"."orders"', "duckdb");
+      expect(read?.sql).toBe('DESCRIBE "Sales"."orders"');
+   });
+});

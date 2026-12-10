@@ -18,6 +18,7 @@ import { formatFinding, githubAnnotation } from "./check";
 import { checkErrorLine, githubErrorCommand } from "./check_signals";
 import {
    BadRequestError,
+   ConnectionError,
    ERROR_CLASSES_FOR_TESTS,
    internalErrorToHttpError,
    logInternalFailure,
@@ -102,7 +103,11 @@ const SURFACES: [string, (text: string) => string][] = [
       (t) => httpBody(new ModelCompilationError({ message: t })),
    ],
    ["an MCP error", (t) => mcpAnswer(new BadRequestError(t))],
-   ["an MCP internal error", (t) => mcpAnswer(new Error(t))],
+   // An unrecognized error is generalized whole; a caller-safe one keeps its text.
+   [
+      "an MCP internal error",
+      (t) => mcpAnswer(new ConnectionError(t, { callerSafe: true })),
+   ],
    [
       "an MCP compile diagnostic",
       (t) =>
