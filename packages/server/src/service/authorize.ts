@@ -431,15 +431,21 @@ export function gateGrammarRefusalsInText(text: string): string[] {
       );
    };
    // The lexer reads `source:` as one token; the name is the next code.
-   const sourceAfter = (i: number): string | undefined => {
-      for (let j = i + 1; j < tokens.length; j++) {
-         if (!code(j) || !/^source\s*:$/i.test(textOf(tokens[j]))) continue;
-         for (let k = j + 1; k < tokens.length; k++) {
-            if (code(k)) return textOf(tokens[k]).replace(/^`|`$/g, "");
-         }
+   // `nameFrom[i]` is the name after the first `source:` at or past token i
+   // that has code after it, built in one backward pass so a lookup per note
+   // stays linear in the text however many notes it holds.
+   const nameFrom: (string | undefined)[] = new Array(tokens.length + 1);
+   let nextCode: string | undefined;
+   for (let j = tokens.length - 1; j >= 0; j--) {
+      nameFrom[j] = nameFrom[j + 1];
+      if (!code(j)) continue;
+      const t = textOf(tokens[j]);
+      if (/^source\s*:$/i.test(t) && nextCode !== undefined) {
+         nameFrom[j] = nextCode.replace(/^`|`$/g, "");
       }
-      return undefined;
-   };
+      nextCode = t;
+   }
+   const sourceAfter = (i: number) => nameFrom[i + 1];
    const givenTypes = new Map<string, string>();
    for (const m of text.matchAll(
       /^[ \t]*([A-Za-z_]\w*)[ \t]*::[ \t]*([A-Za-z_]\w*(?:\[\])?)/gmu,
