@@ -82,7 +82,7 @@ import {
    recordedTimezoneOf,
    timezoneOf,
 } from "../../governance/ir/compiled_model";
-import type { ModelDef, SourceDef } from "@malloydata/malloy";
+import type { DocumentLocation, ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateKindName,
@@ -290,6 +290,8 @@ export type RollupRefusal = {
    /** The base source's name in the planning model. */
    sourceName: string;
    measure?: string;
+   /** Where the declaration is written, when it was read from a note. */
+   at?: DocumentLocation;
 } & ({ outcome: "malformed" } | { outcome: "unservable"; refused: RefusalKey });
 
 /**
@@ -456,6 +458,7 @@ function readDeclaration(
       message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
       measure,
+      ...(notes[0]?.at ? { at: notes[0].at } : {}),
    });
    if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
@@ -1980,6 +1983,7 @@ export function rollupRefusalFinding(
          ? `${refusal.sourceName}.${refusal.measure}`
          : refusal.sourceName,
       model,
+      ...(refusal.at ? { at: refusal.at } : {}),
       ...(refusal.outcome === "unservable" ? { refused: refusal.refused } : {}),
    };
 }

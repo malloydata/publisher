@@ -13,6 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
+import { oldKeyForms } from "../old_key_forms";
 import { planModelMaterialize } from "../materialization/plan/materialize_plan";
 import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";
 
@@ -91,6 +92,25 @@ describe("a query_metadata value that is not a string", () => {
          expect([keys, s.findings.map((f) => [f.code, f.message])]).toEqual([
             keys,
             [["query-metadata-invalid", `#(extract) on orders: ${problem}`]],
+         ]);
+      }
+   });
+
+   it("names the value to write at its line, on #(materialize) and #(extract) alike, as on #@ and ##", () => {
+      for (const route of ["materialize", "extract"]) {
+         const payload = `${route === "extract" ? 'into="credible.orders"' : 'name="ds.x"'}\n  query_metadata.cost_center=42`;
+         expect([route, oldKeyForms({ route, payload })]).toEqual([
+            route,
+            [
+               {
+                  written: "query_metadata.cost_center=42",
+                  rewrite: 'write `query_metadata.cost_center="42"`',
+                  line: 1,
+                  code: "query-metadata-invalid",
+                  message:
+                     "`query_metadata.cost_center` must be a plain name with a string value",
+               },
+            ],
          ]);
       }
    });

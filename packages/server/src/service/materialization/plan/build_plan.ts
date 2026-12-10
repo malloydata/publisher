@@ -57,6 +57,7 @@ import {
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
 import { modelAnnotationFindings } from "../../model_annotation_findings";
+import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
@@ -658,9 +659,31 @@ async function collectGeneratedMaterialize(
          // never run.
          probe: args.materializer,
       });
+   // A `query_metadata` value that is not a string fails the load as the
+   // near-miss scan's finding, at its line with its rewrite
+   // (old_key_forms.ts): the plan's own refusal of it would say the same
+   // thing again, with neither.
+   const typedMetadata = new Set(
+      modelAnnotationFindings(authorDef)
+         .filter(
+            (f) =>
+               f.code === QUERY_METADATA_INVALID_CODE &&
+               f.route === "materialize",
+         )
+         .map((f) => f.subject),
+   );
    addCompanionOutcome(
       parts,
-      refused.map((r) => materializeRefusalFinding(r, args.modelPath)),
+      refused
+         .filter(
+            (r) =>
+               !(
+                  "malformed" in r.outcome &&
+                  r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
+                  typedMetadata.has(r.sourceName)
+               ),
+         )
+         .map((r) => materializeRefusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );

@@ -386,6 +386,11 @@ function persistForms(note: ReadNote): OldKeyForm[] {
 function materializeForms(note: ReadNote, extract: boolean): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
+      const typed = invalidQueryMetadata(a);
+      if (typed) {
+         out.push(typed);
+         continue;
+      }
       const metadata = queryMetadataForm(a, 0);
       if (metadata) {
          out.push(metadata);
