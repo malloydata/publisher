@@ -61,3 +61,24 @@ export function readQueryMetadataGroup(
    }
    return { queryMetadata };
 }
+
+/**
+ * Every property of an annotation's merged `query_metadata` group (the
+ * value in effect, as MOTLY merges the notes: last write wins, `-` deletes)
+ * that is not a plain name with a string value, in order. Empty when every
+ * one is, or when there is no group.
+ */
+export function invalidQueryMetadataProperties(
+   group: Tag | undefined,
+): string[] {
+   const out: string[] = [];
+   for (const [property, value] of group?.entries() ?? []) {
+      // A deleted property (`-query_metadata.team`) is not written.
+      if (!group?.has(property)) continue;
+      const text = value.scalarType() === "string" ? value.text() : undefined;
+      if (!PLAIN_PROPERTY.test(property) || text === undefined) {
+         out.push(property);
+      }
+   }
+   return out;
+}

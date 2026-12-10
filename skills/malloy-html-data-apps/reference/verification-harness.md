@@ -13,9 +13,11 @@ The mock below is for when there is no live server, or when you need a specific 
 
 > **With the data app kit** (`reference/app-frame.md`), most of this file is done for you: the kit has no
 > `.tile`, `.value` or canvas. Its blocks are `.block`, a drawn one has `data-loaded`, a failed one holds
-> `.state--error`, and `body[data-ready="true"]` is set once every block on the page has drawn. Open each page with
-> `?check=1` for the kit's own banner (no failed block, no `undefined`, `NaN` or `null` on the page). In Playwright:
-> load, wait for `.block[data-loaded]`, read layout shift with the page left still, then scroll to the bottom in
+> `.state--error`, one the viewer's access rules refuse holds `.state--locked`, and `body[data-ready="true"]` is set
+> once every block on the page has settled. Open each page with `?check=1` for the kit's own banner (no failed
+> block, no `undefined`, `NaN` or `null` on the page); it loads every block without a scroll. In Playwright:
+> load, wait for the first settled block (`.block[data-loaded], .block .state--error, .block .state--locked`: a
+> viewer refused every block has no `data-loaded` one), read layout shift with the page left still, then scroll to the bottom in
 > steps and wait for `body[data-ready="true"]` before the full-page shot. The sections below are for an app built
 > without the kit.
 

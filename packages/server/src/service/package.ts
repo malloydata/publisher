@@ -5564,19 +5564,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  ?.definitionIdentity(target.name, target.view)
             : undefined;
       };
-      const tileDefinitions = new Set<string>();
+      // The layout of the reports that name each definition as a tile; a
+      // grid wins, since it reads every tile tag a linear report does.
+      const tileLayouts = new Map<string, ReportLayout>();
       for (const report of this.reports.values()) {
-         if (report.layout !== "grid") continue;
          for (const tile of queryTiles(report.manifest?.tiles)) {
             const key = identity(report.path, tile.query);
-            if (key) tileDefinitions.add(key);
+            if (!key || tileLayouts.get(key) === "grid") continue;
+            tileLayouts.set(key, report.layout);
          }
       }
       const kept = dropGridTileLayoutFindings(raw, (finding) => {
          if (finding.model === undefined || finding.subject === undefined)
-            return false;
+            return undefined;
          const key = identity(finding.model, finding.subject);
-         return key !== undefined && tileDefinitions.has(key);
+         return key === undefined ? undefined : tileLayouts.get(key);
       });
       // One line per checked view, as the check logged them before. A finding
       // with no subject is the check itself not finishing, which

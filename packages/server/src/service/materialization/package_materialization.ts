@@ -1096,7 +1096,10 @@ export class PackageMaterialization {
          this.plan.refusedRollups,
          this.plan.materializePlans,
          this.plan.refusalNotices,
-         this.plan.persistedViews,
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
          only,
       );
    }
@@ -1220,6 +1223,7 @@ export class PackageMaterialization {
             incrementalDeclarations: this.plan.incrementalDeclarations,
             materializePlans: this.plan.materializePlans,
             persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
             modelGateLines: {
                nearMiss: this.nearMissLines(),
                nameProblems: [...nameProblems],
@@ -1254,6 +1258,10 @@ export class PackageMaterialization {
          this.plan.buildPlan,
          this.plan.materializePlans,
          this.plan.versionOwnsTables(),
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
       );
    }
 }

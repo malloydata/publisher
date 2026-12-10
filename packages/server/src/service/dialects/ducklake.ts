@@ -105,6 +105,9 @@ export const DUCKLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDuckLake,
       tables: listTablesForDuckLake,
+      // A bare schema is listed under the catalog, the connection's name.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    destination: Object.freeze({
       attach: (

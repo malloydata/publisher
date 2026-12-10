@@ -75,6 +75,7 @@ there for the primitive, then follow the application you need.
 | [testing.md](testing.md)                           | `#(test)` notes, fixture sets and `publisher --check --check-tests`: unit, access and data-quality tests for a package, hermetic in CI. |
 | [testing-design.md](testing-design.md)             | The testing design proposal the runner implements, with its decisions and open questions. |
 | [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
+| [inputs.md](inputs.md)                             | Proposed: how a source's data is supplied. Interfaces, providers (fixtures, dbt, ingest, extracts, environment bindings) and one resolution order. |
 
 ## Deploy & operate
 
@@ -84,7 +85,7 @@ there for the primitive, then follow the application you need.
 | [local-state.md](local-state.md)                           | What a server keeps on disk, and what a crash or restart does.                                                                                                                                           |
 | [connections.md](connections.md)                           | Connect BigQuery, Snowflake, Postgres, DuckDB, and more.                                                                                                                                                 |
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
-| [extracts.md](extracts.md)                                 | In development: a query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                    |
+| [extracts.md](extracts.md)                                 | A query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                                    |
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
 | [upgrading-to-0.23.md](upgrading-to-0.23.md) | Upgrade to 0.23.0: what fails the load or warns, which API values changed, and what operators do, by who has to act. |
 | [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and the retired `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
@@ -108,6 +109,7 @@ there for the primitive, then follow the application you need.
 | [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md) | _Design doc:_ the grammar and architecture behind Publisher's dashboards, now grid reports.                                                                                  |
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |
+| [testing-design.md](testing-design.md)                         | _Design proposal, nothing shipped:_ testing a Malloy package at parity with dbt — hermetic fixture tests, `#(test)` queries, field data tests, contracts — and how it lines up with the dbt roadmap and extracts. |
 
 ## Full public docs
 

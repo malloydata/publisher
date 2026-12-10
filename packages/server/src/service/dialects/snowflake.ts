@@ -50,6 +50,9 @@ export const SNOWFLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForSnowflake,
       tables: listTablesForSnowflake,
+      // A schema without its database is listed under the connection's.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    attached: Object.freeze({
       attach: attachSnowflake,

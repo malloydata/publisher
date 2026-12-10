@@ -19,6 +19,7 @@ import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { derivePackagePlan } from "./build_plan";
 import { Annotations } from "@malloydata/malloy";
+import { parseAnnotation } from "@malloydata/malloy-tag";
 import { annotationNearMisses } from "../../annotation_near_miss";
 import { persistKeysRetiredFindings } from "../../annotation_reader";
 
@@ -298,6 +299,37 @@ query:
          ["t -> v2", "persist-retired-key"],
          ["t -> v3", "persist-retired-key"],
       ]);
+   });
+
+   // The rewrite is MOTLY an author pastes: each value must read back as the
+   // type it was written as, a date as a date and a string with a quote in it
+   // as that string.
+   it("writes each value in the rewrite so it reads back as written", () => {
+      const [finding] = persistKeysRetiredFindings(
+         new Annotations({
+            blockNotes: [
+               {
+                  text: '#@ persist name="say \\"hi\\"" query_metadata.since=@2024-01-01 query_metadata.n=3',
+                  at: AT,
+               },
+            ],
+         } as never),
+         "view",
+      );
+      const line = /`(#\(materialize\)[^`]*)`/.exec(
+         finding?.rewrite ?? "",
+      )?.[1];
+      expect(line).toBe(
+         '#(materialize) name="say \\"hi\\"" query_metadata.since=@2024-01-01T00:00:00.000Z query_metadata.n=3',
+      );
+      const tag = parseAnnotation([
+         `# ${line!.slice("#(materialize) ".length)}`,
+      ]).tag;
+      expect(tag.text("name")).toBe('say "hi"');
+      expect(tag.date("query_metadata", "since")).toEqual(
+         new Date("2024-01-01T00:00:00.000Z"),
+      );
+      expect(tag.numeric("query_metadata", "n")).toBe(3);
    });
 
    it("keeps a flag with no value in the rewrite", async () => {

@@ -7,7 +7,9 @@ SPDX-License-Identifier: MIT
 
 Add `##! experimental.access_modifiers` at the top of base source files.
 
-**Every column must be explicitly declared** in `include {}`, listed under a single `public:` block with `#(doc)` tags, or under `internal:`. Do not use `public: *`.
+**Every column must be explicitly declared** in `include {}`, listed under a single `public:` block with `#(doc)` tags, or under `internal:`. Do not use `public: *`: in a source that extends a curated one, it makes every field public again, including the columns the base marked `internal`.
+
+**Curate a joined source field by field, not by listing the join.** `include { public: n, sites.latitude }` makes `sites.latitude` public, and every other field of `sites` private like any unlisted field. Listing the join itself and then hiding one of its fields does not work: `include { public: n, sites; private: sites.loc_id }` makes every field reached through `sites` private, and a query on `sites.latitude` fails with `'latitude' is private`. To hide one field everywhere `sites` is joined, mark it `internal` (or `private`) in that source's own `include {}`.
 
 **`internal` fields are NOT accessible through join paths.** They ARE readable by any caller's query that names them in its own `extend` or `include { public: f }`, so `internal` is curation, not protection: use `private` or `#(authorize)` for data a caller must not read. Most fields should stay public.
 

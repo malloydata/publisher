@@ -31,7 +31,11 @@ import { StorageDestinationController } from "./controller/storage_destination.c
 import { ThemeController } from "./controller/theme.controller";
 import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
-import { drainAndShutdown, registerSignalHandlers } from "./health";
+import {
+   drainAndShutdown,
+   registerSignalHandlers,
+   type StoreCloser,
+} from "./health";
 import { logListening, longTimeouts } from "./listen";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
@@ -717,6 +721,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                SHUTDOWN_DRAIN_DURATION_SECONDS,
                SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
                otherServers,
+               closableStore(environmentStore),
             ),
       };
    }
@@ -758,6 +763,16 @@ function fatalListenError(
 }
 
 /**
+ * Publisher's own database as shutdown closes it, last: a store that outlives
+ * the process (a root on a persistent volume) is then reopened checkpointed
+ * instead of replaying a write-ahead log. A store that never opened closes as
+ * a no-op.
+ */
+function closableStore(environmentStore: EnvironmentStore): StoreCloser {
+   return { close: () => environmentStore.storageManager.close() };
+}
+
+/**
  * What server.ts runs for the main API: build the app, bind its listeners and
  * install the SIGTERM handler that drains and closes them.
  */
@@ -772,6 +787,7 @@ export async function startMainServer(
       settings.get("shutdown.drainDurationSeconds"),
       settings.get("shutdown.gracefulCloseTimeoutSeconds"),
       servers.admin ? [servers.admin] : [],
+      closableStore(app.environmentStore),
    );
    return { app, servers };
 }
