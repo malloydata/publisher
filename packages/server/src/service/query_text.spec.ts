@@ -965,6 +965,15 @@ describe("service/query_text", () => {
             expect(names.has(n)).toBe(false);
       });
 
+      it("still collects a name inside %{ } in a SQL block", () => {
+         const names = collectIdentifierNames(
+            'source: s is duckdb.sql("""select * from %{ locked -> { select: x } } where note = \'hidden\'""")',
+         );
+         expect(names.has("locked")).toBe(true);
+         expect(names.has("x")).toBe(true);
+         expect(names.has("note")).toBe(false);
+      });
+
       it("decodes an escaped backtick name", () => {
          expect(collectIdentifierNames("run: `\\locked`").has("locked")).toBe(
             true,
