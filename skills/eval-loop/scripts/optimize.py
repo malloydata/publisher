@@ -20,7 +20,7 @@ can run:
 
 It calls the conductor agent only for judgement: which targets and what
 edit, and the written explanation the keep rule sometimes asks for. The
-agent is $R_AGENT, eval.toml's [optimize] agent, else `optimize.py agent`
+agent is $R_AGENT, else `optimize.py agent`
 (one Claude Code session per call). Each call's transcript is kept in <out>/agents/, and the key audit
 reads every conductor call's transcript: a read of a held-out key before a
 decision voids the run.

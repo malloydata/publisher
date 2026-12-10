@@ -44,7 +44,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, rejected,
                     inconclusive, or more runs needed. When R can serve each
-                    model (eval.toml [optimize] serve, or [model] repo) it
+                    model ($R_SERVE, or eval.toml's [model] repo) it
                     runs the reruns itself, inside the budget, and decides;
                     with an agent set ($R_AGENT) it repairs each doubted key
                     and says when a rejected candidate can be reopened
@@ -5107,9 +5107,8 @@ def after_decision(a, st: State, c: dict, r: dict) -> None:
 
 # ---------------------------------------------------------------- serving a model for R itself
 # R decide runs the reruns the keep rule asks for when it can serve each
-# model itself: with a `serve` command (eval.toml [optimize] serve, or
-# $R_SERVE: "{side}" is candidate or baseline, "{tree}" the git tree of the
-# model's files), or, with eval.toml's [model] repo, by writing the files of
+# model itself: with a `serve` command ($R_SERVE: "{side}" is candidate or
+# baseline, "{tree}" the git tree of the model's files), or, with eval.toml's [model] repo, by writing the files of
 # the tree R recorded for that side into the repo (watch mode reloads them)
 # and asking the model server to reload. Otherwise it asks the conductor.
 
@@ -5235,7 +5234,7 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
         side = nxt[0]
         if c.get("serving") != side and not serve_model(a, st, c, side):
             if nxt == ("candidate", 1) or nxt[1] == 1:
-                print("# R cannot serve each model itself here (no [optimize] serve, no [model] repo): "
+                print("# R cannot serve each model itself here (no $R_SERVE, no [model] repo): "
                       "you serve each before its rerun.", file=sys.stderr)
             return False
         served_guards(a, st, "rerun")
@@ -5251,7 +5250,7 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
 # `eval.py optimize`, and R decide when one is set, call an agent for the
 # judgement a script cannot make: the conductor (choose and write an edit,
 # explain a trade) and the repair agent (a doubted key). The command is
-# $R_AGENT or eval.toml [optimize] agent. It is run as
+# $R_AGENT. It is run as
 #   <command> --role conductor|repair --request <file> --response <file> --transcript <file>
 # and writes one JSON object to --response, and its own transcript (stream
 # JSON) to --transcript. The conductor's transcripts are what the key audit
