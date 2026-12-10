@@ -498,9 +498,8 @@ types only. A physical type (a bigint, a `decimal(10,2)`) has no place in the sh
 can declare it in a `type:`
 ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
 [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)); `#(column)` keeps
-only `compare=`, so `dbt import` writes no `#(column) type=`, and until then an integer id that may
-exceed 2^53 or an exact money amount is declared `string`
-([inputs](inputs.md#9-decided-and-open), items 4 and 5). The compiler carries a shape field's
+only `compare=`, so `dbt import` writes no `#(column) type=`
+([inputs](inputs.md#9-decided-and-open), item 4). The compiler carries a shape field's
 annotations onto the source's column (probed). Because `#(dbt) unique_id` sits on the source, the
 model itself leads from each source to its dbt node, and S4, S10 and `dbt check` read it there.
 (An earlier draft put the tag on the shape. A shape's own tag does not carry onto the source, and
@@ -512,7 +511,7 @@ needed a sidecar.)
 ##! experimental.virtual_source
 type: orders_shape is {
   order_id :: string,
-  order_total :: string,   // an exact money amount, a string until Malloy declares decimals
+  order_total :: number,
   ordered_at :: timestamp
 }
 
@@ -655,7 +654,8 @@ first batch.
 bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
 Until Malloy carries integers and decimals exactly, an integer id that may exceed 2^53, and a
 money amount that must stay exact, are declared `string`, as `order_id` is above, and with the
-column hints they land as strings. A string loses nothing for an id, which is compared and joined,
+column hints they land as strings (this is for tables an ingest creates; a dbt relation's
+columns are dbt's). A string loses nothing for an id, which is compared and joined,
 never added, and a silently wrong id or amount is the worst kind of wrong answer. The cost: switching back once Malloy is fixed is a column-type
 change, so the table needs a rebuild or a migration, and until then a join to an integer id, or
 arithmetic on an amount, needs a cast.
