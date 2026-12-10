@@ -93,6 +93,7 @@ import {
    type AnnotationsDef,
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
+import { QUERY_METADATA_INVALID_CODE } from "./materialization/domain/query_metadata_group";
 import { readColumnNote } from "./column_note";
 import { DBMETA_CONNECTION_NOTE_URL, dbmetaNoteFindings } from "./dbmeta_note";
 import {
@@ -692,7 +693,7 @@ function dbmetaKeyFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
 function oldKeyFormFindings(
    notes: readonly ScannedNote[],
 ): AnnotationFinding[] {
-   return notes.flatMap((note) => {
+   return notes.flatMap((note, index) => {
       const route = routeOfNote(note.text.trimStart());
       if (route === undefined) return [];
       // A `#@ persist` key on a view or a named query fails the load as
@@ -710,20 +711,60 @@ function oldKeyFormFindings(
          note.placement === "model" || note.placement === "given"
             ? note.placement
             : "field";
+      const payload = payloadOfNote(note.text);
       return oldKeyForms({
          route,
-         payload: payloadOfNote(note.text),
+         payload,
          placement,
-      }).map((form) => ({
-         route,
-         outcome: "malformed" as const,
-         code: form.code ?? ANNOTATION_OLD_KEY_FORM_CODE,
-         message: form.message ?? oldKeyFormMessage(form),
-         rewrite: form.rewrite,
-         ...(note.subject ? { subject: note.subject } : {}),
-         ...(note.at ? { at: atLine(note.at, form.line) } : {}),
-      }));
+      })
+         .filter(
+            (form) =>
+               form.code !== QUERY_METADATA_INVALID_CODE ||
+               !deletedAfter(form, payload, notes.slice(index + 1), note),
+         )
+         .map((form) => ({
+            route,
+            outcome: "malformed" as const,
+            code: form.code ?? ANNOTATION_OLD_KEY_FORM_CODE,
+            message: form.message ?? oldKeyFormMessage(form),
+            rewrite: form.rewrite,
+            ...(note.subject ? { subject: note.subject } : {}),
+            ...(note.at ? { at: atLine(note.at, form.line) } : {}),
+         }));
    });
+}
+
+/**
+ * Whether a typed `query_metadata.<name>` value `form` names is deleted
+ * after it (`-query_metadata.<name>`), later in its own note or in a later
+ * note on the same route of the same object: the declaration reads no such
+ * property, so it is not invalid.
+ */
+function deletedAfter(
+   form: { written: string },
+   payload: string,
+   later: readonly ScannedNote[],
+   note: ScannedNote,
+): boolean {
+   const name = /^query_metadata\.([^=\s]+)=/.exec(form.written)?.[1];
+   if (name === undefined) return false;
+   const deletes = (text: string) =>
+      new RegExp(
+         `(^|\\s)-query_metadata\\.${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`,
+      ).test(text);
+   const at = payload.indexOf(form.written);
+   if (at >= 0 && deletes(payload.slice(at + form.written.length))) {
+      return true;
+   }
+   const route = routeOfNote(note.text.trimStart());
+   return later.some(
+      (other) =>
+         other.subject === note.subject &&
+         other.placement === note.placement &&
+         other.output === note.output &&
+         routeOfNote(other.text.trimStart()) === route &&
+         deletes(payloadOfNote(other.text)),
+   );
 }
 
 /** `at` moved down `lines` lines, to the line an old form is on within its note. */

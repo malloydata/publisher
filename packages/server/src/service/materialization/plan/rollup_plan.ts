@@ -112,6 +112,7 @@ import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    ROLLUP_RETIRED_KEY_CODE,
+   noteOnlyDeletes,
    routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
@@ -452,13 +453,17 @@ function readDeclaration(
    measure: string,
    sourceName: string,
 ): Declaration | RollupRefusal {
+   // Placed at the note that declares it, never a note before it that
+   // only deletes keys (routeDeclarations).
+   const at = (notes.find((note) => !noteOnlyDeletes(note.text)) ?? notes[0])
+      ?.at;
    const refuse = (code: string, why: string): RollupRefusal => ({
       outcome: "malformed",
       code,
       message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
       measure,
-      ...(notes[0]?.at ? { at: notes[0].at } : {}),
+      ...(at ? { at } : {}),
    });
    if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(

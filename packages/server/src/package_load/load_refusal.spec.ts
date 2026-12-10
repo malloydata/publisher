@@ -217,6 +217,24 @@ source: rolled is orders extend {
       expect(rollup.message).toContain(
          'm.malloy line 4: #(rollup) on measure "total" of source "rolled" has namespace="scratch", which is retired: write name="scratch.by_category" in its place.',
       );
+      // At the note that declares it, not a note before it that only deletes.
+      const afterDeletion = (await refusalOf(
+         {
+            "raw.malloy": RAW,
+            "m.malloy": `import "raw.malloy"
+
+source: rolled is orders extend {
+  #(rollup) -storage
+  #(rollup) grain=["category"] namespace="scratch"
+  measure: total is amount.sum()
+}
+`,
+         },
+         "rollup-after-deletion",
+      )) as { message: string };
+      expect(afterDeletion.message).toContain(
+         'm.malloy line 5: #(rollup) on measure "total" of source "rolled" has namespace="scratch"',
+      );
       const materialize = (await refusalOf(
          {
             "raw.malloy": RAW,

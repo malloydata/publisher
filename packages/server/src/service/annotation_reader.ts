@@ -138,6 +138,18 @@ export function routeDeletesKey(
    return tag !== undefined && messages.length === 0 && !tag.has(key);
 }
 
+/** Whether a note only deletes keys (`#(rollup) -storage`), declaring nothing of its own. */
+export function noteOnlyDeletes(text: string): boolean {
+   const payload = withoutBlockCloser(payloadOfNote(text.trimStart()));
+   const { tag, messages } = parseBounded([`# ${payload}`]);
+   return (
+      tag !== undefined &&
+      messages.length === 0 &&
+      [...tag.entries()].length > 0 &&
+      [...tag.entries()].every(([key]) => !tag.has(key))
+   );
+}
+
 /**
  * `notes` on one route of one object, split into the declarations the route
  * reads: one, the route merged as the compiler merges it, except on a route
@@ -156,13 +168,7 @@ export function routeDeclarations<T extends { text: string }>(
    const out: T[][] = [];
    let leading: T[] = [];
    for (const note of notes) {
-      const payload = withoutBlockCloser(payloadOfNote(note.text.trimStart()));
-      const { tag, messages } = parseBounded([`# ${payload}`]);
-      const deletesOnly =
-         tag !== undefined &&
-         messages.length === 0 &&
-         [...tag.entries()].length > 0 &&
-         [...tag.entries()].every(([key]) => !tag.has(key));
+      const deletesOnly = noteOnlyDeletes(note.text);
       if (deletesOnly && out.length > 0) out[out.length - 1].push(note);
       else if (deletesOnly) leading.push(note);
       else {

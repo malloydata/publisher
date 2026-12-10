@@ -14,6 +14,9 @@ import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
 import { oldKeyForms } from "../old_key_forms";
+import { compilePackageBuildPlan } from "../materialization/plan/build_plan_compile";
+import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";
+import { installSettings } from "../../test_helpers/settings_env";
 import { planModelMaterialize } from "../materialization/plan/materialize_plan";
 import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";
 
@@ -112,6 +115,41 @@ describe("a query_metadata value that is not a string", () => {
                },
             ],
          ]);
+      }
+   });
+
+   it("fails the load once, at its line, unless a later -query_metadata.<name> deletes it", async () => {
+      const packages = tempBuildPlanPackages();
+      const { restore } = installSettings({ env: {} });
+      try {
+         const gateLines = async (notes: string) => {
+            const pkg = await packages.create({
+               "m.malloy": `source: o is duckdb.sql("SELECT 1 AS a")\n${notes}\nsource: by_a is o -> { group_by: a }\n`,
+            });
+            const plan = await compilePackageBuildPlan(pkg);
+            return [
+               ...(plan.annotationFindings ?? [])
+                  .filter((f) => f.outcome === "malformed")
+                  .map((f) => f.message),
+               ...(plan.modelGateLines?.nearMiss ?? []),
+            ];
+         };
+         expect(
+            await gateLines(
+               '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.tier="gold"',
+            ),
+         ).toEqual([
+            'm.malloy line 2: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="42"`. [query-metadata-invalid]',
+         ]);
+         for (const notes of [
+            '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.tier="gold"\n#(materialize) -query_metadata.team',
+            '#(materialize) name="ds.x" query_metadata.team=42 -query_metadata.team query_metadata.tier="gold"',
+         ]) {
+            expect([notes, await gateLines(notes)]).toEqual([notes, []]);
+         }
+      } finally {
+         restore();
+         await packages.cleanup();
       }
    });
 
