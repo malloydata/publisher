@@ -678,69 +678,11 @@ by default, and a narrower mode that lists only the columns the model reads.
 
 ### Tests (sketch)
 
-This supersedes the unit-test paragraph in [governance](#governance-tests-contracts-seeds). A test
-is a named query with a `#(test)` tag, in a `*.test.malloy` file beside the model it tests. It needs no Malloy language work,
-because `query:` exists and a tag on it already parses (probed); a `test:` statement with an
-`expect:` clause would read better, and would be language work.
-
-```malloy
-// models/revenue.test.malloy (sketch: #(test), fixtures/ and malloy-pub test do not exist)
-import "orders.malloy"
-
-#(test) fixtures="two_orders" expect.rows=[{ revenue=42.50 }]
-query: revenue_counts_refunds is orders -> { aggregate: revenue }
-
-#(test) fixtures="two_orders" givens.REGION="emea" expect.rows=[{ region="emea" }]
-query: emea_sees_only_emea is orders -> { group_by: region }
-
-#(test) on="data" severity="warn" expect.empty
-query: no_negative_amounts is orders -> {
-  where: amount < 0
-  select: order_id
-}
-```
-
-On a source, field tests and recency use the same tag:
-
-```malloy
-source: orders is shop.table('analytics.orders') extend {
-  #(test) unique not_null
-  dimension: order_id is id
-  #(test) accepted_values=["emea", "amer"] severity="warn"
-  dimension: region is region_code
-  #(test) relationships="customers.customer_id"
-  dimension: customer_id is cust_id
-  #(test) range.min=0 store_failures
-  dimension: amount is amount_usd
-}
-```
-
-and `#(test) recency.field="loaded_at" recency.warn="6h" recency.error="24h"` on the source itself.
-
-- **Fixtures.** A fixture is a test-scope provider
-  ([inputs](inputs.md#providers)), one file per handle,
-  `tests/fixtures/<set>/<connection>.<handle>.csv`, and it comes first in the resolution order in a
-  test run. For a dbt binding the handle is the `unique_id`, so the file is
-  `shop.model.jaffle_shop.orders.csv`: the connection is the part before the first dot. A fixture
-  that does not match its shape is a finding (`fixture-*`). `#(test) generate=100` generates rows from the shape, for shape and
-  null-handling tests.
-- **Expected results.** Literal rows (`expect.rows=[{ … }]`), a golden file (`expect.file="<path>"`,
-  written by `malloy-pub test --update` and reviewed in the pull request), or no rows (the bare flag
-  `expect.empty`).
-- **Options.** `on="fixtures"`, `on="data"` or `on="both"` says where a test runs;
-  `severity="error"` or `severity="warn"`; `givens.<NAME>="…"` passes a given. A flag is bare
-  (`store_failures`), never `=true`.
-- **What it covers.** Sources, joins, measures and views; access rules, by passing givens as a
-  gateway would (`#(authorize)`, `#(access_filter)`); and materialization routing, through the path
-  report. Join fan-out gets a check of its own: a measure over a joined source must equal the same
-  measure on the base.
-- **Running.** `malloy-pub test` reports in [the shared format](#the-shared-check-result-format),
-  with `test-*` codes. `--warehouse` reruns the same tests through the warehouse connection, with
-  fixture rows injected as literal CTEs (dbt's mechanism), for the expressions DuckDB cannot stand
-  in for.
-- **Package layout.** The loader serves every `.malloy` file in a package, and the duckdb sandbox
-  reads every CSV, so `*.test.malloy` files and `tests/fixtures/` need the exclusion S1 gives `dbt/`. Otherwise test
-  queries and fixture rows show up in discovery.
+Tests are designed in [the testing design](testing-design.md), which supersedes both the sketch that
+stood here and the unit-test paragraph in [governance](#governance-tests-contracts-seeds): the
+`#(test)` tag, fixture sets named for their handles, expected results, where a test runs, and the
+settled syntax ([its appendix](testing-design.md#appendix-consistency-across-dbt-extracts-and-testing)).
+This roadmap keeps only the comparison with dbt below.
 
 ### Against dbt's testing today
 
@@ -886,9 +828,12 @@ example does not.
 **P5, the launch.** Drafted after P1, published once P2 ships, so "one command" is true.
 
 **Later:** S10 (its own design item, and the precondition for per-version isolation), then S12
-(eject to dbt), and SV3. The offline compile and `malloy-pub test`
-([declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests)) wait on the
-[`virtual_source` assumption](#the-virtual_source-assumption), which also bears on S10.
+(eject to dbt), and SV3. `malloy-pub test`'s fixture and data runs (the testing design's T1 and
+T2) are hermetic over plain `conn.table()` sources, by swapping the connection, and wait on nothing
+here. Only the offline compile against
+[declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and the testing design's
+T3 wait on the [`virtual_source` assumption](#the-virtual_source-assumption), which also bears on
+S10.
 
 ## Beyond P5: moving the seam
 
@@ -1007,9 +952,8 @@ Input welcome, especially from teams running dbt below Malloy in production.
   the answer is "model it natively"?
 - **SQL-source dependency edges.** Do build-plan edges arise when one SQL source consumes another
   persisted source? This decides how much of `ref()` Lane A replaces.
-- **Where tests are declared:** the [tests sketch](#tests-sketch) tags `query:` statements in
-  `*.test.malloy` files; the alternatives are a `test:` statement (language work) or a separate spec
-  file.
+- **Where tests are declared:** answered in [the testing design](testing-design.md), which tags
+  `query:` statements in `*.test.malloy` files and leaves a `test:` statement for later.
 - **Freshness objectives on one node.** Whether scheduling refresh against freshness objectives,
   rather than a cron, gets a single-node analog.
 - **Ossie as the default dbt input,** once 0.3 stabilises and dbt emits it.
