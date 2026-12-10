@@ -13652,6 +13652,16 @@ components:
             `#(materialize)` or `#@ persist`. A host shows it in place of
             `name`. Absent for every other entry, a plain source's included,
             whose `name` is the author's.
+        authorTableName:
+          type: string
+          description: >-
+            For a rollup's entry (`origin` `rollup`), the `name=` its author
+            wrote on the `#(rollup)` line, exactly as written
+            (`analytics.orders_by_day`). A host may use it to name the
+            rollup's table after the author's name. `name` is unchanged: it
+            still carries the container and the name Publisher generates.
+            Absent when the `#(rollup)` writes no `name=`, and on every entry
+            that is not a rollup's.
         neverLive:
           type: boolean
           description: >-

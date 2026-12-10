@@ -11,3 +11,5 @@ It now warns `materialize-view-not-built` or `materialize-query-not-built`, as [
 **What to do:** if you match the old `persist-view-not-built` or `persist-query-not-built` code for a `#(materialize)` view or query, match `materialize-view-not-built` or `materialize-query-not-built` instead.
 
 **[feature] The build plan names a persisted view's or named query's author-facing name.** A `PersistSourcePlan` entry that is a view's or named query's generated build source (`tq__v1__view`, `q1__query`) now carries `authorName`: `tq -> v1` for a view and `q1` for a query, under either spelling, so a host can show the name the author wrote. It is absent for every other entry. This is additive.
+
+**[feature] The build plan names a rollup's table as its author wrote it.** A rollup's `PersistSourcePlan` entry now carries `authorTableName`: the `#(rollup) name=` exactly as written (`analytics.orders_by_day`), so a host may name the rollup's table after the author's name. It is absent when the `#(rollup)` writes no `name=`, and on every entry that is not a rollup's. The entry's `name` is unchanged. This is additive.

@@ -62,3 +62,48 @@ source: plain is base -> { group_by: id }
       });
    }
 });
+
+describe("a build plan entry's authorTableName", () => {
+   it("is a rollup's name= as written, and absent for a rollup without one and for any other entry", async () => {
+      restore = installSettings({ env: {} }).restore;
+      const pkg = await packages.create({
+         "m.malloy": `##! experimental.persistence
+source: base is ${ROWS}
+source: named is base extend {
+  #(rollup) grain=["cat"] name="analytics.orders_by_day"
+  measure: n is count()
+}
+source: unnamed is base extend {
+  #(rollup) grain=["cat"]
+  measure: m is count()
+}
+#(materialize)
+source: plain is base -> { group_by: id }
+`,
+      });
+      const sources = Object.values(
+         derivePackagePlan(await compilePackageBuildPlan(pkg), null).plan!
+            .sources,
+      );
+      const rollups = sources
+         .filter((s) => s.origin === "rollup")
+         .map((s) => [s.preaggregate?.baseSourceName, s.authorTableName]);
+      expect(rollups.sort()).toEqual([
+         ["named", "analytics.orders_by_day"],
+         ["unnamed", undefined],
+      ]);
+      // The plan's own name is unchanged: the container and Publisher's name.
+      const named = sources.find(
+         (s) => s.preaggregate?.baseSourceName === "named",
+      )!;
+      expect(named.name).not.toBe("analytics.orders_by_day");
+      for (const s of sources) {
+         if (s.authorTableName === undefined) {
+            expect(s).not.toHaveProperty("authorTableName");
+         }
+      }
+      expect(sources.find((s) => s.name === "plain")).not.toHaveProperty(
+         "authorTableName",
+      );
+   });
+});

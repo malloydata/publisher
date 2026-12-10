@@ -2472,6 +2472,9 @@ function wireSourceOf(
    return {
       name: source.name,
       ...(authorName !== undefined ? { authorName } : {}),
+      ...(rollup?.authorTableName !== undefined
+         ? { authorTableName: rollup.authorTableName }
+         : {}),
       sourceID: source.sourceID,
       connectionName: source.connectionName,
       dialect: source.dialectName,

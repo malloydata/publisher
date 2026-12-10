@@ -436,6 +436,8 @@ interface Declaration {
    namespace?: string;
    /** Its `name=`'s leaf, the readable prefix of its table's name. */
    prefix?: string;
+   /** Its `name=` exactly as written, when it writes one. */
+   authorTableName?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
    freshness?: DeclaredFreshness;
 }
@@ -553,6 +555,9 @@ function readDeclaration(
       ),
       ...(namespace !== undefined ? { namespace } : {}),
       ...(placedIn.prefix !== undefined ? { prefix: placedIn.prefix } : {}),
+      ...(keyText("name") !== undefined
+         ? { authorTableName: keyText("name") }
+         : {}),
       ...(fresh.freshness ? { freshness: fresh.freshness } : {}),
    };
 }
@@ -1576,6 +1581,9 @@ function rollupPlanOf(
       grainDimensions: decl.grain,
       ...(decl.namespace !== undefined ? { namespace: decl.namespace } : {}),
       ...(decl.prefix !== undefined ? { prefix: decl.prefix } : {}),
+      ...(decl.authorTableName !== undefined
+         ? { authorTableName: decl.authorTableName }
+         : {}),
       // The v1 shape the build plan's wire entry reads (measure names).
       measures: sorted.map((m) => ({
          name: m.name,
