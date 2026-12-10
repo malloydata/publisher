@@ -1037,24 +1037,12 @@ export { obs }
       expect(got.map((r) => r.dimension)).toEqual([["sp.x", "species_name"]]);
    });
 
-   it("skips a copy whose join path passes a deny-all source", async () => {
-      // With no `export`, `species` is listed, and its deny-all gate drops it
-      // from the catalog, so `obs` holds the copy.
-      const denied = await compileFcjFixture(
-         {
-            "m.malloy": FILES["m.malloy"]
-               .replace("#(authorize) 'admin' = $ROLE", "#(authorize) false")
-               .replace("export { obs }\n", ""),
-         },
-         {},
-      );
-      expect(denied.catalog.nodes.get(COPY)).toMatchObject({
-         indexed: true,
-         passesDenyAll: true,
-      });
+   /** Build the index over `files` and say what it read and skipped. */
+   const buildOver = async (files: Record<string, string>) => {
+      const fixture = await compileFcjFixture(files, {});
       const got: IndexValueRequest[] = [];
       const { index, report } = await buildValueIndex({
-         catalog: denied.catalog,
+         catalog: fixture.catalog,
          parts: noParts,
          cap: 100,
          read: read(async (req) => {
@@ -1065,15 +1053,88 @@ export { obs }
             };
          }),
       });
+      return { catalog: fixture.catalog, got, index, report };
+   };
+   const DENY_ALL_SKIP = [
+      {
+         dimension: COPY,
+         reason:
+            "a field reached through a join to a source whose gate denies every caller; its values are not read",
+      },
+   ];
+   const denyAll = FILES["m.malloy"].replace(
+      "#(authorize) 'admin' = $ROLE",
+      "#(authorize) false",
+   );
+
+   it("skips a copy whose join path passes a deny-all source the file does not export", async () => {
+      const { catalog, got, index, report } = await buildOver({
+         "m.malloy": denyAll,
+      });
+      expect(catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         passesDenyAll: true,
+         doc: "",
+      });
       expect(got).toEqual([]);
-      expect(report.skipped).toEqual([
-         {
-            dimension: COPY,
-            reason:
-               "a field reached through a join to a source whose gate denies every caller; its values are not read",
-         },
-      ]);
+      expect(report.skipped).toEqual(DENY_ALL_SKIP);
       expect(index.search("Pine Siskin")).toEqual([]);
+   });
+
+   it("skips a copy whose join path passes a deny-all source the file exports", async () => {
+      // The deny-all gate drops `species` from the catalog, so `obs` holds
+      // the copy.
+      const { catalog, got, index, report } = await buildOver({
+         "m.malloy": denyAll.replace(
+            "export { obs }",
+            "export { obs, species }",
+         ),
+      });
+      expect(catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         passesDenyAll: true,
+      });
+      expect(got).toEqual([]);
+      expect(report.skipped).toEqual(DENY_ALL_SKIP);
+      expect(index.search("Pine Siskin")).toEqual([]);
+   });
+
+   // `obs` joins an extension of the deny-all `species`. An extension's own
+   // gate replaces its base's (docs/authorize.md); one with no gate of its
+   // own inherits the deny-all.
+   const joinExtension = (gate: string) =>
+      denyAll
+         .replace(
+            "source: obs is",
+            `${gate}source: species_ext is species extend {}
+
+source: obs is`,
+         )
+         .replace(
+            "join_one: species on sid = species.sid",
+            "join_one: species is species_ext on sid = species.sid",
+         );
+
+   it("reads a copy through an extension of a deny-all source that declares its own gate", async () => {
+      const { catalog, got, index, report } = await buildOver({
+         "m.malloy": joinExtension("#(authorize) 'admin' = $ROLE\n"),
+      });
+      expect(catalog.nodes.get(COPY)?.passesDenyAll).toBeUndefined();
+      expect(got.map((r) => [r.source, r.dimension])).toEqual([
+         ["obs", ["species", "species_name"]],
+      ]);
+      expect(report.skipped).toEqual([]);
+      expect(index.search("Pine Siskin").map((m) => m.dimension)).toEqual([
+         COPY,
+      ]);
+   });
+
+   it("skips a copy through an extension of a deny-all source that declares no gate", async () => {
+      const { got, report } = await buildOver({
+         "m.malloy": joinExtension(""),
+      });
+      expect(got).toEqual([]);
+      expect(report.skipped).toEqual(DENY_ALL_SKIP);
    });
 
    it("keeps the joining source's own gate rule", async () => {

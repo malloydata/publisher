@@ -46,7 +46,10 @@ import {
    type SourceContextEntry,
    type SourceContextGiven,
 } from "./types";
-import { accessFilterTerms } from "../../service/entities/access_gates";
+import {
+   accessFilterTerms,
+   isUnconditionalDenyAuthorize,
+} from "../../service/entities/access_gates";
 
 type NodeKind = Entity["kind"];
 
@@ -271,8 +274,12 @@ interface CatalogInput {
    partitionKeyByContext?: ReadonlyMap<string, PartitionKey>;
    /** Sources carrying an `#(authorize)` lock, by (model path, source). */
    authorizedByContext?: ReadonlySet<string>;
-   /** Deny-all sources, by (model path, source): nothing they document is copied. */
-   droppedSources?: ReadonlySet<string>;
+   /**
+    * Sources whose gate denies every caller, by (model path, source),
+    * exported or not: a copy whose join path passes one gets no doc and no
+    * values (passesDenyAll).
+    */
+   denyAllSources?: ReadonlySet<string>;
    models: readonly CatalogModel[];
    /**
     * PROVISIONAL (`retrieval.fcj.unservedCopies`, 3 by default there), 0
@@ -607,7 +614,7 @@ function unservedCopies(args: {
    sources: ReadonlyMap<string, CatalogSource>;
    hasNode: (kind: string, sourceKey: string, name: string) => boolean;
    cap: number;
-   droppedSources?: ReadonlySet<string>;
+   denyAllSources?: ReadonlySet<string>;
 }): {
    added: Array<{ entity: Entity; sourceKey: string }>;
    capped: number;
@@ -636,7 +643,7 @@ function unservedCopies(args: {
       return (
          parsed !== undefined &&
          at !== undefined &&
-         (args.droppedSources?.has(sourceContextKey(at, parsed.name)) ?? false)
+         (args.denyAllSources?.has(sourceContextKey(at, parsed.name)) ?? false)
       );
    };
    interface Found {
@@ -1042,7 +1049,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
       hasNode: (kind, sourceKey, name) =>
          nodes.has(nodeKeyOf(kind, sourceKey, name)),
       cap: input.unservedCopies ?? 0,
-      droppedSources: input.droppedSources,
+      denyAllSources: input.denyAllSources,
    });
    for (const { entity, sourceKey } of unserved.added) {
       addEntityNode(entity, sourceKey);
@@ -1234,11 +1241,25 @@ export async function catalogInputOf(
          | {
               getModelDef?: () => ModelDef | undefined;
               getSourceInfos?: () => unknown[] | undefined;
+              getSources?: (includeHidden?: boolean) =>
+                 | Array<{
+                      name?: string;
+                      authorize?: string[];
+                      accessFilter?: string[];
+                   }>
+                 | undefined;
            }
          | undefined;
    };
    const listed = await pkg.listModels();
    const models: CatalogModel[] = [];
+   // Every deny-all source, exported or not. `pkgIndex.droppedSources` lists
+   // only the exported ones, because discovery reads it; a source the file
+   // does not export is still joined and read through the source that joins
+   // it. A source's gates here are its effective ones: an extension that
+   // declares its own gate is judged by that gate, one that declares none by
+   // its base's.
+   const denyAllSources = new Set<string>();
    for (const m of [...listed].sort((a, b) =>
       comparePaths(a.path ?? "", b.path ?? ""),
    )) {
@@ -1250,6 +1271,11 @@ export async function catalogInputOf(
          modelDef: model.getModelDef?.(),
          sourceInfos: model.getSourceInfos?.() ?? [],
       });
+      for (const source of model.getSources?.(true) ?? []) {
+         if (source.name && isUnconditionalDenyAuthorize(source)) {
+            denyAllSources.add(sourceContextKey(m.path, source.name));
+         }
+      }
    }
    const gatedByContext = new Map<string, boolean>();
    const partitionKeyByContext = new Map<string, PartitionKey>();
@@ -1288,7 +1314,7 @@ export async function catalogInputOf(
       gatedByContext,
       partitionKeyByContext,
       authorizedByContext,
-      droppedSources: pkgIndex.droppedSources,
+      denyAllSources,
       models,
    };
 }

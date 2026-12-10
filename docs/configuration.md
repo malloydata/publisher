@@ -839,9 +839,9 @@ consulted, as for a query: a gate on a joined source does not fire through a joi
 ([authorize.md](authorize.md#the-entry-point-and-only-the-entry-point)). So no gate on `species`, a
 lock or a row filter of any kind, keeps its values out of the index, or away from the embedding
 provider, once an ungated `obs` joins it. The one exception is a source whose gate denies every caller
-(`#(authorize) false`): a field reached through it is never read. That exception needs the deny-all
-source to be in the package's listing (exported, or no `export` in its file); one the file does not
-export is read like any other. The join walk goes up to 8 joins deep. Every served source that reaches
+(`#(authorize) false`): a field reached through it is never read, whether or not its file exports it.
+A source that extends a deny-all source and declares its own `#(authorize)` is judged by its own gate;
+one that declares none inherits the deny-all. The join walk goes up to 8 joins deep. Every served source that reaches
 the field within two joins gets a copy of it; past that, a field gets copies on at most three served
 sources in all, nearest first. To keep values read from data off the provider, leave the dimension
 untagged, or set `fcj.valueEmbeddings: false`.
