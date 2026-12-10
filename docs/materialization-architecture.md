@@ -102,10 +102,12 @@ open finding: to be removed, or kept with a stated reason. Paths are under
    `materialization/plan/eligibility_collect.ts:675`). It follows from an extract never being live;
    the open question is whether it should be a property of the freshness rule instead of the kind
    ([freshness](freshness.md), Decision 6).
-3. **Instruction: only an extract carries a generation, and a fixed table name.** An extract's
-   instruction requires `extract.generation` and the name `<address>__g<n>`; other kinds take the
-   table name the host chooses (`materialization/domain/extract_instructions.ts:147-150,179-181,193-197`,
-   `materialization/run/run_instructions.ts:1409-1419`).
+3. **Instruction: only an extract carries a generation, a fixed table name, or a destination.**
+   An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
+   kinds take the table name the host chooses
+   (`materialization/domain/extract_instructions.ts:147-150,179-181,193-197`). Only an extract's
+   instruction may carry a `destination`: on a stored table it is retired, and refused
+   (`materialization/run/run_instructions.ts:1409-1419`).
 4. **Run: extracts build in a pass of their own** after the stored tables
    (`materialization/run/materialization_service.ts:1468,2084,2100`), and in auto mode only an
    extract chooses its generation (`materialization/run/extract_auto_orders.ts:4-8`).
@@ -126,10 +128,14 @@ open finding: to be removed, or kept with a stated reason. Paths are under
     (`materialization/plan/index_upstreams.ts:105-123`) counts the persist plan, build connections
     and rollup bases, and not extracts; its own comment (`:100-103`) says an index reading an extract
     would then list no upstreams and never be re-embedded. Not yet confirmed by a test.
+11. **Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
+    stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
+    and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
+    accelerates" (`materialization/serve/leg.ts:259-266`;
+    [materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 Checked and not a divergence: the standalone scheduler fires whole-package runs with no
-kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`); a stale rollup
-answering from its base is the same live fallback as any stored table's.
+kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`).
 
 ## Open decisions
 
