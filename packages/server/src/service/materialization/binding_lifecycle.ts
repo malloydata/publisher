@@ -91,7 +91,8 @@ import {
    boundParentReads,
    incrementalEntriesOf,
 } from "./run/incremental_upstream";
-import { pairLeavesOf, splitSourceID } from "./domain/table_plans";
+import { pairLeavesOf } from "./domain/table_plans";
+import { parseSourceID } from "../source_id";
 import { overlayKey, overlayKeyOfPath } from "../overlay_key";
 import * as path from "path";
 import { HOST_COLLATIONS } from "./simulation_facts";
@@ -615,7 +616,7 @@ export class BindingLifecycle implements BoundTables {
             } while (run.again && !this.disposed);
             recordRebind("catalog", "success");
          } catch (err) {
-            recordRebind("catalog", "failure");
+            recordRebind("catalog", "failed");
             logger.warn(
                "Could not read the bound tables again after a stored read failed; they stay answered live until the next bind",
                {
@@ -1120,7 +1121,7 @@ export class BindingLifecycle implements BoundTables {
          );
          recordRebind("lapse", "success");
       } catch (err) {
-         recordRebind("lapse", "failure");
+         recordRebind("lapse", "failed");
          throw err;
       } finally {
          this.scheduleLapse();
@@ -1325,7 +1326,7 @@ export class BindingLifecycle implements BoundTables {
       try {
          await this.commit(apply);
       } catch (err) {
-         recordRebind("retry", "failure");
+         recordRebind("retry", "failed");
          throw err;
       }
       recordRebind("retry", "success");
@@ -1837,7 +1838,7 @@ export class BindingLifecycle implements BoundTables {
     * life, as {@link declarationLookup} is.
     */
    readonly declaringModelLookup = (sourceID: string): unknown => {
-      const declaredIn = splitSourceID(sourceID)?.url;
+      const declaredIn = parseSourceID(sourceID)?.url;
       let held: unknown;
       for (const [modelPath, model] of this.owner.models()) {
          const modelDef = model.getModelDef();
@@ -2058,7 +2059,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * A warning per bound table the bind could not read, while it is unread
-    * (`database-table-unread`).
+    * (`database-table-unreadable`).
     */
    databaseTableUnreadWarnings(): ApiPackageWarning[] {
       return warnings.databaseTableUnreadWarnings(

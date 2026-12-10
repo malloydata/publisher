@@ -10,7 +10,7 @@ import {
    keptAncestorChainOrDeclared,
 } from "./kept_ancestors";
 import { SourceMap } from "./source_map";
-import { splitSourceID } from "../domain/table_plans";
+import { parseSourceID } from "../../source_id";
 
 /**
  * F-08: the base a table-backed extension's declaration names, for one the
@@ -90,7 +90,7 @@ async function declaringModels(
          .map((entry) => mz.compile(files, { entry })),
    );
    return (sourceID) => {
-      const url = splitSourceID(sourceID)?.url;
+      const url = parseSourceID(sourceID)?.url;
       return models.find((m) => (m as { modelID?: string }).modelID === url);
    };
 }

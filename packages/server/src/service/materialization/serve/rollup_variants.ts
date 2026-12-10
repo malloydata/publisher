@@ -92,6 +92,7 @@
  * the first that answers is used.
  */
 
+import { parseSourceID } from "../../source_id";
 import type { RollupQuery } from "./rollup_gates";
 import type {
    DerivedMeasure,
@@ -165,7 +166,7 @@ import {
    rollupCompanionURLOf,
    viewNoteTexts,
 } from "../text/read_text";
-import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
+import { type RollupVariantPlan } from "../domain/table_plans";
 import { grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
@@ -1791,7 +1792,7 @@ export class RollupVariantServe {
       const servedName = servedNameOf(plan);
       // Database: import the build source from the declaring model's
       // companion, so the build manifest substitutes its table.
-      const declared = splitSourceID(plan.baseSourceID);
+      const declared = parseSourceID(plan.baseSourceID);
       const companion = declared
          ? rollupCompanionURLOf(declared.url)
          : undefined;
@@ -1979,7 +1980,7 @@ ${gateText}${overRollup}`;
       if (!modelDef) return { error: "no model" };
       const servedName = servedNameOf(plan);
       const baseDef = this.baseDefOf(plan);
-      const base = splitSourceID(plan.baseSourceID);
+      const base = parseSourceID(plan.baseSourceID);
       const companion = base ? rollupCompanionURLOf(base.url) : undefined;
       // The views the variant declares: the query's, and each a refinement
       // among them builds on (variantAdditions).
@@ -2131,7 +2132,7 @@ export function storedBuildQueryAt(
    plan: Pick<RollupVariantPlan, "baseSourceID">,
    variantDef: ModelDef | undefined,
 ): DocumentLocationLike | undefined {
-   const declared = splitSourceID(plan.baseSourceID);
+   const declared = parseSourceID(plan.baseSourceID);
    const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
    if (!companion || !variantDef) return undefined;
    const sameFile = (url: string): boolean => {
@@ -2190,7 +2191,7 @@ async function databaseRollupInOverlay(
    },
 ): Promise<string | { error: string }> {
    const { declaringURL, copyName, addFile, authorText } = ctx;
-   const base = splitSourceID(plan.baseSourceID);
+   const base = parseSourceID(plan.baseSourceID);
    const companion = base ? rollupCompanionURLOf(base.url) : undefined;
    let baseFile: string | undefined;
    try {
@@ -2774,7 +2775,7 @@ function notCompiledDetail(
 
 /** The rollup's own `sourceID`, as its build companion declares it. */
 function rollupSourceID(plan: RollupVariantPlan): string | undefined {
-   const declared = splitSourceID(plan.baseSourceID);
+   const declared = parseSourceID(plan.baseSourceID);
    const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
    return companion ? `${plan.rollupSourceName}@${companion.href}` : undefined;
 }

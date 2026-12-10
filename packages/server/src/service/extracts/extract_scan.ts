@@ -65,7 +65,9 @@ import {
    governanceRouteOf,
    routeOfNote,
    sigilLineNames,
+   routeGroup,
    unreadRouteKeys,
+   writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -77,6 +79,10 @@ import {
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
+import {
+   type PackageManifestRead,
+   readPackageManifest,
+} from "../package_manifest";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -1574,18 +1580,21 @@ function isExtractNote(text: string): boolean {
  * (or the manifest does not parse, which the package's load reports).
  */
 async function packageWindowOf(root: string): Promise<string | undefined> {
-   const text = await readIfPresent(root, path.join(root, "publisher.json"));
-   if (text === undefined) return undefined;
+   let read: PackageManifestRead;
    try {
-      const window = (
-         JSON.parse(text) as {
-            materialization?: { freshness?: { window?: unknown } };
-         }
-      ).materialization?.freshness?.window;
-      return typeof window === "string" ? window : undefined;
-   } catch {
-      return undefined;
+      read = await readPackageManifest(root);
+   } catch (error) {
+      // No manifest: no package window. Any other failure to read it throws.
+      const code = (error as { code?: unknown }).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
    }
+   if (!("manifest" in read)) return undefined;
+   const materialization = read.manifest.materialization as
+      | { freshness?: { window?: unknown } }
+      | undefined;
+   const window = materialization?.freshness?.window;
+   return typeof window === "string" ? window : undefined;
 }
 
 /**
@@ -3541,8 +3550,8 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   const metadata = tag.has("query_metadata")
-      ? readQueryMetadataGroup(tag.tag("query_metadata"))
+   const metadata = writesPath(tag, "query_metadata")
+      ? readQueryMetadataGroup(routeGroup(tag, "query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
       fail(metadata.code ?? "extract-invalid", metadata.problem);

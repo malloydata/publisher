@@ -11,7 +11,7 @@ The server's readers that act on an annotation now decide which route a note is 
 - A block `#|@ … |#` note is read like a `#@` line by every reader, as the compiler reads it. (See the breaking changes below.)
 - `compile_model` at `file` scope runs the load's materialization checks for a file whose only declaration is a bracket or block spelling (`#[rollup]`, `#|(materialize) … |#`) or an `#(extract)`.
 - A stored build's copy no longer inserts its lines inside a model-level `##|(doc) … |##` block at the top of a file.
-- A report's `notebook-givens-not-enabled` lint reads `##!` compiler flags as the compiler does, so a malformed `##!experimental.givens` no longer counts as enabling givens, and a block `##|! experimental.givens |##` does.
+- A report's `report-givens-not-enabled` lint reads `##!` compiler flags as the compiler does, so a malformed `##!experimental.givens` no longer counts as enabling givens, and a block `##|! experimental.givens |##` does.
 - A `#"` doc comment used for a title is routed by the compiler's own rule (no change for any valid note).
 
 **Breaking changes**

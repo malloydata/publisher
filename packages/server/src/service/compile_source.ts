@@ -30,20 +30,18 @@ import {
    isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
-   PackageManifestError,
    RenderTagRefusedError,
-   ServiceUnavailableError,
    UnparseableTextError,
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
+import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    safeJoinUnderRoot,
 } from "../path_safety";
-import { UNCODED_REPORT_FINDING } from "../report_metrics";
 import { lazyCounter } from "../telemetry";
 import {
    callerVisibleText,
@@ -1009,7 +1007,7 @@ function loadVerdictProblems(
          } as LogMessage;
       }),
       ...warnings.map((w) => ({
-         ...warningAsProblem(w, w.code ?? UNCODED_REPORT_FINDING),
+         ...warningAsProblem(w, w.code),
          ...(w.model ? { model: w.model } : {}),
       })),
    ];
@@ -1124,7 +1122,7 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. ` +
-               redactStorageUrls(error.message),
+               redactSecrets(error.message),
          );
       }
       // Missing file, permission, anything else: the caller named a
@@ -1497,9 +1495,8 @@ async function compileVirtualFile(
       // gated source is a schema oracle even without SQL. It gates what the
       // COMPILED final query reads, closing named-query and derivation
       // indirection the early text gate cannot see. (No boundary backstop:
-      // /compile is exempt by design.) NOT guarded by hasAuthorize(), which
-      // reads only top-level sources' own annotations and would skip a
-      // target gated solely by what it derives from. (A `source: x is gated`
+      // /compile is exempt by design.) Unguarded, so a target gated solely
+      // by what it derives from is never skipped. (A `source: x is gated`
       // alias carries the gate: only its OWN `#(authorize)` replaces it, and
       // caller text may not declare one.)
       if (queryMaterializer && gateModel) {
@@ -1760,10 +1757,7 @@ async function compilePackageDryRun(
       );
    }
    for (const warning of reportWarnings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
+      collect([warningAsProblem(warning, warning.code)], warning.model);
    }
    // What the load refuses or warns of the package's materialization
    // annotations (an unmergeable rollup, a table name that never builds).
@@ -1850,8 +1844,10 @@ async function gateReplacementOnMainThread(ctx: CompileContext): Promise<void> {
  */
 async function loadPackageInWorker(ctx: CompileContext) {
    const { source, modelName } = ctx;
-   try {
-      return await getPackageLoadPool().loadPackage({
+   // The load's own split: compile, manifest and extract declaration errors
+   // keep their 4xx, and only an infrastructure failure reads as an outage.
+   return loadOutcomeOrThrow(
+      getPackageLoadPool().loadPackage({
          upstreamSchemas: readUpstreamSchemas,
          targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
@@ -1878,26 +1874,8 @@ async function loadPackageInWorker(ctx: CompileContext) {
                  })),
               }
             : {}),
-      });
-   } catch (error) {
-      // Same split as Package.loadViaWorker: compile errors and an
-      // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A refusal (a busy
-      // database, a DuckDB instance being replaced) keeps its own 503 kind.
-      if (
-         error instanceof MalloyError ||
-         error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError ||
-         isLoadRefusal(error)
-      ) {
-         throw error;
-      }
-      throw new ServiceUnavailableError(
-         `Package compile worker unavailable: ${
-            error instanceof Error ? error.message : String(error)
-         }`,
-      );
-   }
+      }),
+   );
 }
 
 /**
@@ -1948,14 +1926,14 @@ function warningAsProblem(
    warning: Awaited<
       ReturnType<typeof Package.lintWorkerOutcome>
    >["renderTagWarnings"][number],
-   code: string,
+   code: string | undefined,
 ): LogMessage {
    return {
       severity: warning.severity ?? "warn",
       message: warning.subject
          ? `${warning.subject}: ${warning.message}`
          : warning.message,
-      code,
+      ...(code !== undefined ? { code } : {}),
    } as LogMessage;
 }
 

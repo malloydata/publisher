@@ -22,6 +22,7 @@ import {
 import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    annotationTexts,
+   isOwnDocument,
    modelAnnotations,
    notePositionKey,
    ownLevelNotes,
@@ -368,18 +369,14 @@ export function extractSourcesFromModelDef(
          ),
       );
    }
-   // The model's `##` notes, folded across imports as the `##(authorize)`
-   // refusal below reads them.
-   {
-      const folded = modelAnnotations(modelDef);
-      nearMissAuthorize.push(
-         ...collectAuthorizeNearMissesAllRoutes(
-            [...(folded.notes ?? []), ...(folded.blockNotes ?? [])].map(
-               (note) => note.text,
-            ),
-         ),
-      );
-   }
+   // The model's `##` notes at every level of its import lineage, as the
+   // `##(authorize)` refusal below reads them.
+   nearMissAuthorize.push(
+      ...collectAuthorizeNearMissesAllRoutes(
+         // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
+         annotationTexts(modelAnnotations(modelDef)) ?? [],
+      ),
+   );
    assertNoAuthorizeNearMisses(nearMissAuthorize);
 
    // See the return type's docs for these two maps.
@@ -387,11 +384,12 @@ export function extractSourcesFromModelDef(
    const attributedAuthorizeOwnNotes: AuthorizeOwnNotesMap = new Map();
 
    // Nothing reads a model's own notes for authorize, so a `##(authorize)` is
-   // always a misplacement. Folded across imports so one in an imported file
-   // is refused too. At most one finding: a `"file"` finding has no name to
-   // tell two apart.
+   // always a misplacement. Every level of the import lineage is read, so one
+   // in an imported file is refused too, whatever `##` notes the importer has.
+   // At most one finding: a `"file"` finding has no name to tell two apart.
    {
-      const fileNoteTexts = ownLevelNoteTexts(modelAnnotations(modelDef));
+      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
+      const fileNoteTexts = annotationTexts(modelAnnotations(modelDef)) ?? [];
       if (containsAuthorizeAnnotationTag(fileNoteTexts)) {
          misplacedAuthorize.push({
             kind: "file",
@@ -463,11 +461,16 @@ export function extractSourcesFromModelDef(
             ownNotesByRoute.set(route, notesForRoute);
             // The gate itself is still read by text below: it genuinely
             // applies to an inheriting entry point; only the diagnostic
-            // signal uses attribution.
+            // signal uses attribution. A note written in another file was
+            // validated by that file's own load; here it is inherited, so a
+            // gate this model's scope cannot compile (a given the import
+            // renamed) denies this entry point instead of failing the load.
             attributedOwnNotesByRoute.set(
                route,
                notesForRoute.filter(
-                  (note) => authorizeNoteDeclaredBy.get(note) === struct,
+                  (note) =>
+                     authorizeNoteDeclaredBy.get(note) === struct &&
+                     isOwnDocument(modelDef, note.at.url),
                ),
             );
          }

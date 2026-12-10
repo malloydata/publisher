@@ -208,6 +208,8 @@ export class PlanLifecycle {
     * or crash), which a retry can clear, rather than in the plan compute.
     */
    private refreshFailedTransiently = false;
+   /** Why the last derivation failed; undefined after one that succeeded. */
+   private lastFailure: string | undefined;
    /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
    private heldWithdrawn: ReadonlySet<string> = new Set();
    /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
@@ -572,6 +574,7 @@ export class PlanLifecycle {
          reportDerivedPlan(derived, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
          const record = this.recordOf(derived.packagePlan);
+         this.lastFailure = undefined;
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
             workerPlan ? "worker" : "main_thread",
@@ -581,6 +584,7 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
+         this.lastFailure = errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -663,6 +667,14 @@ export class PlanLifecycle {
          const promise = new Promise<void>((r) => (resolve = r));
          this.stale = { promise, resolve };
       }
+   }
+
+   /**
+    * Why the last derivation failed, as its error said it (unredacted);
+    * undefined when it succeeded.
+    */
+   lastDerivationError(): string | undefined {
+      return this.lastFailure;
    }
 
    lastRefreshFailedTransiently(): boolean {

@@ -415,7 +415,7 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    packageInlineFields: [
-      { name: "unset", expect: value(true) },
+      { name: "unset", expect: value(false) },
       {
          name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
@@ -434,7 +434,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "blank",
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(true),
+         expect: value(false),
       },
       {
          name: "a boolean spelling is not one of its two values, and fails",
@@ -791,6 +791,63 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(false),
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
+   ],
+   "logs.enabled": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "true",
+         env: { PUBLISHER_LOGS_ENABLED: "true" },
+         expect: value(true),
+      },
+      {
+         name: "the flag",
+         argv: ["--logs-enabled"],
+         expect: value(true),
+      },
+      {
+         name: "a misspelling fails",
+         env: { PUBLISHER_LOGS_ENABLED: "flase" },
+         expect: fails("PUBLISHER_LOGS_ENABLED"),
+      },
+   ],
+   "logs.retentionDays": [
+      { name: "unset", expect: value(30) },
+      {
+         name: "set",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "7" },
+         expect: value(7),
+      },
+      {
+         name: "the flag",
+         argv: ["--logs-retention-days", "90"],
+         expect: value(90),
+      },
+      {
+         name: "zero fails",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "0" },
+         expect: fails("PUBLISHER_LOGS_RETENTION_DAYS"),
+      },
+      {
+         name: "a fraction fails",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "1.5" },
+         expect: fails("PUBLISHER_LOGS_RETENTION_DAYS"),
+      },
+   ],
+   "logs.package.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_PACKAGE_ENABLED: "false" },
+         expect: value(false),
+      },
+   ],
+   "logs.toolArguments.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED: "false" },
+         expect: value(false),
+      },
    ],
    "mcp.configFileEnabled": [
       { name: "unset", expect: value(true) },

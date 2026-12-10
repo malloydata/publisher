@@ -50,6 +50,7 @@
  * ({@link FreshnessContext.storedTableReads}): its query never runs.
  */
 
+import { parseSourceID } from "./source_id";
 import {
    isJoined,
    isSourceDef,
@@ -2788,7 +2789,7 @@ export class InheritedFilterUnverifiedError extends Error {
                ? { text: condition.code }
                : {}),
             ...(typeof sourceID === "string"
-               ? { declaringSource: sourceID.split("@")[0] }
+               ? { declaringSource: parseSourceID(sourceID)?.name ?? sourceID }
                : {}),
             ...((declaring?.location?.url ?? at?.url)
                ? { declaringFile: declaring?.location?.url ?? at?.url }

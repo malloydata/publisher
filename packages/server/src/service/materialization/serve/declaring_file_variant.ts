@@ -27,6 +27,7 @@
  * persisted table.
  */
 
+import { parseSourceID } from "../../source_id";
 import { modelDefOf } from "../../governance/ir/compiled_model";
 import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
 import * as path from "path";
@@ -36,7 +37,6 @@ import { collectEntryPointGates } from "../../gate_classification";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { overlayKey } from "../../overlay_key";
-import { splitSourceID } from "../domain/table_plans";
 import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
@@ -333,7 +333,7 @@ export function declaringFileOf(
    sourceID: string,
    copySuffix: string,
 ): DeclaringFile {
-   const declared = splitSourceID(sourceID);
+   const declared = parseSourceID(sourceID);
    if (!declared) return { error: "no declaring file" };
    return declaringFileAt(declared.name, declared.url, copySuffix);
 }

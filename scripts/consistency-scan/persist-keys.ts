@@ -22,9 +22,16 @@
 //   storage-rewritten, a warning (still rewritten to an extract), when it
 //   names a destination, and persist-invalid or materialize-invalid when it
 //   names none; on a view or named query the load fails, persist-retired-key
-//   or materialize-retired-key. On each `#(rollup)` note, read alone: a
+//   or materialize-retired-key. `#(materialize)` on a source: a key outside
+//   its closed set, deleted or written (`-bogus`, `bogus=`), is
+//   materialize-unknown-key, and a retired one written is
+//   materialize-retired-key (readRouteTag); deleting a key it reads or has
+//   retired declares nothing. On each `#(rollup)` declaration (a line, with
+//   any line that only deletes keys beside it: routeDeclarations): a
 //   non-empty value is storage-rewritten (dropped, with a warning);
-//   `storage=""` is rollup-invalid. The retired `#(preaggregate)` and
+//   `storage=""` is rollup-invalid. On every route, a `key=` after a `-key`
+//   deleted it is annotation-deleted-key-reset, a warning
+//   (deletedKeyResets). The retired `#(preaggregate)` and
 //   `#@ preaggregate` fail the load whatever they hold, which
 //   annotation-placement.ts reports.
 // A `.malloynb` notebook is skipped: Publisher builds no table from one.
@@ -60,6 +67,7 @@ if (!checkout || dirs.length === 0) {
 const {
   reader,
   declaration,
+  annotationsOf,
   fileNotes,
   routeTag,
   noteSetting,
@@ -131,23 +139,24 @@ function scanFile(file: string, out: Finding[]): void {
         );
       }
     } else if (materialize.length > 0) {
-      const tag = routeTag(materialize, "materialize");
-      // A `-storage` leaves the key written and deleted, even under a later
-      // `storage=`: the load reads it as a storage= that is no string.
-      if (tag?.properties?.storage !== undefined && !tag.has("storage")) {
-        push(
-          noteSetting(materialize, "materialize", ["storage"]),
-          "materialize-invalid",
-          "remove every storage= and -storage line: storage= is retired",
-        );
+      for (const f of reader.readRouteTag(
+        annotationsOf(materialize),
+        "materialize",
+      ).findings) {
+        push(materialize[0], f.code, f.rewrite ?? f.message);
       }
       sourceStorage("materialize", materialize, "materialize-invalid");
     }
 
-    // Each `#(rollup)` note is its own rollup, read alone.
-    for (const note of onRoute("rollup")) {
-      const tag = routeTag([note], "rollup");
+    // Each `#(rollup)` line is its own rollup, a line that only deletes
+    // keys read with the line above it.
+    for (const rollup of reader.routeDeclarations(
+      onRoute("rollup"),
+      "rollup",
+    )) {
+      const tag = routeTag(rollup, "rollup");
       if (!tag?.has("storage")) continue;
+      const note = noteSetting(rollup, "rollup", ["storage"]);
       if (declaration.emptyStorageOf(tag)) {
         push(note, "rollup-invalid", 'remove storage="": it names nothing');
       } else {
@@ -155,6 +164,18 @@ function scanFile(file: string, out: Finding[]): void {
           note,
           "storage-rewritten",
           "remove storage=: the rollup is built in its base's own warehouse",
+        );
+      }
+    }
+
+    for (const route of new Set(group.map((n) => reader.routeOfNote(n.text)))) {
+      if (route === undefined) continue;
+      for (const f of reader.deletedKeyResets(onRoute(route), route)) {
+        const line = (f.at?.range.start.line ?? 0) + 1;
+        push(
+          group.find((n) => n.line === line) ?? group[0],
+          f.code,
+          f.rewrite ?? f.message,
         );
       }
     }

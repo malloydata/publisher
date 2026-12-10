@@ -94,7 +94,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--workload-log-store"],
       takesValue: true,
       file: "workloadLog.store",
-      now: "Publisher keeps no local copy of the access records; they go to the log only",
+      now: "the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS",
    },
    {
       key: "workloadLog.retentionDays",
@@ -102,7 +102,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--workload-log-retention-days"],
       takesValue: true,
       file: "workloadLog.retentionDays",
-      now: "Publisher keeps no local copy of the access records; they go to the log only",
+      now: "the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS",
    },
    {
       key: "workloadLog.maxRows",
@@ -110,7 +110,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--workload-log-max-rows"],
       takesValue: true,
       file: "workloadLog.maxRows",
-      now: "Publisher keeps no local copy of the access records; they go to the log only",
+      now: "the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS",
    },
    {
       key: "retrieval.egress.preset",

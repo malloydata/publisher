@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import { parseSourceID } from "../../source_id";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { errorCodeOf } from "../../../error_code";
@@ -98,6 +99,7 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   type SourceFailureCode,
    entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
@@ -152,7 +154,6 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
-import { splitSourceID } from "../domain/table_plans";
 
 /** The tier a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -1361,7 +1362,8 @@ function settleRefusals(run: InstructedRun): {
 }
 
 /** `SourceFailure.code` of an instruction no planned source resolves to. */
-export const INSTRUCTION_UNRESOLVED_CODE = "instruction_unresolved";
+export const INSTRUCTION_UNRESOLVED_CODE: SourceFailureCode =
+   "instruction_unresolved";
 
 /**
  * Fail every instruction no source in the run's plan resolved to, so each
@@ -1475,7 +1477,7 @@ function recordUnresolvedInstructions(
             sourceEntityId: key,
             sourceName:
                (instruction.sourceID !== undefined
-                  ? (splitSourceID(instruction.sourceID)?.name ??
+                  ? (parseSourceID(instruction.sourceID)?.name ??
                     instruction.sourceID)
                   : undefined) ?? key,
             method: "full",

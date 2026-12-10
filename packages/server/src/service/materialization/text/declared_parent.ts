@@ -37,7 +37,7 @@ import {
    type ParsedFile,
    type ParseNode,
 } from "../../malloy_parse_tree";
-import { splitSourceID } from "../domain/table_plans";
+import { parseSourceID } from "../../source_id";
 
 /** The grammar rules the reader walks, by the parser's rule-name table. */
 export const DECLARED_PARENT_RULES = [
@@ -265,7 +265,7 @@ export function declaredParentID(
    fileText: (url: string) => string | undefined,
    declaringModels: readonly unknown[],
 ): (DeclaredParent & { sourceID: string }) | undefined {
-   const split = splitSourceID(sourceID);
+   const split = parseSourceID(sourceID);
    if (!split) return undefined;
    const text = fileText(split.url);
    if (text === undefined) return undefined;

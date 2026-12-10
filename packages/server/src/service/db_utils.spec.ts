@@ -898,6 +898,33 @@ describe("getSchemasForConnection", () => {
    });
 
    describe("snowflake", () => {
+      it("compares a lower-case configured name as the catalog stores it", async () => {
+         const conn: ApiConnection = {
+            name: "test",
+            type: "snowflake",
+            snowflakeConnection: {
+               account: "test_account",
+               username: "user",
+               password: "pass",
+               database: "analytics",
+               schema: "public",
+            },
+         };
+         const m = mockConnection([
+            {
+               CATALOG_NAME: "ANALYTICS",
+               SCHEMA_NAME: "PUBLIC",
+               SCHEMA_OWNER: "SYSADMIN",
+            },
+         ]);
+         const schemas = await getSchemasForConnection(conn, m.conn);
+
+         expect(m.lastSQL).toContain("FROM analytics.INFORMATION_SCHEMA");
+         expect(m.lastSQL).toContain("CATALOG_NAME = 'ANALYTICS'");
+         expect(m.lastSQL).toContain("SCHEMA_NAME = 'PUBLIC'");
+         expect(schemas[0].isDefault).toBe(true);
+      });
+
       it("queries INFORMATION_SCHEMA.SCHEMATA with database filter", async () => {
          const conn: ApiConnection = {
             name: "test",

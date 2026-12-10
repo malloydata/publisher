@@ -857,6 +857,22 @@ describe("get_context discovery tiers", () => {
       expect(payload.warnings).toBeUndefined();
    });
 
+   it("a package with sources but no named queries is not reported as a curation gap for a query target", async () => {
+      const handler = captureHandler({
+         getEnvironment: async () => envWith(async () => mockPackage),
+      });
+      const payload = parse(
+         await handler({
+            search_targets: [{ target_type: "query" }],
+            scopes: [{ environment: "malloy-samples", package: "ecommerce" }],
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      const warnings = (payload.warnings ?? []).join(" ");
+      expect(warnings).not.toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no query matches");
+   });
+
    it("an unsearchable target type is not reported as a curation gap", async () => {
       // `dimensional_value` selects no kinds, so the listing is empty for a
       // reason that has nothing to do with curation -- and the package here
@@ -1883,6 +1899,19 @@ describe("get_context discovery under a lock (secure givens)", () => {
             authorize: ["'debug' in $MODE"],
          },
       ],
+      // The locks above, as the query route's evaluator decides them on
+      // secure givens alone: `plain` reads only a plain given, so it admits.
+      lockOutcome: async (
+         name: string,
+         givens: Readonly<Record<string, unknown>>,
+      ) => {
+         const roles = givens.ROLES;
+         const holds = (role: string) =>
+            Array.isArray(roles) && roles.includes(role);
+         if (name === "chart") return holds("clinician") ? "admit" : "deny";
+         if (name === "billing") return holds("billing") ? "admit" : "deny";
+         return "admit";
+      },
    };
    const handlerFor = () =>
       captureHandler({
@@ -1972,7 +2001,7 @@ describe("get_context discovery under a lock (secure givens)", () => {
       );
       expect(payload.sources).toEqual([]);
       const warnings = payload.warnings.join(" ");
-      expect(warnings).toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no dimension matches");
       expect(warnings).not.toContain("admits the givens");
    });
 
@@ -3057,6 +3086,67 @@ describe("get_context converged request shape", () => {
       ).toEqual(["customers", "orders"]);
    });
 
+   it("a query target lists named queries alone", async () => {
+      const withQuery = () =>
+         captureConverged({
+            getEnvironment: async () =>
+               envWith(async () => ({
+                  listModels: async () => [{ path: "m.malloy" }],
+                  getModel: () => ({
+                     ...convergedModel,
+                     getSourceInfos: () => [
+                        {
+                           ...convergedModel.getSourceInfos()[0],
+                           schema: {
+                              fields: [
+                                 ...convergedModel.getSourceInfos()[0].schema
+                                    .fields,
+                                 {
+                                    kind: "view",
+                                    name: "revenue_by_category",
+                                    annotations: [
+                                       "#(doc) Revenue broken down by category.",
+                                    ],
+                                 },
+                              ],
+                           },
+                        },
+                        convergedModel.getSourceInfos()[1],
+                     ],
+                     getQueries: () => [
+                        {
+                           name: "revenue_rollup",
+                           sourceName: "orders",
+                           annotations: ["#(doc) Revenue rolled up."],
+                        },
+                     ],
+                  }),
+               })),
+         });
+      // Ranking a query target is engine.spec.ts's; this is the listing.
+      const queries = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "query" }],
+               scopes: scope,
+            }),
+         ),
+      );
+      expect(queries.map((e) => `${e.entity_type}:${e.name}`)).toEqual([
+         "query:revenue_rollup",
+      ]);
+      // A view target keeps covering both.
+      const views = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "view" }],
+               scopes: scope,
+            }),
+         ),
+      ).map((e) => e.name);
+      expect(views.sort()).toEqual(["revenue_by_category", "revenue_rollup"]);
+   });
+
    it("narrows to one source when the scope names it", async () => {
       const payload = parse(
          await handler()({
@@ -3409,10 +3499,7 @@ describe("list_packages", () => {
       expect(environments[0].error).toBe("the store exploded");
    });
 
-   it("reports a non-Error throwable without inventing 'Unknown error'", async () => {
-      // The old per-site `error instanceof Error ? error.message : "Unknown
-      // error"` turned a thrown string into exactly the unhelpful text this
-      // tool's callers reported. classifyToolError stringifies it instead.
+   it("generalizes a non-Error throwable, as the HTTP side does", async () => {
       const handler = listHandler({
          listEnvironments: async () => {
             throw "the store exploded";
@@ -3420,9 +3507,9 @@ describe("list_packages", () => {
       });
       const result = await handler({});
       const parsed = parse(result);
-      expect(parsed.error).toContain("the store exploded");
-      expect(parsed.error).not.toContain("Unknown error");
-      expect(textBlock(result)).toContain("the store exploded");
+      expect(parsed.error).toContain("listPackages");
+      expect(parsed.error).not.toContain("the store exploded");
+      expect(textBlock(result)).not.toContain("the store exploded");
    });
 
    it("surfaces a total failure as a tool error, with suggestions", async () => {
@@ -3434,9 +3521,10 @@ describe("list_packages", () => {
       const result = await handler({});
       expect(result.isError).toBe(true);
       const parsed = parse(result);
-      expect(parsed.error).toContain("storage is unavailable");
+      // An unrecognized error is generalized, as the HTTP side answers it.
+      expect(parsed.error).not.toContain("storage is unavailable");
       expect(parsed.suggestions.length).toBeGreaterThan(0);
-      expect(textBlock(result)).toContain("storage is unavailable");
+      expect(textBlock(result)).not.toContain("storage is unavailable");
       // The envelope is this tool's, not get_context's: the same empty
       // `environments` the success path answers with, and an error that
       // names the operation that failed.

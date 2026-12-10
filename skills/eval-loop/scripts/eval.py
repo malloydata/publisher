@@ -25,7 +25,7 @@
   python3 eval.py export   --set <set-dir> --label baseline-01   # a run as CSV tables to share
   python3 eval.py import-run --set <set-dir> --from <dir>         # a run rebuilt from those tables
   python3 eval.py ingest   --set <set-dir> --turns t.jsonl --queries q.jsonl   # production logs into the history tables
-  python3 eval.py local-history --set <set-dir> --publisher-db <root>/publisher.db --builds --out d/  # a local Publisher's history, for ingest
+  python3 eval.py local-history --set <set-dir> --publisher http://localhost:4000 --out d/  # a local Publisher's history, for ingest (--log <root>/publisher.log for a server without the logs store)
   python3 eval.py judge-sample pick --set <set-dir> --label prod-01   # draw production turns to judge; `collect` keeps the verdicts
   python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
   python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production

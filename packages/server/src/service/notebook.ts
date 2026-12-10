@@ -955,7 +955,7 @@ export function readMarkdownBlocks(
 }
 
 /** The code of the finding for a linear report whose cells the reader refuses. */
-export const CELLS_UNREADABLE = "notebook-cells-unreadable";
+export const CELLS_UNREADABLE = "report-cells-unreadable";
 
 /** The reader's refusal as a compile problem at its line, wherever it is reported. */
 export function cellsUnreadableProblem(

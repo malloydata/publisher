@@ -169,7 +169,7 @@ describe("VersionRepository", () => {
          contentHash: "hash-1.0.0",
          sourceLocation: "/src/1.0.0",
          manifestPath: "gs://m/1.json",
-         archiveStatus: "unarchive",
+         archived: false,
          archivedAt: null,
          demotedAt: null,
          description: "release 1.0.0",
@@ -320,7 +320,7 @@ describe("VersionRepository", () => {
          repo.setLatestVersion(ENV_ID, PKG, "9.0.0"),
          "VERSION_NOT_FOUND",
       );
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "2.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "2.0.0", true);
       await expectReason(
          repo.setLatestVersion(ENV_ID, PKG, "2.0.0"),
          "VERSION_ARCHIVED",
@@ -333,29 +333,24 @@ describe("VersionRepository", () => {
       await repo.commitPublish(newVersion("1.0.0"), always);
       await repo.commitPublish(newVersion("2.0.0"), always);
 
-      const archived = await repo.setVersionArchiveStatus(
+      const archived = await repo.setVersionArchived(
          ENV_ID,
          PKG,
          "1.0.0",
-         "archive",
+         true,
       );
-      expect(archived.archiveStatus).toBe("archive");
+      expect(archived.archived).toBe(true);
       expect(archived.archivedAt).toBeInstanceOf(Date);
-      const again = await repo.setVersionArchiveStatus(
-         ENV_ID,
-         PKG,
-         "1.0.0",
-         "archive",
-      );
+      const again = await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       expect(again).toEqual(archived);
 
-      const restored = await repo.setVersionArchiveStatus(
+      const restored = await repo.setVersionArchived(
          ENV_ID,
          PKG,
          "1.0.0",
-         "unarchive",
+         false,
       );
-      expect(restored.archiveStatus).toBe("unarchive");
+      expect(restored.archived).toBe(false);
       expect(restored.archivedAt).toBeNull();
    });
 
@@ -365,21 +360,21 @@ describe("VersionRepository", () => {
       // Under explicit promotion there may be no latest at all; the last
       // version in service is still kept.
       await expectReason(
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true),
          "VERSION_IS_LAST_ACTIVE",
       );
 
       await repo.commitPublish(newVersion("2.0.0"), always);
       await expectReason(
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "2.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "2.0.0", true),
          "VERSION_IS_LATEST",
       );
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
-      expect((await repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archiveStatus).toBe(
-         "unarchive",
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
+      expect((await repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archived).toBe(
+         false,
       );
       await expectReason(
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "9.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "9.0.0", true),
          "VERSION_NOT_FOUND",
       );
    });
@@ -417,11 +412,11 @@ describe("VersionRepository", () => {
          repo.deleteVersion(ENV_ID, PKG, "2.0.0"),
          "VERSION_IS_LATEST",
       );
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       await repo.commitPublish(newVersion("3.0.0"), never);
       // 2.0.0 is latest, 3.0.0 is in service, 1.0.0 is archived.
       const archived = await repo.deleteVersion(ENV_ID, PKG, "1.0.0");
-      expect(archived.version.archiveStatus).toBe("archive");
+      expect(archived.version.archived).toBe(true);
       expect(archived.wasLast).toBe(false);
 
       // Explicit promotion: no latest. With an archived version left, the
@@ -429,14 +424,14 @@ describe("VersionRepository", () => {
       const other = await freshRepo();
       await other.repo.commitPublish(newVersion("1.0.0"), never);
       await other.repo.commitPublish(newVersion("2.0.0"), never);
-      await other.repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await other.repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       await expectReason(
          other.repo.deleteVersion(ENV_ID, PKG, "2.0.0"),
          "VERSION_IS_LAST_ACTIVE",
       );
       expect(
-         (await other.repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archiveStatus,
-      ).toBe("unarchive");
+         (await other.repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archived,
+      ).toBe(false);
    });
 
    it("deletes a package left with no versions: its row, runs and ledger, keeping its versions' own auto-runs for their reclaim", async () => {
@@ -796,8 +791,8 @@ describe("VersionRepository", () => {
       await repo.commitPublish(newVersion("1.0.0"), never);
       await repo.commitPublish(newVersion("2.0.0"), never);
       const outcomes = await Promise.allSettled([
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive"),
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "2.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true),
+         repo.setVersionArchived(ENV_ID, PKG, "2.0.0", true),
       ]);
       expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
       const refused = outcomes.find((o) => o.status === "rejected") as
@@ -807,7 +802,7 @@ describe("VersionRepository", () => {
          "VERSION_IS_LAST_ACTIVE",
       );
       const active = (await repo.listVersions(ENV_ID, PKG)).filter(
-         (v) => v.archiveStatus === "unarchive",
+         (v) => !v.archived,
       );
       expect(active).toHaveLength(1);
    });

@@ -19,17 +19,19 @@
  * table again. A read whose catalog query or connection failed is retried
  * with backoff, within one read's timeout. A read that still fails keeps the
  * table's last reading, so a transient failure never moves an address; with
- * none, the table reads `read_failed`, and the plan refuses each source that
+ * none, the table reads what failed (`connection_failed`, `timed_out`,
+ * `catalog_query_failed`, `not_read`), and the plan refuses each source that
  * reads it (`upstream_unread`) rather than address it, until a read
- * succeeds. A table the dialect gives no catalog to read reads `no_catalog`,
+ * succeeds. A table the dialect gives no catalog to read reads `unparseable`,
  * one the catalog does not hold `not_found`, and an unqualified name it holds
  * in more than one schema `ambiguous`: each a stable fold. Never throws.
  */
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { redactDriverText } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReading,
    type UpstreamTable,
@@ -82,14 +84,14 @@ export async function readUpstreamSchemas(args: {
    /** Overrides the catalog read's timeout (a test's). */
    timeoutMs?: number;
    /**
-    * False reads a table whose read still fails as `read_failed` even when
+    * False reads a table whose read still fails as failed even when
     * an earlier reading of it is known, for a caller that must tell a table
     * it read from one it could not (`Package.withdrawChangedUpstreams`).
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;
    /**
-    * Filled with each table that reads `read_failed`, by key: whether the
+    * Filled with each table whose read failed, by key: whether the
     * failure was a transient database error, and the driver's message
     * (redacted), for a caller that treats the two apart.
     */
@@ -109,7 +111,7 @@ export async function readUpstreamSchemas(args: {
          connections.set(name, undefined);
          connectionFailures.set(name, {
             transient: isTransientDatabaseError(err),
-            detail: redactDriverText(
+            detail: redactSecrets(
                err instanceof Error ? err.message : String(err),
             ),
          });
@@ -121,7 +123,7 @@ export async function readUpstreamSchemas(args: {
       if (!connections.get(table.connectionName)) {
          const failure = connectionFailures.get(table.connectionName);
          out[key] = {
-            unread: "read_failed",
+            unread: "connection_failed",
             ...(failure?.detail !== undefined
                ? { detail: failure.detail }
                : {}),
@@ -179,7 +181,7 @@ export async function readUpstreamSchemas(args: {
       { reading: read, reason, transient, detail }: TableRead,
       into: Record<string, UpstreamSchemaReading>,
    ): void {
-      if ("unread" in read && read.unread === "read_failed") {
+      if ("unread" in read && isFailedRead(read.unread)) {
          args.failures?.set(t.key, {
             transient: transient === true,
             ...(detail !== undefined ? { detail } : {}),
@@ -193,7 +195,7 @@ export async function readUpstreamSchemas(args: {
             dialect: connections.get(t.table.connectionName)!.dialectName,
          };
          readings.set(t.cached, reading);
-      } else if (reading.unread === "read_failed") {
+      } else if (isFailedRead(reading.unread)) {
          const last = keepLast ? readings.get(t.cached) : undefined;
          logger.warn(
             last
@@ -229,7 +231,7 @@ interface TableRead {
    detail?: string;
 }
 
-/** Why a table read `read_failed` ({@link readUpstreamSchemas}'s `failures`). */
+/** Why a table's read failed ({@link readUpstreamSchemas}'s `failures`). */
 export interface UpstreamReadFailure {
    transient: boolean;
    detail?: string;
@@ -273,7 +275,7 @@ async function readOnce(
          out.set(key, {
             reading,
             ...("unread" in reading ? { reason: "describe_failed" } : {}),
-            retryable: "unread" in reading && reading.unread === "read_failed",
+            retryable: "unread" in reading && isFailedRead(reading.unread),
             ...(transient ? { transient } : {}),
             ...(detail !== undefined ? { detail } : {}),
          });
@@ -291,7 +293,7 @@ async function readOnce(
             retryable: false,
          });
       } else if (observed?.unread === "unparseable") {
-         out.set(key, { reading: { unread: "no_catalog" }, retryable: false });
+         out.set(key, { reading: { unread: "unparseable" }, retryable: false });
       } else if (
          observed?.unread === "not_found" ||
          observed?.unread === "ambiguous"
@@ -304,7 +306,7 @@ async function readOnce(
       } else {
          const reason = observed?.unread ?? "not_read";
          out.set(key, {
-            reading: { unread: "read_failed" },
+            reading: { unread: reason },
             reason,
             ...(observed && "transient" in observed && observed.transient
                ? { transient: true }
@@ -336,14 +338,15 @@ async function describeRelation(
    detail?: string;
 }> {
    let timer: ReturnType<typeof setTimeout> | undefined;
+   let timedOut = false;
    try {
       const result = await Promise.race([
          connection.runSQL(describe, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-               () => reject(new Error("the describe timed out")),
-               timeoutMs,
-            );
+            timer = setTimeout(() => {
+               timedOut = true;
+               reject(new Error("the describe timed out"));
+            }, timeoutMs);
          }),
       ]);
       const columns = (result.rows as Record<string, unknown>[])
@@ -353,7 +356,10 @@ async function describeRelation(
          }))
          .filter((c) => c.name !== "" && c.nativeType !== "");
       return {
-         reading: columns.length > 0 ? { columns } : { unread: "read_failed" },
+         reading:
+            columns.length > 0
+               ? { columns }
+               : { unread: "catalog_query_failed" },
       };
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
@@ -365,7 +371,7 @@ async function describeRelation(
          code: errorCodeOf(err),
       });
       return {
-         reading: { unread: "read_failed" },
+         reading: { unread: timedOut ? "timed_out" : "catalog_query_failed" },
          transient: isTransientDatabaseError(err),
          detail: err instanceof Error ? err.message : String(err),
       };

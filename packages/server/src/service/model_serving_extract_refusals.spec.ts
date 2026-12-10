@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    BadRequestError,
+   ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
@@ -63,6 +64,7 @@ describe("a query an extract refuses at serve time", () => {
       ],
       ["refinement", new ExtractRefinementRefusedError("x", declaredBy)],
       ["timezone", new ExtractTimezoneRefusedError(declaredBy, "d_month")],
+      ["catalog_unreadable", new ExtractCatalogUnreadableError("x")],
    ];
 
    for (const [reason, error] of ROWS) {
