@@ -1919,8 +1919,10 @@ export class Model {
       sourceName?: string,
       queryName?: string,
       query?: string,
-      /** More author text whose declarations count as derivation edges: the
-       *  notebook cells before this one. Never caller text. */
+      /** More text whose declarations count as derivation edges: the
+       *  notebook cells before this one, or a document's readable definition
+       *  cells on /compile. A name it declares only defers to the compiled
+       *  check; it never clears one. */
       derivationContext?: string,
    ): "cleared" | "deferred" {
       // No surface or "all": everything compiled stays queryable.

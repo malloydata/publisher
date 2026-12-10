@@ -1243,7 +1243,7 @@ async function compileAppendDocument(
       source,
       modelName: ctx.modelName,
       gates: {
-         text: (text) =>
+         text: (text, definitions) =>
             gate && exact
                ? denyHiddenAsNotQueryable(
                     () => {
@@ -1251,6 +1251,7 @@ async function compileAppendDocument(
                           undefined,
                           undefined,
                           text,
+                          definitions || undefined,
                        );
                     },
                     () =>
