@@ -52,7 +52,7 @@ import {
    refusedOnLockedInstance,
    runAsInternalStatement,
 } from "../../duckdb_lockdown";
-import { sqlString, TablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import {
    type BigQueryFieldPath,
    bigqueryColumnCollation,
@@ -82,6 +82,7 @@ import {
    readsTableMetadata,
    readsThroughDuckDBGate,
    relationKindRead,
+   sqlString,
    type StatsNumbers,
    tableStatsRead,
 } from "./warehouse_sql";

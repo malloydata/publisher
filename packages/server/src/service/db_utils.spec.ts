@@ -1736,7 +1736,6 @@ describe("SQL escaping and identifier validation", () => {
             "'x\\\\\\' OR 1=1 #'",
          );
       }
-      // MySQL keeps its spelling, byte for byte.
       expect(sqlLiteralForType("x\\' OR 1=1 #", "mysql")).toBe(
          "'x\\\\'' OR 1=1 #'",
       );

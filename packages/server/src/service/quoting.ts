@@ -119,8 +119,7 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
  * own literal for the dialect (`Dialect.sqlLiteralString`), which also writes
  * a control character escaped (Postgres and DuckDB `E'a\nb'`, Trino
  * `U&'a\000Ab'`, BigQuery, Snowflake and Databricks `'a\nb'`, SQL Server
- * `(N'a' + CHAR(10) + N'b')`). MySQL is written by {@link mysqlString}. A
- * dialect Publisher does not register doubles the quote.
+ * `(N'a' + CHAR(10) + N'b')`). Any other dialect doubles the quote.
  *
  * On SQL Server a value holding a line break is an expression, not a
  * literal; where the SQL takes a constant only (an `EXEC` argument), use
@@ -128,9 +127,10 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
  */
 export function sqlString(value: string, dialect: string): string {
    const known = registeredDialect(dialect);
-   if (known === undefined) return doubledQuoteString(value);
-   // MALLOY-GAP(unfiled): getDialect("mysql").sqlLiteralString
-   if (known === "mysql") return mysqlString(value);
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect
+   if (known === undefined || known === "mysql") {
+      return doubledQuoteString(value);
+   }
    return getDialect(known).sqlLiteralString(value);
 }
 
@@ -145,22 +145,6 @@ export function sqlStringConstant(value: string, dialect: string): string {
    return registeredDialect(dialect) === "sqlserver"
       ? `N${doubledQuoteString(value)}`
       : sqlString(value, dialect);
-}
-
-/**
- * A MySQL string that reads the same whatever the session's sql_mode. MySQL
- * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
- * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
- * `a\b` in one and `a\\b` in the other, and a probe written that way misses
- * the table it is looking for. A value holding one is therefore written as
- * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
- * no backslash; any other value is a plain literal with its quotes doubled,
- * which both modes read alike.
- */
-function mysqlString(value: string): string {
-   if (!value.includes("\\")) return doubledQuoteString(value);
-   const pieces = value.split("\\").map(doubledQuoteString);
-   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
 }
 
 /** A SQL string literal with its single quotes doubled, in any dialect. */

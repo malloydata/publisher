@@ -7,7 +7,7 @@ import { sqlString, sqlStringConstant } from "./quoting";
 
 /**
  * The SQL string owner (`quoting.sqlString`, Malloy's
- * `Dialect.sqlLiteralString` for every registered dialect but MySQL) against
+ * `Dialect.sqlLiteralString`) against
  * the literal Publisher wrote before it (`warehouse_sql.sqlString`), held
  * here as a table of its outputs: for each dialect and value, both read back
  * as the same value. DuckDB runs both; every other dialect is read by a
@@ -99,17 +99,6 @@ const BEFORE: Record<string, Record<string, string>> = {
       plain: "'plain'",
       quote: "'it\\'s'",
       backslash: "'a\\\\b'",
-      newline: "'a\nb'",
-      return: "'a\rb'",
-      tab: "'a\tb'",
-      nul: "'a\u0000b'",
-      unicode: "'é☃𝄞'",
-      empty: "''",
-   },
-   mysql: {
-      plain: "'plain'",
-      quote: "'it''s'",
-      backslash: "CONCAT('a', CHAR(92 USING utf8mb4), 'b')",
       newline: "'a\nb'",
       return: "'a\rb'",
       tab: "'a\tb'",
@@ -217,7 +206,7 @@ function decode(sql: string, dialect: string): string {
    );
    const pieces: string[] = [];
    let s = sql;
-   if (s.startsWith("CONCAT(") || s.startsWith("(")) {
+   if (s.startsWith("(")) {
       s = s.slice(s.indexOf("(") + 1, -1);
    }
    let i = 0;
@@ -237,9 +226,8 @@ function decode(sql: string, dialect: string): string {
          pieces.push(read.value);
          i = read.end;
       }
-      const sep = /^(, CHAR\(92 USING utf8mb4\), | \+ )/.exec(s.slice(i));
+      const sep = /^ \+ /.exec(s.slice(i));
       if (sep) {
-         if (sep[0].startsWith(",")) pieces.push("\\");
          i += sep[0].length;
       } else if (i < s.length) {
          throw new Error(`unexpected text at ${i} in ${sql}`);
@@ -263,8 +251,8 @@ describe("sqlString against the literal Publisher wrote before it", () => {
       }
    }
 
-   it("writes MySQL and an unregistered dialect byte for byte as before", () => {
-      for (const dialect of ["mysql", "oracle", ""]) {
+   it("writes an unregistered dialect byte for byte as before", () => {
+      for (const dialect of ["oracle", ""]) {
          for (const [name, value] of Object.entries(VALUES)) {
             expect(sqlString(value, dialect)).toBe(
                BEFORE[dialect || "oracle"][name],

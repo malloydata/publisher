@@ -34,7 +34,7 @@ import {
 } from "../domain/watermark";
 import {
    quoteIdentifier,
-   sqlString,
+   sqlString as dialectString,
    sqlStringConstant,
    TablePath,
    UnquotableIdentifierError,
@@ -65,6 +65,43 @@ import {
  */
 function unregistered(knownDialect: undefined): void {
    void knownDialect;
+}
+
+// ---------------------------------------------------------------------------
+// String literals.
+// ---------------------------------------------------------------------------
+
+/**
+ * A SQL string for `dialect`, as the marks and their probes write one: a
+ * literal, except a MySQL value holding a backslash, which is an expression
+ * (see {@link mysqlString}). Every other dialect takes the one owner's
+ * literal ({@link dialectString}).
+ */
+export function sqlString(value: string, dialect: string): string {
+   return registeredDialect(dialect) === "mysql"
+      ? mysqlString(value)
+      : dialectString(value, dialect);
+}
+
+/**
+ * A MySQL string that reads the same whatever the session's sql_mode. MySQL
+ * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
+ * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
+ * `a\b` in one and `a\\b` in the other, and a probe written that way misses
+ * the table it is looking for. A value holding one is therefore written as
+ * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
+ * no backslash; any other value is a plain literal with its quotes doubled,
+ * which both modes read alike.
+ */
+function mysqlString(value: string): string {
+   if (!value.includes("\\")) return doubledQuoteString(value);
+   const pieces = value.split("\\").map(doubledQuoteString);
+   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
+}
+
+/** A SQL string literal with its single quotes doubled, in any dialect. */
+function doubledQuoteString(value: string): string {
+   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
@@ -698,7 +735,7 @@ export function targetColumnsProbeSql(
       // resolves the name the build created: a bare name in the session's
       // catalog and schema; `a.b` a schema of the session's catalog, else a
       // catalog's default schema; `a.b.c` a catalog, schema and table.
-      const lit = (v: string) => sqlString(v, dialect);
+      const lit = (v: string) => dialectString(v, dialect);
       const table = lit(segments[segments.length - 1]);
       const where =
          segments.length >= 3
@@ -727,7 +764,7 @@ export function targetColumnsProbeSql(
       // the same table name.
       const schema =
          segments.length >= 2
-            ? sqlString(segments[segments.length - 2], dialect)
+            ? dialectString(segments[segments.length - 2], dialect)
             : "current_schema()";
       // Snowflake's information_schema is per-DATABASE, so a database-qualified
       // name must probe that database's view; Postgres cannot cross databases,
@@ -741,7 +778,7 @@ export function targetColumnsProbeSql(
          `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
            FROM ${infoSchema}
            WHERE table_schema = ${schema}
-             AND table_name = ${sqlString(table, dialect)}
+             AND table_name = ${dialectString(table, dialect)}
            ORDER BY ordinal_position`,
       );
    }
@@ -755,7 +792,7 @@ export function targetColumnsProbeSql(
       .join(".");
    return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM ${container}.INFORMATION_SCHEMA.COLUMNS
-              WHERE table_name = ${sqlString(table, dialect)}
+              WHERE table_name = ${dialectString(table, dialect)}
               ORDER BY ordinal_position`;
 }
 
