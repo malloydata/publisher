@@ -48,7 +48,8 @@ every load. The error names the file, the line and, where there is one, the exac
 gave the table, so after the rewrite the table is rebuilt once under its new name, and a later
 auto-run reclaims the old one under [the rename rule](materialization.md#the-rename-rule): a
 host-instructed run never does, and none does while a run still in progress or a run of another
-serving line names the old table, or while a source the package serves may be at its name (#2381).
+serving line names the old table, while a source the package serves may be at its name, or while
+another of the rule's guards holds (#2381).
 The other preaggregate rewrites plan the same rollup at the
 same table name, so nothing rebuilds. The full mapping is in
 [materialization-migration.md](materialization-migration.md#preaggregate).

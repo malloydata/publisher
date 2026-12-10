@@ -593,7 +593,8 @@ table, which joins its parts with `__`, so the table is renamed and rebuilt once
 name, and a later auto-run reclaims the old one under
 [the rename rule](materialization.md#the-rename-rule): a host-instructed run never does, and none
 does while a run still in progress or a run of another serving line names the old table, or while a
-source the package serves may be at its name. A `#(rollup)` with no
+source the package serves may be at its name, or while another of the rule's guards holds. A
+`#(rollup)` with no
 `name=` takes its base's `name=` container. A query the rollup answers reports
 `servedBy.kind: "rollup"`.
 [preaggregation.md](preaggregation.md#rollup-materialization-v2) has the full list of rules.
