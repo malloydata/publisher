@@ -770,9 +770,7 @@ function overriddenAfter(
  * Whether a payload deletes (`-query_metadata.<name>`) or sets
  * (`query_metadata.<name>=`) the property `name`.
  */
-function queryMetadataOverride(
-   name: string,
-): (payload: string) => boolean {
+function queryMetadataOverride(name: string): (payload: string) => boolean {
    const key = `query_metadata\\.${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
    const deletes = new RegExp(`(^|\\s)-${key}(?=\\s|$)`);
    const sets = new RegExp(`(^|\\s)${key}\\s*=`);
