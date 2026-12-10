@@ -525,6 +525,12 @@ interface RunInstructions {
    rebuiltToVerify?: ReadonlySet<string>;
    /** The extract generations the run builds, in the extract lane. */
    extracts: ExtractBuildOrder[];
+   /**
+    * A standalone run of named sources: every entry of the most recent
+    * manifest it neither builds nor carries itself (extracts included),
+    * carried forward as it is, so what serves keeps serving. Empty otherwise.
+    */
+   untouched?: Record<string, ManifestEntry>;
 }
 
 /** What the instructed build returned. */
@@ -1067,7 +1073,17 @@ export class MaterializationService {
       // An extract plan still being made refuses the run before it starts,
       // retryably (503, Retry-After): a standalone run builds the extracts
       // it names, and instructions are checked against it.
-      pkg.getExtractPlan?.();
+      const extractPlan = pkg.getExtractPlan?.() ?? [];
+      // A standalone run of named sources builds only what it names: a name
+      // the package does not declare would build nothing and read as done.
+      if (!orchestrated && options.sourceNames?.length) {
+         refuseUnknownSourceNames(
+            options.sourceNames,
+            pkg.getBuildPlan(),
+            extractPlan,
+            packageName,
+         );
+      }
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
          // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
@@ -1729,6 +1745,7 @@ export class MaterializationService {
       let carried: Record<string, ManifestEntry>;
       let derivedRefused: Record<string, RefusedSource> = {};
       let clearedTiers: ReadonlyMap<string, EligibilityTier> | undefined;
+      let untouched: Record<string, ManifestEntry> | undefined;
       if (orchestrated) {
          // An extract's instructions build in the extract lane
          // (extractOrders).
@@ -1768,6 +1785,9 @@ export class MaterializationService {
             id,
             reader,
          );
+         // A run of named sources writes a whole manifest all the same:
+         // what it does not touch is carried forward from this one.
+         if (opts.sourceNames?.length) untouched = priorEntries;
          // Each incremental source's newest entry, over the bound
          // manifest's: a run of some sources binds a manifest naming only
          // those, while an extension's last read and its parent's last
@@ -1889,6 +1909,7 @@ export class MaterializationService {
             );
          }
       }
+      const extracts = await this.extractOrders(run, target);
       return {
          instructions,
          carried,
@@ -1896,7 +1917,18 @@ export class MaterializationService {
          cleared: clearedTiers,
          renamed,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
-         extracts: await this.extractOrders(run, target),
+         extracts,
+         ...(untouched
+            ? {
+                 untouched: untouchedEntries(
+                    untouched,
+                    carried,
+                    instructions,
+                    extracts,
+                    target,
+                 ),
+              }
+            : {}),
       };
    }
 
@@ -2036,6 +2068,14 @@ export class MaterializationService {
       derived: RunInstructions,
       built: InstructedBuildResult,
    ): Promise<InstructedBuildResult> {
+      // A run of named sources carries forward what it did not touch,
+      // beneath what it built.
+      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
+         built = {
+            ...built,
+            entries: { ...derived.untouched, ...built.entries },
+         };
+      }
       if (derived.extracts.length === 0) return built;
       const { environment } = target;
       const extracts = await buildExtracts(derived.extracts, {
@@ -2776,4 +2816,64 @@ export function incompatibleTablesOf(
       "function"
       ? pkg.incompatibleTables(prior)
       : new Set(Object.keys(prior ?? {}));
+}
+
+/**
+ * Refuse (400) a standalone run's `sourceNames` that name nothing the
+ * package declares: a planned or refused source of its build plan, or an
+ * extract's query. Not checked while the plan is unavailable, which the run
+ * reports itself.
+ */
+function refuseUnknownSourceNames(
+   sourceNames: readonly string[],
+   plan: {
+      sources?: Readonly<Record<string, { name: string }>>;
+      refusedSources?: Readonly<Record<string, { name: string }>>;
+   } | null,
+   extracts: readonly { queryName: string }[],
+   packageName: string,
+): void {
+   if (!plan) return;
+   const known = new Set<string>([
+      ...Object.values(plan.sources ?? {}).map((s) => s.name),
+      ...Object.values(plan.refusedSources ?? {}).map((s) => s.name),
+      ...extracts.map((e) => e.queryName),
+   ]);
+   const unknown = [...new Set(sourceNames)].filter((n) => !known.has(n));
+   if (unknown.length === 0) return;
+   throw new BadRequestError(
+      `sourceNames names ${unknown.length === 1 ? "a source" : "sources"} package ${packageName} does not declare: ${unknown.map((n) => `"${n}"`).join(", ")}. Name a persist, #(materialize) or rollup source of its build plan, or an extract's query.`,
+   );
+}
+
+/**
+ * Of `prior` (the most recent manifest's entries), those a run of named
+ * sources leaves as they are: not carried or rebuilt by its instructions,
+ * not an extract it builds, and still at an address the package plans (a
+ * source of its build plan, or an extract it declares), so nothing it no
+ * longer declares is carried.
+ */
+function untouchedEntries(
+   prior: Readonly<Record<string, ManifestEntry>>,
+   carried: Readonly<Record<string, ManifestEntry>>,
+   instructions: readonly BuildInstruction[],
+   extracts: readonly ExtractBuildOrder[],
+   target: RunTarget,
+): Record<string, ManifestEntry> {
+   const touched = new Set<string>([
+      ...Object.keys(carried),
+      ...instructions.map((i) => i.sourceEntityId),
+      ...extracts.map((e) => e.planned.sourceEntityId),
+   ]);
+   const planned = new Set<string>([
+      ...Object.values(target.pkg.getBuildPlan()?.sources ?? {}).map(
+         (s) => s.sourceEntityId,
+      ),
+      ...(target.pkg.getExtractPlan?.() ?? []).map((e) => e.sourceEntityId),
+   ]);
+   return Object.fromEntries(
+      Object.entries(prior).filter(
+         ([address]) => !touched.has(address) && planned.has(address),
+      ),
+   );
 }

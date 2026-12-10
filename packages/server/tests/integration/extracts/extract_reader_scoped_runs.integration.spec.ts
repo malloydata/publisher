@@ -163,3 +163,100 @@ query: mq is pg.table('public.orders') -> { group_by: name }
       );
    });
 });
+
+describe.skipIf(!URL)("a standalone run of named sources", () => {
+   let x: ExtractEnvironment;
+   const PKG = "scoped";
+
+   beforeAll(async () => {
+      x = await openExtractEnvironment({
+         postgresUrl: URL!,
+         postgresOrigin: true,
+      });
+      await x.origin(
+         "CREATE TABLE public.orders (id bigint primary key, name text, amount numeric(12,2))",
+         "INSERT INTO public.orders VALUES (1, 'a', 10.00), (2, 'b', 20.00)",
+      );
+      expect(
+         await x.addPackage(PKG, {
+            "m.malloy": `${HEAD}#(extract) into="credible.sc_q" freshness.window="1h"
+query: sc_q is pg.table('public.orders') -> { select: id, name, amount }
+source: reader is sc_q extend { measure: revenue is amount.sum() }
+#(materialize) name="sc_other"
+source: other is pg.table('public.orders') extend { measure: total is amount.sum() }
+#(materialize) name="sc_refused"
+source: refusedmat is reader extend { measure: total is amount.sum() }
+`,
+         }),
+      ).toBe(undefined);
+      expect((await x.build(PKG)).status).toBe("MANIFEST_FILE_READY");
+   });
+
+   afterAll(async () => {
+      await x?.close();
+   });
+
+   /** How each source answers now: its rows' total and where it was served from. */
+   const answers = async () => {
+      const out: Record<string, unknown> = {};
+      for (const source of ["reader", "other"]) {
+         const outcome = await x.run(
+            PKG,
+            "m.malloy",
+            `run: ${source} -> { aggregate: c is count() }`,
+         );
+         out[source] =
+            "answer" in outcome && outcome.answer
+               ? [
+                    Number((outcome.answer.rows as { c: unknown }[])[0]?.c),
+                    outcome.answer.servedBy,
+                 ]
+               : outcome;
+      }
+      return out;
+   };
+   const SERVING = {
+      reader: [2, "extract"],
+      other: [2, "materialized"],
+   };
+
+   it("serves the extract and the stored table after a full run", async () => {
+      expect(await answers()).toEqual(SERVING);
+   });
+
+   it("keeps the extract's readers and every other stored table serving after a run of an unrelated source", async () => {
+      const run = await x.build(PKG, {
+         sourceNames: ["other"],
+         forceRefresh: true,
+      });
+      expect(run.status).toBe("MANIFEST_FILE_READY");
+      const names = Object.values(
+         (run.manifest as { entries?: Record<string, { sourceName?: string }> })
+            ?.entries ?? {},
+      )
+         .map((e) => e.sourceName)
+         .sort();
+      expect(names).toEqual(["other", "sc_q"]);
+      expect(await answers()).toEqual(SERVING);
+   });
+
+   it("changes nothing when it names only a refused source", async () => {
+      const run = await x.build(PKG, { sourceNames: ["refusedmat"] });
+      expect(run.status).toBe("MANIFEST_FILE_READY");
+      expect(await answers()).toEqual(SERVING);
+   });
+
+   it("refuses a name the package does not declare, a 400 naming it", async () => {
+      const refused = await x
+         .build(PKG, { sourceNames: ["other", "nope"] })
+         .then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+      expect(refused?.constructor.name).toBe("BadRequestError");
+      expect(refused?.message).toBe(
+         'sourceNames names a source package scoped does not declare: "nope". Name a persist, #(materialize) or rollup source of its build plan, or an extract\'s query.',
+      );
+      expect(await answers()).toEqual(SERVING);
+   });
+});
