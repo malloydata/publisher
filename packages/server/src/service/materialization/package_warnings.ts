@@ -825,6 +825,29 @@ export function unprovenAnswerWarnings(
 }
 
 /**
+ * The package-wide `materialization-answer-unproven` warning for Malloy's
+ * parser failing to load (`unavailable`): no declaration's parent can be
+ * read, so a stored table reached through a refinement does not serve and
+ * its queries answer live. Never expected: a Publisher defect.
+ */
+export function parserUnavailableWarnings(
+   unavailable: Error | undefined,
+): ApiPackageWarning[] {
+   if (!unavailable) return [];
+   return [
+      {
+         code: ANSWER_UNPROVEN_CODE,
+         severity: "warn",
+         message:
+            "Malloy's parser could not be loaded, so no source's declared parent can be read: " +
+            "a query a stored table would answer through a refinement (`extend`, `include`, a rename) " +
+            "is answered live, and the rows are live's. This is a Publisher bug: please report it " +
+            "with the server log, which has the error.",
+      },
+   ];
+}
+
+/**
  * Warnings for a model whose served copy leaves sources unserved: it did not
  * compile, or a source could not be re-rooted. Those sources answer live.
  */

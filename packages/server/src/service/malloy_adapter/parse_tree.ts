@@ -149,30 +149,51 @@ export class MalloyParserUnavailableError extends Error {
    }
 }
 
+/** Malloy's parser module, required relative to Malloy's own entry. */
+function requireMalloyParser(): unknown {
+   // MALLOY-GAP: the parser is not a public export and the package's exports
+   // map closes its path to a static import.
+   const entry = createRequire(import.meta.url).resolve("@malloydata/malloy");
+   return createRequire(entry)("./lang/run-malloy-parser");
+}
+
+let parserModule: () => unknown = requireMalloyParser;
 let ruleNames: readonly string[] | MalloyParserUnavailableError | undefined;
+
+/** Test seam: swaps how Malloy's parser module is required, and forgets the table. */
+export function setMalloyParserModuleForTest(load?: () => unknown): void {
+   parserModule = load ?? requireMalloyParser;
+   ruleNames = undefined;
+}
+
+function loadedRuleNames(): readonly string[] | MalloyParserUnavailableError {
+   if (ruleNames === undefined) ruleNames = loadRuleNames();
+   return ruleNames;
+}
 
 /**
  * The parser's rule-name table: a context's `ruleIndex` indexes it. Read off
  * the parser Malloy's own `makeMalloyParser` builds (authorize.ts reads the
- * same module). Throws {@link MalloyParserUnavailableError}, logged once, when
- * a release moves it, so a reader that needs it fails rather than reading
- * nothing.
+ * same module). Undefined when a release moves it: the failure is logged once
+ * at error and {@link malloyParserUnavailable} reports it, and a reader that
+ * needs the table proves nothing, so what it would serve answers live.
  */
-export function malloyRuleNames(): readonly string[] {
-   if (ruleNames === undefined) ruleNames = loadRuleNames();
-   if (ruleNames instanceof MalloyParserUnavailableError) throw ruleNames;
-   return ruleNames;
+export function malloyRuleNames(): readonly string[] | undefined {
+   const loaded = loadedRuleNames();
+   return loaded instanceof MalloyParserUnavailableError ? undefined : loaded;
+}
+
+/** Why the parser's rule-name table did not load; undefined when it did. */
+export function malloyParserUnavailable():
+   | MalloyParserUnavailableError
+   | undefined {
+   const loaded = loadedRuleNames();
+   return loaded instanceof MalloyParserUnavailableError ? loaded : undefined;
 }
 
 function loadRuleNames(): readonly string[] | MalloyParserUnavailableError {
    try {
-      // MALLOY-GAP: the parser is not a public export and the package's
-      // exports map closes its path to a static import, so it is required
-      // relative to Malloy's own entry.
-      const entry = createRequire(import.meta.url).resolve(
-         "@malloydata/malloy",
-      );
-      const loaded = createRequire(entry)("./lang/run-malloy-parser") as {
+      const loaded = parserModule() as {
          makeMalloyParser?: (code: string) => {
             parser?: { ruleNames?: unknown };
          };

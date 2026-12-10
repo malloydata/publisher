@@ -31,6 +31,7 @@
 import { parseSourceID } from "../source_id";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
+import { malloyParserUnavailable } from "../malloy_adapter/parse_tree";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -1033,6 +1034,7 @@ export class PackageMaterialization {
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),
          ...warnings.unprovenAnswerWarnings([...this.unprovenAnswers.values()]),
+         ...warnings.parserUnavailableWarnings(malloyParserUnavailable()),
          ...this.keptTableWarnings(),
          ...this.annotationFindingWarnings(),
          ...nearMisses,

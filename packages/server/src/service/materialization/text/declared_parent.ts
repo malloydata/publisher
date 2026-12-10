@@ -112,6 +112,7 @@ function parentsOf(text: string, url: string): FileParents | undefined {
 
 function readParents(text: string, url: string): FileParents | undefined {
    const table = malloyRuleNames();
+   if (!table) return undefined;
    const index = new Map<Rule, number>();
    for (const rule of DECLARED_PARENT_RULES) {
       const at = table.indexOf(rule);
