@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Annotations, type ModelDef } from "@malloydata/malloy";
+import { Annotations, routeOf, type ModelDef } from "@malloydata/malloy";
 
 /**
  * The raw IR annotation bundle. Workaround: `@malloydata/malloy` exports the
@@ -23,14 +23,21 @@ export type AnnotationNote = NonNullable<AnnotationsDef["blockNotes"]>[number];
 
 /**
  * True if a route belongs to Malloy's own reserved namespace rather than an
- * application. Malloy claims the empty route (`''` — MOTLY tags / render
- * config) and the whole punctuation-sigil namespace (`!` `@` `"` `:`, and
- * any punct-only route). Everything else is a bracketed app route
- * (`#(doc)`, `#<label>`, …). Belongs in `@malloydata/malloy` core beside
- * `parsePrefix`; core does not export an equivalent.
+ * application: the empty route (`''`, MOTLY tags and render config) or a
+ * punctuation sigil (`!` `@` `"` `:`, and any other punct-only route).
+ * Everything else is a bracketed app route (`#(doc)`, `#<label>`, `#(_)`, …).
+ *
+ * Malloy's `routeOf` classifies it: written bare after `#|` (the sigil after
+ * which the routing is exactly `route`), a reserved route routes to itself,
+ * while an app route's name is a malformed prefix there (`#|doc`, `#|_`).
+ * Given only the name, `#(-)` reads as the sigil route `-`.
  */
 export function isReservedRoute(route: string): boolean {
-   return route === "" || !/[\p{L}\p{N}]/u.test(route);
+   // MALLOY-GAP(unfiled): a routeKind (MOTLY, sigil or app) for a note, from Malloy's parsePrefix
+   return (
+      routeOf({ value: `#|${route}` } as Parameters<typeof routeOf>[0]) ===
+      route
+   );
 }
 
 /**
