@@ -5,21 +5,19 @@
  * The bounds on the annotations in Malloy text a caller submits: a query, a
  * `/compile` source and `files` overlay, a report write.
  *
- * MALLOY-GAP: the MOTLY tag parser's cost grows with the square of one
- * annotation's length and with its nesting, and Malloy and Publisher parse a
- * caller's annotations on the main thread. Until the parser is linear, a
- * request is refused before anything parses it when one tag is longer than
+ * MALLOY-GAP: Malloy and Publisher parse a caller's annotations on the main
+ * thread, and Malloy places no bound on them. Until it does, a request is
+ * refused before anything parses it when one tag is longer than
  * {@link MAX_ANNOTATION_CHARS} or nests deeper than
  * {@link MAX_ANNOTATION_DEPTH}, when its tags add up to more than
  * {@link MAX_ANNOTATION_CHARS_TOTAL}, or when one prose note is longer than
  * {@link MAX_PROSE_NOTE_CHARS}.
  *
  * The boundaries are Malloy's own lexer tokens (a line note to its newline, a
- * `#|` block from its opener through its closer), never a pattern of ours:
- * a block's closer is column-sensitive, so a line-based guess can be split
- * into pieces that each pass. Lexing is linear and runs no parser rule.
+ * `#|` block from its opener through its closer), never a pattern of ours,
+ * so they agree with how Malloy reads the text. Lexing is linear and runs no parser rule.
  * Prose notes (`#(doc)`, `#(markdown)`, `#"`) are read as text, never as
- * MOTLY, so they are not bounded.
+ * MOTLY, so they have their own, larger bound.
  */
 
 import { BadRequestError } from "../errors";
@@ -35,14 +33,13 @@ const BLOCK_OPENERS = new Set([
 const BLOCK_PARTS = new Set(["BLOCK_ANNOTATION_TEXT", "BLOCK_ANNOTATION_END"]);
 
 /**
- * Measured with the depth bound: about 2 ms of parse per 8 KB tag in its
- * slowest shape, so a request's tags cost tens of milliseconds at most. The
- * largest package in the repository carries 5 KB of tags in all, and the
- * deepest nests 3; the same total bounds an `append` document's annotations.
+ * Generous multiples of real use: the largest package in the repository
+ * carries 5 KB of tags in all, and the deepest nests 3; the same total
+ * bounds an `append` document's annotations.
  */
 export const MAX_ANNOTATION_CHARS_TOTAL = 65_536;
 export const MAX_ANNOTATION_DEPTH = 16;
-/** Prose is not parsed as a tag, but Malloy copies one token's text on the stack. */
+/** Prose is not parsed as a tag; its longest in the repository is 224 characters. */
 export const MAX_PROSE_NOTE_CHARS = 262_144;
 
 /** A route's prefix is short; reading only this much keeps routing linear. */

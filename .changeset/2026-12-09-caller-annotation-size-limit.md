@@ -2,7 +2,7 @@
 "@malloy-publisher/server": patch
 ---
 
-Caller-supplied Malloy text with an annotation over 8 KB is refused with 400 before it is parsed.
+Caller-supplied Malloy text with an oversized annotation is refused with 400 before it is parsed.
 
 **[change] Caller-supplied Malloy text is refused with a `400` before it is parsed when its annotations exceed a bound.** This covers a query's text or names, a `/compile` or `compile_model` `source` or `files` entry at any scope, and a report write. The bounds:
 

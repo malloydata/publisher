@@ -37,7 +37,7 @@ import type { EnvironmentStore } from "./environment_store";
 import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { MAX_ANNOTATION_CHARS } from "./motly";
 
-/** No parse ran: the shapes below take seconds to parse, and this a few milliseconds. */
+/** Refused before any parse ran. */
 const FAST_MS = 200;
 
 const MODEL = `source: s is duckdb.sql("select 1 as a") extend {
