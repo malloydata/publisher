@@ -46,7 +46,7 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | `GET /status?includeLoading=1` (any value but `true` or `false`) | Read as `false` | 400 quoting the value | #2423 |
 | `?offset=abc`, `-1`, `1.5` on a materialization list (and the legacy `/projects/…` route) | Read as no offset: the first page | 400 quoting the value; base-10 digits only | #2423 |
 | Admin `?limit=0x10` or `1e2` (a table's loads, a catalog's snapshots) | Read as 16 or 100 | 400 `INVALID_REQUEST` quoting the value; base-10 digits from 1 to 1000 | #2423 |
-| `?limit=` (empty) on a materialization list (and the legacy `/projects/…` route) | Read as no limit | 400 quoting the value: an empty value is a 400 for every query parameter, integer or boolean | #2423 |
+| `?limit=` (empty) on a materialization list (and the legacy `/projects/…` route) | Read as no limit | 400 quoting the value: an empty value is a 400 for every boolean and integer query parameter (an empty `versionId` still means `latest`) | #2423 |
 | `?offset=` (empty) on a materialization list (and the legacy `/projects/…` route) | Read as no offset | 400 quoting the value | #2423 |
 | A package-scoped route on a managed connection, when the package's `#(extract)` declarations cannot be read | 503 `ADMISSION_REFUSED`, `Retry-After: 5` | 503 `EXTRACT_DECLARATIONS_UNREADABLE`, no `Retry-After`: a retry fails the same way until the package reloads | #2423 |
 
