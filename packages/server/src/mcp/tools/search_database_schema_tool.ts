@@ -198,8 +198,11 @@ export function pasteableTablePath(
             : undefined;
       }
       if (DATA_FILE_EXTENSION.test(resource)) return undefined;
-      const bare = (segment: string) =>
-         dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment;
+      const bare = (segment: string, index: number) =>
+         dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment &&
+         // MySQL takes a digit-led name bare, but not as a path's first
+         // segment, where `2024e10` reads as a number.
+         (index > 0 || !/^[0-9]/.test(segment));
       const segments = identifierSegments(resource, schemaName, shape.depth);
       if (!segments) return undefined;
       const path = segments.every(bare)

@@ -715,6 +715,19 @@ describe("a table path is pasted as its dialect reads it", () => {
    // These were omitted, though quoting each segment for the dialect gives a
    // path Malloy's own table-path validator accepts.
    it("quotes each segment when the path needs it", () => {
+      // MySQL: as a path's first segment, a digit-led name reads as a number.
+      expect(
+         pasteableTablePath("2024e10.orders", "2024e10", {
+            dialectName: "mysql",
+            depth: 2,
+         }),
+      ).toBe("`2024e10`.`orders`");
+      expect(
+         pasteableTablePath("2024_db.orders", "2024_db", {
+            dialectName: "mysql",
+            depth: 2,
+         }),
+      ).toBe("`2024_db`.`orders`");
       expect(
          pasteableTablePath("main.awkward name", "main", {
             dialectName: "duckdb",
