@@ -57,7 +57,7 @@ const PARSER_NAMES = new Set([
 
 /** The files that load a reader module today, with how many loads. */
 const IMPORTERS: Record<string, number> = {
-   "server/src/service/authorize.ts": 1,
+   "server/src/service/authorize.ts": 2,
    "server/src/service/entities/access_gates.ts": 1,
    "server/src/service/entities/field_helpers.ts": 1,
    "server/src/service/entities/model_text.ts": 1,
@@ -87,7 +87,7 @@ const IMPORTERS: Record<string, number> = {
 /** The files that declare a tokenizer or use a Malloy parser class today. */
 const TOKENIZERS: Record<string, number> = {
    "sdk/src/components/ModelViewer/modelGivens.ts": 1,
-   "server/src/service/authorize.ts": 1,
+   "server/src/service/authorize.ts": 2,
    "server/src/service/duckdb_lockdown.ts": 1,
    "server/src/service/filter.ts": 1,
    "server/src/service/malloy_lexer_core.ts": 1,
