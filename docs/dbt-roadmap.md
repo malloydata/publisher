@@ -857,7 +857,7 @@ P4 follows. The Snowflake track follows P2b.
 - `#(doc)` from the manifest.
 - **Follow-up: MotherDuck read scaling.** Accept a MotherDuck read-scaling token on the `motherduck`
   connection, which routes queries to a pool of read-only replicas, with a per-user `session_name`
-  (from the caller's identity) so each user stays on one replica for cache affinity. The replicas
+  (from the caller's identity) so each user stays on one replica and keeps its warm cache. The replicas
   are eventually consistent and can trail the writer by minutes, so a replica read can see a table
   older than the one a build or `dbt refresh` just wrote. Reads that must see a just-finished build
   (the post-build contract check, `table-changes`, served-equals-live checks) keep the read-write
