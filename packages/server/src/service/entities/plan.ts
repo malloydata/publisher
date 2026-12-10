@@ -266,9 +266,7 @@ async function plan(
       provisional: boundary.provisional,
       untaken: boundary.untaken,
       givens: modelGivens,
-      sourceInfos: explores.map((explore) =>
-         serializeExploreToSourceInfo(explore, source),
-      ),
+      sourceInfos: explores.map(serializeExploreToSourceInfo),
       metadata,
       entities,
       findings,

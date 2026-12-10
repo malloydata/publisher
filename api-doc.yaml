@@ -9255,8 +9255,9 @@ components:
           type: string
           description: >-
             One of `dimension`, `column`, `measure`, `view`, `join` or
-            `hidden`. `column` is a dimension read straight from the table;
-            `dimension` is one the model defines with `is`. `hidden` is a field
+            `hidden`. `column` is a dimension read straight from the table or
+            query the source reads, a `rename:` included; `dimension` is one
+            the model computes with an expression. `hidden` is a field
             the source hides with a `# hidden` tag. A later release may add a
             kind: skip a field whose kind you do not know.
         dataType:
@@ -9516,7 +9517,8 @@ components:
           type: string
           description: >-
             One of `dimension`, `column`, `measure`, `view` or `join`; a later
-            release may add one.
+            release may add one. `column` is a field read straight from the
+            table or query the source reads, a `rename:` included.
         name:
           type: string
         type:

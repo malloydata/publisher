@@ -7314,8 +7314,9 @@ components:
         - measure
         - view
         - join
-      description: "What a field is. `column` is a dimension read straight from the table; `dimension` is one the model
-        defines with `is`. A later release may add a kind: skip a field whose kind you do not know."
+      description: "What a field is. `column` is a dimension read straight from the table or query the source reads, a
+        `rename:` included; `dimension` is one the model computes with an expression. A later release may add a kind:
+        skip a field whose kind you do not know."
 
     Freshness:
       type: object
