@@ -136,6 +136,12 @@ Within one package, two providers of one handle fail the load.
 
 ## 5. One contract check, one code family
 
+**The contract is the type plus the source's freshness.** An input's contract is its declared type
+and the freshness constraints on the source that reads it. The resolver binds a table to a source
+only while the table matches the type and satisfies the source's freshness annotations, and it
+binds such a table whenever one exists. A table past its source's freshness bound is refused like
+any expired table (code pending; the freshness keys follow the annotation pass).
+
 Every input, whatever its provider, is checked against its type in the load worker, once per load
 and off the main thread, and checked again when the input changes ([below](#6-inputs-change-versions-do-not)).
 Malloy does not check a virtual source against the relation it is mapped to: it takes the type on
@@ -152,8 +158,17 @@ the same question and shares the codes. Each finding carries `detail.provider`:
 | `load-type-field-mismatch` | the field is present with another type |
 | `load-type-field-precision` | a warning, not an error: a `number` declared over a bigint, or over a decimal beyond 2^53. The input is accepted, and values beyond 2^53 are rounded when read through `virtual()::T` ([§9](#9-decided-and-open), item 6) |
 
-A failed input refuses the sources that read its handle, and the rest of the package serves. The
-exception is `load-virtual-source-bound-twice`, a configuration conflict, which fails the load. A dbt
+**Refusal is whole-source.** When an input does not satisfy its contract, the source that reads it
+is refused, with everything that depends on it: its views, the sources that extend or join it, the
+named queries over it, and the indexes built from it. Every query on them fails. Each refused source
+reports one finding, and one alert; the rest of the package serves. There are no field-level
+partial answers. The exception is `load-virtual-source-bound-twice`, a configuration conflict,
+which fails the load.
+
+**Built tables keep their last good table.** A table already built from a refused source while its
+contract held (a `#(materialize)` table, a rollup, an extract) keeps serving its last good table,
+marked stale, while that table still satisfies the contract. Rebuilds fail until the source is
+fixed. A dbt
 input reports these codes with `detail.provider: "dbt"`. Provider codes (`dbt-*`, `ingest-*`,
 `extract-*`) cover only a provider's own declaration and build failures. A fixture has two checks:
 `fixture-*` reports a fixture file checked against its type on its own, when it is captured or
@@ -165,8 +180,8 @@ data against the type and fail that build with their own code, so a mismatch nev
 readers can see.
 
 **Before a provider's first build**, a reader answers that provider's awaiting code
-(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`), and past
-`freshness.max` its expired code. Each answer's body carries `{handle, provider, …}` in one shape.
+(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`), and past its
+freshness bound its expired code. Each answer's body carries `{handle, provider, …}` in one shape.
 
 ## 6. Inputs change; versions do not
 
@@ -256,6 +271,17 @@ Decided:
    `number` today, so refusing the pair would refuse what is already served. Ids known to exceed
    2^53, and exact money, are still declared `string` (item 5). Ingest is unaffected: its hints map
    `number` to `double`. When #3216 and #3330 land, the type can say the kind and the warning goes.
+
+7. **Refusal is whole-source, permanently.** A source whose input does not satisfy its contract is
+   refused with everything that depends on it (views, sources that extend or join it, named
+   queries, indexes), one finding and alert per source, and the rest of the package serves. No
+   field-level partial answers; the Malloy request for field-level refusal is withdrawn.
+8. **Built tables from a refused source** keep serving their last good table, marked stale, while
+   it still satisfies the contract; rebuilds fail until the source is fixed.
+9. **Freshness is part of the contract.** A binding's contract is its declared type plus the
+   source's freshness constraints. The resolver binds a table only while it matches both, and binds
+   one whenever one exists; a table past the source's freshness bound is refused like any expired
+   table. The keys follow the annotation pass.
 
 No design item is open. Pending elsewhere: freshness and schedule keys on providers, and which
 checks subscribe to "new data arrived", wait for the annotation pass.
