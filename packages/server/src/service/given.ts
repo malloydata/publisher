@@ -25,7 +25,7 @@ import {
 import { BadRequestError } from "../errors";
 import { marksSecure, routeGroup } from "./annotation_reader";
 import { isReservedRoute } from "./annotations";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
 import { renderGivenType } from "./given_type";
 import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 import { MARKDOWN_ROUTE } from "./notebook";
@@ -318,8 +318,8 @@ export function suggestGivenLookup(
          const name = obj.as || obj.name;
          const refs = new Set<string>();
          collectGivenRefs(obj.filterList, refs);
-         for (const expr of gatesBySource(name) ?? []) {
-            for (const given of referencedGivenNames(expr)) refs.add(given);
+         for (const given of gateGivens(gatesBySource(name) ?? [])) {
+            refs.add(given);
          }
          bySource.set(name, Array.from(refs));
       } else if (obj.type === "query") {

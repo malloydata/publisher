@@ -36,7 +36,7 @@
 
 import { parseSourceID } from "./source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
 import type { AnnotationsDef } from "./annotations";
 import {
    parseAuthorizeGrammarBody,
@@ -139,12 +139,9 @@ function readGatesOn(
 }
 
 function givensOf(exprs: readonly string[]): Set<string> {
-   const out = new Set<string>();
-   for (const expr of exprs) {
-      if (isDenyAll(expr) || isAdmitAll(expr)) continue;
-      for (const name of referencedGivenNames(expr)) out.add(name);
-   }
-   return out;
+   return new Set(
+      gateGivens(exprs.filter((e) => !isDenyAll(e) && !isAdmitAll(e))),
+   );
 }
 
 /** One `#(authorize)` term: what a caller must hold. */

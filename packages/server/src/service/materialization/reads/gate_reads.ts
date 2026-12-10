@@ -72,6 +72,9 @@ function gatePaths(exprs: readonly string[]): {
    paths: string[][];
    unresolved: boolean;
 } {
+   // MALLOY-GAP(unfiled): Explore.compileCondition (the condition's field
+   // usage). Kept here, not on the gate record (governance/gate.ts), since
+   // this layer imports no governance module but governance/ir.
    const paths: string[][] = [];
    let unresolved = false;
    for (const expr of exprs) {

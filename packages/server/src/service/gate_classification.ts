@@ -36,7 +36,6 @@ import {
    gateFilterText,
    isLegacyQuotedPayload,
    liftProbeFilterCondition,
-   referencedGivenNames,
    type AuthorizeMap,
    type AuthorizeOwnNotesMap,
    type RowLevelGateClassification,
@@ -60,6 +59,7 @@ import {
    modelDefGateGraph,
 } from "./governance/gate_plan";
 import { resolveDeclaredSource } from "./governance/ir/source_graph";
+import { gateGivens } from "./governance/gate";
 
 /** One reachable authorize gate found by {@link collectEntryPointGates}. */
 export type GateEntry = {
@@ -529,7 +529,7 @@ export async function resolveGateShape(
                // Belt-and-braces: every `$NAME` literally in the filter text
                // must be among the resolved names; a mismatch means the IR
                // walk missed something, so fail closed.
-               const literalNames = referencedGivenNames(filterText);
+               const literalNames = gateGivens([filterText]);
                const accountedFor = new Set(givenNames);
                const unaccounted = literalNames.filter(
                   (name) => !accountedFor.has(name),

@@ -13,7 +13,7 @@ import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { ModelDef } from "@malloydata/malloy";
 import type { PackageLookup } from "../../service/environment_ports";
 import { Package } from "../../service/package";
-import { referencedGivenNames } from "../../service/authorize";
+import { gateOf } from "../../service/governance/gate";
 import { identifier, MALLOY_BARE_KEYWORDS } from "../../service/malloy_text";
 import {
    findIrSource,
@@ -1023,12 +1023,14 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
                   accessFilter: (apiSource.accessFilter ?? []).map(
                      (expression) => ({
                         expression,
-                        given_names: referencedGivenNames(expression),
+                        given_names: [
+                           ...gateOf("access_filter", expression).givens,
+                        ],
                      }),
                   ),
                   authorize: (apiSource.authorize ?? []).map((expression) => ({
                      expression,
-                     given_names: referencedGivenNames(expression),
+                     given_names: [...gateOf("authorize", expression).givens],
                   })),
                   filters: (apiSource.filters ?? []).flatMap((filter) =>
                      filter.name && filter.type
