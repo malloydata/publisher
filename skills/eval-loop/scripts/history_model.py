@@ -503,7 +503,7 @@ CANDIDATE_STATUS = """with ro as (
       coalesce(candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 > {token_rise}, false)
         as token_rise_large,
       case when undecided then 'stopped before it was decided'
-           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its confirm replay settled nothing')
+           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its After replay settled nothing')
            else {status_label} end as status_label,
       undecided, case when undecided then {stop_reason_label} end as stop_reason_label,
       {kind_label} as kind_label, n, full_title as title,
@@ -1134,7 +1134,7 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     union all
     select k.workflow_run_id, k."at", null, 'check', k.check_n::varchar, null,
       'Compared the two tries on ' || (case when cf.run_id is not null then
-            'every kept candidate, on every question (the confirm check)' else (case coalesce(k.role, '')
+            'every question, with the kept changes (After)' else (case coalesce(k.role, '')
           when 'baseline' then 'the published model'
           when 'candidate' then 'candidate ' || coalesce(kc.n::varchar, '?')
           when 'confirm' then 'the published version' else 'the model' end) end),
@@ -1156,7 +1156,7 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
           when 'merged' then 'merged' when 'published' then 'published'
-          when 'confirmed' then 'confirmed by a replay'
+          when 'confirmed' then 'kept, built and checked by a replay'
           when 'answers_changed' then 'tried, not kept: an answer changed with its tables'
           when 'slower' then 'tried, not kept: a call ran slower with its tables'
           when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'

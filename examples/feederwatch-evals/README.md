@@ -57,7 +57,7 @@ after `#`.
 | Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
 | The second quality run: two keys repaired, then improve | `#/run/261210152943_6f55a8` |
 | Its one candidate, kept | `#/candidate/261210152943_6f55a8_c1` |
-| The latency run: measure, simulate, candidate, confirm | `#/run/261210054255_5b8717` |
+| The latency run: measure, simulate, candidate, then after: built and replayed | `#/run/261210054255_5b8717` |
 | Its one candidate, with query-by-query times | `#/candidate/261210054255_5b8717_c1` |
 | Latency, before and after | `#/latency` |
 

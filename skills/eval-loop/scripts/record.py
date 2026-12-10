@@ -222,9 +222,9 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
               "key_read": "kr", "reopened": "ro"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
-UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
-                   "none_from_storage": "no stored table answered its confirm replay",
-                   "simulated": "its confirm replay ran under simulated materialization, which builds no table",
+UNDECIDED_LABEL = {"aborted": "its After replay failed on every call",
+                   "none_from_storage": "no stored table answered its After replay",
+                   "simulated": "its After replay ran under simulated materialization, which builds no table",
                    "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
@@ -234,7 +234,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept", "reopened": "reopened",
                 "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
-                "published": "published", "confirmed": "confirmed",
+                "published": "published", "confirmed": "kept, built and checked",
                 "answers_changed": "tried, not kept: an answer changed with its tables",
                 "slower": "tried, not kept: a call ran slower with its tables",
                 "undecided": "undecided",
@@ -986,9 +986,9 @@ def command_label(words: list[str]) -> str:
 
 def measure_label(role: str, cand: int | None, check_n: int, side: str, slice_: str | None = None,
                   confirm: bool = False, selection: str = "all") -> str:
-    who = {"baseline": "Baseline", "candidate": f"Candidate {cand}", "confirm": f"Confirm candidate {cand}"}.get(role)
+    who = {"baseline": "Baseline", "candidate": f"Candidate {cand}", "confirm": f"After: candidate {cand} built and replayed"}.get(role)
     if confirm:
-        who = f"Confirm the kept edits (through candidate {cand})"
+        who = f"After: every question, with the kept changes (through candidate {cand})"
     parts = [p for p in (slice_, "focus" if selection == "focus" else "") if p]
     return ((f"{who}, run {side}" if who else f"Run {side}") + f" of check {check_n}"
             + (f" ({', '.join(parts)})" if parts else ""))
@@ -3737,7 +3737,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
              *extra, *served]
     st.save()
     rc, _, seq = command_step(a, st, words, run_id=label, label={
-        "baseline": "Baseline replay", "confirm": f"Confirm replay of candidate {cand}"}.get(role, "Replay"))
+        "baseline": "Baseline replay", "confirm": f"After: candidate {cand} built and replayed"}.get(role, "Replay"))
     run = run_dir(a, label)
     if rc == 3:
         return 3

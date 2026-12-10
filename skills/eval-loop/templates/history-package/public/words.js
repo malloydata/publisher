@@ -216,7 +216,7 @@ export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(B
  */
 export function selectionText(m) {
   if (!m) return ''
-  const what = isTrue(m.confirms_kept) ? 'Every question in the set, with every kept candidate: the confirm check' : cap1(m.selection_label || 'every question in the set')
+  const what = isTrue(m.confirms_kept) ? 'After: every question, with the kept changes' : cap1(m.selection_label || 'every question in the set')
   const n = m.selection_members != null ? ` (${plural(m.selection_members, 'question')})` : ''
   const fell = m.selection_reason_label ? `; ${m.selection_requested || 'focus'} was asked for and fell back to every question, because ${m.selection_reason_label}` : ''
   return `${what}${n}${fell}`
@@ -386,7 +386,7 @@ export function keptQualityLine(c) {
 export function keptLatencyLine(c) {
   if (!c || c.baseline_p50_ms === null || c.baseline_p50_ms === undefined || c.confirm_p50_ms === null || c.confirm_p50_ms === undefined) return null
   const p95 = secsChange(c.baseline_p95_ms, c.confirm_p95_ms)
-  return `Confirmed ${c.title || c.candidate_id}: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, each against a replay without it on the same server.`
+  return `Kept: ${c.title || c.candidate_id}, built and checked: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, each against a replay without it on the same server.`
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
@@ -408,7 +408,7 @@ export function notScored(q, latest) {
   if (q.key_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
   const held = latest && (parse(latest.golden_json) || {}).repair
   if (q.key_status === 'needs_review' && held && held.held) return { why: 'the repair agent could not settle it, so the run that held it ended incomplete', todo: `Read why below${held.reason ? ` (“${held.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
-  if (q.key_status === 'needs_review') return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'its key was derived, and nothing has confirmed it', todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
+  if (q.key_status === 'needs_review') return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'its key was derived, and nothing has checked it', todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
   return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'nobody has checked its key (it is provisional)', todo: 'A provisional key is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
 }
 
@@ -527,7 +527,7 @@ function candidateCounts(cands) {
     say(mine.filter((c) => c.status === 'rejected').length, 'not kept')
     say(mine.filter((c) => c.status === 'answers_changed').length, 'not kept: it changed an answer')
     say(mine.filter((c) => c.status === 'slower').length, 'not kept: it made a query slower')
-    say(mine.filter((c) => c.status === 'undecided').length, 'undecided: its confirm replay settled nothing')
+    say(mine.filter((c) => c.status === 'undecided').length, 'undecided: its After replay settled nothing')
     say(mine.filter((c) => c.status === 'inconclusive').length, 'inconclusive')
     say(mine.filter((c) => c.undecided).length, 'left undecided')
     say(mine.filter((c) => c.status === 'open' && !c.undecided).length, 'still being measured')
@@ -1203,7 +1203,7 @@ export function fasterBy(beforeMs, afterMs) {
 /** Why a stored-table error refused a query, in one clause; null for an error it does not know. */
 export function refusalCause(error) {
   const e = String(error || '')
-  if (/where: it inherits/i.test(e) || /unresolved_declaration/.test(e)) return 'Publisher couldn’t confirm the stored table kept a filter the source inherits'
+  if (/where: it inherits/i.test(e) || /unresolved_declaration/.test(e)) return 'Publisher couldn’t check the stored table kept a filter the source inherits'
   if (/\b403\b/.test(e)) return 'Publisher refused it'
   return null
 }
@@ -1487,7 +1487,7 @@ export function workloadCard(queries, runs, optimizedRuns) {
 export function replaysCard(base, confirm) {
   const t = (m) => (m && m.p50_ms != null ? `${secs(m.p50_ms)} typical, ${secs(m.p95_ms)} slowest 5%` : 'not measured')
   if (!base && !confirm) return { numbers: [], say: 'No replay yet.' }
-  return { numbers: [['Baseline', t(base)], ['Confirm', t(confirm)]], say: 'Each replay runs every workload query cold, three times; the confirm runs with the new tables.' }
+  return { numbers: [['Baseline', t(base)], ['After', t(confirm)]], say: 'Each replay runs every workload query cold, three times. After is the replay with the new tables built.' }
 }
 /** Latency › Options simulated: the chosen option, and its forecast against what the confirm measured. */
 export function optionsCard(o, scored, measured) {
@@ -1570,7 +1570,7 @@ export function qualityOverTime(checks, splits, kept = new Set()) {
     }).filter((p) => p.dev || p.holdout || p.all)
 }
 /** A point's short label under the chart: what was measured. */
-export const ROLE_LABEL = { baseline: 'baseline', candidate: 'after a kept candidate', confirm: 'confirm', measure: 'measured' }
+export const ROLE_LABEL = { baseline: 'baseline', candidate: 'after a kept candidate', confirm: 'after', measure: 'measured' }
 export const pointLabel = (p) => ROLE_LABEL[p.role] || p.role || 'measured'
 /**
  * The answer-key repairs, as marks on a quality chart: "2 keys repaired", at the first measurement after them. A

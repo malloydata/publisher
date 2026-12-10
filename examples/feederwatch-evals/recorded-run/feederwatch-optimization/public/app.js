@@ -845,7 +845,7 @@ function qualityChart(points, cands, events) {
 function latencyChart(points, cands) {
   const marks = arr(cands).filter((c) => c.kind === 'latency' && c.confirm_run_id && isKept(c)).map((c) => ({ index: points.findIndex((p) => p.run_id === c.confirm_run_id), text: shortLabel(c.title || candidateName(c.candidate_id)), kind: 'change', page: ['candidate', c.candidate_id] })).filter((m) => m.index >= 0)
   const confirms = new Set(arr(cands).map((c) => c.confirm_run_id).filter(Boolean))
-  return overTimeChart(points, { axis: 'time', marks, label: (p) => (confirms.has(p.run_id) ? 'confirm' : /before any candidate/.test(p.label || '') ? 'baseline' : 'replay'), open: (p) => ['measurement', p.run_id],
+  return overTimeChart(points, { axis: 'time', marks, label: (p) => (confirms.has(p.run_id) ? 'after' : /before any candidate/.test(p.label || '') ? 'baseline' : 'replay'), open: (p) => ['measurement', p.run_id],
     lines: [{ name: 'Typical query', cls: 'a', meaning: 'half the queries finish within it', get: (p) => p.p50 }, { name: 'Slowest 5%', cls: 'b', meaning: 'one query in twenty takes this long or longer', get: (p) => p.p95 },
       { name: 'Dashboard tiles, added up', cls: 'c', get: (p) => p.tiles }] })
 }
@@ -885,7 +885,7 @@ function overTimeBlock(kind) {
     kicker: 'Over time', span: 12, period: false, allowEmpty: true, reserve: 340,
     queries: () => (quality ? [Q.allChecks, Q.allCheckSplits, Q.candidates, Q.setEvents] : [Q.latency, Q.timingTags, Q.candidates]),
     what: quality ? 'Answers right at every measurement, oldest first. Each point shows the range across its two tries as a short band. A labelled line marks each kept candidate; a second kind marks answer keys repaired, since a score can move because a key changed rather than the model. Click a point to open that measurement.'
-      : 'Query times at every replay, oldest first, on a log scale. A labelled line marks each confirmed set of stored tables. Click a point to open that replay.',
+      : 'Query times at every replay, oldest first, on a log scale. A labelled line marks each set of stored tables that was kept, built and checked. Click a point to open that replay.',
     headline: (rs) => (quality ? qualityTrendLine(qualityPoints(rs[0], rs[1], rs[2])) || NO_QUALITY : latencyTrendLine(latencyPoints(rs[0], rs[1])) || NO_REPLAY),
     draw: (rs, body) => {
       put(body, quality ? qualityChart(qualityPoints(rs[0], rs[1], rs[2]), rs[2], rs[3]) : latencyChart(latencyPoints(rs[0], rs[1]), rs[2]),
@@ -1123,7 +1123,7 @@ function latencyPage() {
 function workloadTable() {
   return block({
     kicker: 'The queries people run', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.trafficQueries, Q.candidates, Q.allPairs],
-    what: 'Each query of the workload, the one that takes the most of the day’s time first. Total time is its typical time times its runs a day, and its share is that total out of every query’s. When stored tables were confirmed, the coloured bar is the same query with them, on the same scale. Open a query for its full text and its time in every replay.',
+    what: 'Each query of the workload, the one that takes the most of the day’s time first. Total time is its typical time times its runs a day, and its share is that total out of every query’s. When stored tables were kept, built and checked, the coloured bar is the same query with them, on the same scale. Open a query for its full text and its time in every replay.',
     headline: ([rows]) => topShareLine(timeShares(rows)) || null,
     draw: ([rows, cands, pairs], body) => {
       const list = timeShares(rows)
@@ -1131,7 +1131,7 @@ function workloadTable() {
       const after = new Map(confirmPairs(pairs, leadLatency(cands)).filter((p) => p.candidate_ms != null).map((p) => [p.query_id, Number(p.candidate_ms) * Number(p.times_run ?? 1)]))
       const max = Math.max(...list.map((r) => r.total_ms), ...after.values(), 1e-9)
       const totalText = (r) => (after.has(r.query_id) ? `${secs(r.total_ms)} → ${secs(after.get(r.query_id))}` : secs(r.total_ms))
-      put(body, after.size ? h('p', { class: 'trend-key', text: 'Grey: the day’s time before. Colour: with the newest confirmed stored tables. One scale for every bar.' }) : null,
+      put(body, after.size ? h('p', { class: 'trend-key', text: 'Grey: the day’s time before. Colour: with the newest stored tables that were kept, built and checked. One scale for every bar.' }) : null,
         plainTable(list, [{ label: 'View, or the query’s fields', cell: (r) => link('query', r.query_id, queryShort(r)) }, { label: 'Source', cell: (r) => r.source_name },
           { label: 'Runs a day', cell: (r) => r.times_run ?? '', num: true }, { label: 'Typical time', cell: (r) => secs(r.median_ms) ?? '', num: true },
           { label: after.size ? 'Total time a day, before → after' : 'Total time a day', cell: totalText, num: true },
@@ -1144,7 +1144,7 @@ function workloadTable() {
 function tablesBuiltBlock() {
   return block({
     kicker: 'What was built', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.candidates, Q.allEdits],
-    what: 'Each table the newest confirmed set of stored tables built: what it holds, its size, its build time, and the queries answered from it.',
+    what: 'Each table built for the newest set of stored tables that was kept, built and checked: what it holds, its size, its build time, and the queries answered from it.',
     headline: ([cands]) => { const c = leadLatency(cands); return c ? `Built for ${c.title || candidateName(c.candidate_id)}.` : 'No stored tables have been built yet.' },
     draw: ([cands, edits], body) => {
       const c = leadLatency(cands)
@@ -1157,7 +1157,7 @@ function tablesBuiltBlock() {
 function everyQueryBlock() {
   return block({
     kicker: 'Every query, before and after', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.candidates, Q.allPairs, Q.tabled, Q.timingTags],
-    what: 'Each workload query’s median in the baseline replay and in the confirm replay with the newest stored tables. A query a stored table answered is faster; every other query still runs live, and is unchanged.',
+    what: 'Each workload query’s median in the baseline replay and in the After replay, built and replayed with the newest stored tables. A query a stored table answered is faster; every other query still runs live, and is unchanged.',
     headline: ([cands, pairs, tabled, tags]) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); return r ? `${r.stored.length} faster, from a stored table; ${r.live.length} unchanged, still live.` : NO_REPLAY },
     draw: ([cands, pairs, tabled, tags], body) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); put(body, r ? resultParts(r, { openLive: true, first: Infinity }) : state(NO_REPLAY)) },
   })
@@ -1210,7 +1210,7 @@ const latencyWorkloadPage = detailPage('latency-workload', 'The queries people r
           { key: 'covered', label: 'Asks already in the list' }, { key: 'sampled', label: 'New questions added', align: 'right' }, { key: 'workflow_run_id', label: 'Run', format: runName }],
       }),
 ))
-const latencyReplaysPage = detailPage('latency-replays', 'Each replay of the workload: the baseline, and each confirm with stored tables.', () => blocks(
+const latencyReplaysPage = detailPage('latency-replays', 'Each replay of the workload: the baseline, and each After replay, with stored tables built.', () => blocks(
       block({
         kicker: 'Before and after each candidate', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates, Q.allPairs],
         what: 'Each candidate’s queries, without its tables and then with them, on the same server. A query run ten times counts ten times.',
@@ -1276,7 +1276,7 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
       }),
       candidateCards('latency'),
 ))
-const latencyTablesPage = detailPage('latency-tables', 'The tables the newest confirmed candidate built.', () => blocks(tablesBuiltBlock()))
+const latencyTablesPage = detailPage('latency-tables', 'The tables built for the newest candidate that was kept, built and checked.', () => blocks(tablesBuiltBlock()))
 const latencyQueriesPage = detailPage('latency-queries', 'Each query before and after the newest stored tables, and where the time goes in the newest replay.', () => blocks(everyQueryBlock(),
       queryTimes(LATEST),
 ))
@@ -1581,11 +1581,11 @@ const runsPage = () => [pageHead('Runs', 'A run is one request, start to finish.
 // ---- One run ----
 // Which model a pair of tries measured, in words.
 // What a quality measurement answered, in the runs table's few words; the measurement's page says more.
-const measuredWhat = (m) => (isTrue(m.confirms_kept) ? 'The whole set: the confirm check' : m.selection === 'focus' ? `Focus questions${m.selection_members != null ? ` (${m.selection_members})` : ''}`
+const measuredWhat = (m) => (isTrue(m.confirms_kept) ? 'After: every question, with the kept changes' : m.selection === 'focus' ? `Focus questions${m.selection_members != null ? ` (${m.selection_members})` : ''}`
   : m.selection_reason_label ? `The whole set (focus fell back: ${m.selection_reason_label})` : 'The whole set')
 // The confirm check is a candidate check of every question; its first measurement says so.
 const isConfirmCheck = (k, ms) => arr(ms).some((m) => isTrue(m.confirms_kept) && m.run_id === String(k.run_a || '').split(',')[0])
-const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'Every kept candidate, on every question: the confirm check' : k.role === 'candidate' ? candidateName(k.candidate_id) : k.role === 'confirm' ? 'The published version, after the candidate was merged' : k.role === 'baseline' ? 'The published model, before any candidate' : 'The published model')
+const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'After: every question, with the kept changes' : k.role === 'candidate' ? candidateName(k.candidate_id) : k.role === 'confirm' ? 'The published version, after the candidate was merged' : k.role === 'baseline' ? 'The published model, before any candidate' : 'The published model')
 const TRY = { a: 'try 1', b: 'try 2' }
 // One measurement's result in a few words.
 const measurementResult = (m) => (m.kind === 'quality' ? (m.passed == null ? 'Not scored' : `${of(m.passed, m.questions)} right`) : !usable(m) ? cap(notMeasured(m)) : `${cap(latencyWords(m) ?? 'no time recorded')}${m.failed ? `; ${m.failed} of ${m.queries} failed` : ''}`)
@@ -1742,7 +1742,7 @@ function runStory(d, w, story) {
     out.push(h('li', {}, 'It read the logs from ', b2(day(s.window_start)), ' to ', b2(day(s.window_end)), `: ${s.asks ?? '?'} asks in ${s.question_groups ?? '?'} distinct questions`, s.share_covered_by_set != null ? `, ${pct(s.share_covered_by_set)} of the asks already covered by the set` : '', `. It picked ${s.sampled ?? 0} new ${s.log_kind}.`))
   }
   for (const k of arr(d.checks).filter((x) => x.check_n != null && isConfirmCheck(x, d.measurements))) {
-    out.push(h('li', {}, 'Before the pull request it measured every kept candidate on every question, the confirm check: ', b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. The check is ', status(k.verdict, k.verdict), '.'))
+    out.push(h('li', {}, 'Before the pull request it asked every question again with the kept changes (After): ', b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. The check is ', status(k.verdict, k.verdict), '.'))
   }
   for (const k of arr(d.checks).filter((x) => x.check_n != null && x.role !== 'candidate')) {
     const test = arr(d.check_splits).filter((x) => x.check_n === k.check_n && x.split === 'test')
@@ -1750,7 +1750,7 @@ function runStory(d, w, story) {
     out.push(h('li', {}, `It measured ${k.role === 'baseline' ? 'the model it started from' : k.role === 'confirm' ? 'the published version' : 'the model'} twice${inParts ? ', each try in parts' : ''}: `, b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. The check is ', status(k.verdict, k.verdict),
       k.failed_test_words ? `, because ${k.failed_test_words}, so this is not a quality number` : '', '.', test.length ? ` On the test questions: ${test.map((x) => `${of(x.passed, x.scored)} (${range(x.low, x.high)})`).join(' and ')}.` : ''))
   }
-  for (const m of arr(d.measurements).filter((x) => x.kind === 'latency')) out.push(h('li', {}, m.role === 'confirm' ? 'Confirm replay' : m.role === 'baseline' ? 'Baseline replay' : 'Replay', ' (', link('measurement', m.run_id, measurementName(m.run_id)), `): ${latencyWords(m) ?? 'no time recorded'}${m.failed ? `, ${m.failed} of ${m.queries} failed` : ''}. ${bytesSentence(m)}`.trim()))
+  for (const m of arr(d.measurements).filter((x) => x.kind === 'latency')) out.push(h('li', {}, m.role === 'confirm' ? 'After: built and replayed' : m.role === 'baseline' ? 'Baseline replay' : 'Replay', ' (', link('measurement', m.run_id, measurementName(m.run_id)), `): ${latencyWords(m) ?? 'no time recorded'}${m.failed ? `, ${m.failed} of ${m.queries} failed` : ''}. ${bytesSentence(m)}`.trim()))
   if (arr(w.kinds).some((k) => k.kind === 'improve_latency')) {
     out.push(h('li', {}, LATENCY_GOAL))
     if (w.options_scored) out.push(h('li', {}, `It scored ${plural(w.options_scored, 'set of tables', 'sets of tables')}: ${w.options_faster} predicted to make at least one query faster${w.options_over_budget ? `, ${w.options_over_budget} over the build budget` : ''}. `, link('latency', null, 'The Latency page'), ' lists each with its build time and why it was chosen or not.'))
@@ -1810,7 +1810,7 @@ function candidateWhy(c, st) {
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
   if (c.status === 'slower') return 'Not kept: with the new tables, some queries were faster but at least one was slower than before. A latency edit is kept only when none is slower.'
-  if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest confirm replay settled nothing, so it is neither confirmed nor refused until a replay that a stored table answers.`
+  if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest After replay settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
   // Any other end (void, say) is said in the model's words, never as kept.
   return c.status_label ? `${cap(c.status_label)}.` : ''
@@ -1903,11 +1903,11 @@ function candidatePage(s) {
       }),
       tableBlock({
         kicker: 'Each query, before and with it', queries: () => [Q.candidatePairs(id), Q.names], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
-        what: 'A latency candidate, query by query: each confirm replay against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A difference whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the candidate changed an answer. What answered it is where the candidate’s last timed call was answered from: a stored table, or live (raw data). Most time lost first, counted as often as the workload runs each query.',
+        what: 'A latency candidate, query by query: each After replay (built and replayed) against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A difference whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the candidate changed an answer. What answered it is where the candidate’s last timed call was answered from: a stored table, or live (raw data). Most time lost first, counted as often as the workload runs each query.',
         rows: ([rows]) => rows.map((p) => ({ ...p, replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? (p.candidate_error ? `Failed: ${errorText(p.candidate_error)}` : p.base_error ? `The base failed: ${errorText(p.base_error)}` : ''),
           bands: [secsRange(p.base_min_ms, p.base_max_ms), secsRange(p.candidate_min_ms, p.candidate_max_ms)].map((x) => x ?? '–').join(' → '), rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed',
           answered: `${cap(servedFromWords(p.candidate_tier))}${p.candidate_tier && p.candidate_measured_on === 'live' ? ', timed live' : ''}`, passedOver: passedOver(p.candidate_skipped) })),
-        columns: [{ key: 'query_id', label: 'Query' }, { key: 'replay', label: 'Confirm replay' }, { key: 'moved', label: 'Before → with it' }, { key: 'bands', label: 'Noise bands' }, { key: 'times_run', label: 'Runs in the workload', align: 'right' },
+        columns: [{ key: 'query_id', label: 'Query' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'bands', label: 'Noise bands' }, { key: 'times_run', label: 'Runs in the workload', align: 'right' },
           { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
       }),
       block({
@@ -1925,18 +1925,18 @@ function candidatePage(s) {
       }),
       block({
         kicker: 'Its measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.candidateRuns(id)],
-        what: 'Every measurement the keep rule read for this candidate: the tries on the model it started from, its own tries, its reruns of chosen questions, a confirm check of every kept candidate on every question, each confirm replay of it once published, and the baseline replayed beside each confirm on the same host, which that confirm is compared with.',
+        what: 'Every measurement the keep rule read for this candidate: the tries on the model it started from, its own tries, its reruns of chosen questions, the After check of every question with the kept changes, each After replay of it once built and published, and the baseline replayed beside each After replay on the same host, which that replay is compared with.',
         draw: (rs, body) => {
           const runs = arr(rs[0]).filter((r) => r.run_id)
           if (!runs.length) return hide(body)
           const at = new Map(runs.map((r) => [r.run_id, r.started_at]))
-          const what = (r) => (r.role === 'beside_confirm' ? `The baseline replayed beside the confirm of ${clock(at.get(r.paired_with)) || r.paired_with}` : r.role === 'confirm' ? 'A confirm replay' : r.role === 'baseline' ? 'The baseline it opened with' : r.role === 'candidate' ? 'Its own try' : '')
+          const what = (r) => (r.role === 'beside_confirm' ? `The baseline replayed beside the After replay of ${clock(at.get(r.paired_with)) || r.paired_with}` : r.role === 'confirm' ? 'After: built and replayed' : r.role === 'baseline' ? 'The baseline it opened with' : r.role === 'candidate' ? 'Its own try' : '')
           put(body, plainTable(runs, [{ label: 'Measurement', cell: (r) => stamp(r.started_at, r.label) }, { label: 'What it is', cell: what }, { label: 'Result', cell: (r) => (r.kind === 'latency' ? (usable(r) ? latencyWords(r) : notMeasured(r)) : `${of(r.passed, r.questions) ?? 'Not scored'}${r.passed == null ? '' : ' right'}`) }], { open: (r) => ['measurement', r.run_id] }))
         },
       }),
       block({
         kicker: PREDICTED, period: false, allowEmpty: true, reserve: 60, headline: null, queries: () => [Q.options, Q.candidate(id), Q.forecastMeasured(id)],
-        what: `Before any table was built, the planner simulated sets of tables and forecast each query’s time with them. ${OPTION_WHAT} The forecast against what was measured sets each query’s forecast beside its confirm replay. Both open closed: what was built, above, is what ran.`,
+        what: `Before any table was built, the planner simulated sets of tables and forecast each query’s time with them. ${OPTION_WHAT} The forecast against what was measured sets each query’s forecast beside its After replay. Both open closed: what was built, above, is what ran.`,
         draw: ([opts, cands, fm], body) => {
           const optionRows = (([rows, [c]]) => { const sim = tablesOf(rows, c)?.simulation_id; return sim ? rows.filter((o) => o.simulation_id === sim).map(optionRow).sort((x, y) => (y.option === 'baseline') - (x.option === 'baseline')) : [] })([opts, cands])
           const forecastRows = (([rows]) => rows.map((f) => ({ ...f, replay: measurementName(f.candidate_run_id), forecast: secsChange(f.forecast_before_ms, f.forecast_ms) ?? '', measured: secsChange(f.base_ms, f.candidate_ms) ?? '',
@@ -1944,8 +1944,8 @@ function candidatePage(s) {
           if (!optionRows.length && !forecastRows.length) return hide(body)
           const cols = (list) => list.map((c) => ({ label: c.label, cell: (r) => (c.format ? c.format(r[c.key]) : r[c.key]), num: c.align === 'right' }))
           put(body, optionRows.length ? more(`Every set of tables the simulator scored (${optionRows.length})`, plainTable(optionRows, cols(OPTION_COLUMNS), { open: (r) => ['option', r.key] })) : null,
-            forecastRows.length ? more(`The forecast against what was measured (${forecastRows.length} queries)`, h('p', { class: 'lead2__say', text: 'For the tables this candidate proposed: the simulator’s forecast for each query beside what its confirm replay measured. Missed by is the measured time less the forecast; a large miss on a query a table answered means the forecast’s price of reading that table is wrong for this host. Covered is the forecast’s word that a stored table answers it; answered is whether one did. Largest miss first.' }),
-              plainTable(forecastRows, cols([{ key: 'query_id', label: 'Query' }, { key: 'option', label: 'Tables' }, { key: 'replay', label: 'Confirm replay' }, { key: 'forecast', label: 'Forecast, before → with it' }, { key: 'measured', label: 'Measured, before → with it' },
+            forecastRows.length ? more(`The forecast against what was measured (${forecastRows.length} queries)`, h('p', { class: 'lead2__say', text: 'For the tables this candidate proposed: the simulator’s forecast for each query beside what its After replay measured. Missed by is the measured time less the forecast; a large miss on a query a table answered means the forecast’s price of reading that table is wrong for this host. Covered is the forecast’s word that a stored table answers it; answered is whether one did. Largest miss first.' }),
+              plainTable(forecastRows, cols([{ key: 'query_id', label: 'Query' }, { key: 'option', label: 'Tables' }, { key: 'replay', label: 'After' }, { key: 'forecast', label: 'Forecast, before → with it' }, { key: 'measured', label: 'Measured, before → with it' },
           { key: 'missed', label: 'Missed by' }, { key: 'coverage', label: 'Forecast · what happened' }]), { open: (r) => ['query', r.query_id] })) : null)
         },
       }),
@@ -1966,7 +1966,7 @@ const hostWords = (t) => (!t.measured_host ? 'Not recorded' : isLocalHost(t.meas
   : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
 const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Tried, not kept', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
-  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Tried, not kept: an answer changed in the replay of the published version', slower: 'Tried, not kept: a query was slower in the replay of the published version',
+  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Kept, built and checked by a replay of the published version', answers_changed: 'Tried, not kept: an answer changed in the replay of the published version', slower: 'Tried, not kept: a query was slower in the replay of the published version',
   undecided: 'Undecided by a replay of the published version' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.
@@ -2468,10 +2468,10 @@ function queryPage(s) {
       }),
       tableBlock({
         kicker: 'With each candidate, against its base', queries: () => [Q.queryPairs(id), Q.names], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
-        what: 'Each latency candidate’s confirm replay of this query against the base replayed beside it. A difference whose two noise bands overlap is within the noise.',
+        what: 'Each latency candidate’s After replay of this query against the base replayed beside it. A difference whose two noise bands overlap is within the noise.',
         rows: ([rows]) => rows.map((p) => ({ ...p, cand: candidateName(p.candidate_id), replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? errorText(p.candidate_error || p.base_error) ?? '',
           rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed', answered: cap(servedFromWords(p.candidate_tier)), passedOver: passedOver(p.candidate_skipped) })),
-        columns: [{ key: 'cand', label: 'Candidate' }, { key: 'replay', label: 'Confirm replay' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
+        columns: [{ key: 'cand', label: 'Candidate' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
       }),
       tableBlock({
         kicker: 'Each call a replay sent', queries: () => [Q.calls(id), Q.names], hideEmpty: true, open: { entity: 'measurement', key: 'run_id' },

@@ -126,7 +126,7 @@ test('a measurement says which questions it answered, and why focus fell back', 
     'The targets of a candidate, and a guard of questions that passed the baseline (17 questions)')
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set', selection_members: 40, selection_requested: 'focus', selection_reason_label: 'the candidate names fewer than 3 targets' }),
     'Every question in the set (40 questions); focus was asked for and fell back to every question, because the candidate names fewer than 3 targets')
-  assert.match(selectionText({ selection: 'all', confirms_kept: 'true', selection_members: 40 }), /^Every question in the set, with every kept candidate: the confirm check/)
+  assert.match(selectionText({ selection: 'all', confirms_kept: 'true', selection_members: 40 }), /^After: every question, with the kept changes/)
   // An old row stored no count: no number is invented.
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set' }), 'Every question in the set')
 })
@@ -413,6 +413,17 @@ test('no string the app shows uses a retired word', async () => {
     }
   }
 })
+// "Confirm" read like an approval step; the app calls that measurement After. A data value ('confirm', 'confirmed',
+// confirm_run_id) is a word of the rows, never shown: only prose, a string with a space, is checked.
+test('no string the app shows says confirm', async () => {
+  const { readFileSync } = await import('node:fs')
+  for (const file of ['app.js', 'words.js']) {
+    const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+    const shown = [...code.matchAll(/'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)].map((m) => (m[1] ?? m[2]).replace(/\$\{[^}]*\}/g, ''))
+    const hit = shown.find((t) => / /.test(t) && /confirm/i.test(t) && !RETIRED_WORDS.flat().includes(t))
+    assert.equal(hit, undefined, `${file} shows "${hit}"; say After (the measurement) or "kept, built and checked" (the status)`)
+  }
+})
 // A candidate's status is said the way its mark on a chart says it: "tried, not kept", "not measured: the run was
 // voided", "kept". Never a stored state's name ("Rejected", "Void", "Refused"): not in the app's own strings, and not
 // in the labels the model reads from record.py's STATUS_LABEL or writes into a run's timeline.
@@ -568,7 +579,7 @@ test('a kept or confirmed change leads the headline only when it came after the 
   assert.equal(keptQualityLine({ ...q, cand_a: null }), null)
   const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'confirmed', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
-  assert.equal(keptLatencyLine(l), 'Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s, each against a replay without it on the same server.')
+  assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s, each against a replay without it on the same server.')
   assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
 })
 
@@ -737,7 +748,7 @@ test('a candidate that was not kept says why in one plain sentence, not the raw 
   const pairs = [{ candidate_id: 'c', query_text: 'run: observations -> { where: season = 2023; group_by: state_province; aggregate: species_richness }',
     candidate_error: 'HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it inherits from a source it is built from could not be verified here'}, { candidate_id: 'c', base_ms: 10, candidate_ms: 5, same_rows: true }]
   assert.equal(notKeptSentence(pairs, 'Latency try 2: with the base file imported'),
-    'Not kept: one query, ‘species richness by state province, season = 2023’, was refused, because Publisher couldn’t confirm the stored table kept a filter the source inherits. A later try, Latency try 2: with the base file imported, was kept.')
+    'Not kept: one query, ‘species richness by state province, season = 2023’, was refused, because Publisher couldn’t check the stored table kept a filter the source inherits. A later try, Latency try 2: with the base file imported, was kept.')
   assert.equal(notKeptSentence([{ base_ms: 1, candidate_ms: 1, same_rows: true }]), null)
   assert.match(BEFORE_LINE, /compare each pair only with itself/)
 })
@@ -937,7 +948,7 @@ test('the Latency cards say two or three numbers and one sentence', () => {
   const w = workloadCard(32, 444, 444)
   assert.deepEqual(w.numbers, [['Queries', '32'], ['Runs a day', '444'], ['Optimized for', '444 runs a day']])
   assert.match(workloadCard(32, 500, 444).say, /differs from the 444 runs a day/)
-  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['Baseline', '0.71 s typical, 11.6 s slowest 5%'], ['Confirm', '0.03 s typical, 2.02 s slowest 5%']])
+  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['Baseline', '0.71 s typical, 11.6 s slowest 5%'], ['After', '0.03 s typical, 2.02 s slowest 5%']])
   const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '0.71 s → 0.03 s')
   assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '0.71 s → 0.10 s'], ['Measured', '0.71 s → 0.03 s']])
   assert.match(o.say, /21 sets of tables/)

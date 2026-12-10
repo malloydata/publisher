@@ -1496,7 +1496,7 @@ class SelectionHistoryTest(SelectionBase):
         sel = {r["check_n"]: r["selection"] for r in self.sql("check_labelled", "check_n, selection")}
         self.assertEqual(sel, {1: "all", 2: "focus", 3: "all"})  # a run's quality range reads the `all` checks
         tl = [r["label"] for r in self.sql("timeline", "label") if r["label"].startswith("Compared")]
-        self.assertIn("Compared the two tries on every kept candidate, on every question (the confirm check)", tl)
+        self.assertIn("Compared the two tries on every question, with the kept changes (After)", tl)
 
     def test_the_set_page_counts_the_asks_of_each_window(self):
         wf = self.baseline_of_every_question(task="measure-quality")
@@ -3975,7 +3975,7 @@ class CandidateOutcomeTest(unittest.TestCase):
     def test_a_later_confirm_replaces_an_earlier_refusal(self):
         got = self.status([("open", "07:23", ""), ("predicted", "07:23", ""), ("answers_changed", "07:46", ""),
                            ("confirmed", "08:37", "")])
-        self.assertEqual(got, "confirmed,confirmed")
+        self.assertEqual(got, 'confirmed,"kept, built and checked"')
 
     def test_a_later_refusal_replaces_an_earlier_confirm(self):
         got = self.status([("open", "07:23", ""), ("confirmed", "07:46", ""), ("answers_changed", "08:37", "")])
@@ -3984,7 +3984,7 @@ class CandidateOutcomeTest(unittest.TestCase):
     def test_a_later_undecided_replay_replaces_an_earlier_outcome(self):
         got = self.status([("open", "07:23", ""), ("answers_changed", "07:46", ""),
                            ("undecided", "08:37", "none_from_storage")])
-        self.assertEqual(got, '"undecided","undecided: no stored table answered its confirm replay"'
+        self.assertEqual(got, '"undecided","undecided: no stored table answered its After replay"'
                          .replace('"', ''))
 
     def test_the_lifecycle_ranks_without_an_outcome(self):

@@ -42,9 +42,9 @@ compare the two packages, not as what a hosted deployment would take.
 3. **Check before building.** A replay under `--materialize-simulate` routed every query through
    Publisher's real router, with nothing built (`reports/3-simulate-candidate-served.txt`). All
    ten queries went to the table the forecast named, and none was refused.
-4. **Build and confirm.** `malloy-pub materialize` built the six tables in 33 s, against a forecast
-   of 45 s. A replay over them then confirmed the candidate: all 32 answers unchanged, and ten
-   queries faster (`reports/4-measure-confirm.txt`).
+4. **After: built and replayed.** `malloy-pub materialize` built the six tables in 33 s, against a
+   forecast of 45 s. A replay over them then checked the candidate: all 32 answers unchanged, and
+   ten queries faster (`reports/4-measure-confirm.txt`).
 
 | | before | after |
 |---|---|---|
@@ -84,9 +84,9 @@ It took two candidates (`reports/5-*` to `9-*`):
    query, Publisher 0.23.0 compiles the model again with `observations` read from that table. A
    named query over `observations` anywhere but its own file then fails that compile, so every
    stored view and rollup on it is declined (`view_missing_field`). The answers were all the same,
-   so the loop first recorded it as confirmed. It now records a candidate with any query slower
+   so the loop first recorded it as kept, built and checked. It now records a candidate with any query slower
    beyond the band as `slower`, not kept, as `reference/acceptance-check.md` says.
-2. **Candidate 2 declared them in `feederwatch.malloy`, beside `observations`. Confirmed.** Every
+2. **Candidate 2 declared them in `feederwatch.malloy`, beside `observations`. Kept, built and checked.** Every
    stored view and rollup is served again, and the five queries stay fast:
 
 | | before | after |
@@ -143,7 +143,7 @@ The build prints six lines that end `bound; served from its table`. Then open bo
 Until the build runs, `feederwatch-fast` answers live and is as slow as `feederwatch-slow`.
 
 The run was recorded on a package named `feederwatch-dashboard`. `feederwatch-slow` is that
-package as the run found it, and `feederwatch-fast` is the commit it confirmed. The only other
+package as the run found it, and `feederwatch-fast` is the commit it kept, built and checked. The only other
 changes are each package's name and description, and each dashboard's title and its paragraph
 about what is stored.
 
