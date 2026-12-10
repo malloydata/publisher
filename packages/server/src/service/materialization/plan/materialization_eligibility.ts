@@ -492,12 +492,10 @@ export function gateRoutesOf(persistSource: {
  * gates can share text), so a gate written as a bare string is never counted.
  * Fails closed: any failure is unattributed.
  */
-export function isAuthorizeAttributedToEntryPoint(persistSource: {
-   _sourceDef: unknown;
-}): boolean {
+export function isAuthorizeAttributedToEntryPoint(def: unknown): boolean {
    const notesOf = (crossJoins: boolean): Set<AnnotationNote> => {
       const notes = new Set<AnnotationNote>();
-      walkGateNotes(sourceDefOf(persistSource), crossJoins, (gate) => {
+      walkGateNotes(def, crossJoins, (gate) => {
          if (gate.note !== undefined) notes.add(gate.note);
       });
       return notes;

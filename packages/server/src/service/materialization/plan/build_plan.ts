@@ -410,16 +410,16 @@ export async function resolvePackageConnections(
  * only warnings).
  */
 export async function classifyPersistSourceGate(
-   persistSource: { _sourceDef: SourceDef; sourceID: string },
+   entryPoint: GateEntryPoint,
    modelDef: ModelDef,
    materializer: ModelMaterializer,
    deps: GateClassificationDeps,
    cacheScope: string,
 ): Promise<PersistSourceGateOutcome> {
    try {
-      const entryStruct = sourceDefOf(persistSource) as SourceDef;
+      const def = entryPoint.def;
       const groups = collectEntryPointGates(
-         entryStruct,
+         def,
          modelDef,
          new Set(),
          // This IS the entry point (`treatAsOwnGate`).
@@ -446,7 +446,7 @@ export async function classifyPersistSourceGate(
       );
       return {
          classification,
-         attributed: isAuthorizeAttributedToEntryPoint(persistSource),
+         attributed: isAuthorizeAttributedToEntryPoint(def),
          ...(inheritedRowFilter ? { inheritedRowFilter } : {}),
       };
    } catch (err) {
@@ -455,12 +455,38 @@ export async function classifyPersistSourceGate(
          "persist_gate_unclassified",
          "Failed to classify persist source gate; refusing",
          {
-            sourceID: persistSource.sourceID,
+            sourceID: entryPoint.sourceID,
             code: errorCodeOf(err),
          },
       );
       return { classification: "rejected", attributed: false };
    }
+}
+
+/**
+ * The source whose gate {@link classifyPersistSourceGate} classifies: its
+ * compiled definition and the sourceID it is reported under. An author
+ * source found in its model by sourceID, a persisted query's run target, or
+ * a planned persist source ({@link gateEntryPointOf}).
+ */
+export interface GateEntryPoint {
+   sourceID: string;
+   def: SourceDef;
+}
+
+/**
+ * A planned persist source as a {@link GateEntryPoint}. Its definition is
+ * read when the classification reads it, inside its fail-closed guard.
+ */
+export function gateEntryPointOf(source: PersistSource): GateEntryPoint {
+   return {
+      sourceID: source.sourceID,
+      get def(): SourceDef {
+         // MALLOY-GAP(unfiled): PersistSource.explore (a public Explore, so
+         // the gate walk starts from Explore.structDef, not the private slot)
+         return sourceDefOf(source) as SourceDef;
+      },
+   };
 }
 
 /**
@@ -810,7 +836,7 @@ async function authorSourceGate(
    );
    return authorSource
       ? await classifyPersistSourceGate(
-           { _sourceDef: authorSource, sourceID },
+           { def: authorSource, sourceID },
            authorDef,
            args.materializer,
            args.deps,
@@ -891,7 +917,7 @@ async function collectGeneratedRollups(
          rollup: plan,
          ...overStored,
          gate: await classifyPersistSourceGate(
-            source,
+            gateEntryPointOf(source),
             modelDefOf(generated.model),
             generated.materializer,
             deps,
@@ -1224,10 +1250,7 @@ async function persistedQueryGate(
          : inlineRunTarget(ctx.authorDef, query.queryName);
    return runTarget
       ? await classifyPersistSourceGate(
-           {
-              _sourceDef: runTarget,
-              sourceID: query.sourceID ?? source.sourceID,
-           },
+           { def: runTarget, sourceID: query.sourceID ?? source.sourceID },
            ctx.authorDef,
            ctx.materializer,
            ctx.deps,
@@ -2055,7 +2078,7 @@ async function recordPersistTable(
       kind: "persist",
       ...plannedFacts(source, ctx.modelPath),
       gate: await classifyPersistSourceGate(
-         source,
+         gateEntryPointOf(source),
          ctx.authorDef,
          ctx.materializer,
          ctx.deps,

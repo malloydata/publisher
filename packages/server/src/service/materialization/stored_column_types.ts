@@ -199,6 +199,9 @@ export function persistSourceDeclaredColumns(persistSource: {
                fieldTypeDef?: { name?: unknown };
             };
             if (!field.isAtomicField?.()) return [];
+            // MALLOY-GAP(unfiled): a public output name on AtomicField. A
+            // renamed column's public `name` is the new name, not the one
+            // the build's SELECT outputs.
             const def = field.fieldTypeDef;
             const output =
                typeof def?.name === "string" ? def.name : field.name;
