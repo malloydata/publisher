@@ -9,7 +9,8 @@
  * A site is one of, in the server's and the SDK's non-test sources:
  * - a property read of `_modelDef`, `_structDef`, `_sourceDef`, `_query`,
  *   `_explore`, `_model`, `_queryResult` or `_internal` (`x._modelDef`,
- *   `x?._query`, `x["_model"]`);
+ *   `x?._query`, `x["_model"]`, `const { _modelDef } = x`,
+ *   `const { _structDef: s } = x`);
  * - an identifier `fieldTypeDef`, `turtleDef`, `parseStep`, `tokenStream`,
  *   `vocabulary`, `MalloyTranslator`, `makeBuildId` or `_compileSQL`;
  * - `new Explore(`, `new Model(` or `new PersistSource(` on the class imported
@@ -18,6 +19,11 @@
  *
  * It reads the code with the TypeScript parser, so comments and prose in
  * strings do not count, and an identifier counts only as a whole word.
+ *
+ * Known limits: it does not see a property read by a variable key
+ * (`x[key]`), through `Reflect.get` or a spread, a Malloy class re-exported
+ * or aliased through a local variable before `new`, or a dist path built at
+ * run time. Review catches those.
  *
  * A new site, or one more in a listed file, fails: use a public Malloy API,
  * or route the read through the one adapter that already holds it and mark
@@ -166,6 +172,16 @@ function sitesIn(file: string): number {
          INTERNAL_PROPERTIES.has(node.argumentExpression.text)
       ) {
          n++;
+      } else if (
+         ts.isBindingElement(node) &&
+         ts.isObjectBindingPattern(node.parent) &&
+         INTERNAL_PROPERTIES.has(
+            (node.propertyName ?? node.name)
+               .getText(sf)
+               .replace(/^["']|["']$/g, ""),
+         )
+      ) {
+         n++;
       } else if (ts.isIdentifier(node) && INTERNAL_NAMES.has(node.text)) {
          n++;
       } else if (ts.isNewExpression(node)) {
@@ -228,7 +244,8 @@ describe("Malloy internals", () => {
          }
       }
       expect(problems).toEqual([]);
-   });
+      // Parsing every file is slow on a cold, loaded machine.
+   }, 30_000);
 
    it("counts a site in code and not in a comment", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ratchet-"));
@@ -246,12 +263,14 @@ describe("Malloy internals", () => {
             "const d = p.tokenStream.tokenSource.vocabulary;",
             "const e = new Model(); const f = m._modelDefs; const g = vocabularyOf;",
             "const h = 'domain/vocabulary';",
+            "const { _modelDef } = m; const { _structDef: s, other } = m;",
+            'const { "_sourceDef": t } = m; const { modelDef } = m;',
          ].join("\n"),
       );
       try {
          // _modelDef, _query, ['_model'], new M, new Explore, the dist
-         // import, tokenStream, vocabulary.
-         expect(sitesIn(file)).toBe(8);
+         // import, tokenStream, vocabulary, and three destructured.
+         expect(sitesIn(file)).toBe(11);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

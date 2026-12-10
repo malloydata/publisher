@@ -31,7 +31,4 @@ describe("A14: MOTLY values", () => {
       expect(tag.has("a")).toBe(false);
       expect(log).toEqual([]);
    });
-
-   // The parse-cost finding in A14 is pinned once its private advisory is
-   // published (pending_advisories.spec.ts).
 });

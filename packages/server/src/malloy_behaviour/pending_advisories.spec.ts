@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Findings whose reproductions wait on a private advisory. Each becomes a
- * spec like its neighbours here once the advisory is published.
+ * Upstream findings whose reproductions are not public yet. Each becomes a
+ * spec like its neighbours here once it is.
  */
 
 import { describe, it } from "bun:test";
 
-describe("Malloy behaviours pending a private advisory", () => {
-   it.todo("F1: pinned once its private advisory is published");
-   it.todo("F2: pinned once its private advisory is published");
-   it.todo("A14 parse cost: pinned once its private advisory is published");
-   it.todo("Sq1 (MySQL): pinned once its private advisory is published");
+describe("Malloy behaviours pending upstream", () => {
+   it.todo("pending upstream finding 1 (private)");
+   it.todo("pending upstream finding 2 (private)");
+   it.todo("pending upstream finding 3 (private)");
+   it.todo("pending upstream finding 4 (private)");
 });
