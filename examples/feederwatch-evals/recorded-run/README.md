@@ -286,7 +286,8 @@ The audit, run on that transcript afterwards, found 0 reads of a held-out key.
 ## 4. The history app
 
 `history_model.py` wrote the app into the history package, and wrote it again after the confirm replay. That rebuild counts an answer Publisher reports as `database` or `extract` as one from a stored table. Before it, the app counted only `storage`, so it showed no confirm from a current server. Every view the workflow lists
-ran on the working copy. It was rebuilt again after the confirmed latency run, and now opens on that run.
+ran on the working copy. It was rebuilt again after the confirmed latency run, and again after
+the 88-question improve run, which it now opens on.
 Every view the workflow lists then ran on this committed copy, loaded into a plain 0.22.1
 server as above, and all answered. The page itself was not opened in a browser for
 this recording.
@@ -334,9 +335,24 @@ folder listing and three script edits); one opened the folder's case file to com
 copies, printing only which fields differed. All five came after both runs were answered and
 judged. The audit voids the run anyway, by design, and that stands.
 
+**An improve run on the 88 questions, stopped after its baseline (2026-12-10).** Workflow run
+`261210031227_f3f821` (improve-quality) answered all 88 twice on the unedited model, with
+semantic search. The app opens on this run.
+
+- Run a: 80 of 88 right (working 56 of 63, holdout 24 of 25).
+- Run b: 77 of 88 right (working 55 of 63, holdout 22 of 25).
+- Seven questions changed result between the runs. The flip classifier marked one of them, a
+  holdout question, as a failed run. That makes the check INVALID: it measures the harness,
+  not the model.
+- The workflow says to measure an INVALID check again. A second check, plus the judge check
+  the workflow needs before any candidate, would have passed the run's spending cap. So the run
+  stopped there (`budget_reached`). No judge check, diagnosis or candidate ran, and the model
+  was not edited.
+- The key audit found no read of a held-out key.
+
 ## What it cost
 
-About $157 of model spend:
+About $186 of model spend:
 
 | Part | Cost |
 |---|---|
@@ -346,6 +362,7 @@ About $157 of model spend:
 | The repair agent | not measured, about $1 |
 | The planted-flaw run: six full runs, two diagnoses, judge check, twelve reruns | $39.91 (plus the judge check: about $8, estimated) |
 | The 75-question baseline: two runs, diagnose, judge check, three repairs | $43.25 (runs $25.18, diagnose $3.01, judge check $14.92, repair rejudging $0.14) |
+| The 88-question improve run: two runs, then stopped | $29.40 |
 
 The conducting agents' own model use is not in these figures.
 
