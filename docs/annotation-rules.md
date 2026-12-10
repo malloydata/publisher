@@ -40,9 +40,12 @@ one line in its registry entry.
 | A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-invalid` | fails the load |
 | A note on an owned route whose tag payload does not parse | `<route>-unparseable` | fails the load |
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
-| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`) | warns, or fails the load |
+| A deletion (`-key`) of a key the route neither takes nor has retired (`#(index) -bogus`, `# drill { -bogus }`); deleting a key it takes or has retired (`#(materialize) -storage`, `-sharing`) declares nothing | as that key: `<route>-unknown-key` | as that key: fails the load, or warns on a route or owned tag that warns |
+| A plain `key=` (or a bare `key`) written after a `-key` deleted it on the same route of the same object, on a route Publisher reads (on the `#` route, a tag it owns; never a render tag). Malloy keeps the deletion, so the key stays deleted; only `key:=` sets it again, and a key written into a deleted group (`-freshness`, then `freshness.window=`) is set | `annotation-deleted-key-reset`, naming both lines | warns |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`) | warns, or fails the load |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
+| `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
 | A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `dbt`, `ingest`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
 | `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
@@ -52,7 +55,8 @@ one line in its registry entry.
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `query-metadata-invalid`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |
-| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; `#(index_values)`, a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
+| `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
+| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
@@ -68,7 +72,7 @@ one line in its registry entry.
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
-| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `rollup-invalid`, with the exact `#(rollup)` rewrite | fails the load |
+| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, with the exact `#(rollup)` rewrite | fails the load |
 
 **Held: renderer and report tags.** The quoting of report, given and drill values (`layout=grid`,
 `kind=text`, `control=select`, `drill given=X`), a boolean written `autorun=false`, and `break=false`
@@ -121,10 +125,10 @@ which spelling the Console's given control renders today.
   are checked: a bad fallback or window fails the load (`materialize-invalid`), and
   `## queryMetadata.*` is an old key form.
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
-- `#(agent-hidden)` is deprecated and warns. It hides a source from agent retrieval and the agent
-  catalog and leaves it queryable by name. `index.malloy` curation replaces it only where answering
-  404 by name is acceptable: a curated-out source is not queryable by name, and on a curated package
-  a source a notebook declares answers 404 too. It is not the same control.
+- `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
+  appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
+  The way to keep a source from agents is `index.malloy` curation, which also makes it unqueryable
+  by name.
 - The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later
   decision, after a scan of deployed packages. The artifact tag's keys are the report lint's
   (`does nothing in Publisher`), read from the registry, with no code yet.
@@ -134,7 +138,7 @@ which spelling the Console's given control renders today.
 | What | Casing | Examples | Where |
 |---|---|---|---|
 | A code an author or agent reads: a package warning's `code`, a load line's `[code]`, an `ExtractFinding.code`, a check problem's `code` | kebab-case | `persist-unknown-key`, `extract-origin-unreachable`, `annotation-old-key-form` | `codesOfLines` in `annotation_reader.ts` reads a load line's trailing `[code]` as `[a-z][a-z0-9-]*`, so a code spelled any other way is not carried into `loadErrors[].codes`; `extract_findings.ts` states the same for extract findings |
-| An HTTP error `reason`, a path-report reason, and every v1 enum | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_INVALID`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; enums in `api-doc.v1.yaml` |
+| An HTTP error `reason`, a path-report reason, and every v1 enum | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_UNAVAILABLE`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; enums in `api-doc.v1.yaml` |
 | A v0 refusal reason, a state, an enum value an author writes, a log code | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `stale_ok`, `live_fallback`, `ducklake_catalog_unavailable` | `RefusedSource` in `api-doc.yaml` |
 
 A reason has one spelling per API: v0 spells a refusal reason lower_snake and v1 spells the same
@@ -219,9 +223,9 @@ about, and for some findings by whether a generation is already bound, not by it
   serving that generation, warned, and its next build fails.
 - `extract-origin-unreachable` with nothing bound, and `extract-upstream-refused` always, refuse that
   extract alone (409 `EXTRACT_REFUSED`), and the rest of the package serves.
-- `extract-merge-key-invalid` has two outcomes: a `merge_key=` list of more than one column fails the
-  load (compound keys are not supported on extracts yet), and a key that is null or not unique in a
-  delta fails that one build.
+- `extract-merge-key-invalid` is a `merge_key=` list of more than one column, and fails the load
+  (compound keys are not supported on extracts yet). A key that is not unique or null in a delta
+  fails that one build instead, as `extract-merge-key-not-unique` or `extract-merge-key-null`.
 
 There is no `extract-not-built`, because whether a finding refuses alone depends on the bound
 generation, so a suffix would mislead. There is no `extract-retired-key`. How an extract's output

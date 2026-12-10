@@ -55,6 +55,23 @@ dimension:
   store_city is city
 ```
 
+A local server reads each `#(index)` dimension's values when it builds its index, and keeps at most 5,000 per dimension, the most frequent. Check a tag worked with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds.
+
+**When the local index cannot read a source, or should read less of it (local development only).** Givens listed in the server's `publisher.config.json` are passed to every value read:
+
+```json
+"retrieval": { "dimensionValues": { "givens": {
+  "storefront": { "REGION": ["West"] }
+} } }
+```
+
+A source whose model filters on a listed given is read with that value, so its values come only from the matching rows. A source that does not use the given is read whole. Reach for it in two cases:
+
+- A source is gated by a given (`#(access_filter) report_id = $REPORT_ID`) or filters on one with no default. With nothing listed, the index skips it and the server log names the setting to add.
+- A source is too large to read on every local build. If its model does not filter on a given yet, add one with a default that keeps every row (`given: REGION :: filter<string> is f''` and `where: region ~ $REGION`), so queries that pass nothing still see every row. Then list the slice you want.
+
+Write each value the way the data stores it: a value that matches no rows indexes nothing, with no warning. The setting takes a restart, never ships with a package, and hosted Credible ignores it. Full rules: docs/configuration.md, "Narrowing the value index for local development".
+
 ### Writing Doc Strings for Retrieval
 
 Doc strings power natural-language search: users type plain-English questions and the system matches against your `#(doc)` strings. Write descriptions that match how analysts would search:
@@ -131,7 +148,7 @@ measure: order_count is count()
 dimension: member_ssn is SSN
 ```
 
-- The vocabulary is the policy's, not Malloy's: use the class names the policy document uses (`phi.direct_identifier`, `confidential`, `pci.pan`), and `none` for a field the policy has nothing to say about. Publisher checks only the shape: quoted, and a list in `["a", "b"]` form like every other list-valued annotation. One `#(classification)` per field; an unquoted or space-delimited value warns `classification-malformed`.
+- The vocabulary is the policy's, not Malloy's: use the class names the policy document uses (`phi.direct_identifier`, `confidential`, `pci.pan`), and `none` for a field the policy has nothing to say about. Publisher checks only the shape: quoted, and a list in `["a", "b"]` form like every other list-valued annotation. One `#(classification)` per field; an unquoted or space-delimited value warns `classification-unread`.
 - Write the value after the route. `#(classification "phi.clinical")` compiles with a `malformed-route` warning and declares nothing.
 - Classify a field where it is declared; the classes ride every join to it, survive `extend` and `rename:`, and a field derived from it (`dimension: x is y`, `concat(y, …)`, `count(y)`) inherits them, as the union over everything it reads. Declare classes on a derived field only to override the inherited set (a year derived from a birth date is a quasi-identifier, not a direct one).
 - `#(carries) ["<class>", …]` on a source line lists every class a caller may reach from that source. A field with any class off the list, or no class, is a leak, and a leak refuses the package load, so write it on each entry point next to its `#(authorize)` and classify everything it exposes. It is also checked per query: a caller query that reads a field with no class or a class off the list (through `extend`, a join it writes, or a source it declares) is refused with a 400, and a caller cannot write `#(classification)` or `#(carries)` in a query.

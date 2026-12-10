@@ -23,22 +23,27 @@
  * import: skipped, not an error.
  */
 
-import { isJoined, isSourceDef } from "@malloydata/malloy";
+import {
+   isJoined,
+   isSourceDef,
+   Model as MalloyModel,
+} from "@malloydata/malloy";
 import {
    marksSecure,
    OWNED_RESULT_TAGS,
    PUBLISHER_ROUTES,
+   routeGroup,
 } from "./annotation_reader";
 import type {
    ModelDef,
    NamedModelObject,
    NamedQueryDef,
+   PreparedQuery,
    TurtleDef,
 } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import { ownModelNoteObjects } from "./annotations";
 import { referencedGivenNames } from "./authorize";
-import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 import {
    dashboardDescriptionNotes,
    isMarkdownNote,
@@ -56,6 +61,7 @@ import {
    type GivenSuggestSpec,
    type MalloyGivenApi,
    collectGivenRefs,
+   givensInReadOrder,
    suggestGivenLookup,
    suggestGivenNames,
    type SuggestGivenLookup,
@@ -259,14 +265,33 @@ const PUBLISHER_OWNED_TAGS: readonly string[] = [...OWNED_RESULT_TAGS, "theme"];
  */
 const RENDERER_CHILD_TAGS = ["colspan", "break", "subtitle", "borderless"];
 
+/**
+ * The tile tags a linear report reads as well. Both layouts draw a tile's
+ * heading and card the same way, so `# subtitle` and `# borderless` show in
+ * either; `# colspan` and `# break` place a tile in a grid, and a linear
+ * report is one column.
+ */
+const ANY_LAYOUT_TILE_TAGS = ["subtitle", "borderless"];
+
 const UNKNOWN_RENDER_TAG = /^Unknown render tag '([^']+)' on field '([^']*)'/;
+
+/**
+ * The tile layout tag (`colspan`, `break`, …) the renderer called unknown on a
+ * result's top level, or undefined when the message is anything else.
+ */
+function tileLayoutTagOnRoot(message: string | undefined): string | undefined {
+   const match = UNKNOWN_RENDER_TAG.exec(message ?? "");
+   if (!match) return undefined;
+   const [, tag, field] = match;
+   const root = tag.split(".")[0];
+   return RENDERER_CHILD_TAGS.includes(root) && field === "root"
+      ? root
+      : undefined;
+}
 
 /** The renderer calling a tile layout tag (`# colspan`, `# break`, …) unknown on a result's top level. */
 function isTileLayoutTagOnRoot(message: string | undefined): boolean {
-   const match = UNKNOWN_RENDER_TAG.exec(message ?? "");
-   if (!match) return false;
-   const [, tag, field] = match;
-   return RENDERER_CHILD_TAGS.includes(tag.split(".")[0]) && field === "root";
+   return tileLayoutTagOnRoot(message) !== undefined;
 }
 
 /**
@@ -287,29 +312,38 @@ export function tileTarget(
 
 /**
  * Drop the renderer's "unknown tag" finding for a tile layout tag on a view or
- * query a grid report names as a tile, and keep it everywhere else.
+ * query a report reads it from, and keep it everywhere else.
  *
- * A grid report reads `# colspan`, `# break`, `# subtitle` and `# borderless`
- * off the view each tile names ({@link ReportTileLayout}), with or without a
- * `dashboard { columns=N }` (without one the report lint says the tile is
- * clamped to the viewer's default). The renderer validates the view on its own
- * and calls the tag unknown, so without this the load reports a tag the grid
- * reads. A view no grid report names keeps the finding, including one in a
- * report file and a tile of a linear report, which is one column.
+ * A report reads `# colspan`, `# break`, `# subtitle` and `# borderless` off
+ * the view each tile names ({@link ReportTileLayout}). The renderer validates
+ * the view on its own and calls the tag unknown, so without this the load
+ * reports a tag the report reads. Which reports read which tag:
  *
- * `isGridTile` says whether a finding's subject is defined where a grid tile
- * is (`Model.definitionIdentity` over {@link tileTarget}), so a view a report
+ * - `# subtitle` and `# borderless`: a tile of any report.
+ * - `# colspan` and `# break`: a tile of a grid report, with or without a
+ *   `dashboard { columns=N }` (without one the report lint says the tile is
+ *   clamped to the viewer's default). A tile of a linear report keeps the
+ *   finding, because a linear report is one column.
+ *
+ * A view no report names keeps every finding, including one in a report file.
+ *
+ * `tileLayout` says which layout of report names a finding's subject as a tile
+ * (`Model.definitionIdentity` over {@link tileTarget}), so a view a report
  * imports from another file counts, and so does a copy of it inherited by an
- * extending source.
+ * extending source: `grid` when any grid report does, `linear` when only
+ * linear reports do, and undefined when none does.
  */
 export function dropGridTileLayoutFindings<T extends { message?: string }>(
    warnings: T[],
-   isGridTile: (warning: T) => boolean,
+   tileLayout: (warning: T) => ReportLayout | undefined,
 ): T[] {
-   return warnings.filter(
-      (warning) =>
-         !(isTileLayoutTagOnRoot(warning.message) && isGridTile(warning)),
-   );
+   return warnings.filter((warning) => {
+      const tag = tileLayoutTagOnRoot(warning.message);
+      if (tag === undefined) return true;
+      const layout = tileLayout(warning);
+      if (layout === "grid") return false;
+      return !(layout === "linear" && ANY_LAYOUT_TILE_TAGS.includes(tag));
+   });
 }
 
 /**
@@ -429,7 +463,7 @@ function readArtifactTag(
    tag: Tag,
    declaredType: (name: string) => string | undefined,
 ): ArtifactTagData | undefined {
-   const artifact = tag.tag("artifact");
+   const artifact = routeGroup(tag, "artifact");
    if (!artifact) return undefined;
 
    const givens = readStartingGivens(artifact, declaredType);
@@ -446,8 +480,8 @@ function readArtifactTag(
       // integer: `Tag.numeric()` is parseFloat, which takes `12abc` as 12 and
       // `1e999` as Infinity (JSON null on an integer field), so the manifest
       // would serve a value the lint reports as dropped.
-      dashboardColumns: tag.tag("dashboard")?.has("columns")
-         ? positiveInteger(tagNumeric(tag.tag("dashboard"), "columns"))
+      dashboardColumns: routeGroup(tag, "dashboard")?.has("columns")
+         ? positiveInteger(tagNumeric(routeGroup(tag, "dashboard"), "columns"))
          : undefined,
       givens,
       autorun,
@@ -520,7 +554,11 @@ export interface ReportModelFacts {
    queries: {
       name: string;
       annotations: string[];
-      /** Names of the givens this query references. */
+      /**
+       * The givens this query reads, through its joins too, in the order it
+       * reads them, by the names this file binds them with (see
+       * `givensInReadOrder`).
+       */
       givens: string[];
       /**
        * The source this query reads, when it reads one BY NAME. A query imported
@@ -540,25 +578,28 @@ export interface ReportModelFacts {
     */
    givens: Map<string, ReportGivenDeclaration>;
    /**
-    * Given names each source view references, keyed by the run expression that
-    * names it (`"orders -> by_month"`, normalized), the form `tiles=[…]`
-    * entries are written in. Reference, not bindability: intersect with
-    * {@link ReportModelFacts.givens} before promising a control. Its key set
-    * doubles as "every view this file can run as a tile" for the lint.
-    */
-   viewGivens: Map<string, string[]>;
-   /**
     * What each tile's COMPILED query reads, keyed by normalized tile
-    * expression; preferred over {@link viewGivens} wherever present. Absent for
-    * a tile that did not compile, and entirely when the caller compiled
-    * nothing (a test, a sync reader). See `Model.getCompiledReportModelFacts`.
+    * expression. The only answer for a `source -> view` tile: what a view reads
+    * is known only once it compiles. Absent for a tile that did not compile,
+    * and entirely when the caller compiled nothing (a test, a sync reader). See
+    * `Model.getCompiledReportModelFacts`.
     */
    compiledTileGivens?: Map<string, CompiledTileGivens>;
    /**
-    * Annotation texts on each source view, keyed like
-    * {@link ReportModelFacts.viewGivens}: the per-tile layout tags. Raw rather
-    * than a {@link ReportTileLayout}, because the lint reports values the
-    * reader drops.
+    * The ORDER a `source -> view` tile's controls take, keyed like
+    * {@link viewAnnotations}: first use, the source's `where:` before the
+    * view's own. Never which givens a view reads (that is
+    * {@link compiledTileGivens}); a given missing here goes last. The SDK's
+    * builder orders its live row by the same rule (`reportGivenOrder.json`).
+    */
+   viewGivenOrder?: Map<string, string[]>;
+   /**
+    * Annotation texts on each source view, keyed by the run expression that
+    * names it (`"orders -> by_month"`, normalized), the form `tiles=[…]`
+    * entries are written in: the per-tile layout tags. Raw rather than a
+    * {@link ReportTileLayout}, because the lint reports values the reader
+    * drops. Its key set doubles as "every view this file can run as a tile"
+    * for the lint.
     */
    viewAnnotations: Map<string, string[]>;
    /**
@@ -582,7 +623,11 @@ export interface ReportModelFacts {
 
 /** The givens one compiled tile query depends on. */
 export interface CompiledTileGivens {
-   /** Malloy's `givenUsage`: every given the query reads, joins and dimensions included. */
+   /**
+    * Every given the query reads, joins and dimensions included, by the names
+    * this file binds; one it does not surface by its declared name (only the
+    * lint uses those). See `givensInReadOrder`.
+    */
    reads: string[];
    /**
     * Givens the run target's `#(authorize)`/`#(access_filter)` gates read.
@@ -623,9 +668,10 @@ export function normalizeTileExpression(tile: string): string {
 
 /**
  * Read the report-relevant facts off a compiled model: given declarations from
- * `ModelDef.givens` and each named query's `givenUsage`. Source views get the
- * same answer by walking (`collectGivenRefs`), since a `TurtleDef` carries no
- * `givenUsage`.
+ * `ModelDef.givens`, named by `Model.givens` where this file surfaces them, and
+ * each named query's `PreparedQuery.givens`. What a source view reads is left
+ * to its compile ({@link compileTileGivens}): Malloy answers it only for a
+ * query.
  *
  * `surfacedGivenNames` narrows the registry to what this file can be run with
  * ({@link ReportModelFacts.givens}).
@@ -642,14 +688,21 @@ export function readReportModelFacts(
    gatesBySource?: ReadonlyMap<string, readonly string[]>,
 ): ReportModelFacts {
    const registry = modelDef.givens ?? {};
+   const model = new MalloyModel(modelDef, [], []);
+   // A given renamed on import (`import { H is G }`) is bound as `H`; the
+   // registry holds its declaration, which still reads `G`.
+   const surfaceName = new Map(
+      Array.from(model.givens.values()).map((given) => [given.id, given.name]),
+   );
    const surfaced = new Set(surfacedGivenNames);
    const givens = new Map<string, ReportGivenDeclaration>();
-   for (const given of Object.values(registry)) {
-      if (!surfaced.has(given.name)) continue;
+   for (const [id, given] of Object.entries(registry)) {
+      const name = surfaceName.get(id) ?? given.name;
+      if (!surfaced.has(name)) continue;
       const type = given.type;
       const isFilter = type.type === "filter expression";
-      givens.set(given.name, {
-         name: given.name,
+      givens.set(name, {
+         name,
          type: isFilter ? `filter<${type.filterType}>` : type.type,
          // Raw as declared; `givenSpec` unwraps a filter literal when it publishes.
          default: given.defaultText,
@@ -666,22 +719,22 @@ export function readReportModelFacts(
 
    const isNamedQuery = (obj: NamedModelObject): obj is NamedQueryDef =>
       obj.type === "query";
-   const queries = Object.values(modelDef.contents)
-      .filter(isNamedQuery)
-      .map((query) => ({
+   const queries = Object.entries(modelDef.contents)
+      .filter((entry): entry is [string, NamedQueryDef] =>
+         isNamedQuery(entry[1]),
+      )
+      .map(([key, query]) => ({
          name: query.as || query.name,
          annotations: [
             ...(query.annotations?.blockNotes ?? []),
             ...(query.annotations?.notes ?? []),
          ].map((note) => note.text),
-         givens: (query.givenUsage ?? [])
-            .map((usage) => registry[usage.id]?.name)
-            .filter((name): name is string => name !== undefined),
+         givens: givensInReadOrder(model.getPreparedQueryByName(key)),
          sourceName:
             typeof query.structRef === "string" ? query.structRef : undefined,
       }));
 
-   const viewGivens = new Map<string, string[]>();
+   const viewGivenOrder = new Map<string, string[]>();
    const viewAnnotations = new Map<string, string[]>();
    const sourceFields = new Map<string, Set<string>>();
    const drills: ReportDrill[] = [];
@@ -690,12 +743,11 @@ export function readReportModelFacts(
       const sourceName = obj.as || obj.name;
       const fieldNames = new Set<string>();
       sourceFields.set(sourceName, fieldNames);
-
-      // A source-level `where:` reading a given scopes every view of the source
-      // but sits outside each view's pipeline; without unioning it in, a tile
-      // would show no control while silently filtered by the given's default.
-      const sourceGivens = new Set<string>();
-      collectGivenRefs(obj.filterList, sourceGivens);
+      // MALLOY-GAP: `PreparedQuery.givens` is in declaration order, and the
+      // control row is ordered by first use, which only the IR shows. Order
+      // only: what a view reads comes from its compile.
+      const sourceOrder = new Set<string>();
+      collectGivenRefs(obj.filterList, sourceOrder);
 
       for (const field of obj.fields) {
          const fieldName = field.as || field.name;
@@ -708,12 +760,12 @@ export function readReportModelFacts(
             }
          }
          if (field.type === "turtle") {
-            const refs = new Set(sourceGivens);
-            collectGivenRefs((field as TurtleDef).pipeline, refs);
             const key = normalizeTileExpression(
                `${sourceName} -> ${fieldName}`,
             );
-            viewGivens.set(key, Array.from(refs));
+            const order = new Set(sourceOrder);
+            collectGivenRefs((field as TurtleDef).pipeline, order);
+            viewGivenOrder.set(key, Array.from(order));
             viewAnnotations.set(
                key,
                [
@@ -744,7 +796,7 @@ export function readReportModelFacts(
       descriptionNotes: dashboardDescriptionNotes(modelNotes),
       queries,
       givens,
-      viewGivens,
+      viewGivenOrder,
       viewAnnotations,
       sourceFields,
       drills,
@@ -788,7 +840,7 @@ function readTileLayout(annotations: string[]): ReportTileLayout | undefined {
 function readDrillTag(
    annotations: string[],
 ): Omit<ReportDrill, "source" | "dimension"> | undefined {
-   const drill = motlyTag(annotations)?.tag("drill");
+   const drill = routeGroup(motlyTag(annotations), "drill");
    if (!drill) return undefined;
    // Malloyyo accepts a single destination unbracketed (`to=overview`) as well
    // as the list form, so fall back to reading `to` as text.
@@ -821,9 +873,10 @@ function tagTextArray(
  * resolve the tile.
  *
  * Its compiled query answers first ({@link CompiledTileGivens}). Without one,
- * the static walk covers `source -> view` and a bare named query, and leaves
- * anything else absent rather than guessing; a consumer then sends the whole
- * control row, which is safe since an unreferenced given is ignored.
+ * a bare named query still answers from its own `PreparedQuery.givens`, and
+ * anything else (a view, a refinement) is left absent rather than guessed; a
+ * consumer then sends the whole control row, which is safe since an
+ * unreferenced given is ignored.
  */
 function resolveTileGivens(
    tile: string,
@@ -872,14 +925,13 @@ function referencedTileGivens(
    facts: ReportModelFacts,
 ): string[] | undefined {
    const normalized = normalizeTileExpression(tile);
-   const statically =
-      facts.viewGivens.get(normalized) ??
-      facts.queries.find((query) => query.name === normalized)?.givens;
+   const named = facts.queries.find((query) => query.name === normalized);
    const compiled = facts.compiledTileGivens?.get(normalized)?.reads;
-   if (!compiled) return statically;
-   // Ordered as the static walk was, so the control row a tile feeds keeps its order.
+   if (!compiled) return named?.givens;
+   // Ordered by first use, so the control row a tile feeds keeps its order.
+   const order = facts.viewGivenOrder?.get(normalized) ?? named?.givens;
    const rank = (name: string) => {
-      const at = statically?.indexOf(name) ?? -1;
+      const at = order?.indexOf(name) ?? -1;
       return at === -1 ? Number.MAX_SAFE_INTEGER : at;
    };
    return [...compiled].sort((a, b) => rank(a) - rank(b));
@@ -1056,10 +1108,53 @@ export function buildReportManifest(
 }
 
 /**
+ * Every code a report's lint reports that this module produces
+ * (docs/reports.md, "Report findings"). The text lint's codes are
+ * `notebook_lint.ts`'s; the package's own (`report-unreadable`,
+ * `report-tile-off-surface`, `report-givens-suggest-off-surface`,
+ * `report-lint-incomplete`) are `package.ts`'s.
+ */
+export const REPORT_LINT_CODES = [
+   "report-annotation-unparsed",
+   "report-artifact-property-unknown",
+   "report-tile-property-unread",
+   "report-tile-position-invalid",
+   "report-dashboard-columns-undeclared",
+   "report-tile-colspan-clamped",
+   "report-text-block-missing",
+   "report-tile-past-edge",
+   "report-tiles-overlap",
+   "report-text-block-duplicate",
+   "report-view-colspan-invalid",
+   "report-dashboard-columns-invalid",
+   "report-dashboard-columns-wide",
+   "report-tile-kind-missing",
+   "report-tile-unresolved",
+   "report-givens-not-imported",
+   "report-givens-start-not-imported",
+   "report-givens-suggest-incomplete",
+   "report-givens-suggest-query-missing",
+   "report-givens-suggest-source-not-imported",
+   "report-givens-suggest-source-missing",
+   "report-givens-suggest-dimension-missing",
+   "report-givens-tag-unparsed",
+   "report-artifact-unparsed",
+   "report-tiles-missing",
+   "report-artifact-on-view",
+   "report-drill-target-missing",
+   "report-drill-target-invalid",
+   "report-drill-target-unknown",
+   "report-drill-self-given-missing",
+] as const;
+
+export type ReportLintCode = (typeof REPORT_LINT_CODES)[number];
+
+/**
  * One load-time lint finding, in the shape the package-warnings surface serves.
  * `model` is filled in by the caller, which knows the file.
  */
 export interface ReportLintFinding {
+   code: ReportLintCode;
    /**
     * What the finding is about: a dashboard slug, a tile, a dimension. For a
     * `# drill` finding, where the tag is declared (not `target`, which here
@@ -1095,12 +1190,15 @@ export function lintReport(
 ): ReportLintFinding[] {
    const findings: ReportLintFinding[] = [];
    const slug = manifest.name;
-   const add = (message: string, severity: "error" | "warn" = "warn") =>
-      findings.push({ subject: slug, message, severity });
+   const add = (
+      code: ReportLintCode,
+      message: string,
+      severity: "error" | "warn" = "warn",
+   ) => findings.push({ code, subject: slug, message, severity });
 
    // The file's own model-level notes: the tag and every line beside it.
    const ownTag = motlyTag(facts.modelAnnotations);
-   const artifactTag = ownTag?.tag("artifact");
+   const artifactTag = routeGroup(ownTag, "artifact");
 
    // A dropped or refused annotation on a dashboard that still built: every
    // `motlyParseErrors` reason is per line, so a well-formed `## artifact`
@@ -1109,6 +1207,7 @@ export function lintReport(
    // covers only files that produced no dashboard, so this path must say it.
    for (const message of new Set(motlyParseErrors(facts.modelAnnotations))) {
       add(
+         "report-annotation-unparsed",
          `Annotation ${describeParseFailure(message)}, so that line had no ` +
             `effect on this dashboard.`,
       );
@@ -1120,6 +1219,7 @@ export function lintReport(
    for (const property of Object.keys(artifactTag?.dict ?? {})) {
       if (ARTIFACT_PROPERTIES.has(property)) continue;
       add(
+         "report-artifact-property-unknown",
          `\`${property}\` in the artifact tag does nothing in Publisher` +
             (ARTIFACT_PROPERTY_REPLACEMENTS[property]
                ? `. ${ARTIFACT_PROPERTY_REPLACEMENTS[property]}`
@@ -1144,6 +1244,7 @@ export function lintReport(
          // malloy-text: markdown code formatting in a lint message, not Malloy
          const named = carried.map((property) => `\`${property}\``).join(", ");
          add(
+            "report-tile-property-unread",
             `\`${label}\` in \`tiles=[…]\` carries ${named}, which Publisher does not read: ` +
                `a tile's entry reads only \`row\`, \`col\`, \`colspan\`, \`rowspan\` and \`break\`.` +
                (kind === "text"
@@ -1160,6 +1261,7 @@ export function lintReport(
             positiveInteger(tagNumeric(entry, property)) === undefined
          ) {
             add(
+               "report-tile-position-invalid",
                `${property} on ${tile} in \`tiles=[…]\` must be a positive integer, so it is ignored.`,
             );
          }
@@ -1170,12 +1272,14 @@ export function lintReport(
          const columns = manifest.dashboardColumns;
          if (columns === undefined) {
             add(
+               "report-dashboard-columns-undeclared",
                `colspan=${colspan} on ${tile} needs a grid to span. This ` +
                   `report declares no # dashboard { columns=N }, so it lays out ` +
                   `at the viewer's default width and every colspan is clamped to it.`,
             );
          } else if (colspan > columns) {
             add(
+               "report-tile-colspan-clamped",
                `colspan=${colspan} on ${tile} exceeds the ${columns} columns ` +
                   `of this report and is clamped to ${columns}. Widen ` +
                   `# dashboard { columns=… } or lower the colspan.`,
@@ -1185,6 +1289,7 @@ export function lintReport(
       if (kind !== "text") continue;
       if (!textBlocks.some((block) => block.name === label)) {
          add(
+            "report-text-block-missing",
             `text tile \`${label}\` has no \`##|(markdown) ${label}\` block, so it shows nothing. ` +
                `Fix: write that block, with the text on the lines below its opener and \`|##\` after.`,
          );
@@ -1207,6 +1312,7 @@ export function lintReport(
       for (const tile of placed) {
          if (columns !== undefined && tile.col + tile.colspan - 1 > columns) {
             add(
+               "report-tile-past-edge",
                `\`${tile.name}\` at col=${tile.col} with colspan=${tile.colspan} runs past the ` +
                   `${columns} columns of this report. Move it left or narrow it.`,
             );
@@ -1222,6 +1328,7 @@ export function lintReport(
                y.row < x.row + x.rowspan;
             if (overlaps) {
                add(
+                  "report-tiles-overlap",
                   `\`${x.name}\` and \`${y.name}\` are placed over each other, so one is ` +
                      `drawn on top of the other. Move one, or change a colspan or rowspan.`,
                );
@@ -1246,6 +1353,7 @@ export function lintReport(
    for (const { name } of textBlocks) {
       if (seenBlocks.has(name)) {
          add(
+            "report-text-block-duplicate",
             `the \`##|(markdown) ${name}\` block is written twice, and only the first is shown. Fix: rename or delete the second.`,
          );
       }
@@ -1265,6 +1373,7 @@ export function lintReport(
       if (colspan === undefined) {
          const raw = tagText(tag, "colspan");
          add(
+            "report-view-colspan-invalid",
             `# colspan on "${tile}" must be a positive integer, got ` +
                `${raw === undefined ? "a value that could not be read" : JSON.stringify(raw)}. ` +
                `The tile spans one column.`,
@@ -1276,12 +1385,14 @@ export function lintReport(
       // narrow default. The default is the viewer's, so it is not named.
       if (columns === undefined) {
          add(
+            "report-dashboard-columns-undeclared",
             `# colspan=${colspan} on "${tile}" needs a grid to span. This ` +
                `dashboard declares no # dashboard { columns=N }, so it lays out ` +
                `at the viewer's default width and every colspan is clamped to it.`,
          );
       } else if (colspan > columns) {
          add(
+            "report-tile-colspan-clamped",
             `# colspan=${colspan} on "${tile}" exceeds the ${columns} columns ` +
                `of this dashboard and is clamped to ${columns}. Widen ` +
                `# dashboard { columns=… } or lower the colspan.`,
@@ -1291,19 +1402,21 @@ export function lintReport(
 
    // A bad grid width is invisible in the manifest (`positiveInteger` drops it
    // there too), so it needs saying aloud.
-   const columnsTag = ownTag?.tag("dashboard");
+   const columnsTag = routeGroup(ownTag, "dashboard");
    if (columnsTag?.has("columns")) {
       const width = positiveInteger(tagNumeric(columnsTag, "columns"));
       if (width === undefined) {
          // `tagText` is undefined for a bad literal; never print "undefined".
          const raw = tagText(columnsTag, "columns");
          add(
+            "report-dashboard-columns-invalid",
             `# dashboard { columns=… } must be a positive integer, got ` +
                `${raw === undefined ? "a value that could not be read" : JSON.stringify(raw)}. ` +
                `The grid falls back to the default.`,
          );
       } else if (width > MAX_BUILDER_COLUMNS) {
          add(
+            "report-dashboard-columns-wide",
             `# dashboard { columns=${width} } is wider than the builder offers (${MAX_BUILDER_COLUMNS}); the reader still renders it.`,
          );
       }
@@ -1314,6 +1427,7 @@ export function lintReport(
       if (!parts) continue;
       const resolved =
          referencedTileGivens(tile, facts) !== undefined ||
+         facts.viewAnnotations.has(normalizeTileExpression(tile)) ||
          ("name" in parts &&
             facts.queries.some((query) => query.name === parts.name));
       if (
@@ -1322,6 +1436,7 @@ export function lintReport(
          textBlocks.some((block) => block.name === parts.name)
       ) {
          add(
+            "report-tile-kind-missing",
             `tile "${tile}" names the ##|(markdown) ${tile} block but has no kind="text", so it is read as a query. Fix: write "${tile}" { kind="text" }`,
             "error",
          );
@@ -1334,7 +1449,11 @@ export function lintReport(
                   ? `source "${parts.source}" has no view "${parts.view}"`
                   : `no source "${parts.source}" in this file`
                : `no query named "${parts.name}" in this file`;
-         add(`tile "${tile}" does not resolve: ${detail}.`, "error");
+         add(
+            "report-tile-unresolved",
+            `tile "${tile}" does not resolve: ${detail}.`,
+            "error",
+         );
       }
 
       // A given reached only through an import chain has no control and stays
@@ -1345,6 +1464,7 @@ export function lintReport(
       ).filter((name) => !facts.givens.has(name));
       for (const name of unbindable) {
          add(
+            "report-givens-not-imported",
             `tile "${tile}" filters by given "${name}", which this file does ` +
                `not import, so no control is shown for it and it stays at its ` +
                `default. Add it to an import in ${facts.modelPath}.`,
@@ -1359,6 +1479,7 @@ export function lintReport(
    for (const name of Object.keys(manifest.startingGivens ?? {})) {
       if (facts.givens.has(name)) continue;
       add(
+         "report-givens-start-not-imported",
          `'artifact { givens { ${name}=… } }' sets a starting value for given ` +
             `"${name}", which this file does not import, so the value is ` +
             `dropped at query time and the dashboard opens at the ` +
@@ -1371,9 +1492,10 @@ export function lintReport(
       if (!suggest) {
          // `readGivenControlSpec` silently drops a `suggest` that cannot fetch
          // options, so read the declaration back to say what was dropped.
-         const declared = motlyTag(
-            facts.givens.get(spec.name)?.annotations ?? [],
-         )?.tag("suggest");
+         const declared = routeGroup(
+            motlyTag(facts.givens.get(spec.name)?.annotations ?? []),
+            "suggest",
+         );
          if (declared) {
             const has = (key: string) => tagText(declared, key) !== undefined;
             const missing = has("dimension")
@@ -1382,6 +1504,7 @@ export function lintReport(
                  ? `source= alone names no column to read options from`
                  : `it names neither a query= nor a source=`;
             add(
+               "report-givens-suggest-incomplete",
                `given "${spec.name}" declares a suggest that cannot fetch ` +
                   `options: ${missing}. Use query=, source= with dimension=, ` +
                   `or query= with dimension=. No control options are offered ` +
@@ -1397,6 +1520,7 @@ export function lintReport(
          );
          if (!named) {
             add(
+               "report-givens-suggest-query-missing",
                `given "${spec.name}" suggests options from query ` +
                   `"${suggest.query}", which this file does not define.`,
                "error",
@@ -1409,6 +1533,7 @@ export function lintReport(
             // compiles and loads clean, but the picker answers "Undefined
             // source" the first time a reader opens it.
             add(
+               "report-givens-suggest-source-not-imported",
                `given "${spec.name}" suggests options from query ` +
                   `"${suggest.query}", which reads source ` +
                   `"${named.sourceName}" that this file does not import. The ` +
@@ -1423,6 +1548,7 @@ export function lintReport(
          const fields = facts.sourceFields.get(suggest.source);
          if (!fields) {
             add(
+               "report-givens-suggest-source-missing",
                `given "${spec.name}" suggests options from source ` +
                   `"${suggest.source}", which this file does not define.`,
                "error",
@@ -1432,6 +1558,7 @@ export function lintReport(
             !fields.has(suggest.dimension)
          ) {
             add(
+               "report-givens-suggest-dimension-missing",
                `given "${spec.name}" suggests options from ` +
                   `"${suggest.source} -> ${suggest.dimension}", but that ` +
                   `source has no field "${suggest.dimension}".`,
@@ -1466,22 +1593,9 @@ const TAG_DISCARDED =
 
 const TAG_UNPARSED_PREFIX = "Tag ";
 
-/** The one place {@link lintUndiscoveredReport}'s unparsed-tag message is
- *  built, so {@link isUnparsedReportTagFinding} reads the same pieces. */
+/** {@link lintUndiscoveredReport}'s message for a tag that does not parse. */
 function unparsedTagMessage(parseError: string): string {
    return `${TAG_UNPARSED_PREFIX}${describeParseFailure(parseError)}, ${TAG_DISCARDED}`;
-}
-
-/**
- * Whether a finding is {@link lintUndiscoveredReport}'s report of a tag that
- * does not parse, which the notebook lint also reports. Read from the message
- * because package warnings carry no code; it matches the constants
- * {@link unparsedTagMessage} builds from.
- */
-export function isUnparsedReportTagFinding(message: string): boolean {
-   return (
-      message.startsWith(TAG_UNPARSED_PREFIX) && message.endsWith(TAG_DISCARDED)
-   );
 }
 
 /**
@@ -1501,16 +1615,25 @@ export function lintUndiscoveredReport(
    );
    const findings: ReportLintFinding[] = Array.from(
       new Set(messages),
-      (message) => ({ subject, message, severity: "error" as const }),
+      (message) => ({
+         code: "report-artifact-unparsed" as const,
+         subject,
+         message,
+         severity: "error" as const,
+      }),
    );
    if (findings.length > 0) return findings;
 
    // A tag that parses but describes no dashboard vanishes just as completely:
    // a grid `## artifact` whose `tiles=` is missing or empty. (A removed
    // `kind=` is the text lint's to report.)
-   const modelArtifact = motlyTag(facts.modelAnnotations)?.tag("artifact");
+   const modelArtifact = routeGroup(
+      motlyTag(facts.modelAnnotations),
+      "artifact",
+   );
    if (modelArtifact && factsReportTag(facts).status === "report") {
       findings.push({
+         code: "report-tiles-missing",
          subject,
          message:
             `${describeTilelessModelArtifact(modelArtifact)}, so this file ` +
@@ -1533,8 +1656,9 @@ function lintArtifactOnView(facts: ReportModelFacts): ReportLintFinding[] {
    const subject = reportName(facts.modelPath);
    const findings: ReportLintFinding[] = [];
    for (const [view, annotations] of facts.viewAnnotations) {
-      if (!motlyTag(annotations)?.tag("artifact")) continue;
+      if (!routeGroup(motlyTag(annotations), "artifact")) continue;
       findings.push({
+         code: "report-artifact-on-view",
          subject,
          message:
             `'# artifact' on view '${view}' is not read: Publisher reads the ` +
@@ -1575,6 +1699,7 @@ export function lintGivenTags(
       for (const [name, declaration] of file.givens) {
          for (const message of motlyParseErrors(declaration.annotations)) {
             findings.set(`${name}|${message}`, {
+               code: "report-givens-tag-unparsed",
                subject: name,
                message:
                   `given "${name}" has an annotation that ` +
@@ -1651,6 +1776,7 @@ export function lintDrillTargets(
          const where = `${drill.source}.${drill.dimension}`;
          if (drill.to.length === 0) {
             findings.set(where, {
+               code: "report-drill-target-missing",
                subject: where,
                message: `# drill on ${where} names no destination (to=…).`,
                severity: "error",
@@ -1661,6 +1787,9 @@ export function lintDrillTargets(
             const resolved = resolveDrillDestination(destination, reportPaths);
             if (resolved.kind !== "unresolved") continue;
             findings.set(`${where}|${destination}`, {
+               code: resolved.malformed
+                  ? "report-drill-target-invalid"
+                  : "report-drill-target-unknown",
                subject: where,
                message: resolved.malformed
                   ? `# drill on ${where} targets "${destination}", which is not ` +
@@ -1718,6 +1847,7 @@ export function lintSelfDrills(
          if (surfaced.has(given.toLowerCase())) continue;
          const where = `${drill.source}.${drill.dimension}`;
          findings.set(where, {
+            code: "report-drill-self-given-missing",
             subject: where,
             message:
                `# drill on ${where} has to=self, but no model in this ` +
@@ -1733,46 +1863,40 @@ export function lintSelfDrills(
 
 /**
  * What each tile's COMPILED query reads, keyed by normalized tile expression.
- * A tile that does not compile is left out and keeps the static answer; one in
- * `skip` is never compiled, so a caller who may not read it gets no diagnostic.
- * `onPrepared` sees each compiled tile, for a caller that gates on it.
+ * A tile that does not compile is left out, so it has no answer (a bare named
+ * query keeps its own); one in `skip` is never compiled, so a caller who may
+ * not read it gets no diagnostic. `onPrepared` sees each compiled tile, for a
+ * caller that gates on it.
  */
 export async function compileTileGivens(
    tiles: readonly string[],
    materializer: {
-      loadQuery(text: string): { getPreparedQuery(): Promise<unknown> };
+      loadQuery(text: string): { getPreparedQuery(): Promise<PreparedQuery> };
    },
-   fallbackRegistry: ModelDef["givens"] | undefined,
    gatesOf: (sourceName: string) => readonly string[] | undefined,
    skip?: ReadonlySet<string>,
-   onPrepared?: (tile: string, prepared: unknown) => Promise<void>,
+   onPrepared?: (tile: string, prepared: PreparedQuery) => Promise<void>,
    onCompileError?: (tile: string, error: unknown) => void,
 ): Promise<Map<string, CompiledTileGivens>> {
    const compiled = new Map<string, CompiledTileGivens>();
    for (const tile of tiles) {
       const key = normalizeTileExpression(tile);
       if (compiled.has(key) || skip?.has(key)) continue;
-      let prepared: {
-         _query?: { givenUsage?: { id: string }[]; structRef?: unknown };
-         _modelDef?: ModelDef;
-      };
+      let prepared: PreparedQuery;
       try {
-         prepared = (await materializer
+         prepared = await materializer
             // malloy-text: a report tile's query, the author's Malloy, run as written
             .loadQuery(`run: ${tile}`)
-            .getPreparedQuery()) as typeof prepared;
+            .getPreparedQuery();
       } catch (error) {
          onCompileError?.(tile, error);
          continue;
       }
       await onPrepared?.(tile, prepared);
-      const usage = queryGivenUsageIds(prepared);
-      if (!usage) continue;
-      const registry = prepared._modelDef?.givens ?? fallbackRegistry ?? {};
-      const reads = usage
-         .map((id) => registry[id]?.name)
-         .filter((name): name is string => name !== undefined);
-      const target = prepared._query?.structRef;
+      const reads = givensInReadOrder(prepared);
+      // MALLOY-GAP: no public API names a query's run target (a future
+      // `PreparedQuery` accessor); the gates are keyed by that source's name.
+      const target: unknown = prepared._query.structRef;
       const sourceName =
          typeof target === "string"
             ? target

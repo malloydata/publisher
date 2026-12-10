@@ -21,7 +21,7 @@ import {
 } from "../../ducklake_version";
 import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
-import { redactPgSecrets } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
 import { errMessage } from "../../utils";
 import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
@@ -105,6 +105,9 @@ export const DUCKLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDuckLake,
       tables: listTablesForDuckLake,
+      // A bare schema is listed under the catalog, the connection's name.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    destination: Object.freeze({
       attach: (
@@ -203,7 +206,7 @@ function validateDuckLakeShape(
       }
    }
    // destinationSchema becomes part of every stored table's path, quoted as an
-   // identifier by quoteTablePath; a plain identifier keeps that one grammar.
+   // identifier by quoteManifestTablePath; a plain identifier keeps that one grammar.
    const destinationSchema = connection.ducklakeConnection.destinationSchema;
    if (destinationSchema !== undefined && destinationSchema !== null) {
       if (
@@ -328,7 +331,7 @@ export async function applyDuckLakeRowGroupBound(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake row group bound on ${dbName}; the lake keeps its existing value`,
-         duckDBErrorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -361,7 +364,7 @@ export async function applyDuckLakeTargetFileSize(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake target file size on ${dbName}; the lake keeps its existing value`,
-         duckDBErrorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -435,7 +438,10 @@ async function preflightDuckLakeCatalogFormat(
    } catch (error) {
       logger.warn(
          "DuckLake catalog-format preflight read failed; falling back to ATTACH",
-         { dbName, ...duckDBErrorLogFields(error, redactPgSecrets) },
+         {
+            dbName,
+            ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
+         },
       );
       return "unknown";
    } finally {
@@ -631,14 +637,14 @@ async function attachDuckLakeWithMode(
    // The catalog's user and password reach DuckDB as a secret, never in the
    // attach path.
    const catalog = await createPgAttachSecret(connection, dbName, pgConnString);
-   // These three attach diagnostics stay at debug: `redactPgSecrets` removes the
+   // These three attach diagnostics stay at debug: `redactSecrets` removes the
    // password and URI userinfo but not the catalog host or the DATA_PATH, which
    // would disclose the bucket and prefix to every log reader at info. The mode
    // and outcome are logged at info below.
-   logger.debug(`pgConnString: ${redactPgSecrets(catalog.path)}`);
+   logger.debug(`pgConnString: ${redactSecrets(catalog.path, "operator")}`);
    const escapedPgConnString = escapeSQL(catalog.path);
    logger.debug(
-      `Final escaped connection string: ${redactPgSecrets(escapedPgConnString)}`,
+      `Final escaped connection string: ${redactSecrets(escapedPgConnString, "operator")}`,
    );
    // The data path: given, every attach uses it (and a read-write attach may
    // create the catalog there); omitted, the catalog's recorded path is used and
@@ -690,7 +696,7 @@ async function attachDuckLakeWithMode(
    ).replace(/^, /, "");
    const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses});`;
    logger.debug(
-      `Attaching DuckLake database using command: ${redactPgSecrets(attachCommand)}`,
+      `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
    );
    // A create (the admin API's, the only caller with first-attach settings)
    // that lost is not tried again: the retry would open the other creator's
@@ -907,7 +913,9 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          } else {
@@ -918,7 +926,9 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
             await connection

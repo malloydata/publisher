@@ -185,7 +185,7 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
 
    it("plans the proxy source as the host's Postgres source, and simulates it with the host's stats", async () => {
       const item = (await items()).find((i) => i.name === "by_region")!;
-      expect(item.state).toBe("built");
+      expect(item.state).toBe("bound");
       expect(item.reason).not.toBe("managed_author_sql");
       const rowCount = item.facts?.find((f) => f.fact === "rowCount");
       expect(rowCount).toMatchObject({ value: "3", method: "host" });

@@ -200,7 +200,7 @@ describe("Materialization Commands", () => {
         kind: "materialize",
         tier: "storage",
         destination: "lake",
-        state: "built",
+        state: "bound",
         serves: "serves",
       },
     ]);
@@ -221,7 +221,7 @@ describe("Materialization Commands", () => {
         name: "orders",
         kind: "persist",
         tier: "database",
-        state: "built",
+        state: "bound",
         serves: "live",
         reason: "served_copy",
       },
@@ -239,7 +239,7 @@ describe("Materialization Commands", () => {
     name,
     kind: "persist",
     tier: "database",
-    state: "built",
+    state: "bound",
     serves: "live",
     reason,
     ...(sourceEntityId && { sourceEntityId }),
@@ -448,6 +448,70 @@ describe("Materialization Commands", () => {
     );
   });
 
+  test("a run with failures exits 1 when the summary read fails", async () => {
+    // The failures are the run's own manifest's, so a summary that could not
+    // be read counts them instead of passing the run.
+    const client = hiddenClient(
+      [],
+      0,
+      {},
+      manifestOf([], { "e-returns": { sourceName: "returns" } }),
+    ) as unknown as { getPackageStatus: unknown };
+    client.getPackageStatus = mock(() => Promise.reject(new Error("503")));
+    const { code, text } = await runWarnings(
+      client as unknown as PublisherClient,
+    );
+    expect(code).toBe(1);
+    expect(text).toContain("Could not read the materialization summary");
+    expect(text).toContain(
+      "Materialization m1 built, but 1 item failed to build.",
+    );
+  });
+
+  test("a run whose build and manifest load both failed exits 1, not 2", async () => {
+    const client = hiddenClient(
+      [],
+      0,
+      {},
+      manifestOf(["e-orders"], { "e-returns": {} }),
+    ) as unknown as { getMaterialization: unknown };
+    client.getMaterialization = mock(() =>
+      Promise.resolve({
+        id: "m1",
+        status: "MANIFEST_FILE_READY",
+        metadata: { autoLoad: "failed", autoLoadError: "does not compile" },
+        manifest: manifestOf(["e-orders"], { "e-returns": {} }),
+      }),
+    );
+    const { code, text } = await runWarnings(
+      client as unknown as PublisherClient,
+    );
+    expect(code).toBe(1);
+    expect(text).toContain("built but not served: does not compile");
+    expect(text).toContain(
+      "Materialization m1 built, but 1 item off the package's published surface failed to build.",
+    );
+  });
+
+  test("a run with failures exits 1 on a server with no summary", async () => {
+    const client = hiddenClient(
+      [],
+      0,
+      {},
+      manifestOf([], { "e-returns": {}, "e-orders": {} }),
+    ) as unknown as { getPackageStatus: unknown };
+    client.getPackageStatus = mock(() =>
+      Promise.resolve({ name: "pkg", serveVerdicts: [] }),
+    );
+    const { code, text } = await runWarnings(
+      client as unknown as PublisherClient,
+    );
+    expect(code).toBe(1);
+    expect(text).toContain(
+      "Materialization m1 built, but 2 items failed to build.",
+    );
+  });
+
   test("a failure the summary still shows from an earlier run is not this run's", async () => {
     const { code } = await runWarnings(
       hiddenClient(
@@ -504,7 +568,7 @@ describe("Materialization Commands", () => {
           kind: "persist",
           tier: "database",
           destination: "warehouse",
-          state: "built",
+          state: "bound",
           serves: "live",
           reason: "inherited_gate",
           fixes: ["Move the gate onto the source itself."],
@@ -512,7 +576,7 @@ describe("Materialization Commands", () => {
       ]),
     ).toEqual([
       "view orders -> by_month (storage): awaiting build; served from its table once built",
-      "persist orders (database on warehouse): built; answered live, reason inherited_gate; fix: Move the gate onto the source itself.",
+      "persist orders (database on warehouse): bound; answered live, reason inherited_gate; fix: Move the gate onto the source itself.",
     ]);
   });
 
@@ -557,7 +621,7 @@ describe("Materialization Commands", () => {
     expect(mockClient.getMaterialization).not.toHaveBeenCalled();
   });
 
-  test("stopMaterialization calls action stop", async () => {
+  test("stopMaterialization calls action cancel", async () => {
     const mockClient = {
       materializationAction: mock(() =>
         Promise.resolve({ id: "m1", status: "CANCELLED" }),
@@ -575,7 +639,7 @@ describe("Materialization Commands", () => {
       "env",
       "pkg",
       "m1",
-      "stop",
+      "cancel",
     );
   });
 

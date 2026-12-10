@@ -1474,6 +1474,7 @@ import { customers } from "../index.malloy"`,
          expect(found).toEqual([
             {
                model: "dashboards/dash.malloy",
+               code: "report-tile-off-surface",
                subject: "dash",
                severity: "error",
                message:

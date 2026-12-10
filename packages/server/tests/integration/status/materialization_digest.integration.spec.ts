@@ -93,7 +93,7 @@ for (const inline of ["on", "off"]) {
          const entry = await statusEntry(server, "persisted");
          expect(entry?.materializationDigest).toMatchObject({
             counts: {
-               built: 0,
+               bound: 0,
                awaiting_build: 1,
                not_buildable: 0,
                refused: 0,

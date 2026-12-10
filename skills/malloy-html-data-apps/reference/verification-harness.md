@@ -16,7 +16,8 @@ The mock below is for when there is no live server, or when you need a specific 
 > `.state--error`, one the viewer's access rules refuse holds `.state--locked`, and `body[data-ready="true"]` is set
 > once every block on the page has settled. Open each page with `?check=1` for the kit's own banner (no failed
 > block, no `undefined`, `NaN` or `null` on the page); it loads every block without a scroll. In Playwright:
-> load, wait for `.block[data-loaded]`, read layout shift with the page left still, then scroll to the bottom in
+> load, wait for the first settled block (`.block[data-loaded], .block .state--error, .block .state--locked`: a
+> viewer refused every block has no `data-loaded` one), read layout shift with the page left still, then scroll to the bottom in
 > steps and wait for `body[data-ready="true"]` before the full-page shot. The sections below are for an app built
 > without the kit.
 

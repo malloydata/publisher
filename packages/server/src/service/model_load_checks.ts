@@ -67,13 +67,15 @@ export interface CheckedModel {
  * `row-level-gate-unexpressible`, an inherited gate this entry point cannot
  * express, so it denies every request; `row-level-gate-reads-no-given`, a
  * gate that reads no given, a fixed predicate rather than an access rule;
- * `row-level-gate-negated-membership`, a gate that negates a membership test
- * (or nests too deeply to tell), which an empty given turns into match-all.
+ * `row-level-gate-negated-membership`, a gate that negates a membership test,
+ * which an empty given turns into match-all; `row-level-gate-unchecked`, a
+ * gate nested too deeply for that check to finish, so it was not made.
  */
 export const GATE_LOAD_WARNING_CODES = {
    entry_point_unexpressible: "row-level-gate-unexpressible",
    source_line_gate_no_given_reference: "row-level-gate-reads-no-given",
    source_line_gate_negated_membership: "row-level-gate-negated-membership",
+   source_line_gate_unchecked: "row-level-gate-unchecked",
 } as const;
 
 /** One non-fatal gate finding at load, as the package's warnings carry it. */
@@ -179,6 +181,7 @@ export async function extractCheckedModel(
             struct,
             condition.refSummary as ExpandableRefSummary | undefined,
             condition.e,
+            compiled.givens,
             modelDef,
             (cause, detail) => {
                rejected(cause);

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import sinon from "sinon";
 
 import type { components } from "../api";
@@ -40,6 +40,23 @@ function versioningOn(): void {
    versioning("on");
 }
 
+/**
+ * An environment `addPackage` that loads `pkg` and runs the controller's
+ * publish checks on it before serving it, as the real one does.
+ */
+function addPackageChecking(pkg: object) {
+   return sinon.fake(
+      async (
+         _name: string,
+         options: { validate?: (p: never) => string | undefined },
+      ) => {
+         const refusal = options.validate?.(pkg as never);
+         if (refusal) throw new BadRequestError(refusal);
+         return pkg;
+      },
+   );
+}
+
 afterEach(() => {
    restoreSettings?.();
    restoreSettings = undefined;
@@ -51,10 +68,11 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       sinon.restore();
    });
 
-   it("no-location: rejects invalid explores and rolls back via unloadPackage (NOT deletePackage)", async () => {
+   it("no-location: rejects invalid explores before the package is served, and never deletes it", async () => {
       // The no-location path registers a PRE-EXISTING user directory, so a bad
-      // manifest must unload it from memory — never deletePackage, which would
-      // delete the user's files.
+      // manifest must never deletePackage, which would delete the user's
+      // files. The checks run inside the load, before the package is served,
+      // so there is nothing to unload either.
       const invalidMsg =
          "Invalid explores entry 'missing.malloy' in publisher.json: file not found";
       const mockPackage = {
@@ -64,7 +82,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
-      const addPackage = sinon.stub().resolves(mockPackage);
+      const addPackage = addPackageChecking(mockPackage);
       const environment = {
          getVersionService: () => null,
          addPackage,
@@ -92,7 +110,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          }),
       ).rejects.toBeInstanceOf(BadRequestError);
 
-      expect(unloadPackage.calledOnceWith("pkg")).toBe(true);
+      expect(unloadPackage.called).toBe(false);
       expect(deletePackage.called).toBe(false);
       expect(addPackageToDatabase.called).toBe(false);
    });
@@ -188,8 +206,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
    it("rejects a publish whose persistence policy is invalid (no-location path)", async () => {
       // An invalid persistence policy (e.g. a schedule on a package-scoped
       // package): the publish must 400 (strict-at-publish; load merely warns)
-      // and roll back via
-      // unloadPackage.
+      // before the package is served.
       const cronMsg =
          'materialization.schedule (cron) in publisher.json requires "scope": ' +
          '"version".';
@@ -199,7 +216,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatLoadGateText: () => "",
       };
       const unloadPackage = sinon.stub().resolves(undefined);
-      const addPackage = sinon.stub().resolves(mockPackage);
+      const addPackage = addPackageChecking(mockPackage);
       const environment = {
          getVersionService: () => null,
          addPackage,
@@ -222,7 +239,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          controller.addPackage("env", { name: "pkg", description: "test" }),
       ).rejects.toThrow(cronMsg);
 
-      expect(unloadPackage.calledOnceWith("pkg")).toBe(true);
+      expect(unloadPackage.called).toBe(false);
       expect(addPackageToDatabase.called).toBe(false);
    });
 
@@ -285,7 +302,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatLoadGateText: () => incrementalMsg,
       };
       const unloadPackage = sinon.stub().resolves(undefined);
-      const addPackage = sinon.stub().resolves(mockPackage);
+      const addPackage = addPackageChecking(mockPackage);
       const getEnvironment = sinon.stub().resolves({
          addPackage,
          unloadPackage,
@@ -312,7 +329,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
 
       expect(error).toBeInstanceOf(BadRequestError);
       expect(error!.message).toBe(`${cronMsg}\n${incrementalMsg}`);
-      expect(unloadPackage.calledOnceWith("pkg")).toBe(true);
+      expect(unloadPackage.called).toBe(false);
       expect(addPackageToDatabase.called).toBe(false);
    });
 
@@ -348,9 +365,18 @@ type EmbeddingIndex =
    | components["schemas"]["PackageEmbeddingIndex"]
    | undefined;
 
+// The inline `embeddingIndex`, on a package response only while
+// PUBLISHER_PACKAGE_INLINE_FIELDS is on.
 describe("PackageController.getPackage embeddingIndex", () => {
+   let restoreInline: () => void = () => {};
+   beforeEach(() => {
+      restoreInline = installSettings({
+         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
+      }).restore;
+   });
    afterEach(() => {
       sinon.restore();
+      restoreInline();
    });
 
    /**
@@ -418,8 +444,11 @@ describe("PackageController.getPackage embeddingIndex", () => {
       expect(withReload.embeddingIndex).toEqual(status);
 
       // And the reload really did reload: `getPackage(name, true)` is the
-      // in-place recompile, so this is not the plain path in disguise.
+      // recompile, so this is not the plain path in disguise.
       expect(reloaded.getPackage.calledWith("pkg", true)).toBe(true);
+      // Only the reload says which path it took.
+      expect(withReload.reloadMode).toBe("recompiled");
+      expect("reloadMode" in withoutReload).toBe(false);
    });
 
    it("omits the field entirely when there is no index to describe", async () => {
@@ -1176,16 +1205,18 @@ describe("PackageController.addPackage from a location", () => {
       );
    }
 
-   it("refuses a location publish with 503 when the environment's version registry is not bound, never installing in place", async () => {
+   it("refuses a location publish with 409 VERSION_REGISTRY_UNBOUND when the environment's version registry is not bound, never installing in place", async () => {
       const installPackage = sinon.stub().resolves(installedPackage);
       const error = await controllerWith(null as never, installPackage)
          .addPackage("env", { name: "pkg", location: "gs://bucket/pkg.zip" })
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(VersionRegistryUnboundError);
       expect((error as Error).message).toContain("Environment env");
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(503);
+      const answered = internalErrorToHttpError(error as Error, { log: false });
+      expect([answered.status, answered.json.reason]).toEqual([
+         409,
+         "VERSION_REGISTRY_UNBOUND",
+      ]);
       expect(installPackage.called).toBe(false);
    });
 
@@ -1206,7 +1237,7 @@ describe("PackageController.addPackage from a location", () => {
       versioningOn();
       const versions = versionsPublishing(
          installedPackage,
-         new PackageVersionError("MANIFEST_VERSION_MISSING", "no version"),
+         new PackageVersionError("PACKAGE_VERSION_MISSING", "no version"),
       );
       const installPackage = sinon.stub().resolves(installedPackage);
       const refused = await controllerWith(versions, installPackage)
@@ -1216,7 +1247,7 @@ describe("PackageController.addPackage from a location", () => {
             (err: unknown) => err,
          );
       expect((refused as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       expect(installPackage.called).toBe(false);
    });
@@ -1536,7 +1567,7 @@ describe("PackageController.dryRunPackage", () => {
       const summary = {
          mode: "local",
          counts: {
-            built: 0,
+            bound: 0,
             awaiting_build: 1,
             not_buildable: 0,
             refused: 0,
@@ -1607,7 +1638,7 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen).toHaveLength(1);
    });
 
-   it("answers 503 naming the environment when its version registry is not bound, loading nothing", async () => {
+   it("answers 409 VERSION_REGISTRY_UNBOUND naming the environment when its version registry is not bound, loading nothing", async () => {
       const { controller, seen } = controllerWith(
          async (options) => options.describe(loadedPackage, undefined),
          { versioned: false },
@@ -1617,9 +1648,11 @@ describe("PackageController.dryRunPackage", () => {
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(VersionRegistryUnboundError);
       expect((error as Error).message).toContain("Environment env");
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).status,
-      ).toBe(503);
+      const answered = internalErrorToHttpError(error as Error, { log: false });
+      expect([answered.status, answered.json.reason]).toEqual([
+         409,
+         "VERSION_REGISTRY_UNBOUND",
+      ]);
       expect(seen).toHaveLength(0);
    });
 

@@ -432,7 +432,7 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
       expect(materializationSummary).toMatchObject({
          mode: "local",
          counts: {
-            built: 0,
+            bound: 0,
             awaiting_build: 1,
             not_buildable: 0,
             refused: 0,
@@ -615,7 +615,7 @@ query: x is sales -> by_n
    };
    const reloadFindings = <T extends { code?: string }>(problems: T[]) =>
       problems.filter(
-         (p) => p.code === "render-tag" || p.code === "dashboard-lint",
+         (p) => p.code === "render-tag" || p.code?.startsWith("report-"),
       );
    const compilePackage = async () => {
       const { CompileController } = await import(
@@ -665,7 +665,7 @@ query: x is sales -> by_n
             message:
                'x: given "DEPARTMENT" suggests options from "sales -> ' +
                'products.department", but that source has no field "products.department".',
-            code: "dashboard-lint",
+            code: "report-givens-suggest-dimension-missing",
             model: "dashboards/x.malloy",
          },
          {
@@ -676,7 +676,7 @@ query: x is sales -> by_n
                "the given loses any label, control, range or suggest it " +
                "declared. It still accepts values; only its presentation is " +
                "lost.",
-            code: "dashboard-lint",
+            code: "report-givens-tag-unparsed",
          },
       ]);
 
@@ -693,7 +693,7 @@ query: x is sales -> by_n
          result.problems
             .filter((p) => p.model === "dashboards/x.malloy")
             .map((p) => p.code),
-      ).toEqual(["dashboard-lint"]);
+      ).toEqual(["report-artifact-unparsed"]);
       await expectSameAsReload(result.problems);
    });
 
@@ -702,7 +702,7 @@ query: x is sales -> by_n
          problems.filter(
             (p) =>
                p.model === "dashboards/x.malloy" &&
-               p.code === "notebook-artifact-unparsed",
+               p.code === "report-artifact-unparsed",
          );
       // The file also fails to compile, so the dashboard lint has no facts.
       await writeDashboard(

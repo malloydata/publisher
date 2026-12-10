@@ -187,7 +187,7 @@ describe("compile_model tool", () => {
                   'given "DEPARTMENT" suggests options from "sales -> ' +
                   'products.department", but that source has no field ' +
                   '"products.department".',
-               code: "dashboard-lint",
+               code: "report-givens-suggest-dimension-missing",
                model: "dashboards/x.malloy",
             },
          ]),
@@ -203,7 +203,7 @@ describe("compile_model tool", () => {
          "Compile failed with 1 error (positions are 0-based):\n\n" +
             '- dashboards/x.malloy: given "DEPARTMENT" suggests options from ' +
             '"sales -> products.department", but that source has no field ' +
-            '"products.department". [dashboard-lint]',
+            '"products.department". [report-givens-suggest-dimension-missing]',
       );
    });
 

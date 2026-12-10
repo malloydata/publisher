@@ -47,6 +47,7 @@ import {
 } from "./annotation_reader";
 import { BadRequestError, ModelCompilationError } from "../errors";
 import { logger } from "../logger";
+import { grammarGivenNames } from "./authorize_grammar";
 import { quotedIdentifier } from "./malloy_text";
 import { type AnnotationNote } from "./annotations";
 import {
@@ -202,6 +203,7 @@ type MakeMalloyParser = (
    },
 ) => {
    tokenStream: {
+      fill(): void;
       getTokens(): LexedToken[];
       tokenSource?: {
          vocabulary?: {
@@ -246,7 +248,7 @@ export function setMalloyParserLoaderForTest(
 }
 
 /** Malloy's lexer and parser as the translator builds them, with our listeners, so errors are counted and caller text never reaches stderr. */
-function malloyParserFactory(): MakeMalloyParser | undefined {
+export function malloyParserFactory(): MakeMalloyParser | undefined {
    if (makeMalloyParser === undefined) makeMalloyParser = parserLoader();
    return makeMalloyParser ?? undefined;
 }
@@ -266,6 +268,45 @@ let lexerMissing = false;
 /** How the guard's last refusal was reached; read it synchronously after the guard call. */
 export function lastCallerGuardRefusalKind(): CallerGuardRefusalKind {
    return lastRefusalKind;
+}
+
+/**
+ * `text` lexed and parsed by Malloy's own parser: its tokens, each token's
+ * symbolic name, and whether the lexer or parser reported an error. The one
+ * place this file reads the parser's token stream. Undefined when the parser
+ * is not loaded or its token stream is not of the expected shape.
+ */
+function lexMalloy(text: string):
+   | {
+        tokens: LexedToken[];
+        nameOf: (type: number) => string | undefined;
+        errors: number;
+     }
+   | undefined {
+   const factory = malloyParserFactory();
+   if (!factory) return undefined;
+   const counter = (): ErrorCounter => ({
+      errors: 0,
+      syntaxError() {
+         this.errors++;
+      },
+   });
+   const lexerErrors = counter();
+   const parserErrors = counter();
+   // MALLOY-GAP: Malloy exports no lexer, so this reads the parser's token stream.
+   const { tokenStream, parser } = factory(text, {
+      lexerErrorListener: lexerErrors,
+      parserErrorListener: parserErrors,
+   });
+   parser.malloyDocument();
+   const vocabulary = tokenStream.tokenSource?.vocabulary;
+   const symbolic = vocabulary?.getSymbolicName;
+   if (typeof symbolic !== "function") return undefined;
+   return {
+      tokens: tokenStream.getTokens(),
+      nameOf: (type) => symbolic.call(vocabulary, type) ?? undefined,
+      errors: lexerErrors.errors + parserErrors.errors,
+   };
 }
 
 function proseRanges(text: string): [number, number][] | undefined {
@@ -295,26 +336,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       return undefined;
    }
    try {
-      const counter = (): ErrorCounter => ({
-         errors: 0,
-         syntaxError() {
-            this.errors++;
-         },
-      });
-      const lexerErrors = counter();
-      const parserErrors = counter();
-      const { tokenStream, parser } = factory(text, {
-         lexerErrorListener: lexerErrors,
-         parserErrorListener: parserErrors,
-      });
-      parser.malloyDocument();
-      const vocabulary = tokenStream.tokenSource?.vocabulary;
-      if (
-         lexerErrors.errors > 0 ||
-         parserErrors.errors > 0 ||
-         typeof vocabulary?.getSymbolicName !== "function"
-      )
-         return undefined;
+      const lexed = lexMalloy(text);
+      if (!lexed || lexed.errors > 0) return undefined;
       // ANTLR indexes code points; the regex runs over UTF-16 units.
       const utf16: number[] = [];
       for (let i = 0; i < text.length; ) {
@@ -331,8 +354,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       };
       const prose: [number, number][] = [];
       let block: { prose: boolean; next: number } | undefined;
-      for (const token of tokenStream.getTokens()) {
-         const name = vocabulary.getSymbolicName(token.type);
+      for (const token of lexed.tokens) {
+         const name = lexed.nameOf(token.type);
          const range = rangeOf(token);
          if (
             name === "BLOCK_ANNOTATION_TEXT" ||
@@ -392,16 +415,9 @@ export function gateGrammarRefusalsInText(text: string): string[] {
    let tokens: LexedToken[];
    let nameOf: (type: number) => string | undefined;
    try {
-      const quiet = (): ErrorCounter => ({ errors: 0, syntaxError() {} });
-      const { tokenStream, parser } = factory(text, {
-         lexerErrorListener: quiet(),
-         parserErrorListener: quiet(),
-      });
-      parser.malloyDocument();
-      const vocabulary = tokenStream.tokenSource?.vocabulary;
-      if (typeof vocabulary?.getSymbolicName !== "function") return [];
-      tokens = tokenStream.getTokens();
-      nameOf = (type) => vocabulary.getSymbolicName?.(type) ?? undefined;
+      const lexed = lexMalloy(text);
+      if (!lexed) return [];
+      ({ tokens, nameOf } = lexed);
    } catch {
       return [];
    }
@@ -431,15 +447,21 @@ export function gateGrammarRefusalsInText(text: string): string[] {
       );
    };
    // The lexer reads `source:` as one token; the name is the next code.
-   const sourceAfter = (i: number): string | undefined => {
-      for (let j = i + 1; j < tokens.length; j++) {
-         if (!code(j) || !/^source\s*:$/i.test(textOf(tokens[j]))) continue;
-         for (let k = j + 1; k < tokens.length; k++) {
-            if (code(k)) return textOf(tokens[k]).replace(/^`|`$/g, "");
-         }
+   // `nameFrom[i]` is the name after the first `source:` at or past token i
+   // that has code after it, built in one backward pass so a lookup per note
+   // stays linear in the text however many notes it holds.
+   const nameFrom: (string | undefined)[] = new Array(tokens.length + 1);
+   let nextCode: string | undefined;
+   for (let j = tokens.length - 1; j >= 0; j--) {
+      nameFrom[j] = nameFrom[j + 1];
+      if (!code(j)) continue;
+      const t = textOf(tokens[j]);
+      if (/^source\s*:$/i.test(t) && nextCode !== undefined) {
+         nameFrom[j] = nextCode.replace(/^`|`$/g, "");
       }
-      return undefined;
-   };
+      nextCode = t;
+   }
+   const sourceAfter = (i: number) => nameFrom[i + 1];
    const givenTypes = new Map<string, string>();
    for (const m of text.matchAll(
       /^[ \t]*([A-Za-z_]\w*)[ \t]*::[ \t]*([A-Za-z_]\w*(?:\[\])?)/gmu,
@@ -893,14 +915,21 @@ const GIVEN_REF_PATTERN = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const SINGLE_QUOTE_ESCAPE = /\\(['\\])/g;
 const DOUBLE_QUOTE_ESCAPE = /\\(["\\])/g;
 const STRING_LITERAL_PATTERN = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g;
+const BACKTICK_NAME_PATTERN = /`[^`]*`/g;
 
 /**
- * Given names an authorize expression references (`$NAME` tokens), deduped,
- * in first-seen order. Used by `Model.computeAuthorizeReferencedGivenNames`
- * to find which givens an entry's `exprs` reference.
+ * Given names an authorize expression references, deduped, in first-seen
+ * order: the grammar terms' givens ({@link grammarGivenNames}). Every gate a
+ * model serves passed the grammar at load, so the `$NAME` scan below runs
+ * only for text outside it; it strips string literals and backticked names
+ * first, so it does not invent a given either.
  */
 export function referencedGivenNames(expr: string): string[] {
-   const scanned = expr.replace(STRING_LITERAL_PATTERN, "''");
+   const fromGrammar = grammarGivenNames(expr);
+   if (fromGrammar) return fromGrammar;
+   const scanned = expr
+      .replace(STRING_LITERAL_PATTERN, "''")
+      .replace(BACKTICK_NAME_PATTERN, "``");
    const names: string[] = [];
    const seen = new Set<string>();
    for (const match of scanned.matchAll(GIVEN_REF_PATTERN)) {
@@ -938,6 +967,7 @@ export type RowLevelGateRejectionCause =
    // Non-fatal load warnings W1/W2 (`validateSourceLineGateGivenUsage`).
    | "source_line_gate_no_given_reference"
    | "source_line_gate_negated_membership"
+   | "source_line_gate_unchecked"
    // Fatal at load: the retired quoted-string form.
    | "legacy_string_gate"
    | "given_usage_unresolvable"
@@ -965,6 +995,7 @@ export const ROW_LEVEL_GATE_REJECTION_CAUSES =
       "entry_point_unexpressible",
       "source_line_gate_no_given_reference",
       "source_line_gate_negated_membership",
+      "source_line_gate_unchecked",
       "legacy_string_gate",
       "given_usage_unresolvable",
       "unclassifiable_condition",

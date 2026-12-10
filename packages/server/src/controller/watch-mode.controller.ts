@@ -285,7 +285,7 @@ export class WatchModeController {
             );
             return true;
          } catch (error) {
-            recordPackageReload("watch", "failure");
+            recordPackageReload("watch", "failed");
             logger.error(
                `Watch: failed to recompile package "${pkgName}" in environment "${watchName}"`,
                { error },

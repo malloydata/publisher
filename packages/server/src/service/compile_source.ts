@@ -30,20 +30,18 @@ import {
    isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
-   PackageManifestError,
    RenderTagRefusedError,
-   ServiceUnavailableError,
    UnparseableTextError,
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
+import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    safeJoinUnderRoot,
 } from "../path_safety";
-import { UNCODED_REPORT_FINDING } from "../report_metrics";
 import { lazyCounter } from "../telemetry";
 import {
    callerVisibleText,
@@ -65,6 +63,7 @@ import {
 } from "./annotation_near_miss";
 import { findingSeverity, routeOfNote } from "./annotation_reader";
 import { readColumnNote } from "./column_note";
+import { assertAnnotationsWithinLimits } from "./annotation_size";
 import {
    assertNoCallerAuthorizeAnnotation,
    gateGrammarRefusalsInText,
@@ -420,6 +419,11 @@ function assertValidCompileRequest({
 }: CompileRequest): void {
    assertSafePackageName(packageName);
    assertSafeRelativeModelPath(modelName);
+   // Before anything parses the caller's text, the authorize check below included.
+   assertAnnotationsWithinLimits([
+      ...(source !== undefined ? [source] : []),
+      ...(overlay ?? []).map((file) => file.content),
+   ]);
    if (!COMPILE_SCOPES.includes(scope)) {
       throw new BadRequestError(
          `Invalid compile scope "${String(scope)}": expected one of ` +
@@ -1023,7 +1027,7 @@ function loadVerdictProblems(
          } as LogMessage;
       }),
       ...warnings.map((w) => ({
-         ...warningAsProblem(w, w.code ?? UNCODED_REPORT_FINDING),
+         ...warningAsProblem(w, w.code),
          ...(w.model ? { model: w.model } : {}),
       })),
    ];
@@ -1138,7 +1142,7 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. ` +
-               redactStorageUrls(error.message),
+               redactSecrets(error.message),
          );
       }
       // Missing file, permission, anything else: the caller named a
@@ -1517,6 +1521,8 @@ async function compileVirtualFile(
          ? base.extendModel(virtualUrl)
          : runtime.loadModel(virtualUrl);
       const model = await modelMaterializer.getModel();
+      // MALLOY-GAP: the checks below read the compiled IR, which Model does not expose.
+      const modelDef = model._modelDef;
 
       // Resolve the final query's materializer once (if there is one).
       let queryMaterializer: QueryMaterializer | null = null;
@@ -1531,9 +1537,8 @@ async function compileVirtualFile(
       // gated source is a schema oracle even without SQL. It gates what the
       // COMPILED final query reads, closing named-query and derivation
       // indirection the early text gate cannot see. (No boundary backstop:
-      // /compile is exempt by design.) NOT guarded by hasAuthorize(), which
-      // reads only top-level sources' own annotations and would skip a
-      // target gated solely by what it derives from. (A `source: x is gated`
+      // /compile is exempt by design.) Unguarded, so a target gated solely
+      // by what it derives from is never skipped. (A `source: x is gated`
       // alias carries the gate: only its OWN `#(authorize)` replaces it, and
       // caller text may not declare one.)
       if (queryMaterializer && gateModel) {
@@ -1550,7 +1555,7 @@ async function compileVirtualFile(
       // call of an extract's view target re-rooted on its stored copy, and
       // any use of one the query route refuses refused alike, in its words.
       const rerooted = queryMaterializer
-         ? viewCallAsServed(ctx, modelMaterializer, model._modelDef)
+         ? viewCallAsServed(ctx, modelMaterializer, modelDef)
          : undefined;
       if (rerooted) {
          queryMaterializer = rerooted.materializer;
@@ -1591,7 +1596,7 @@ async function compileVirtualFile(
       // query must also be the caller's: a saved model's own `run:` is not
       // SQL they asked for.
       const hasRunnable = finalQueryIsCallers(
-         model._modelDef.queryList,
+         modelDef.queryList,
          ctx.callerRegion,
       );
       if (includeSql && queryMaterializer && hasRunnable) {
@@ -1624,7 +1629,7 @@ async function compileVirtualFile(
       const readerProblem = notebookReaderProblem(
          modelName,
          fullSource,
-         model._modelDef,
+         modelDef,
          virtualUri,
       );
       // Its positions are in the concatenated file at "append", so the lint is for a whole file only.
@@ -1637,13 +1642,13 @@ async function compileVirtualFile(
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
          scope === "append"
-            ? appendedIndexProblems(model._modelDef, ctx.callerRegion)
-            : nearMissLogMessages(model._modelDef);
+            ? appendedIndexProblems(modelDef, ctx.callerRegion)
+            : nearMissLogMessages(modelDef);
       // A parameter default publish refuses (a 424 on load), reported as the
       // compile error it is, at every scope: a saved model with one never
       // loaded, so at "append" it is the caller's new text's.
       const parameterDefaultProblems: LogMessage[] =
-         undescribableParameterDefaults(model._modelDef).map((d) => ({
+         undescribableParameterDefaults(modelDef).map((d) => ({
             severity: "error",
             code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
             message: d.message,
@@ -1849,10 +1854,7 @@ async function compilePackageDryRun(
       );
    }
    for (const warning of reportWarnings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
+      collect([warningAsProblem(warning, warning.code)], warning.model);
    }
    // What the load refuses or warns of the package's materialization
    // annotations (an unmergeable rollup, a table name that never builds).
@@ -1939,8 +1941,10 @@ async function gateReplacementOnMainThread(ctx: CompileContext): Promise<void> {
  */
 async function loadPackageInWorker(ctx: CompileContext) {
    const { source, modelName } = ctx;
-   try {
-      return await getPackageLoadPool().loadPackage({
+   // The load's own split: compile, manifest and extract declaration errors
+   // keep their 4xx, and only an infrastructure failure reads as an outage.
+   return loadOutcomeOrThrow(
+      getPackageLoadPool().loadPackage({
          upstreamSchemas: readUpstreamSchemas,
          targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
@@ -1967,26 +1971,8 @@ async function loadPackageInWorker(ctx: CompileContext) {
                  })),
               }
             : {}),
-      });
-   } catch (error) {
-      // Same split as Package.loadViaWorker: compile errors and an
-      // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A refusal (a busy
-      // database, a DuckDB instance being replaced) keeps its own 503 kind.
-      if (
-         error instanceof MalloyError ||
-         error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError ||
-         isLoadRefusal(error)
-      ) {
-         throw error;
-      }
-      throw new ServiceUnavailableError(
-         `Package compile worker unavailable: ${
-            error instanceof Error ? error.message : String(error)
-         }`,
-      );
-   }
+      }),
+   );
 }
 
 /**
@@ -2037,14 +2023,14 @@ function warningAsProblem(
    warning: Awaited<
       ReturnType<typeof Package.lintWorkerOutcome>
    >["renderTagWarnings"][number],
-   code: string,
+   code: string | undefined,
 ): LogMessage {
    return {
       severity: warning.severity ?? "warn",
       message: warning.subject
          ? `${warning.subject}: ${warning.message}`
          : warning.message,
-      code,
+      ...(code !== undefined ? { code } : {}),
    } as LogMessage;
 }
 

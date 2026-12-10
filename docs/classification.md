@@ -53,10 +53,10 @@ permits, is the policy's to say and a review's to check. A dotted path is the co
 
 The content after the route is read by Malloy's own tag parser, so a malformed value is a parse
 error with its reason, never a silent split: an unquoted class (`#(classification) phi.clinical`),
-a space-delimited list, or a list missing a comma warns `classification-malformed` and names the
+a space-delimited list, or a list missing a comma warns `classification-unread` and names the
 form to write. Write the value after the route, not inside it: Malloy ends an annotation's route at
-the first whitespace, so `#(classification "phi.clinical")` compiles with a `malformed-route`
-warning and declares nothing.
+the first whitespace, so `#(classification "phi.clinical")` declares nothing: the compile warns
+`malformed-route` and the package load warns `annotation-malformed-route`.
 
 ## Lineage: a derived field takes the class of what it reads
 
@@ -120,12 +120,18 @@ own declaration replaces it.
 **What refuses and what warns.** These two annotations add to a package and change nothing about
 the ones already there. Only `#(carries)` refuses, and only for what a query or a source can reach:
 a leak from a carried source, or a read of one that Publisher cannot complete. `#(classification)`
-labels and warns (`classification-malformed`, `classification-downgrade`,
+labels and warns (`classification-unread`, `classification-downgrade`,
 `classification-coverage`). `#(authorize)`, `#(access_filter)` and givens load exactly as in 0.11.2,
 with one added `join-bypass` warning when an author join reaches a stricter gate than the entry
 source's (see [Gates are edge controls](authorize.md#gates-are-edge-controls)). Publisher refuses
 a join bypass in no package, including one that declares `#(carries)`; the hard stop is a
 [compliance review](compliance-review.md) run in CI, which fails on each `join-bypass` warning.
+
+| Code | Severity | Means |
+|---|---|---|
+| `classification-unread` | warn | A `#(classification)` line with no class, unquoted, or that does not parse; the field reads as declaring nothing, so it carries only what it infers from the fields it reads. |
+| `classification-downgrade` | warn | A field declares a lower class than the fields it reads. |
+| `classification-coverage` | warn | A published source has a dimension or measure with no class while some field in the package has one. |
 
 **A leak refuses the package load.** When a dimension, measure or view reachable from a
 `#(carries)` source, its own, inherited, inferred, or reached through a join, carries any class not
@@ -159,8 +165,10 @@ from the source, derive one of a class the source carries and declare it, or add
 An unclassified field on a `#(carries)` source is a leak too, since it has no class to be on
 the list; on such a source every field must be classified. A `#(carries)` that names nothing is
 refused rather than enforced, because it would make every field a leak. A refused load is a 400
-on publish and reload (a compile error is a 424; this is not one), and the package is absent from `list_packages` and reported in
-`get_status`'s `loadErrors` with the message, like any other load failure.
+on publish and reload (a compile error is a 424; this is not one), reported in `get_status`'s
+`loadErrors` with the message, like any other load failure. On a first load the package is then
+absent from `list_packages`. On a reload of a package already serving, it stays listed and keeps
+serving the model it loaded before, and its `loadErrors` entry carries `stale: true`.
 
 ## The classification summary
 
@@ -217,9 +225,15 @@ in the review's control register, where a check proves it.
   in `GET …/packages/{pkg}` `warnings` and so in `get_status`. The point is the one an access
   policy makes: anything unclassified is data the policy has nothing to say about.
 - **A malformed note warns.** A `#(classification)` line with no class, unquoted, or that does
-  not parse warns `classification-malformed` with the fix, whether or not coverage is in force;
+  not parse warns `classification-unread` with the fix, whether or not coverage is in force;
   the usable lines beside it still count. A source gets one such warning however many of its
-  fields are malformed, naming up to twelve of them and counting the rest.
+  fields are malformed, naming up to twelve of them and counting the rest. It only warns, never
+  refuses: the field reads as declaring nothing, so it carries the classes it infers from the
+  fields it reads, as any field without a note does. With none to infer, it is unclassified:
+  coverage names it, and a source whose `#(carries)` reaches it has a leak, which refuses the load
+  as for any unclassified field. A
+  malformed `#(carries)` is stricter: it still counts as declared, so a query that reads past it
+  is refused.
 
 ## The ceiling is checked per query
 

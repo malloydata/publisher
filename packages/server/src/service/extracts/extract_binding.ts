@@ -83,7 +83,7 @@ import * as nodePath from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { errorCodeOf } from "../../error_code";
-import { redactCredentials, redactDriverText } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
@@ -184,8 +184,8 @@ import {
    ORIGIN_STATE_CODES,
    loadOutcome,
    originStateVerdict,
-   type ExtractFindingCode,
 } from "./extract_origin_state";
+import type { ExtractFindingCode } from "./extract_findings";
 import type { ViewTarget } from "./extract_reroot_query";
 import type { ExtractQueryTarget } from "./extract_query_checks";
 import {
@@ -335,18 +335,19 @@ function intoOf(d: Pick<ExtractDeclaration, "connection" | "target">): {
 export class ExtractDeclarationError extends ExtractDeclarationsRefusedError {
    constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
       super(
-         redactCredentials(
+         redactSecrets(
             `${EXTRACT_DECLARATIONS_HEADER}\n${formatExtractFindings(findings)}`,
+            "operator",
          ),
          findings.map((f) => ({
             code: f.code,
             modelPath: f.modelPath,
             ...(f.line !== undefined ? { line: f.line + 1 } : {}),
-            message: redactCredentials(f.message),
+            message: redactSecrets(f.message, "operator"),
             ...(f.connection !== undefined ? { connection: f.connection } : {}),
             ...(f.into !== undefined ? { into: f.into } : {}),
             ...(f.detail !== undefined
-               ? { detail: redactCredentials(f.detail) }
+               ? { detail: redactSecrets(f.detail, "operator") }
                : {}),
          })),
       );
@@ -2175,7 +2176,7 @@ export class ExtractBoundConnection implements Connection {
          // A catalog that cannot be read says nothing of what it holds:
          // never "not found". A generation served here before keeps
          // serving; with none, readers are told to retry.
-         const problem = `the destination's catalog could not be read: ${redactDriverText(this.asWritten(errMessage(error)))}`;
+         const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
          // Once per failure, not per statement: logged again only after a
          // read succeeds, or with another error.
          if (this.catalogUnreadableLogged !== problem) {
@@ -2185,7 +2186,7 @@ export class ExtractBoundConnection implements Connection {
                {
                   destination: d?.name,
                   code: errorCodeOf(error),
-                  error: redactDriverText(this.asWritten(errMessage(error))),
+                  error: redactSecrets(this.asWritten(errMessage(error))),
                   targets: wanted.length,
                },
             );
@@ -2870,7 +2871,7 @@ function compileErrorsOf(error: unknown): string {
  * line of its message ("SQL compilation error:" first).
  */
 function failureTextOf(error: unknown): string {
-   return redactDriverText(unredactedFailureText(error));
+   return redactSecrets(unredactedFailureText(error));
 }
 
 /** {@link failureTextOf} before its redaction. */
@@ -2903,7 +2904,7 @@ function describeFailureDetail(
    sql: string | undefined,
    error: unknown,
 ): string {
-   return redactDriverText(
+   return redactSecrets(
       `connection: ${connection}; query: ${sql ?? "(not sent: it did not compile)"}; error: ${failureTextOf(error)}`,
    );
 }

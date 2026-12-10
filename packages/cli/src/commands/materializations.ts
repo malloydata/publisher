@@ -114,7 +114,7 @@ export function builtButNotServed(
     sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
   return items.filter(
     (item) =>
-      item.state === "built" &&
+      item.state === "bound" &&
       item.serves === "live" &&
       !LIVE_BY_DESIGN.has(item.reason ?? "") &&
       (built === undefined ||
@@ -244,13 +244,16 @@ interface RunManifest {
  * model's, reported in the summary, not a build failure. Each failure is
  * named by the summary items it matches (by `sourceEntityId`, or by name
  * when the server gives the item none); one that matches no item is off
- * the package's published surface and only counted. Every failure here is
- * this run's, the upstream sources a `--source` run pulled in included.
+ * the package's published surface and only counted. With no summary (the
+ * read failed, or the server predates it) nothing can be named, so every
+ * failure is counted. Every failure here is this run's, the upstream sources
+ * a `--source` run pulled in included.
  */
 export function failedInRun(
-  summary: Summary,
+  summary: Summary | undefined,
   run: { manifest?: RunManifest | null },
 ): { named: SummaryItem[]; hidden: number } {
+  const items = summary?.items ?? [];
   const manifest = run.manifest;
   const failures: [string, RunFailure][] = manifest?.failures
     ? Object.entries(manifest.failures)
@@ -261,7 +264,7 @@ export function failedInRun(
   let hidden = 0;
   for (const [id, failure] of failures) {
     if (failure?.refused) continue;
-    const matches = summary.items.filter((item) =>
+    const matches = items.filter((item) =>
       item.sourceEntityId !== undefined
         ? item.sourceEntityId === id
         : failure?.sourceName !== undefined &&
@@ -343,8 +346,9 @@ export async function getMaterialization(
  *
  * Resolves to the process exit code the caller should set: 0,
  * BUILT_NOT_SERVED_EXIT_CODE, or 1 when the run settled but items in it
- * failed to build, those off the published surface included (counted from
- * the summary, never named). A failed or timed-out build throws instead,
+ * failed to build, those off the published surface included (read off the
+ * run's manifest, so a summary that could not be read still exits 1). A
+ * failed or timed-out build throws instead,
  * and so does a refused one: a package or version bound to a host manifest
  * answers 409 and nothing is built, so the CLI exits 1, `--wait` or not.
  */
@@ -407,29 +411,33 @@ export async function materialize(
 
   if (successStatuses.includes(current.status)) {
     // Built, but its manifest did not load into the package: queries are not
-    // answered from the new tables. Not a failure of the build, so its own
-    // exit code, distinct from 1.
+    // answered from the new tables. Reported after the build failures below,
+    // because a failed build is exit 1 even when the load failed too.
     const metadata = (current.metadata ?? {}) as Record<string, unknown>;
-    if (metadata.autoLoad === "failed") {
+    const loadFailed = metadata.autoLoad === "failed";
+    if (loadFailed) {
       logWarning(
         `Materialization ${id} built but not served: ${String(
           metadata.autoLoadError ?? current.error ?? "the manifest load failed",
         )}`,
       );
-      return BUILT_NOT_SERVED_EXIT_CODE;
     }
     // The run settled, but sources in it failed to build, named or off the
-    // published surface (counted, never named): a failed build, exit 1.
-    if (summary) {
+    // published surface (counted, never named): a failed build, exit 1. The
+    // run's own manifest says so, so this does not wait on the summary: with
+    // none, the failures are counted rather than named.
+    {
       const failed = failedInRun(summary, current);
       const plural = (n: number) => (n === 1 ? "item" : "items");
       const parts = [
         ...failed.named.map((item) => item.name),
         ...(failed.hidden > 0
           ? [
-              `${failed.hidden} ${plural(
-                failed.hidden,
-              )} off the package's published surface`,
+              summary
+                ? `${failed.hidden} ${plural(
+                    failed.hidden,
+                  )} off the package's published surface`
+                : `${failed.hidden} ${plural(failed.hidden)}`,
             ]
           : []),
       ];
@@ -459,6 +467,9 @@ export async function materialize(
         return 1;
       }
     }
+    // Only the load failed: not a failure of the build, so its own exit
+    // code, distinct from 1.
+    if (loadFailed) return BUILT_NOT_SERVED_EXIT_CODE;
     // Built and loaded, but an item it built answers live for a reason that
     // is not by design: the same exit.
     const builtLive = builtButNotServed(
@@ -505,7 +516,7 @@ export async function stopMaterialization(
     environmentName,
     packageName,
     materializationId,
-    "stop",
+    "cancel",
   );
   logSuccess(
     `Stopped materialization: ${materializationId} (status: ${result.status})`,

@@ -410,6 +410,25 @@ HARNESS_ROW_LIMIT = 100_000
 ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
 
 
+# The server's logs store holds every earlier query and tool call on that
+# server, and its built-in `logs` environment serves them, so an answerer could
+# look up how an earlier attempt answered. The environment also changes what a
+# bare get_context lists. Off on every harness server, even when the caller's
+# shell or a release's default turns it on: no harness step reads the store of
+# a server the harness started. A variable, not a flag: a release without the
+# logs store ignores it.
+LOGS_ENV = "PUBLISHER_LOGS_ENABLED"
+
+
+def server_env(base: dict[str, str], root: pathlib.Path, derived: bool) -> dict[str, str]:
+    """The environment every harness server starts with."""
+    env = {**base, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root),
+           LOGS_ENV: "false"}
+    if not derived:
+        env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
+    return env
+
+
 def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,
                mcp_port: int, seed: bool, derived: bool = True) -> list[str]:
     """The argv for one Publisher, with `--init` only when seeding.
@@ -742,9 +761,7 @@ def main(argv: list[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=True)
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
-    env = {**os.environ, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root)}
-    if not derived:
-        env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
+    env = server_env(os.environ, root, derived)
     if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
         # Unset leaves the server's default (on, from 0.13).
         env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"

@@ -8,7 +8,7 @@ import {
    quoteIdentifier,
    quoteManifestTablePath,
    quoteRenameTarget,
-   quoteTablePath,
+   quotePathParts,
    isUsableTableName,
    foldedTablePathParts,
    readTablePath,
@@ -191,7 +191,7 @@ describe("quoteIdentifier on hostile name parts", () => {
       expect(() => quoteIdentifier("", "standardsql")).toThrow(
          UnquotableIdentifierError,
       );
-      expect(() => quoteTablePath("ds..t", "standardsql")).toThrow(
+      expect(() => quoteManifestTablePath("ds..t", "standardsql")).toThrow(
          UnquotableIdentifierError,
       );
    });
@@ -226,11 +226,11 @@ describe("quoteIdentifier on hostile name parts", () => {
    });
 });
 
-describe("quoteTablePath on hostile name parts", () => {
+describe("quotePathParts on hostile name parts", () => {
    const parts = ["my-proj", "d`s\\", "t\"'x"];
 
    it("quotes project.dataset.table so it decodes to the intended parts", () => {
-      const path = quoteTablePath(parts.join("."), "standardsql");
+      const path = quotePathParts(parts, "standardsql");
       expect(path).toBe("`my-proj`.`d\\`s\\\\`.`t\"'x`");
       expect(decodeTablePathSegments("standardsql", path)).toEqual(parts);
       let rest = path;
@@ -250,7 +250,7 @@ describe("quoteTablePath on hostile name parts", () => {
       expect(
          decodeTablePathSegments(
             "postgres",
-            quoteTablePath('s"x.t\\', "postgres"),
+            quotePathParts(['s"x', "t\\"], "postgres"),
          ),
       ).toEqual(['s"x', "t\\"]);
    });
@@ -353,22 +353,26 @@ describe("dialect/connection-type quoting conformance", () => {
    }
 });
 
-describe("quoteTablePath", () => {
+describe("quoteManifestTablePath on a plain path", () => {
    it("quotes each segment of a container path independently", () => {
       expect(
-         quoteTablePath(
+         quoteManifestTablePath(
             "my-proj.mydataset.engaged_events_ab12_v0",
             "standardsql",
          ),
       ).toBe("`my-proj`.`mydataset`.`engaged_events_ab12_v0`");
-      expect(quoteTablePath("mydataset.t_ab12_v0", "postgres")).toBe(
+      expect(quoteManifestTablePath("mydataset.t_ab12_v0", "postgres")).toBe(
          '"mydataset"."t_ab12_v0"',
       );
    });
 
    it("quotes a bare (unqualified) name", () => {
-      expect(quoteTablePath("t_ab12_v0", "standardsql")).toBe("`t_ab12_v0`");
-      expect(quoteTablePath("t_ab12_v0", "postgres")).toBe('"t_ab12_v0"');
+      expect(quoteManifestTablePath("t_ab12_v0", "standardsql")).toBe(
+         "`t_ab12_v0`",
+      );
+      expect(quoteManifestTablePath("t_ab12_v0", "postgres")).toBe(
+         '"t_ab12_v0"',
+      );
    });
 });
 
@@ -384,12 +388,11 @@ describe("isQuotedIdentifierPath", () => {
    });
 });
 
-// quoteManifestTablePath is the single quoting authority both the serve-side
-// bind and the build-side manifest route through. It runs the real
-// quoteTablePath (not a re-implementation), so this pins the exact per-dialect
-// contract that keeps read (a Malloy FROM) byte-identical to write (the CREATE
-// DDL, which also quotes via quoteTablePath) on every dialect — case-folding or
-// not.
+// quoteManifestTablePath is the single quoting authority the serve-side bind,
+// the build-side manifest and the DDL that writes and drops a table route
+// through, so this pins the exact per-dialect contract that keeps read (a
+// Malloy FROM) byte-identical to write (the CREATE DDL) on every dialect —
+// case-folding or not.
 describe("quoteManifestTablePath", () => {
    it("double-quotes each segment on a case-folding double-quote dialect (Snowflake)", () => {
       expect(
@@ -533,7 +536,7 @@ describe("quoteManifestTablePath on a path written as SQL", () => {
       );
    });
 
-   it("keeps a plain dotted path's case, as quoteTablePath does", () => {
+   it("keeps a plain dotted path's case", () => {
       expect(quoteManifestTablePath("Sch.Orders", "snowflake")).toBe(
          '"Sch"."Orders"',
       );
@@ -612,6 +615,15 @@ describe("quoteRenameTarget", () => {
       expect(quoteRenameTarget("orders_v3", "snowflake")).toBe('"orders_v3"');
       expect(quoteRenameTarget("orders_v3", "postgres")).toBe('"orders_v3"');
    });
+
+   it("reads a target written as SQL as the build and serve read it", () => {
+      expect(quoteRenameTarget('"Sales"."orders"', "postgres")).toBe(
+         '"orders"',
+      );
+      expect(quoteRenameTarget('"Sales"."orders"', "snowflake")).toBe(
+         '"Sales"."orders"',
+      );
+   });
 });
 
 describe("tablePathParts: the one parser of a bound table name", () => {
@@ -643,7 +655,7 @@ describe("tablePathParts: the one parser of a bound table name", () => {
       expect(tablePathParts("`a.b`", "mysql")).toEqual(["a.b"]);
    });
 
-   it("is the inverse of quoteTablePath", () => {
+   it("is the inverse of quotePathParts", () => {
       for (const dialect of ["postgres", "standardsql", "snowflake"]) {
          for (const path of [
             "s.t",
@@ -654,7 +666,10 @@ describe("tablePathParts: the one parser of a bound table name", () => {
             "a`.\\b.c\\`",
          ]) {
             expect(
-               tablePathParts(quoteTablePath(path, dialect), dialect),
+               tablePathParts(
+                  quotePathParts(path.split("."), dialect),
+                  dialect,
+               ),
             ).toEqual(path.split("."));
          }
       }

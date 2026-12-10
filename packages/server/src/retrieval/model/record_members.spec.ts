@@ -641,6 +641,7 @@ source: visits is duckdb.sql("""select 7 as cid, {'source': 'google', 'city': 'D
             listModels: async () => [{ path: "m.malloy" }],
             getModel: (p: string) => (p === "m.malloy" ? model : undefined),
             getVersionId: () => undefined,
+            getDeclaredQueryMetadata: () => undefined,
          };
          const store = fakeOf<PackageLookup>({
             getEnvironment: async () => ({
@@ -736,13 +737,15 @@ source: events is duckdb.sql("select 1 as k, {${members}} as params, {'x': 1} as
    });
 });
 
-describe("record members of a hidden joined source", () => {
-   it("adds the members with the record when unservedCopies copies a hidden source's fields", async () => {
+describe("record members of an unserved joined source", () => {
+   it("adds the members with the record when unservedCopies copies an unserved source's fields", async () => {
       const f = await compileFcjFixture(
          {
-            "m.malloy": `
-#(agent-hidden)
+            "customers.malloy": `
 source: customers is duckdb.sql("""select 7 as id, {'tier': 'gold', 'since': {'yr': 2020}} as profile, {'yr': 1} as "date" """)
+`,
+            "m.malloy": `
+import "customers.malloy"
 source: orders is duckdb.sql("""select 7 as customer_id""") extend {
   join_many: customer is customers on customer_id = customer.id
 }
@@ -750,6 +753,7 @@ source: orders is duckdb.sql("""select 7 as customer_id""") extend {
          },
          {},
          DEFAULT_PACKAGE_RETRIEVAL,
+         ["m.malloy"],
       );
       const catalog = buildCatalog({
          ...(await catalogInputOf(f.pkgIndex)),

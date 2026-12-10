@@ -425,6 +425,33 @@ describe("resultReadsOfQuery: what a result orders and groups strings by", () =>
       expect(paths(r.ordered)).toEqual(["category"]);
    });
 
+   it("writes a stored query's JSON once, however many results are read", async () => {
+      const id = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, { sourceID?: string }> };
+         }
+      )._modelDef.contents.qs.sourceID!;
+      // Every query written as JSON while the results are read.
+      const write = JSON.stringify;
+      let written = 0;
+      JSON.stringify = ((value: unknown, ...rest: []) => {
+         const v = value as { pipeline?: unknown; structRef?: unknown } | null;
+         if (v?.pipeline !== undefined && v.structRef !== undefined) written++;
+         return write(value, ...rest);
+      }) as typeof JSON.stringify;
+      try {
+         for (let i = 0; i < 20; i++) {
+            const r = await reads("run: qs_r -> { group_by: kind }", {
+               stored: [id],
+            });
+            expect(r.grouped.comparesNoString).toBe(false);
+         }
+      } finally {
+         JSON.stringify = write;
+      }
+      expect(written).toBeLessThanOrEqual(1);
+   });
+
    it("follows a rename of a stored query-shaped source's output", async () => {
       const prepared = (await model
          .loadQuery("run: qs -> { select: c }")

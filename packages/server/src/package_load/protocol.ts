@@ -37,6 +37,7 @@
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import type { PhysicalTableRead } from "../service/physical_table_reads";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -120,8 +121,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
  * `LoadPackageResult.refused`.
+ *
+ * 17: `SerializedModel.physicalTableReads`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -373,6 +376,13 @@ export interface SerializedModel {
     * model did not compile.
     */
    authorSql?: AuthorSqlInventory;
+   /**
+    * The model's reads of a table by a name Publisher may give one it writes
+    * (`physicalTableReads` in service/physical_table_reads.ts), found here so
+    * the main thread never walks the IR for them. Absent when the model did
+    * not compile.
+    */
+   physicalTableReads?: PhysicalTableRead[];
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -423,6 +433,13 @@ export interface LoadPackageResult {
     * author's edit is never mistaken for one that failed on a dropped table.
     */
    fileDigests?: Record<string, string>;
+   /**
+    * The sha256 of each `.malloynb` notebook this load compiled, by
+    * normalized URL. Apart from {@link fileDigests}, which keep a last good
+    * model serving: a reload installs its recompile only when both match what
+    * the load's gates passed.
+    */
+   notebookDigests?: Record<string, string>;
    /**
     * The sha256 over what the package serves: each model's text this load's
     * compile read (`UNREADABLE_SHA` for one it could not read), each file the

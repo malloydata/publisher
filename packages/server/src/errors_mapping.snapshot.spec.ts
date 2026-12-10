@@ -32,16 +32,18 @@ import {
    ConnectionSaveError,
    ResultShapeError,
    ResultTruncatedError,
-   DashboardNotFoundError,
+   ReportNotFoundError,
    DestinationNotFoundError,
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
    DuckDBInstanceReplacingError,
+   DuckDBStreamStalledError,
    DuckDBInstanceUnrecoverableError,
    StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
+   BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
    internalErrorToHttpError,
@@ -66,7 +68,6 @@ import {
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
-   NotImplementedError,
    NotQueryableError,
    OffSurfaceError,
    PackageAdmissionRefusedError,
@@ -158,8 +159,8 @@ function problem(code: string, message: string): LogMessage {
 
 // Typed exhaustively, so a new reason fails the typecheck until it has a case.
 const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
-   MANIFEST_VERSION_MISSING: true,
-   MANIFEST_VERSION_INVALID: true,
+   PACKAGE_VERSION_MISSING: true,
+   PACKAGE_VERSION_INVALID: true,
    VERSION_ID_INVALID: true,
    VERSION_NOT_FOUND: true,
    VERSION_CONFLICT: true,
@@ -197,10 +198,6 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "VersionRegistryUnboundError",
       () => new VersionRegistryUnboundError("acme"),
-   ],
-   [
-      "NotImplementedError",
-      () => new NotImplementedError("versionId is not supported"),
    ],
    ["BadRequestError", () => new BadRequestError("bad request")],
    [
@@ -298,10 +295,7 @@ const CASES: Array<[string, () => unknown]> = [
          }),
    ],
    ["ModelNotFoundError", () => new ModelNotFoundError("Model not found")],
-   [
-      "DashboardNotFoundError",
-      () => new DashboardNotFoundError("Report not found"),
-   ],
+   ["ReportNotFoundError", () => new ReportNotFoundError("Report not found")],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
    [
       "WorkflowNotFoundError",
@@ -443,7 +437,7 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new MaterializationEligibilityError({
             message: "source reads a given",
-            reason: "given",
+            reason: "reads_given",
          }),
    ],
    [
@@ -508,6 +502,10 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
    [
+      "BuiltinEnvironmentError",
+      () => new BuiltinEnvironmentError("logs", "deleting it"),
+   ],
+   [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
    ],
@@ -569,7 +567,7 @@ const CASES: Array<[string, () => unknown]> = [
       "TableOwnershipError owned elsewhere",
       () =>
          new TableOwnershipError(
-            "table-owned-elsewhere",
+            "table_owned_elsewhere",
             "another package holds analytics.orders",
          ),
    ],
@@ -577,7 +575,7 @@ const CASES: Array<[string, () => unknown]> = [
       "TableOwnershipError unverified",
       () =>
          new TableOwnershipError(
-            "table-ownership-unverified",
+            "table_ownership_unverified",
             "who holds analytics.orders could not be read",
          ),
    ],
@@ -628,7 +626,7 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "IndexSourceUnbuiltError unbuilt",
-      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+      () => new IndexSourceUnbuiltError("orders", "awaiting_build"),
    ],
    [
       "IndexSourceUnbuiltError refused",
@@ -840,6 +838,7 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   ["DuckDBStreamStalledError", () => new DuckDBStreamStalledError(600_000)],
    [
       "DuckLakeCatalogUnavailableError",
       () => new DuckLakeCatalogUnavailableError("lake"),
@@ -850,7 +849,11 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "PayloadTooLargeError",
-      () => new PayloadTooLargeError("result exceeds the byte cap"),
+      () => new PayloadTooLargeError("result exceeds the byte cap", "bytes"),
+   ],
+   [
+      "PayloadTooLargeError request body",
+      () => new PayloadTooLargeError("`files` holds 501 files"),
    ],
    [
       "ResponseUnserializableError",
@@ -967,6 +970,30 @@ describe("error mapping snapshot", () => {
       expect(rendered).toBe(golden);
    });
 
+   it("documents every reason it answers, in the v0 spec and the docs table", () => {
+      const repo = path.join(import.meta.dir, "..", "..", "..");
+      const spec = fs.readFileSync(path.join(repo, "api-doc.yaml"), "utf8");
+      const known = spec.slice(spec.indexOf("Known values:"));
+      const docs = fs.readFileSync(
+         path.join(repo, "docs", "api-overview.md"),
+         "utf8",
+      );
+      const answered = new Set(
+         Object.values(snapshot).flatMap((s) => {
+            const http = s.http as { json?: { reason?: string } } | null;
+            const reason = http?.json?.reason;
+            return reason ? [reason] : [];
+         }),
+      );
+      const undocumented = [...answered].filter(
+         (reason) =>
+            !new RegExp(`\\b${reason}\\b`).test(
+               known.slice(0, known.indexOf("problems:")),
+            ) || !docs.includes(`| \`${reason}\``),
+      );
+      expect(undocumented).toEqual([]);
+   });
+
    it("covers every error class errors.ts exports", () => {
       const exported = Object.entries(errors).filter(
          ([, value]) =>
@@ -1018,7 +1045,13 @@ describe("error mapping snapshot", () => {
       for (const [, make] of CASES) {
          const error = make();
          const kind = errors.errorKind(error);
-         if (error instanceof Error && registered.has(error.constructor)) {
+         // A refused filesystem access on the cause chain answers from its
+         // own row, whatever the error's class.
+         if (
+            error instanceof Error &&
+            registered.has(error.constructor) &&
+            !errors.filesystemAccessFailure(error)
+         ) {
             expect(kind as string).toBe(registered.get(error.constructor)!);
          }
       }

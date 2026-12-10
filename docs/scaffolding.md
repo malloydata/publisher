@@ -47,6 +47,8 @@ npm create @malloy-publisher/malloy-package@latest sales -- --client none
 It writes the package, `package.json`, `publisher.config.json` and `.gitignore`, and no agent files.
 Its `start` and `reset` scripts pass `--no-mcp-config-file-enabled`, so the server does not write a
 `.mcp.json` of its own when it starts outside a git repository.
+That holds for a new workspace. A rerun over an existing one keeps its `package.json`, and so keeps
+scripts without the flag; add `--force` to set them again.
 Agent files already in the folder, from an earlier run or your own, are left as they were, and the
 run names them: an agent session started there still reads them, and an old `.mcp.json` may name
 other ports.

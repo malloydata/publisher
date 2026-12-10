@@ -354,9 +354,9 @@ run: daily -> { select: total }
       ]);
    });
 
-   it("reads per-source (reused) / (recomputed) on an orchestrated build", () => {
+   it("reads per-source (reused) on an orchestrated build", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (reused)\n- b -> t_b (recomputed)\n- c -> t_c\n`,
+         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (reused)\n- c -> t_c\n`,
          "t",
       );
       const step = parsed.steps[0] as {
@@ -364,20 +364,15 @@ run: daily -> { select: total }
       };
       expect(step.sources.map((s) => [s.src, s.upstreams])).toEqual([
          ["a", "reused"],
-         ["b", "recomputed"],
          ["c", undefined],
       ]);
    });
 
-   // A source cannot have read its upstream's table AND recomputed it, and a
-   // failed source built nothing to describe. Accepting either pair would keep
-   // one assertion and silently drop the other.
-   it("rejects (reused) with (recomputed), and either with (failed)", () => {
-      for (const attrs of [
-         "reused, recomputed",
-         "failed, reused",
-         "recomputed, failed",
-      ]) {
+   // A failed source built nothing to describe, and `recomputed` is no
+   // longer an upstreamReuse value. Accepting either would silently drop an
+   // assertion.
+   it("rejects (reused) with (failed), and (recomputed)", () => {
+      for (const attrs of ["failed, reused", "recomputed"]) {
          expect(() =>
             parseMarkdownForTest(
                `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (${attrs})\n`,
@@ -389,16 +384,13 @@ run: daily -> { select: total }
 
    it("reads expect upstreams: on a publish, and rejects a mode it does not know", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Publish\n\nexpect upstreams: rollup -> reused\nexpect upstreams: other -> recomputed\n`,
+         `${FRONT}\n## Publish\n\nexpect upstreams: rollup -> reused\n`,
          "t",
       );
       const step = parsed.steps[0] as {
          upstreams: { source: string; mode: string }[];
       };
-      expect(step.upstreams).toEqual([
-         { source: "rollup", mode: "reused" },
-         { source: "other", mode: "recomputed" },
-      ]);
+      expect(step.upstreams).toEqual([{ source: "rollup", mode: "reused" }]);
       expect(() =>
          parseMarkdownForTest(
             `${FRONT}\n## Publish\n\nexpect upstreams: rollup -> stacked\n`,
@@ -426,6 +418,26 @@ run: daily -> { select: total }
             "t",
          ),
       ).toThrow(/`\(failed\)` is meaningless on a refused build/);
+   });
+
+   // A run that succeeds records no reason, so `cites:` on it would match
+   // nothing and the step would pass whatever the run said.
+   it("rejects cites: on a build that is not refused", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a\n\ncites: nope\n`,
+            "t",
+         ),
+      ).toThrow(/`cites:` reads a refusal/);
+      const refused = parseMarkdownForTest(
+         `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a\n\ncites: nope\n`,
+         "t",
+      );
+      expect(refused.steps[0]).toMatchObject({
+         kind: "orchestratedBuild",
+         refused: true,
+         cites: "nope",
+      });
    });
 
    // The two headers almost share a prefix, and they do opposite things: one

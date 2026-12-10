@@ -1229,7 +1229,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
       it("moves a description read from below the tag above it", async () => {
          const source = `${artifact}\n##" Legacy\n##" text\n${TAIL}`;
          expect(lintCodes(source)).toEqual([
-            "notebook-description-below-artifact",
+            "report-description-below-artifact",
          ]);
          const out = await spliced(source, (d) => {
             d.description = "Edited\ntext";

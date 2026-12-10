@@ -37,10 +37,10 @@
  * Pure, but for {@link indexReachesYielding}'s yields.
  */
 
+import { parseSourceID } from "../../source_id";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
 import { fileURLToPath } from "url";
-import { splitSourceID } from "../domain/table_plans";
 import { resolveStructRefSource } from "../../governance/ir/prepared_query";
 import type {
    IndexedDimension,
@@ -132,7 +132,7 @@ export function declaredSourceIn(
    sourceID: string,
    modelDefOf: (modelPath: string) => ModelDef | undefined,
 ): { struct: object; modelDef: ModelDef } | undefined {
-   const at = splitSourceID(sourceID);
+   const at = parseSourceID(sourceID);
    if (!at) return undefined;
    let modelPath: string;
    try {
@@ -474,8 +474,8 @@ export function renderIndexes(
    );
    const lost = (sourceID: string): boolean => {
       if (omitted.has(sourceID)) return true;
-      const at = sourceID.indexOf("@");
-      return at !== -1 && omittedFiles.has(sourceID.slice(at + 1));
+      const url = parseSourceID(sourceID)?.url;
+      return url !== undefined && omittedFiles.has(url);
    };
    const indexes = entries.map(({ dimension, reach }) => {
       const rendered = renderReach(reach, plan, inputs, lost);

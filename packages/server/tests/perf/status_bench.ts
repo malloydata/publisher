@@ -225,15 +225,15 @@ async function main(): Promise<void> {
             }
             // The oldest version: a row with no copy in memory.
             if (VERSIONS > 1) {
-               for (const archiveStatus of ["archive", "unarchive"]) {
+               for (const archived of [true, false]) {
                   const changed = await json(
                      "PATCH",
                      `${BASE}/environments/${env}/packages/${name}/versions/1.0.0`,
-                     { archiveStatus },
+                     { archived },
                   );
                   if (changed.status >= 300) {
                      throw new Error(
-                        `${archiveStatus} ${env}/${name}: ${JSON.stringify(changed.body)}`,
+                        `archived=${archived} ${env}/${name}: ${JSON.stringify(changed.body)}`,
                      );
                   }
                }

@@ -3938,7 +3938,12 @@ class RedactTest(Base):
         texts = [r["text"] for r in record.read_rows(self.out, "message", qid="q1")]
         self.assertTrue(texts)
         self.assertEqual(set(texts), {""})
-        for f in self.out.glob(f"{record.PREFIX}message__*bf*.csv"):
+        # The backfill's own batch, `<run id>_bf1`, named exactly: a run id is
+        # random, so a looser pattern can match a run's first batch too.
+        batches = [self.out / f"{record.table_name('message', f'{d.name}_bf1')}.csv"
+                   for d in (self.work / "runs").iterdir()]
+        self.assertTrue(batches)
+        for f in batches:
             self.assertNotIn("SECRET", f.read_text())
 
 
@@ -4898,6 +4903,17 @@ class WrapperTest(unittest.TestCase):
         self.assertTrue(os.access(HERE / "R", os.X_OK))
         self.assertEqual((HERE / "R").read_text().splitlines()[0], "#!/bin/sh")
         self.assertEqual(subprocess.run(["sh", "-n", str(HERE / "R")]).returncode, 0)
+
+
+class NoWorkflowHintTest(unittest.TestCase):
+    def test_the_fix_names_the_resume_flags_begin_takes(self):
+        # `R begin` takes --resume and --rows; it has no --tables.
+        st = record.State.load(pathlib.Path(tempfile.mkdtemp()))
+        with self.assertRaises(record.Refused) as cm:
+            st.wf
+        self.assertEqual(str(cm.exception),
+                         "Refused: no workflow run is open here.\n"
+                         "Fix: R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
 
 
 if __name__ == "__main__":
