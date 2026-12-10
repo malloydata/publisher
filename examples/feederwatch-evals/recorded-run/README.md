@@ -160,6 +160,8 @@ for this model. The app shows the same warning on the run and on its candidates.
   question: 37/40 twice. After two rounds of reruns, the
   target questions passed 10 of 10 tries, against 1 of 10 on the planted model. Dev went from
   49 of 61 tries to 62 of 64: gained 4, lost 1, net +3. The holdout held.
+  The keep decision was made under the old split, where the 7 holdout questions did hold; the
+  app now shows these runs rescored as one group.
 - **Kept**, with a written reason. The one loss, `top-species-checklists-2023`, was a
   near_match in 2 of 8 tries, about how to name species in a ranking. The model allowed that
   reading before the plant too.
@@ -317,11 +319,24 @@ The recorded runs were not changed for this. Their answers, splits and decisions
 first change left them, because they never answered the new questions. The app's "What it is
 measured on" shows the newest set audit: "75 questions: 50 working, 25 holdout", and says the
 recorded runs answered the earlier 40-question set. Its questions table lists the 40 the runs
-answered. A baseline on the 75-question set has not been run.
+answered.
+
+**A baseline on the 75 questions (2026-12-10).** Workflow run `261210015512_ab8149`
+(measure-quality) answered all 75 twice, with semantic search: 70 of 75 right on each run
+(working 46 and 47 of 50, holdout 24 and 23 of 25). Four questions changed result between the
+runs. A judge check then judged every answer of run b three times: none of the 73 verdicts the
+judge was sure of changed, and 2 answers got split verdicts (`mallard-2022` and
+`top-species-checklists-2023`). Three keys were repaired after it (`../quality/README.md`,
+"Keys revised"), and 13 working questions were added for the next run, which makes 88. The
+step ended `stopped`, `key_read`: the key audit read the conducting agent's transcript and
+found five commands that named the `held-out/` folder. Four were text that only mentions it (a
+folder listing and three script edits); one opened the folder's case file to compare two
+copies, printing only which fields differed. All five came after both runs were answered and
+judged. The audit voids the run anyway, by design, and that stands.
 
 ## What it cost
 
-About $114 of model spend:
+About $157 of model spend:
 
 | Part | Cost |
 |---|---|
@@ -330,6 +345,7 @@ About $114 of model spend:
 | The run recorded above: four runs, diagnose, six reruns | $29.38 |
 | The repair agent | not measured, about $1 |
 | The planted-flaw run: six full runs, two diagnoses, judge check, twelve reruns | $39.91 (plus the judge check: about $8, estimated) |
+| The 75-question baseline: two runs, diagnose, judge check, three repairs | $43.25 (runs $25.18, diagnose $3.01, judge check $14.92, repair rejudging $0.14) |
 
 The conducting agents' own model use is not in these figures.
 

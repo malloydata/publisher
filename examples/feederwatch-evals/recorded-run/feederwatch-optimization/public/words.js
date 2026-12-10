@@ -62,8 +62,24 @@ export function secsRange(lowMs, highMs) {
   if (none(lowMs)) return `up to ${secs(highMs)}`
   return lowMs === highMs ? secs(lowMs) : `${secNumber(lowMs)}–${secNumber(highMs)} s`
 }
-/** "0.93 s → 0.61 s"; null when either end is missing. */
-export const secsChange = (beforeMs, afterMs) => (secs(beforeMs) === null || secs(afterMs) === null ? null : `${secs(beforeMs)} → ${secs(afterMs)}`)
+/**
+ * Two times as the text shown for each, precise enough to tell them apart: "0.93 s" and "0.61 s"; "12 ms" and "7 ms"
+ * when both round to "0.01 s"; more digits of milliseconds when those match too. Equal texts mean the shown numbers
+ * do not differ, so nothing may call one faster. Null when either is missing.
+ */
+export function timesShown(beforeMs, afterMs) {
+  if (secs(beforeMs) === null || secs(afterMs) === null) return null
+  if (secs(beforeMs) !== secs(afterMs)) return [secs(beforeMs), secs(afterMs)]
+  for (const digits of [0, 1, 2]) {
+    const ms = (x) => `${Number(x).toFixed(digits)} ms`
+    if (ms(beforeMs) !== ms(afterMs)) return [ms(beforeMs), ms(afterMs)]
+  }
+  return [secs(beforeMs), secs(afterMs)]
+}
+/** True when two times show as the same text, so neither may be called faster. */
+export const sameShown = (beforeMs, afterMs) => { const t = timesShown(beforeMs, afterMs); return !!t && t[0] === t[1] }
+/** "0.93 s → 0.61 s", or "12 ms → 7 ms" when seconds would show "0.01 s → 0.01 s"; null when either end is missing. */
+export const secsChange = (beforeMs, afterMs) => { const t = timesShown(beforeMs, afterMs); return t && `${t[0]} → ${t[1]}` }
 /**
  * One query, before and with a candidate (history.malloy's query_pairs): "Slower, outside the noise: 0.68 s → 2.41 s".
  * Within the noise when the two bands (min to max over the repeats) overlap. Null when either side has no time.
@@ -72,6 +88,7 @@ export function pairWords(p) {
   const change = secsChange(p.base_ms, p.candidate_ms)
   if (change === null) return null
   if (p.bands_overlap === true || p.bands_overlap === 'true') return `Within the noise: ${change}`
+  if (sameShown(p.base_ms, p.candidate_ms)) return `The same: ${change}`
   return `${Number(p.saved_ms) > 0 ? 'Faster' : Number(p.saved_ms) < 0 ? 'Slower' : 'The same'}, outside the noise: ${change}`
 }
 /**
@@ -1204,6 +1221,19 @@ export function notKeptSentence(pairs, later = null) {
   } else return null
   return later ? `${s} A later try, ${later}, was kept.` : s
 }
+/**
+ * Under a quality chart with no holdout group: what split the runs were decided on, from the candidate's decision
+ * rows (candidate_evidence.splits: each `split` the keep rule ran on, with its `questions`). Runs that were decided
+ * with a holdout and later rescored as one group say so; others "had no holdout questions".
+ */
+export function noHoldoutLine(splits, outOf) {
+  const n = (s) => (splits || []).filter((e) => e.split === s).reduce((t, e) => t + Number(e.questions ?? 1), 0)
+  const dev = n('dev'), held = n('holdout')
+  if (!held) return 'These runs had no holdout questions.'
+  const test = Number(outOf) - dev - held
+  const parts = [`${dev} working`, `${held} holdout`, ...(test > 0 ? [`${test} test`] : [])]
+  return `These runs used a split of ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)} questions when they were decided; the app now shows them rescored as one group.`
+}
 /** Why "Before" differs between two pairs of the same model: one line, shown under the pairs. */
 export const BEFORE_LINE = 'Before is measured again beside each candidate, on the same server. The same model ran faster in one session than in the other, so compare each pair only with itself.'
 
@@ -1235,8 +1265,12 @@ export function qualitySentence(c, what = null) {
  */
 export function latencySentence(p) {
   if (!p) return null
-  const typical = `${secs(p.before.p50)} to ${secs(p.after.p50)}`
-  const slow = p.before.p95 != null && p.after.p95 != null ? `, slowest 5% ${secs(p.before.p95)} to ${secs(p.after.p95)}` : ''
+  const to = (b, a) => { const t = timesShown(b, a); return t ? `${t[0]} to ${t[1]}` : `${secs(b)} to ${secs(a)}` }
+  const typical = to(p.before.p50, p.after.p50)
+  const hasSlow = p.before.p95 != null && p.after.p95 != null
+  const slow = hasSlow ? `, slowest 5% ${to(p.before.p95, p.after.p95)}` : ''
+  const noFaster = sameShown(p.before.p50, p.after.p50) && (!hasSlow || sameShown(p.before.p95, p.after.p95))
+  if (p.kept && noFaster) return `Stored tables kept the same answers, and query times did not change: typical ${typical}${slow}.`
   if (p.kept) return `Stored tables made queries faster: typical ${typical}${slow}.`
   const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : 'it is not decided yet'
   return `Not kept because ${why}, though the typical query went from ${typical}.`
@@ -1247,7 +1281,9 @@ export function latencySentence(p) {
  */
 export function overviewSentence(c, p) {
   const q = c && c.base_a != null && c.cand_a != null && c.out_of ? `answers right went from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}` : null
-  const l = p ? `the typical query ${q ? 'from' : 'went from'} ${secs(p.before.p50)} to ${secs(p.after.p50)}` : null
+  const t = p ? timesShown(p.before.p50, p.after.p50) || [secs(p.before.p50), secs(p.after.p50)] : null
+  const l = !p ? null : t[0] === t[1] ? `the typical query stayed at ${t[0]}`
+    : `the typical query ${q ? 'from' : 'went from'} ${t[0]} to ${t[1]}`
   if (!q && !l) return 'No candidate has been kept yet.'
   return `${cap1([q, l].filter(Boolean).join(', and '))}.`
 }
