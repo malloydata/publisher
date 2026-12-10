@@ -12,6 +12,7 @@
  * strict miss by the author's source.
  */
 
+import type { GateTest } from "../../testing/build_gate";
 import { parseSourceID } from "../../source_id";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../governance/ir/compiled_model";
@@ -706,6 +707,11 @@ export interface SourceBuildOptions {
     * again ({@link movedUpstreams}).
     */
    builtThisRun?: ReadonlySet<string>;
+   /**
+    * The source's gated data tests (the build gate, D8): run on the new
+    * table before it serves; one that fails refuses the build.
+    */
+   testGate?: readonly GateTest[];
 }
 
 /**
@@ -735,6 +741,7 @@ export async function buildSource(
       signal,
       builtThisRun,
       overStoredUpstreams,
+      testGate,
    } = options;
    const physicalTableName = instruction.physicalTableName;
    const reach = persistedReach(persistSource, environment, planFacts);
@@ -814,6 +821,7 @@ export async function buildSource(
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
       ...(signal ? { signal } : {}),
+      ...(testGate && testGate.length > 0 ? { testGate } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
    // on a session of its own that holds the catalog read-write, with the

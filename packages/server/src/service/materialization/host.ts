@@ -8,6 +8,7 @@
  * concrete classes, and a spec can hand it a fake of exactly this surface.
  */
 
+import type { GateTest } from "../testing/build_gate";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
@@ -95,6 +96,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * passthrough is built.
     */
    describeExtractOrigin?: OriginDescribe;
+   /**
+    * Each source's gated data tests, by source name (the build gate, D8 in
+    * docs/testing-design.md): what a build runs on its new table before it
+    * serves. Absent in test doubles: nothing is gated.
+    */
+   buildTestGates?(): ReadonlyMap<string, readonly GateTest[]>;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its

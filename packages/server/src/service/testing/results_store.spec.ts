@@ -1,0 +1,114 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { TestResultsStore } from "./results_store";
+import {
+   sharedMessage,
+   sharedResult,
+   type SharedTestResult,
+   type TestResult,
+} from "./results";
+
+function result(over: Partial<TestResult> = {}): TestResult {
+   return {
+      name: "orders.order_id.unique",
+      subject: "orders.order_id",
+      kind: "unique",
+      status: "failed",
+      severity: "error",
+      failures: 3,
+      maxFailures: 0,
+      audience: "readers",
+      runAs: "system",
+      on: "data",
+      tags: [],
+      environment: "e",
+      package: "p",
+      durationMs: 4.2,
+      message: "3 rows: order_id=7 (×2), order_id=9 (×2)",
+      details: ["order_id=7"],
+      affects: ["orders.revenue"],
+      ...over,
+   };
+}
+
+const run = { id: "run-1", startedAt: "2026-12-10T00:00:00.000Z" };
+const shared = (over: Partial<TestResult> = {}): SharedTestResult =>
+   sharedResult(result(over), run);
+
+describe("a shared result", () => {
+   it("carries counts and codes, never the executor's message or details", () => {
+      const r = shared();
+      expect(r).toMatchObject({
+         status: "failed",
+         code: "test-failed",
+         failures: 3,
+         message: "failed: 3 failing rows, 0 allowed",
+         runId: "run-1",
+      });
+      expect(JSON.stringify(r)).not.toContain("order_id=7");
+   });
+
+   it("says why a test did not run by its reason code", () => {
+      expect(
+         sharedMessage(
+            result({
+               status: "not_run",
+               reason: "error/EXTRACT_NOT_BUILT",
+               message: "the query was refused: value 'secret' …",
+            }),
+         ),
+      ).toBe("did not run (error/EXTRACT_NOT_BUILT)");
+   });
+});
+
+describe("TestResultsStore", () => {
+   const roots: string[] = [];
+   afterEach(() => {
+      for (const r of roots.splice(0))
+         fs.rmSync(r, { recursive: true, force: true });
+   });
+
+   it("keeps the latest result per test, per package version, against its content", () => {
+      const store = new TestResultsStore();
+      store.configure(undefined);
+      const v1 = { environment: "e", package: "p", versionId: "1.0.0" };
+      store.record(v1, "sha-a", [shared()]);
+      store.record(v1, "sha-a", [
+         shared({ name: "orders.rows", status: "passed", failures: 0 }),
+      ]);
+      expect(
+         store.latest("e", "p", "1.0.0", "sha-a").map((r) => r.name),
+      ).toEqual(["orders.order_id.unique", "orders.rows"]);
+      // Another version, and other content, start with none.
+      expect(store.latest("e", "p", "2.0.0", "sha-a")).toEqual([]);
+      expect(store.latest("e", "p", "1.0.0", "sha-b")).toEqual([]);
+      // A run on new content replaces the old content's results.
+      store.record(v1, "sha-b", [shared({ status: "passed", failures: 0 })]);
+      expect(store.latest("e", "p", "1.0.0", "sha-b")).toHaveLength(1);
+      expect(store.latest("e", "p", "1.0.0", "sha-a")).toEqual([]);
+   });
+
+   it("keeps results across a restart, and forgets a deleted package's", () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "test-results-"));
+      roots.push(root);
+      const first = new TestResultsStore();
+      first.configure(root);
+      first.record({ environment: "e", package: "p/../x" }, "sha", [shared()]);
+      const second = new TestResultsStore();
+      second.configure(root);
+      expect(second.latest("e", "p/../x", undefined, "sha")).toHaveLength(1);
+      // The name cannot leave the root.
+      expect(
+         fs.readdirSync(path.join(root, "e")).every((d) => !d.includes("/")),
+      ).toBe(true);
+      second.forget("e", "p/../x");
+      const third = new TestResultsStore();
+      third.configure(root);
+      expect(third.latest("e", "p/../x", undefined, "sha")).toEqual([]);
+   });
+});

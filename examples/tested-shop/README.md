@@ -20,7 +20,7 @@ never set. A fixture run replaces it with DuckDB over
 
 | File | What it shows |
 |---|---|
-| `models/orders.malloy` | source tests (composite `unique`, `rows.min`, `recency`, `use=`) and field tests (`not_null`, `accepted_values`, `relationships`, `range`), each `on="both"` so CI runs them on fixtures and a data run on the warehouse |
+| `models/orders.malloy` | source tests (composite `unique`, `rows.min`, `recency`, `use=`) and field tests (`not_null`, `accepted_values`, `relationships`, `range`), which run on fixtures in CI and on the warehouse in a data run |
 | `orders.test.malloy` | unit tests (`expect.rows`, a golden file, `expect.empty`), access tests across roles with `cases=`, a frozen clock, inline `fixture_rows`, and a strict `xfail` |
 | `tests/fixtures/small_shop/` | the fixture set and its `fixture-set.json` (clock, zone, column defaults) |
 | `tests/expected/` | the golden file |
@@ -29,3 +29,18 @@ never set. A fixture run replaces it with DuckDB over
 To see the tests catch something, add a duplicate order to
 `tests/fixtures/small_shop/shop.orders.csv`, or delete the `#(access_filter)`
 line in `models/orders.malloy`, and run again.
+
+## On a server
+
+A serving server runs the same model's data tests against its real `shop`
+connection: `POST …/packages/tested-shop/testRuns` starts a run,
+`GET …/testResults` reads the latest result of each test, and a failure shows
+up in the package's warnings and, for a reader-facing test, in `get_context`
+([docs/testing.md](../../docs/testing.md#on-a-server)). To watch it end to
+end, the server's own spec serves this package over a DuckDB warehouse with a
+duplicate order and finds it:
+
+```bash
+cd packages/server
+bun test src/service/testing/server_runs.e2e.spec.ts
+```

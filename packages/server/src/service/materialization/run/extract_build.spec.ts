@@ -21,6 +21,7 @@ import {
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
+import type { GateTest } from "../../testing/build_gate";
 import { autoExtractOrders } from "./extract_auto_orders";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
@@ -117,6 +118,7 @@ async function build(
    generation: number,
    ctx: ExtractBuildContext,
    base?: ManifestEntry,
+   testGate?: GateTest[],
 ) {
    const checked = checkExtractInstructions(
       [
@@ -144,7 +146,12 @@ async function build(
       [p],
    );
    expect(checked.problems).toEqual([]);
-   const result = await buildExtracts(checked.extracts, ctx);
+   const result = await buildExtracts(
+      testGate
+         ? checked.extracts.map((o) => ({ ...o, testGate }))
+         : checked.extracts,
+      ctx,
+   );
    return {
       entry: result.entries[p.sourceEntityId],
       failure: result.failures[p.sourceEntityId],
@@ -1092,5 +1099,86 @@ describe("a standalone run's extract orders", () => {
          table: `${ADDRESS}__g5`,
          base: undefined,
       });
+   });
+});
+
+describe("the build gate on an extract (D8)", () => {
+   const unique: GateTest = {
+      name: "orders_extract.id.unique",
+      column: "id",
+      check: { kind: "unique" },
+      maxFailures: 0,
+   };
+
+   it("rolls back a generation whose rows fail a test, writing nothing, and fails it tests_failed", async () => {
+      const dupes = `SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2026-01-01 00:00:00', 1.10::DECIMAL(12,2)), (1, TIMESTAMP '2026-01-02 00:00:00', 2.20)) t(id, updated_at, amount)`;
+      const failed = await build(
+         planned(),
+         1,
+         context(() => dupes),
+         undefined,
+         [unique],
+      );
+      expect(failed.entry).toBeUndefined();
+      expect(failed.failure).toMatchObject({
+         code: "tests_failed",
+         retryable: false,
+      });
+      expect(failed.failure?.reason).toContain(
+         "orders_extract.id.unique: 1 failing row, 0 allowed",
+      );
+      expect(
+         await lake.query(
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${ADDRESS}__g1'`,
+         ),
+      ).toEqual([{ n: "0" }]);
+   });
+
+   it("judges an empty generation by its row count, never by a column it lacks", async () => {
+      const empty = `SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2026-01-01 00:00:00', 1.10::DECIMAL(12,2))) t(id, updated_at, amount) WHERE false`;
+      const failed = await build(
+         planned(),
+         1,
+         context(() => empty),
+         undefined,
+         [
+            unique,
+            {
+               name: "orders_extract.region.not_null",
+               column: "region",
+               check: { kind: "not_null" },
+               maxFailures: 0,
+            },
+            {
+               name: "orders_extract.rows",
+               check: { kind: "rows", min: 1 },
+               maxFailures: 0,
+            },
+         ],
+      );
+      expect(failed.failure).toMatchObject({ code: "tests_failed" });
+      expect(failed.failure?.reason).toContain(
+         "orders_extract.rows: the table has 0 rows; expected at least 1",
+      );
+      expect(failed.failure?.reason).not.toContain("region");
+   });
+
+   it("commits a generation whose rows pass", async () => {
+      const passed = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+         undefined,
+         [
+            unique,
+            {
+               name: "orders_extract.rows",
+               check: { kind: "rows", min: 2 },
+               maxFailures: 0,
+            },
+         ],
+      );
+      expect(passed.failure).toBeUndefined();
+      expect(passed.entry).toMatchObject({ rowCount: 2 });
    });
 });

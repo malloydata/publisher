@@ -75,8 +75,14 @@ export interface TestResult {
    fixtureSet?: string;
    caseId?: string;
    durationMs: number;
-   /** One line: what happened. */
+   /** One line: what happened. For the run's caller: it may quote the data. */
    message?: string;
+   /**
+    * Why a test did not run, as a code (`clock`, `error`, `no-bypass`,
+    * `error/EXTRACT_NOT_BUILT`, …): what a shared record says in place of
+    * the message.
+    */
+   reason?: string;
    /** Detail lines for a person: the diff, the failing rows (fixtures only). */
    details: string[];
    /**
@@ -441,4 +447,104 @@ export function junitXml(summary: RunSummary): string {
    }
    lines.push("</testsuites>");
    return `${lines.join("\n")}\n`;
+}
+
+/**
+ * A result as everyone who can read the package sees it: the results read,
+ * the package warnings and `get_context`. Built from the result's structured
+ * fields only, never its message or details, which are for the run's caller
+ * and may quote the data (D6: a result never carries row values).
+ */
+export interface SharedTestResult {
+   name: string;
+   subject: string;
+   kind: string;
+   status: TestStatus;
+   code: string | null;
+   severity: "error" | "warn";
+   failures: number;
+   maxFailures: number;
+   description: string | null;
+   audience: "readers" | "maintainers";
+   runAs: "system" | "caller";
+   model: string | null;
+   line: number | null;
+   case: string | null;
+   /** What happened, in words built from the fields above. */
+   message: string;
+   /** The fields, views and named queries a failure affects. */
+   affects: string[];
+   runId: string;
+   /** When the run that produced it started (ISO). */
+   ranAt: string;
+   durationMs: number;
+}
+
+/**
+ * A result as a package warning carries it: `test-failed` or
+ * `test-not-run`, with the test's name, what happened and what a failure
+ * means. Counts and codes only (docs/testing-design.md, "No row values in
+ * a warning").
+ */
+export function testWarningMessage(r: SharedTestResult): string {
+   return `${r.name} ${r.message}${r.description ? `. ${r.description}` : ""} (test run ${r.runId}, ${r.ranAt})`;
+}
+
+/** {@link SharedTestResult}'s message: counts and codes, no data. */
+export function sharedMessage(r: TestResult): string {
+   const n = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
+   const over =
+      r.kind === "query"
+         ? "the rows differ from the expected ones"
+         : r.kind === "recency"
+           ? "the newest row is older than the bound"
+           : r.kind === "rows"
+             ? "the row count is outside its bounds"
+             : `${n(r.failures, "failing row")}, ${r.maxFailures} allowed`;
+   switch (r.status) {
+      case "passed":
+         return "passed";
+      case "failed":
+         return `failed: ${over}`;
+      case "xfailed":
+         return "failed, as its xfail marker expects";
+      case "xpassed":
+         return "passed, so its xfail marker is stale";
+      case "skipped":
+         return "skipped by its skip marker";
+      case "not_run":
+         return `did not run (${r.reason ?? "error"})`;
+      case "not_applicable":
+         return "its object is not in the package's published set";
+      case "invalid":
+         return "the test is written wrong; a check run names the problem";
+   }
+}
+
+/** One result, as {@link SharedTestResult}. */
+export function sharedResult(
+   r: TestResult,
+   run: { id: string; startedAt: string },
+): SharedTestResult {
+   return {
+      name: r.name,
+      subject: r.subject,
+      kind: r.kind,
+      status: r.status,
+      code: STATUS_CODES[r.status] ?? null,
+      severity: r.severity,
+      failures: r.failures,
+      maxFailures: r.maxFailures,
+      description: r.description ?? null,
+      audience: r.audience,
+      runAs: r.runAs,
+      model: r.model ?? null,
+      line: r.line ?? null,
+      case: r.caseId ?? null,
+      message: sharedMessage(r),
+      affects: r.affects,
+      runId: run.id,
+      ranAt: run.startedAt,
+      durationMs: Math.round(r.durationMs),
+   };
 }

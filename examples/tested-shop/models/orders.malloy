@@ -13,34 +13,34 @@ given: ROLE :: string
 given: REGIONS :: string[]
 
 #(doc) A customer of the shop.
-#(test) unique=["customer_id"] on="both"
-#(test) rows.min=1 on="both"
+#(test) unique=["customer_id"]
+#(test) rows.min=1
 source: customers is shop.table('customers') extend {
   primary_key: customer_id
 }
 
 #(doc) One row per order, loaded hourly from the order system.
-#|(test) recency.field="loaded_at" recency.max_age="24h" on="both"
+#|(test) recency.field="loaded_at" recency.max_age="24h"
   description="Orders load hourly; older data means today's figures are incomplete"
 |#
-#(test) unique=["order_id"] on="both" description="An order is one row"
-#(test) rows.min=1 on="both"
-#(test) use="negative_totals" on="both" description="A refund is its own row; an order total is never negative"
+#(test) unique=["order_id"] description="An order is one row"
+#(test) rows.min=1
+#(test) use="negative_totals" description="A refund is its own row; an order total is never negative"
 source: orders is shop.table('orders') extend {
   primary_key: order_id
   join_one: customer is customers on customer_id = customer.customer_id
 
   #(doc) The order's sales region, lower case.
-  #(test) accepted_values=["amer", "emea", "apac"] on="both" severity="warn"
-  #(test) not_null on="both"
+  #(test) accepted_values=["amer", "emea", "apac"] severity="warn"
+  #(test) not_null
   dimension: region_code is lower(region)
 
   #(doc) The customer who placed the order.
-  #(test) relationships="customers.customer_id" on="both"
+  #(test) relationships="customers.customer_id"
   dimension: customer_ref is customer_id
 
   #(doc) Gross revenue, refunds included.
-  #(test) range.min=0 on="both"
+  #(test) range.min=0
   measure: revenue is order_total.sum()
 
   measure: order_count is count()
@@ -58,6 +58,7 @@ source: orders is shop.table('orders') extend {
 }
 
 #(doc) Orders as an analyst sees them: staff only, and only their regions.
+#(test) rows.min=1 description="Analysts have orders to see"
 #(authorize) 'analyst' = $ROLE
 #(access_filter) region_code in $REGIONS
 source: governed_orders is orders extend {}

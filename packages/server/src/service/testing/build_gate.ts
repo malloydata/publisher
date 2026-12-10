@@ -1,0 +1,415 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The build gate (D8, T2b): a source's `error`-severity data tests, run on
+ * the table a build just wrote, before that table serves. A failure refuses
+ * the build the way a failed build is refused today: the previous table, or
+ * generation, keeps serving, and the run reports `tests_failed` for the
+ * source. A `warn` test never holds a build; it runs in a data run.
+ *
+ * The gate reads the new table, which no model names yet, so a check runs
+ * as SQL over the table's own columns rather than as Malloy over the source.
+ * That covers the checks a table can answer alone: `unique`, `not_null`,
+ * `accepted_values`, `range`, `rows` and `recency`. A check that reads
+ * another source (`relationships`, `use=`), one scoped by a Malloy `where=`,
+ * one on a measure, or one on a column the table does not have is not
+ * gated, and a data run still runs it.
+ */
+
+import fs from "fs";
+import path from "path";
+import type { ModelDef } from "@malloydata/malloy";
+import { BuildTestsFailedError } from "../../errors";
+import { logger } from "../../logger";
+import { authoredNotes } from "../annotation_near_miss";
+import {
+   duckdbStringExpression,
+   quoteIdentifier,
+   sqlStringLiteral,
+} from "../quoting";
+import { parseSourceID } from "../source_id";
+import { readTestNotes } from "./test_discovery";
+import type { FieldCheck, TestDeclaration, TestScalar } from "./test_note";
+
+/** One test the gate runs, as the source's build sees it. */
+export interface GateTest {
+   name: string;
+   /** The column a field check reads; absent for a source's own check. */
+   column?: string;
+   check: Extract<
+      FieldCheck,
+      {
+         kind:
+            | "unique"
+            | "not_null"
+            | "accepted_values"
+            | "range"
+            | "rows"
+            | "recency";
+      }
+   >;
+   maxFailures: number;
+   description?: string;
+}
+
+/** What one gated test found. */
+export interface GateVerdict {
+   name: string;
+   passed: boolean;
+   failures: number;
+   maxFailures: number;
+   /** Counts and bounds only: a refusal is read by everyone who reads the run. */
+   message: string;
+}
+
+/** The new table, as the build holds it. */
+export interface GateTarget {
+   /** The table's path, already quoted for `dialect`. */
+   table: string;
+   dialect: string;
+   /**
+    * The table's columns, when the build already read them (a stored
+    * table's contract, an extract's DESCRIBE). Otherwise the gate reads one
+    * row for them, and on an empty table runs only its row-count checks.
+    */
+   columns?: readonly string[];
+   /** Run one statement and answer its rows (a gate reads at most one). */
+   read(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+const GATED = new Set([
+   "unique",
+   "not_null",
+   "accepted_values",
+   "range",
+   "rows",
+   "recency",
+]);
+
+/**
+ * The key a source's gated tests are held under: its name and the model
+ * file that declares it, as a compiled source's `sourceID` names them. Two
+ * models may declare sources of one name over different tables; a test is
+ * gated on the build of the source it is written on, never its namesake.
+ */
+export function gateKey(name: string, url: string): string {
+   return JSON.stringify([name, url]);
+}
+
+/** {@link gateKey} of a compiled source's `sourceID`; undefined for another shape. */
+export function gateKeyOf(sourceID: string): string | undefined {
+   const parsed = parseSourceID(sourceID);
+   return parsed ? gateKey(parsed.name, parsed.url) : undefined;
+}
+
+/** The gated tests of the source `sourceID` names. */
+export function gateTestsFor(
+   gates: ReadonlyMap<string, readonly GateTest[]> | undefined,
+   sourceID: string,
+): readonly GateTest[] | undefined {
+   const key = gateKeyOf(sourceID);
+   return key === undefined ? undefined : gates?.get(key);
+}
+
+/**
+ * The gated tests of every source a package's models declare, by
+ * {@link gateKey}. Per-test overrides in `publisher.json` apply: one that
+ * lowers a test to `warn` takes it out of the gate. A test with no location
+ * (no file to tie it to a source) is not gated.
+ */
+export function gateTestsOf(
+   models: Iterable<ModelDef>,
+   packagePath: string,
+): ReadonlyMap<string, readonly GateTest[]> {
+   const overrides = readOverrides(packagePath);
+   const bySource = new Map<string, GateTest[]>();
+   for (const modelDef of models) {
+      for (const test of readTestNotes(authoredNotes(modelDef)).tests) {
+         const gated = gateTestOf(test, overrides[test.name]);
+         if (!gated || !test.at) continue;
+         const key = gateKey(test.subject.split(".")[0], test.at.url);
+         const list = bySource.get(key) ?? [];
+         if (!list.some((t) => t.name === gated.name)) list.push(gated);
+         bySource.set(key, list);
+      }
+   }
+   return bySource;
+}
+
+/** {@link gateTestOf}, for build_gate.spec.ts. */
+export function gateTestOfForSpec(
+   test: TestDeclaration,
+   override?: { severity?: string; max_failures?: number },
+): GateTest | undefined {
+   return gateTestOf(test, override);
+}
+
+function gateTestOf(
+   test: TestDeclaration,
+   override: { severity?: string; max_failures?: number } | undefined,
+): GateTest | undefined {
+   if (test.check.kind !== "field") return undefined;
+   const check = test.check.check;
+   if (!GATED.has(check.kind)) return undefined;
+   if ((override?.severity ?? test.severity) !== "error") return undefined;
+   if (test.on === "fixtures") return undefined;
+   if (test.setup.skip !== undefined || test.setup.xfail !== undefined)
+      return undefined;
+   if (test.where !== undefined) return undefined;
+   if (test.placement === "measure" || test.placement === "query")
+      return undefined;
+   const column =
+      test.placement === "dimension"
+         ? test.subject.slice(test.subject.indexOf(".") + 1)
+         : undefined;
+   // A field reached through a join is not a column of the source's table.
+   if (column?.includes(".")) return undefined;
+   if (
+      check.kind === "accepted_values" &&
+      check.values.some((v) => v instanceof Date)
+   )
+      return undefined;
+   return {
+      name: test.name,
+      ...(column !== undefined ? { column } : {}),
+      check: check as GateTest["check"],
+      maxFailures: override?.max_failures ?? test.maxFailures,
+      ...(test.description ? { description: test.description } : {}),
+   };
+}
+
+function readOverrides(
+   packagePath: string,
+): Record<string, { severity?: string; max_failures?: number }> {
+   try {
+      const raw = JSON.parse(
+         fs.readFileSync(path.join(packagePath, "publisher.json"), "utf8"),
+      ) as { tests?: { overrides?: unknown } };
+      const o = raw.tests?.overrides;
+      return o && typeof o === "object"
+         ? (o as Record<string, { severity?: string; max_failures?: number }>)
+         : {};
+   } catch {
+      return {};
+   }
+}
+
+/**
+ * A string as a literal `dialect` reads. BigQuery and Databricks take
+ * backslash escapes and no doubled quote, so a backslash is doubled and a
+ * quote escaped. MySQL takes backslash escapes unless `NO_BACKSLASH_ESCAPES`
+ * is set, so a quote is doubled, which reads the same in both modes. DuckDB's
+ * connector splits a statement on a separator, which
+ * {@link duckdbStringExpression} keeps out of a literal. Every other dialect
+ * reads standard strings.
+ */
+function stringLiteral(value: string, dialect: string): string {
+   if (dialect === "standardsql" || dialect === "databricks") {
+      return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+   }
+   if (dialect === "mysql") {
+      return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+   }
+   if (dialect === "duckdb") return duckdbStringExpression(value);
+   return sqlStringLiteral(value);
+}
+
+function literal(value: TestScalar, dialect: string): string {
+   if (value === null) return "NULL";
+   if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw new Error(`${value} is not a number`);
+      return String(value);
+   }
+   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+   return stringLiteral(String(value), dialect);
+}
+
+function finite(n: number): string {
+   if (!Number.isFinite(n)) throw new Error(`${n} is not a number`);
+   return String(n);
+}
+
+/** The SQL that counts a column check's failing rows, as `n`. */
+export function gateSQL(
+   test: GateTest,
+   table: string,
+   dialect: string,
+): string {
+   const q = (id: string) => quoteIdentifier(id, dialect);
+   const check = test.check;
+   switch (check.kind) {
+      case "not_null":
+         return `SELECT COUNT(*) AS n FROM ${table} WHERE ${q(test.column!)} IS NULL`;
+      case "unique": {
+         const keys = (check.fields ?? [test.column!]).map(q);
+         const present = keys.map((k) => `${k} IS NOT NULL`).join(" AND ");
+         return `SELECT COUNT(*) AS n FROM (SELECT ${keys.join(", ")} FROM ${table} WHERE ${present} GROUP BY ${keys.join(", ")} HAVING COUNT(*) > 1) AS dupes`;
+      }
+      case "accepted_values": {
+         const c = q(test.column!);
+         const allowed = check.values
+            .filter((v) => v !== null)
+            .map((v) => literal(v, dialect));
+         const outside =
+            allowed.length === 0
+               ? ""
+               : ` AND ${c} NOT IN (${allowed.join(", ")})`;
+         return `SELECT COUNT(*) AS n FROM ${table} WHERE ${c} IS NOT NULL${outside}`;
+      }
+      case "range": {
+         const c = q(test.column!);
+         const bounds = [
+            check.min !== undefined ? `${c} < ${finite(check.min)}` : "",
+            check.max !== undefined ? `${c} > ${finite(check.max)}` : "",
+         ].filter((b) => b !== "");
+         return `SELECT COUNT(*) AS n FROM ${table} WHERE ${c} IS NOT NULL AND (${bounds.join(" OR ")})`;
+      }
+      case "rows":
+         return `SELECT COUNT(*) AS n FROM ${table}`;
+      case "recency":
+         return `SELECT MAX(${q(check.field)}) AS n FROM ${table}`;
+   }
+}
+
+/** The columns a gated test reads. */
+function columnsRead(test: GateTest): string[] {
+   const c = test.check;
+   if (c.kind === "unique") return c.fields ?? [test.column!];
+   if (c.kind === "recency") return [c.field];
+   if (c.kind === "rows") return [];
+   return [test.column!];
+}
+
+/**
+ * Run `tests` on the new table. A test reading a column the table does not
+ * have is left out (`skipped`): the table is what serves, and a check of a
+ * column it lacks is a data run's question, over the source.
+ */
+export async function runBuildGate(
+   tests: readonly GateTest[],
+   target: GateTarget,
+   now: number = Date.now(),
+): Promise<{ verdicts: GateVerdict[]; skipped: string[] }> {
+   const verdicts: GateVerdict[] = [];
+   const skipped: string[] = [];
+   if (tests.length === 0) return { verdicts, skipped };
+   // `empty`: no row to read the columns from. A column check of no rows
+   // passes, so only a row count and recency can say anything.
+   const columns =
+      target.columns !== undefined
+         ? new Set(target.columns.map((c) => c.toLowerCase()))
+         : await tableColumns(target);
+   for (const test of tests) {
+      if (columns === "empty") {
+         if (test.check.kind === "rows") {
+            verdicts.push(judge(test, 0, now));
+         } else if (test.check.kind === "recency") {
+            // Nothing is recent in a table with no rows.
+            verdicts.push(judge(test, null, now));
+         } else {
+            skipped.push(test.name);
+         }
+         continue;
+      }
+      if (columnsRead(test).some((c) => !columns.has(c.toLowerCase()))) {
+         skipped.push(test.name);
+         continue;
+      }
+      const { rows } = await target.read(
+         gateSQL(test, target.table, target.dialect),
+      );
+      const raw = rows[0] ? Object.values(rows[0])[0] : undefined;
+      verdicts.push(judge(test, raw, now));
+   }
+   return { verdicts, skipped };
+}
+
+/** The table's columns, lower-cased, read off one row; `empty` when it has none. */
+async function tableColumns(
+   target: GateTarget,
+): Promise<Set<string> | "empty"> {
+   const { rows } = await target.read(`SELECT * FROM ${target.table} LIMIT 1`);
+   if (rows.length === 0) return "empty";
+   return new Set(Object.keys(rows[0]).map((k) => k.toLowerCase()));
+}
+
+function judge(test: GateTest, raw: unknown, now: number): GateVerdict {
+   const check = test.check;
+   const base = { name: test.name, maxFailures: test.maxFailures };
+   if (check.kind === "rows") {
+      const n = Number(raw ?? 0);
+      const low = check.min !== undefined && n < check.min;
+      const high = check.max !== undefined && n > check.max;
+      const bounds = [
+         check.min !== undefined ? `at least ${check.min}` : "",
+         check.max !== undefined ? `at most ${check.max}` : "",
+      ]
+         .filter((b) => b !== "")
+         .join(" and ");
+      return {
+         ...base,
+         passed: !low && !high,
+         failures: low || high ? 1 : 0,
+         message: `the table has ${n} row${n === 1 ? "" : "s"}; expected ${bounds}`,
+      };
+   }
+   if (check.kind === "recency") {
+      // BigQuery answers a TIMESTAMP, DATE or DATETIME as an object holding
+      // its text in `value`.
+      if (
+         raw !== null &&
+         typeof raw === "object" &&
+         !(raw instanceof Date) &&
+         typeof (raw as { value?: unknown }).value === "string"
+      ) {
+         raw = (raw as { value: string }).value;
+      }
+      const newest =
+         raw instanceof Date
+            ? raw.getTime()
+            : raw === null || raw === undefined
+              ? NaN
+              : Date.parse(
+                   String(raw).replace(" ", "T") +
+                      (/[zZ]|[+-]\d\d:?\d\d$/.test(String(raw)) ? "" : "Z"),
+                );
+      const stale = Number.isNaN(newest) || now - newest > check.maxAgeMs;
+      return {
+         ...base,
+         passed: !stale,
+         failures: stale ? 1 : 0,
+         message: Number.isNaN(newest)
+            ? `the table has no ${check.field}`
+            : `the newest ${check.field} is older than ${check.maxAge}`,
+      };
+   }
+   const n = Number(raw ?? 0);
+   return {
+      ...base,
+      passed: n <= test.maxFailures,
+      failures: n,
+      message: `${n} failing row${n === 1 ? "" : "s"}, ${test.maxFailures} allowed`,
+   };
+}
+
+/**
+ * Run a source's gated tests on its new table, and refuse the build when one
+ * fails (`BuildTestsFailedError`). Called before the table serves.
+ */
+export async function enforceBuildGate(
+   sourceName: string,
+   tests: readonly GateTest[] | undefined,
+   target: GateTarget,
+): Promise<void> {
+   if (!tests || tests.length === 0) return;
+   const { verdicts, skipped } = await runBuildGate(tests, target);
+   const failed = verdicts.filter((v) => !v.passed);
+   logger.info("Build gate", {
+      sourceName,
+      ran: verdicts.length,
+      failed: failed.map((f) => f.name),
+      notGated: skipped,
+   });
+   if (failed.length > 0) throw new BuildTestsFailedError(sourceName, failed);
+}

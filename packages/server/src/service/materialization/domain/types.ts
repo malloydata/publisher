@@ -88,6 +88,7 @@ export const SOURCE_FAILURE_CODES = [
    "table_ownership_unverified",
    "incremental_merge_key_null",
    "extract_finding",
+   "tests_failed",
 ] as const;
 
 export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];

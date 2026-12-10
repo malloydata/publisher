@@ -70,6 +70,8 @@ export async function runCheckWithTests(
    const cwd = process.cwd();
    const github = externalEnv("GITHUB_ACTIONS") === "true";
    const ci = (externalEnv("CI") ?? "") !== "" && externalEnv("CI") !== "false";
+   // One id for the run: on its JSON records and each query's access record.
+   const id = runId();
    const options: TestRunOptions = {
       on: loaded.get("checkTestsOn") as "fixtures" | "data",
       select: loaded.get("checkTestsSelect"),
@@ -77,6 +79,7 @@ export async function runCheckWithTests(
       update: loaded.get("checkTestsUpdate"),
       ci,
       cwd,
+      identity: { testRun: id },
    };
    if (options.update && ci) {
       return printCheckReport(
@@ -183,7 +186,6 @@ export async function runCheckWithTests(
    }
    await write(process.stdout, lines.map((l) => `${l}\n`).join(""));
 
-   const id = runId();
    const writeReport = async (
       setting: string | undefined,
       text: () => string,

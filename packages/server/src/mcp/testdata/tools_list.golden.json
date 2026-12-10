@@ -414,6 +414,55 @@
       }
     },
     {
+      "name": "run_tests",
+      "description": "Run a package's data tests (its #(test) notes with on=\"data\" or on=\"both\") against its real connections, and report each test's result. Use it to check a package's data before you rely on it, or after its data changed.\n\n## Behavior\nTests run with the givens you pass and no authorize bypass, which MCP does not accept: a test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize) reports not_run with reason no-bypass, and runs over REST with the bypass header (POST …/testRuns) or in CI. Every test on an ungated source runs. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.\n\n## Response\nThe run: status (passed, failed, error, or running when it took longer than 60s: call again with its runId), counts by status, and one result per test with its name, subject, status, failures, severity and message. Results carry counts and codes, never row values.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environmentName": {
+            "type": "string",
+            "description": "Environment name, as list_packages returns it."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "Package whose tests to run, as list_packages returns it."
+          },
+          "select": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Which tests: a test name or glob (\"orders.*\"), \"tag:<tag>\", \"path:<glob>\" or \"source:<name>\". Omitted: every data test."
+          },
+          "givens": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Givens for the tests that run as the caller, as execute_query takes them."
+          },
+          "runId": {
+            "type": "string",
+            "description": "Read a run this tool started earlier and answered `running`, instead of starting one."
+          }
+        },
+        "required": [
+          "environmentName",
+          "packageName"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "search_database_schema",
       "description": "Find the tables in a database connection, by plain-English description. Use it to model a database, or to check schema, table and column names. To search an existing model, use get_context.\n\n## Drill down, one level at a time\nSupply what you know, omit the rest. No arguments lists the environments and their connections; + connectionName lists its schemas; + schemaName lists its tables (up to 80 columns each; add searchQuery to rank them); + tableName returns that one table with every column (its nativeType and collation too) and its stats (rows, bytes).\n\n## Contract rules\n- Use connectionName, tablePath and column names exactly as returned.\n- A connection with scope \"package\" (the \"duckdb\" sandbox) is per package: pass packageName too, from those it lists.\n- Schemas marked isHidden are system schemas; your tables are in the others.\n- malloySource is the ready-to-use `source:` line; its identifiers are already quoted, so paste it as-is.\n- Metadata only: no row value is returned. rowCountBand marks an estimated row count; status \"unsupported\" gives a reason. For a column's values, run execute_query against a model using this connection: `run: c.table('s.t') -> { group_by: col }`.\n- No tables for a searchQuery means nothing matched, not an empty schema. Broaden it, or list without one.\n- An empty schema may still hold data: DuckDB over CSV or Parquet addresses files by path, registering none.\n- Read warnings: they name anything omitted or ignored.\n\n## Response\nJSON: tables (connectionName, schemaName, tableName, tablePath, malloySource, columns (a record's members follow it as delivery.city), columnCount, and score on a search), plus totalAvailable and returned. A search adds matched and retrieval; a listing adds nextOffset when more remain, to pass back as offset.\n\n## Worked example\nStart with no arguments and follow what it names. For connection \"warehouse\", schema \"sales\":\n{ \"environmentName\": \"examples\", \"connectionName\": \"warehouse\", \"schemaName\": \"sales\", \"searchQuery\": \"customer orders\" }\nThen paste that table's malloySource verbatim, e.g. source: `orders` is `warehouse`.table('sales.orders') extend { }",
       "inputSchema": {

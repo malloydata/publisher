@@ -76,6 +76,7 @@ export function registerApiRoutes(
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
    registerQueryRoutes(app, pkg, c);
    registerMaterializationRoutes(app, pkg, c);
+   registerTestRoutes(app, pkg, c);
    // Deprecated: the admin API's catalog resources replace them.
    registerStorageDestinationRoutes(
       app,
@@ -967,6 +968,59 @@ function registerQueryRoutes(
             req.body.scope ?? "append",
             versionRefOf(req),
             req.body.files,
+         ),
+      ),
+   );
+}
+
+/**
+ * Data runs of a package version's `#(test)` notes (docs/testing.md,
+ * "Running tests on a server"): start one as a job, read it, and read the
+ * latest result of each test. A run starts with 202 and runs in the
+ * background; its record answers `running` until it ends.
+ */
+function registerTestRoutes(
+   app: express.Express,
+   pkg: string,
+   { testRunService }: AppServices,
+): void {
+   app.post(
+      `${pkg}/testRuns`,
+      apiRoute(
+         (req) =>
+            testRunService.start(
+               req.params.environmentName,
+               req.params.packageName,
+               versionRefOf(req),
+               (req.body ?? {}) as Record<string, unknown>,
+               "rest",
+               accessIdentityOf(req.headers).caller,
+               readBypassAuthorize(req) === true,
+            ),
+         { status: 202 },
+      ),
+   );
+   app.get(
+      `${pkg}/testRuns/:runId`,
+      apiRoute(async (req) =>
+         testRunService.get(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.runId,
+            {
+               caller: accessIdentityOf(req.headers).caller,
+               bypass: readBypassAuthorize(req) === true,
+            },
+         ),
+      ),
+   );
+   app.get(
+      `${pkg}/testResults`,
+      apiRoute((req) =>
+         testRunService.latest(
+            req.params.environmentName,
+            req.params.packageName,
+            versionRefOf(req),
          ),
       ),
    );

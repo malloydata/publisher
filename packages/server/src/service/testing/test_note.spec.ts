@@ -289,7 +289,7 @@ describe("readTestNote: every key form parses", () => {
          check: { kind: "use", target: "negative_totals" },
       });
       expect(s.name).toBe("orders.negative_totals");
-      expect(s.on).toBe("data");
+      expect(s.on).toBe("both");
       const [q] = ok('#(test) use="bad_rows"', "query", "q");
       expect(q.check).toEqual({
          kind: "field",
@@ -312,11 +312,17 @@ describe("readTestNote: every key form parses", () => {
 });
 
 describe("readTestNote: defaults", () => {
-   it("on: fixtures on a query, data on a field or source; on= wins", () => {
-      expect(ok("#(test) expect.empty")[0].on).toBe("fixtures");
-      expect(ok("#(test) unique", "dimension", "o.id")[0].on).toBe("data");
-      expect(ok("#(test) rows.min=1", "source", "o")[0].on).toBe("data");
+   it("on: fixtures on a query, both on a field or source; on= wins", () => {
+      // A field or source check states a fact about every dataset, so CI
+      // runs it on fixtures without on="both" on each line.
+      const q = ok("#(test) expect.empty")[0];
+      expect([q.on, q.onWritten]).toEqual(["fixtures", false]);
+      const f = ok("#(test) unique", "dimension", "o.id")[0];
+      expect([f.on, f.onWritten]).toEqual(["both", false]);
+      expect(ok("#(test) rows.min=1", "source", "o")[0].on).toBe("both");
       expect(ok('#(test) on="both" expect.empty')[0].on).toBe("both");
+      const written = ok('#(test) on="data" unique', "dimension", "o.id")[0];
+      expect([written.on, written.onWritten]).toEqual(["data", true]);
       expect(
          ok('#(test) on="fixtures" unique', "dimension", "o.id")[0].on,
       ).toBe("fixtures");

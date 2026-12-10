@@ -10,6 +10,7 @@
  * generation that changed its table, read from the catalog's metadata.
  */
 
+import { enforceBuildGate, type GateTest } from "../../testing/build_gate";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
@@ -647,13 +648,23 @@ export async function recordedBoundary(
 }
 
 /**
+ * An extract order with its source's gated data tests (the build gate, D8 in
+ * docs/testing-design.md), run on a full generation inside its transaction
+ * before it commits. An incremental delta writes onto its base's table and
+ * is not gated.
+ */
+export interface GatedOrder {
+   testGate?: readonly GateTest[];
+}
+
+/**
  * The commit step of `order`'s full generation, written once to `target`
  * from `read`: in the transaction, a finding of the read rolls the table
  * back, the read's added columns are dropped, and the generation is
  * claimed, an incremental one with its boundary ({@link boundaryOf}); a failure of the step is settled ({@link settleCommit}).
  */
 export function fullGenerationCommit(
-   order: ExtractBuildOrder,
+   order: ExtractBuildOrder & GatedOrder,
    site: Site,
    nonce: string,
    read: ExtractOriginRead,
@@ -673,6 +684,22 @@ export function fullGenerationCommit(
                `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(column, STORAGE_DIALECT)}`,
             );
          }
+         // The build gate (D8): the source's error-severity data tests, on
+         // the generation inside its transaction. A failure rolls it back,
+         // so nothing is written and the bound generation keeps serving.
+         await enforceBuildGate(order.planned.queryName, order.testGate, {
+            table: target,
+            dialect: STORAGE_DIALECT,
+            // From the catalog, so an empty generation's columns read too.
+            ...(order.testGate && order.testGate.length > 0
+               ? {
+                    columns: (await rowsOf(session, `DESCRIBE ${target}`)).map(
+                       (r) => String(r.column_name),
+                    ),
+                 }
+               : {}),
+            read: async (sql) => ({ rows: await rowsOf(session, sql) }),
+         });
          await claimGeneration(
             session,
             site,

@@ -100,3 +100,15 @@ describe("selects", () => {
       expect(selects("source:orders.order_id", unique, model)).toBe(true);
    });
 });
+
+describe("selects source:", () => {
+   it("picks a named query over the source, by the model's own reading of it", () => {
+      const query = declare("#(test) expect.empty", "query", "late_orders");
+      const over = (name: string) =>
+         name === "late_orders" ? "orders" : undefined;
+      expect(selects("source:orders", query, "m.malloy", over)).toBe(true);
+      expect(selects("source:customers", query, "m.malloy", over)).toBe(false);
+      // Without the model's reading, a query names no source.
+      expect(selects("source:orders", query, "m.malloy")).toBe(false);
+   });
+});

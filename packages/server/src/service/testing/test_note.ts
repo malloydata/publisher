@@ -87,8 +87,17 @@ export interface TestDeclaration {
    check:
       | { kind: "query"; expect: Expectation }
       | { kind: "field"; check: FieldCheck };
-   /** Where it runs (`on=`): fixtures by default on a query, data elsewhere. */
+   /**
+    * Where it runs (`on=`): fixtures by default on a named query, both
+    * elsewhere. A field or source check states a fact about every dataset,
+    * fixtures included, so CI runs it without `on="both"` on each line.
+    */
    on: "fixtures" | "data" | "both";
+   /**
+    * Whether `on=` was written. A fixture run skips a defaulted check it
+    * cannot judge there (no fixture set, or a clock it cannot read).
+    */
+   onWritten: boolean;
    severity: "error" | "warn";
    maxFailures: number;
    /** Rows of failing data a run may show its caller; never in a record. */
@@ -98,6 +107,11 @@ export interface TestDeclaration {
    description?: string;
    /** D5: `readers` by default for an error, `maintainers` for a warning. */
    audience: "readers" | "maintainers";
+   /**
+    * Whether `audience=` was written. A default follows the severity in
+    * force, so a `publisher.json` override to `warn` makes it `maintainers`.
+    */
+   audienceWritten: boolean;
    /** D6, resolved: whether it was written, and what it is. */
    runAs: "system" | "caller";
    runAsWritten: boolean;
@@ -335,6 +349,7 @@ export function readTestNote(
          (severity === "error"
             ? ("readers" as const)
             : ("maintainers" as const)),
+      audienceWritten: audienceWritten !== undefined,
       ...(at ? { at } : {}),
    };
 
@@ -421,6 +436,7 @@ export function readTestNote(
                   name: name ?? `${subject}.${use}`,
                   setup,
                   on: on ?? "fixtures",
+                  onWritten: on !== undefined,
                   runAsWritten,
                },
             ),
@@ -460,7 +476,8 @@ export function readTestNote(
             fieldTest(base, check, {
                name: name ?? `${subject}.${checkWord(check)}`,
                setup,
-               on: on ?? "data",
+               on: on ?? "both",
+               onWritten: on !== undefined,
                runAsWritten,
             }),
          );
@@ -870,7 +887,14 @@ function readChecks(
 
 type Base = Omit<
    TestDeclaration,
-   "name" | "check" | "on" | "runAs" | "runAsWritten" | "setup" | "caseId"
+   | "name"
+   | "check"
+   | "on"
+   | "onWritten"
+   | "runAs"
+   | "runAsWritten"
+   | "setup"
+   | "caseId"
 >;
 
 function queryTest(
@@ -895,6 +919,7 @@ function queryTest(
       name: o.name,
       check: { kind: "query", expect: o.expect },
       on: o.on ?? "fixtures",
+      onWritten: o.on !== undefined,
       runAs,
       runAsWritten: o.runAsWritten !== undefined,
       setup: o.setup,
@@ -909,6 +934,7 @@ function fieldTest(
       name: string;
       setup: TestSetup;
       on: TestDeclaration["on"];
+      onWritten: boolean;
       runAsWritten: "system" | "caller" | undefined;
    },
 ): TestDeclaration {
@@ -917,6 +943,7 @@ function fieldTest(
       name: o.name,
       check: { kind: "field", check },
       on: o.on,
+      onWritten: o.onWritten,
       runAs: o.runAsWritten ?? "system",
       runAsWritten: o.runAsWritten !== undefined,
       setup: o.setup,

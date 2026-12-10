@@ -1,6 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { testResults } from "./testing/results_store";
+import { testWarningMessage } from "./testing/results";
+import { gateTestsOf, type GateTest } from "./testing/build_gate";
 import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
@@ -702,6 +705,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private indexReachMs = 0;
    private packagePath: string;
    private malloyConfig: MalloyConfig;
+   private testGateMemo?: {
+      forModels: Package["models"];
+      value: ReadonlyMap<string, readonly GateTest[]>;
+   };
    /**
     * Loaded by a dry run, to check and discard: its load records no
     * per-package or deprecated-usage metrics. See {@link Package.create}.
@@ -2913,6 +2920,49 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+   /**
+    * Each source's gated data tests, by source name: what a build of its
+    * table runs before the table serves (the build gate, D8). Memoized per
+    * models map.
+    */
+   public buildTestGates(): ReadonlyMap<string, readonly GateTest[]> {
+      const memo = this.testGateMemo;
+      if (memo?.forModels === this.models) return memo.value;
+      const defs: ModelDef[] = [];
+      for (const model of this.models.values()) {
+         const def = model.getModelDef();
+         if (def) defs.push(def);
+      }
+      const value = gateTestsOf(defs, this.packagePath);
+      this.testGateMemo = { forModels: this.models, value };
+      return value;
+   }
+
+   /**
+    * The latest data run's `test-failed` and `test-not-run` results for this
+    * version, as package warnings, every audience (D5): a map lookup, cheap
+    * on the `/status` poll. A result recorded on other content is not one.
+    */
+   private testResultWarnings(): ApiPackageWarning[] {
+      return testResults
+         .latest(
+            this.environmentName,
+            this.packageName,
+            this.getVersionId(),
+            this.sourceContentSha,
+         )
+         .filter((r) => r.status === "failed" || r.status === "not_run")
+         .map(
+            (r): ApiPackageWarning => ({
+               code: r.code ?? "test-failed",
+               ...(r.model !== null ? { model: r.model } : {}),
+               subject: r.subject,
+               message: testWarningMessage(r),
+               severity: r.severity,
+            }),
+         );
+   }
+
    /** {@link classificationWarnings}, memoized: it runs on every `/status` poll. */
    private classificationWarningsMemoized(): ApiPackageWarning[] {
       const memo = this.currentClassificationMemo();
@@ -2995,6 +3045,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.workflows.warnings,
          ...this.mz.warnings(this.annotationNearMissWarnings()),
          ...this.definitionReplanWarnings(),
+         // The latest data run's failures (D1: a signal, never a refusal).
+         ...this.testResultWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),

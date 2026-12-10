@@ -84,7 +84,7 @@ export interface TestContext {
 /** A result's shape before the runner adds where it ran. */
 export type Outcome = Pick<
    TestResult,
-   "status" | "failures" | "message" | "details" | "reproduce"
+   "status" | "failures" | "message" | "details" | "reproduce" | "reason"
 > & {
    /** Who it ran as, when the run decided it (a secure given: D6). */
    runAs?: TestResult["runAs"];
@@ -134,6 +134,7 @@ export async function executeTest(
          status: "not_run",
          failures: 0,
          message: `the run failed: ${firstLine(error instanceof Error ? error.message : String(error))}`,
+         reason: "error",
          details: [],
       };
    }
@@ -147,6 +148,15 @@ function firstLine(text: string): string {
          .find((l) => l.trim() !== "")
          ?.trim() ?? text
    );
+}
+
+/**
+ * Why a query did not run, as a code a shared record may carry: the access
+ * outcome and Publisher's reason (`error/EXTRACT_NOT_BUILT`), never the
+ * database's own text, which can quote a value.
+ */
+function refusalReason(outcome: string, code: string | undefined): string {
+   return code ? `${outcome}/${code}` : outcome;
 }
 
 /** Strict xfail: a failure is expected, and a pass fails the run. */
@@ -228,12 +238,19 @@ async function runQueryTest(
          status: "not_run",
          failures: 0,
          message: `the query was refused (${outcome}${code ? `, ${code}` : ""}): ${firstLine(message)}`,
+         reason: refusalReason(outcome, code),
          details: [],
       };
    }
    const clock = clockProblem(answer.sql, ctx);
    if (clock)
-      return { status: "not_run", failures: 0, message: clock, details: [] };
+      return {
+         status: "not_run",
+         failures: 0,
+         message: clock,
+         reason: "clock",
+         details: [],
+      };
    if (expect.kind === "refused") {
       return {
          status: "failed",
@@ -472,6 +489,7 @@ async function runFieldTest(
          status: "not_run",
          failures: 0,
          message: `the check's query was refused (${a.refused.outcome}): ${firstLine(a.refused.message)}`,
+         reason: refusalReason(a.refused.outcome, a.refused.code),
          details: [],
       };
    };
@@ -583,6 +601,7 @@ async function runFieldTest(
                failures: 0,
                message:
                   'recency reads the clock; on fixtures, set now="<ISO timestamp>" on the test or its fixture set',
+               reason: "clock",
                details: [],
             };
          }

@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import { gateTestsFor } from "../../testing/build_gate";
 import { parseSourceID } from "../../source_id";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
@@ -464,6 +465,7 @@ export class InstructedBuild {
          ...(options.rebuiltToVerify && !hostInstructed
             ? { rebuiltToVerify: options.rebuiltToVerify }
             : {}),
+         ...(options.testGates ? { testGates: options.testGates } : {}),
          index,
          // Once per run: it depends only on the plan.
          planFacts: {
@@ -1063,6 +1065,9 @@ export class InstructedBuild {
             ...(overStoredUpstreams ? { overStoredUpstreams } : {}),
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
+            ...((testGate) => (testGate ? { testGate } : {}))(
+               gateTestsFor(run.testGates, persistSource.sourceID),
+            ),
          });
          // A manifest travels without its build plan, so this is the only
          // signal that a table belongs to a rollup in no model file; served

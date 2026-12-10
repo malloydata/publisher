@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { readerTestNotes } from "../../service/testing/context_notes";
 import {
    checkDeclaredInputs,
    undeclaredGivensRefusal,
@@ -451,10 +452,20 @@ async function runContextQuery(
          };
       }
    }
+   // The latest data run's reader-facing failures (D5).
+   const testNotes =
+      typeof (pkgIndex.pkg as { getSourceContentSha?: unknown })
+         .getSourceContentSha === "function"
+         ? readerTestNotes(
+              environmentName,
+              packageName,
+              pkgIndex.pkg as unknown as Parameters<typeof readerTestNotes>[2],
+           )
+         : [];
    const ctx: ListingContext = {
       request: resolved,
       pkgIndex,
-      warnings: [staleNote, ...extraWarnings].filter(
+      warnings: [staleNote, ...extraWarnings, ...testNotes].filter(
          (warning): warning is string => Boolean(warning),
       ),
    };

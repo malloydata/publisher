@@ -37,7 +37,11 @@ import { PUBLISHER_DATA_DIR } from "../../constants";
 import { internalErrorToHttpError } from "../../errors";
 import { outcomeOf } from "../access_record";
 import type { EnvironmentStore } from "../environment_store";
-import { parseEnvironmentName, parsePackageName } from "../identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+   VersionRef,
+} from "../identity";
 import { QuerySlots } from "../../query_concurrency";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
 import { affectsReader } from "./affects";
@@ -80,6 +84,17 @@ export interface TestRunOptions {
    /** Running under CI (`CI` set): `--update` is refused, a `.new` file fails. */
    ci: boolean;
    cwd: string;
+   /**
+    * The server's own query use case, for a run inside a serving server, so
+    * a test takes a query slot like any other query. Absent (check mode): a
+    * use case of the run's own.
+    */
+   useCase?: QueryUseCase;
+   /**
+    * Who the run's queries are recorded as (the access record): the run's
+    * id, and the caller who started it, when one is known.
+    */
+   identity?: { caller?: string; testRun?: string };
 }
 
 /** A package the config names, as the runner reads it. */
@@ -91,6 +106,21 @@ interface PackagePlan {
    manifest: TestsManifest;
    sets: Map<string, FixtureSet>;
    models: DiscoveredModel[];
+   /** The version a data run reads; absent: `latest`. */
+   versionId?: string;
+   /**
+    * Who started the run: MCP accepts no bypass (D6), so a system test is
+    * not run there.
+    */
+   surface?: "cli" | "rest" | "mcp";
+   /**
+    * Whether a system test's query skips `#(authorize)` (D6). The CLI's own
+    * run does; a server run does only when its request presented the
+    * data-management bypass, as any query must. Absent: it does.
+    */
+   bypass?: boolean;
+   /** Givens the run's request supplies, over `publisher.json`'s (D6). */
+   requestGivens?: Record<string, TestScalar>;
    /** Tests that run, each with its group key. */
    planned: { test: TestDeclaration; model: DiscoveredModel; group: string }[];
    results: TestResult[];
@@ -103,6 +133,7 @@ interface DiscoveredModel {
    ordered: (queryName: string) => boolean;
    affects: (subject: string) => string[];
    secureGivens: Set<string>;
+   querySource: (queryName: string) => string | undefined;
 }
 
 /** `publisher.json`'s `tests` block: defaults a deployment sets without editing the model. */
@@ -145,11 +176,16 @@ export function shuffle<T>(items: readonly T[], seed: number): T[] {
    return out;
 }
 
-/** Whether a test matches a `--check-tests-select` entry. */
+/**
+ * Whether a test matches a `--check-tests-select` entry. `source:orders`
+ * picks the source's own tests, its fields' tests, and the tests of every
+ * named query over it (`querySource` names a query's source).
+ */
 export function selects(
    entry: string,
    test: TestDeclaration,
    model: string,
+   querySource: (queryName: string) => string | undefined = () => undefined,
 ): boolean {
    const glob = (pattern: string, text: string) =>
       new RegExp(
@@ -162,6 +198,7 @@ export function selects(
    if (entry.startsWith("path:")) return glob(entry.slice(5), model);
    if (entry.startsWith("source:")) {
       const s = entry.slice(7);
+      if (test.placement === "query") return querySource(test.subject) === s;
       return test.subject === s || test.subject.startsWith(`${s}.`);
    }
    return glob(entry, test.name);
@@ -367,6 +404,27 @@ function discovered(
       ordered: orderedReader(modelDef),
       affects: affectsReader(modelDef),
       secureGivens: secureGivensOf(modelDef),
+      querySource: querySourceReader(modelDef),
+   };
+}
+
+/** The source a named query runs over, as the model names it. */
+function querySourceReader(
+   modelDef: ModelDef,
+): (queryName: string) => string | undefined {
+   return (name: string) => {
+      const entry = (
+         modelDef.contents as Record<
+            string,
+            {
+               type?: string;
+               structRef?: string | { as?: string; name?: string };
+            }
+         >
+      )[name];
+      if (entry?.type !== "query") return undefined;
+      const ref = entry.structRef;
+      return typeof ref === "string" ? ref : (ref?.as ?? ref?.name);
    };
 }
 
@@ -526,6 +584,18 @@ function groupKey(
    return JSON.stringify([set?.name ?? null, inline, now ?? null, tz ?? null]);
 }
 
+/**
+ * A test's audience under the severity in force (D5): a default follows an
+ * override's severity, a written `audience=` stays.
+ */
+function audienceOf(
+   test: TestDeclaration,
+   severity: "error" | "warn" | undefined,
+): TestDeclaration["audience"] {
+   if (test.audienceWritten || severity === undefined) return test.audience;
+   return severity === "error" ? "readers" : "maintainers";
+}
+
 /** A result for a test that never reached the executor. */
 function resultOf(
    test: TestDeclaration,
@@ -546,7 +616,7 @@ function resultOf(
       failures: 0,
       maxFailures: override.max_failures ?? test.maxFailures,
       ...(test.description ? { description: test.description } : {}),
-      audience: test.audience,
+      audience: audienceOf(test, override.severity),
       runAs: test.runAs,
       on,
       tags: test.tags,
@@ -705,10 +775,24 @@ export async function planRun(
                if (!runsOn(test, "fixtures")) continue;
                if (
                   options.select.length > 0 &&
-                  !options.select.some((s) => selects(s, test, model.path))
+                  !options.select.some((s) =>
+                     selects(s, test, model.path, model.querySource),
+                  )
                )
                   continue;
                const { set, missing } = setFor(test, plan);
+               // A check that defaulted to both runs on fixtures only where
+               // fixtures can judge it: a package with a set, and, for
+               // recency, a frozen clock. Written `on=` always runs, and says
+               // why it could not.
+               if (
+                  !test.onWritten &&
+                  (set === undefined ||
+                     (test.check.kind === "field" &&
+                        test.check.check.kind === "recency" &&
+                        (test.setup.now ?? set.now) === undefined))
+               )
+                  continue;
                if (missing !== undefined) {
                   plan.results.push(
                      resultOf(test, plan, model.path, "fixtures", {
@@ -813,8 +897,13 @@ function queryPort(
    store: EnvironmentStore,
    environmentName: string,
    packageName: string,
+   versionId: string | undefined,
+   shared: QueryUseCase | undefined,
+   identity: { caller?: string; testRun?: string } = {},
+   /** Whether a system test's query may skip `#(authorize)` (D6). */
+   bypass: boolean = true,
 ): QueryPort {
-   const useCase = new QueryUseCase(store, new QuerySlots());
+   const useCase = shared ?? new QueryUseCase(store, new QuerySlots());
    return {
       async run(request: QueryRequest): Promise<QueryAnswer> {
          try {
@@ -822,6 +911,9 @@ function queryPort(
                {
                   environmentName,
                   packageName,
+                  ...(versionId !== undefined
+                     ? { version: VersionRef.of(versionId) }
+                     : {}),
                   modelPath: request.modelPath,
                   ...(request.queryName
                      ? { queryName: request.queryName }
@@ -831,9 +923,9 @@ function queryPort(
                      ? { sourceName: request.sourceName }
                      : {}),
                   givens: request.givens as never,
-                  bypassAuthorize: request.system,
+                  bypassAuthorize: request.system && bypass,
                   includeHiddenFilesAndSources: request.liftSurface,
-                  identity: {},
+                  identity,
                },
                {
                   ...REST_QUERY_OPTIONS,
@@ -926,7 +1018,13 @@ export async function runPlanned(
             .catch(() => undefined);
          const pkg = env
             ? await env
-                 .getPackage(parsePackageName(plan.name), false)
+                 .getPackage(
+                    parsePackageName(plan.name),
+                    false,
+                    plan.versionId !== undefined
+                       ? { versionId: VersionRef.of(plan.versionId) }
+                       : {},
+                 )
                  .catch(() => undefined)
             : undefined;
          if (!pkg) continue;
@@ -939,7 +1037,9 @@ export async function runPlanned(
                if (!runsOn(test, "data")) continue;
                if (
                   options.select.length > 0 &&
-                  !options.select.some((s) => selects(s, test, rel))
+                  !options.select.some((s) =>
+                     selects(s, test, rel, model.querySource),
+                  )
                )
                   continue;
                work.push({ plan, test, model, environment: plan.environment });
@@ -984,16 +1084,42 @@ export async function runPlanned(
             affects: model.affects,
             ...(item.group?.now ? { now: item.group.now } : {}),
             ...(item.group?.set ? { fixtureSet: item.group.set.name } : {}),
-            defaultGivens: options.on === "data" ? plan.manifest.givens : {},
+            defaultGivens:
+               options.on === "data"
+                  ? { ...plan.manifest.givens, ...plan.requestGivens }
+                  : {},
             secureGivens: model.secureGivens,
             update: options.update && !options.ci,
             goldensRead: reads,
          };
-         const outcome = await executeTest(
+         const bypass = plan.bypass ?? true;
+         let outcome = await executeTest(
             effective,
             ctx,
-            queryPort(store, item.environment, plan.name),
+            queryPort(
+               store,
+               item.environment,
+               plan.name,
+               plan.versionId,
+               options.useCase,
+               options.identity,
+               bypass,
+            ),
          );
+         // D6: a system test reaches a gated source only through the
+         // data-management bypass, which this run did not carry.
+         if (
+            !bypass &&
+            effective.runAs === "system" &&
+            outcome.status === "not_run" &&
+            outcome.reason?.startsWith("denied_lock")
+         ) {
+            outcome = {
+               ...outcome,
+               reason: "no-bypass",
+               message: `it runs as the system, and ${test.subject.split(".")[0]} is gated: the run needs the data-management bypass (${plan.surface === "mcp" ? "MCP accepts none: start it over REST with the x-publisher-bypass-authorize header, or from CI" : "send the x-publisher-bypass-authorize header"}), or write run_as="caller" with givens that pass the gate`,
+            };
+         }
          result = resultOf(effective, plan, model.path, options.on, {
             ...outcome,
             ...(item.group?.set ? { fixtureSet: item.group.set.name } : {}),
@@ -1116,4 +1242,72 @@ export { TEST_FILE_SUFFIX, isUnderTestsDirectory };
 
 function truncate(text: string, max: number): string {
    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** A data run of one package a serving server holds (`POST …/testRuns`). */
+export interface DataRunRequest {
+   environment: string;
+   packageName: string;
+   /** The package's directory, for its `publisher.json` `tests` block. */
+   packageDir: string;
+   versionId?: string;
+   select: readonly string[];
+   givens: Record<string, TestScalar>;
+   surface: "rest" | "mcp";
+   /** The request presented the data-management bypass (never over MCP). */
+   bypass: boolean;
+   seed: number;
+   /** Recorded on each query's access record. */
+   identity?: { caller?: string; testRun?: string };
+}
+
+/**
+ * Run a loaded package's data tests (`on="data"` and `on="both"`) through the
+ * server's own query path, against its real connections.
+ */
+export async function runDataTests(
+   store: EnvironmentStore,
+   request: DataRunRequest,
+   useCase?: QueryUseCase,
+): Promise<RunSummary> {
+   const problems: RunProblem[] = [];
+   const where = {
+      environment: request.environment,
+      package: request.packageName,
+   };
+   const plan: PackagePlan = {
+      environment: request.environment,
+      name: request.packageName,
+      dir: request.packageDir,
+      connections: [],
+      manifest: readManifest(request.packageDir, problems, where),
+      sets: new Map(),
+      models: [],
+      planned: [],
+      results: [],
+      ...(request.versionId !== undefined
+         ? { versionId: request.versionId }
+         : {}),
+      surface: request.surface,
+      bypass: request.bypass,
+      requestGivens: request.givens,
+   };
+   return runPlanned(
+      store,
+      [plan],
+      [],
+      {
+         on: "data",
+         select: request.select,
+         seed: request.seed,
+         update: false,
+         ci: false,
+         cwd: request.packageDir,
+         ...(useCase ? { useCase } : {}),
+         ...(request.identity ? { identity: request.identity } : {}),
+      },
+      new Map(),
+      new Map(),
+      problems,
+   );
 }

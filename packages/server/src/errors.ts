@@ -1805,6 +1805,36 @@ export class ContractCaptureFailedError extends Error {
 }
 
 /**
+ * A build wrote its table, and one of the source's `error`-severity data
+ * tests failed on it (the build gate, D8 in docs/testing-design.md). The
+ * source fails with SourceFailure code `tests_failed`, and its previous
+ * table or generation keeps serving: the gate runs before the swap or the
+ * commit. Not retryable: the same rows fail the same way, so the data or the
+ * test must change first. The message carries test names and counts, never
+ * a row value.
+ */
+export class BuildTestsFailedError extends Error {
+   get kind(): "tests_failed" {
+      return "tests_failed";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "tests_failed";
+
+   constructor(
+      sourceName: string,
+      readonly failed: ReadonlyArray<{ name: string; message: string }>,
+   ) {
+      super(
+         `The build of ${sourceName} failed ${failed.length === 1 ? "its test" : `${failed.length} of its tests`} ` +
+            `(${failed.map((f) => `${f.name}: ${f.message}`).join("; ")}), so the new table does not serve: ` +
+            `the previous table, if any, keeps serving. Fix the data or the test, then build again.`,
+      );
+      this.name = "BuildTestsFailedError";
+   }
+}
+
+/**
  * A build's upstream table is not what the plan it was planned from recorded
  * for it (its stored columns read otherwise than the plan's proof assumed):
  * the plan is stale, or the upstream incompatible. The source fails with
@@ -2158,6 +2188,18 @@ export class OffSurfaceError extends NotQueryableError {
    constructor(message: string) {
       super(message);
       this.name = "OffSurfaceError";
+   }
+}
+
+/** A test run (`GET …/testRuns/{runId}`) this server does not hold. */
+export class TestRunNotFoundError extends Error {
+   get kind(): "test_run_not_found" {
+      return "test_run_not_found";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "TestRunNotFoundError";
    }
 }
 
@@ -3096,6 +3138,7 @@ interface ErrorByKind {
    chained_upstream_missing: ChainedUpstreamMissingError;
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
+   tests_failed: BuildTestsFailedError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -3109,6 +3152,7 @@ interface ErrorByKind {
    not_queryable: NotQueryableError;
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
+   test_run_not_found: TestRunNotFoundError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    extract_unavailable: ExtractUnavailableError;
@@ -3218,6 +3262,7 @@ const ERROR_CLASSES: {
    chained_upstream_missing: ChainedUpstreamMissingError,
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
+   tests_failed: BuildTestsFailedError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -3231,6 +3276,7 @@ const ERROR_CLASSES: {
    not_queryable: NotQueryableError,
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
+   test_run_not_found: TestRunNotFoundError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    extract_unavailable: ExtractUnavailableError,
@@ -3899,6 +3945,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    materialization_not_found: { status: 404, mcp: { advice: "internal" } },
+   test_run_not_found: { status: 404, mcp: { advice: "internal" } },
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
@@ -4094,6 +4141,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_upstream_missing: UNHANDLED,
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
+   tests_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

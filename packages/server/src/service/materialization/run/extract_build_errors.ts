@@ -8,6 +8,7 @@
  * `reason` and whether a retry may build it.
  */
 
+import { BuildTestsFailedError } from "../../../errors";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
 import {
@@ -119,6 +120,21 @@ export function extractFailureOf(
    error: unknown,
 ): SourceFailure {
    const { planned } = order;
+   // The build gate refused the generation: its tests failed on the rows,
+   // which a retry reads the same way.
+   if (error instanceof BuildTestsFailedError) {
+      return {
+         sourceEntityId: planned.sourceEntityId,
+         sourceName: planned.queryName,
+         reason: error.message,
+         code: error.code,
+         materializedTableId: order.instruction.materializedTableId,
+         physicalTableName: order.table,
+         connectionName: planned.originConnection,
+         storageDestinationName: planned.destination?.name,
+         retryable: false,
+      };
+   }
    const finding =
       error instanceof ExtractBuildFindingError
          ? { ...error.finding, into: extractIntoOf(planned) }

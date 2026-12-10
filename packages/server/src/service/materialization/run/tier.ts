@@ -13,6 +13,7 @@
  * Types only.
  */
 
+import type { GateTest } from "../../testing/build_gate";
 import type {
    Connection as MalloyConnection,
    Manifest,
@@ -78,4 +79,6 @@ export interface DatabaseBuildRequest {
     * backup, so a cancel never leaves a half-swapped table.
     */
    signal?: AbortSignal;
+   /** The source's gated data tests, run on the new table before it serves. */
+   testGate?: readonly GateTest[];
 }

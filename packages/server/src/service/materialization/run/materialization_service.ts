@@ -14,6 +14,7 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import { gateTestsFor } from "../../testing/build_gate";
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
 import {
@@ -2038,7 +2039,14 @@ export class MaterializationService {
    ): Promise<InstructedBuildResult> {
       if (derived.extracts.length === 0) return built;
       const { environment } = target;
-      const extracts = await buildExtracts(derived.extracts, {
+      const gates = target.pkg.buildTestGates?.();
+      const orders = gates
+         ? derived.extracts.map((order) => {
+              const testGate = gateTestsFor(gates, order.planned.sourceID);
+              return testGate ? { ...order, testGate } : order;
+           })
+         : derived.extracts;
+      const extracts = await buildExtracts(orders, {
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2110,9 +2118,11 @@ export class MaterializationService {
          pkg.getBuildPlan()?.sources ?? {},
          target.planRefusals,
       );
+      const testGates = pkg.buildTestGates?.();
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
          compiled,
+         ...(testGates && testGates.size > 0 ? { testGates } : {}),
          environment: withPackageScope(environment, pkg),
          instructions,
          seedEntries: carried,

@@ -94,6 +94,8 @@ tags:
     description: Real-time file watching for development workflows
   - name: materializations
     description: Package-level materializations for persisting Malloy sources
+  - name: tests
+    description: Data runs of a package's `#(test)` notes, and the latest result of each test
   - name: versions
     description:
       Published, immutable versions of a package, the package's `latest`
@@ -4551,6 +4553,119 @@ paths:
                 $ref: "#/components/schemas/Error"
         "410":
           $ref: "#/components/responses/Gone"
+
+  /environments/{environmentName}/packages/{packageName}/testRuns:
+    post:
+      tags:
+        - tests
+      operationId: create-test-run
+      summary: Start a data run of a package's tests
+      description: >-
+        Starts a run of the package version's data tests: every `#(test)` note
+        with `on="data"` or `on="both"` (docs/testing.md), against its real
+        connections, through the query path every caller takes. Answers 202
+        with the run `running`; read it with `get-test-run`. A test that runs
+        as the system (`run_as="system"`, the default for a field, source or
+        `use=` test) skips `#(authorize)` only when the request presents the
+        data-management bypass header (`x-publisher-bypass-authorize`), as any
+        query does; without it, a system test on a gated source is reported
+        `test-not-run` with reason `no-bypass`. A run with the bypass header and no
+        `givens` of its own records its results as the version's latest
+        (`get-test-results`, and `recorded` on the run); a failed or unrun
+        test is then reported in the package's `warnings` until a later such
+        run passes it. 409 `CONFLICT` while a run of the same version is in
+        progress.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTestRunRequest"
+      responses:
+        "202":
+          description: The run, started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A run of this package version is in progress.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /environments/{environmentName}/packages/{packageName}/testRuns/{runId}:
+    get:
+      tags:
+        - tests
+      operationId: get-test-run
+      summary: Read a test run
+      description: >-
+        The run: its status, counts and each test's result. `detail`, where
+        the runner said more than the shared message (it may quote the data),
+        and a failed run's `error` text go only to a reader holding what the
+        run held: the bypass header, for a run that used it, and the same
+        caller header. The server keeps its last 100
+        runs in memory; the latest result of each test survives a restart at
+        `get-test-results`.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The run's id, as `create-test-run` answered it.
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /environments/{environmentName}/packages/{packageName}/testResults:
+    get:
+      tags:
+        - tests
+      operationId: get-test-results
+      summary: The latest result of each test
+      description: >-
+        The latest result of every test of the package version that a data
+        run has run, one record per test, including `test-not-applicable`
+        results (a test on an object outside the published set). Results are
+        per package version and are kept against the content they ran on: a
+        version starts with none, and a watched package saved since a run
+        reads none until the next run. A record carries counts and codes,
+        never a row value.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionId"
+      responses:
+        "200":
+          description: The latest results.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestResults"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /environments/{environmentName}/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}:
     delete:
@@ -12920,6 +13035,173 @@ components:
         - FAILED
         - CANCELLED
 
+    CreateTestRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        select:
+          type: array
+          items:
+            type: string
+          description: >-
+            Which tests: a test name or glob (`orders.*`), `tag:<tag>`,
+            `path:<glob>` or `source:<name>` (a source's own tests, its
+            fields' and its named queries'). Omitted: every data test.
+        givens:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: number
+              - type: boolean
+          description: >-
+            Givens for the run, over the package's `publisher.json`
+            `tests.givens`. A `#(secure)` given applies only to a test that
+            runs as the caller.
+        seed:
+          type: integer
+          minimum: 1
+          description: The order's seed, to replay a run's order; omitted, a fresh one.
+    TestResultRecord:
+      type: object
+      description: >-
+        One test's latest result, as every reader of the package sees it:
+        counts and codes, never a row value.
+      required: [name, subject, kind, status, severity, failures, maxFailures, audience, runAs, message, affects, runId, ranAt]
+      properties:
+        name:
+          type: string
+          description: The test's stable name, `<subject>.<kind>` or its `name=`.
+        subject:
+          type: string
+          description: A source, `source.field` or named query.
+        kind:
+          type: string
+          description: "`query`, or the check: `unique`, `not_null`, `accepted_values`, `relationships`, `range`, `rows`, `recency` or `use`."
+        status:
+          type: string
+          enum: [passed, failed, not_run, skipped, xfailed, xpassed, not_applicable, invalid]
+        code:
+          type: ["string", "null"]
+          description: The status's code (`test-failed`, `test-not-run`, …); null on a pass.
+        severity:
+          type: string
+          enum: [error, warn]
+        failures:
+          type: integer
+        maxFailures:
+          type: integer
+        description:
+          type: ["string", "null"]
+          description: What a failure means, in the author's words.
+        audience:
+          type: string
+          enum: [readers, maintainers]
+          description: Who the result is for; `get_context` carries only `readers` results.
+        runAs:
+          type: string
+          enum: [system, caller]
+        model:
+          type: ["string", "null"]
+        line:
+          type: ["integer", "null"]
+        case:
+          type: ["string", "null"]
+        message:
+          type: string
+          description: What happened, built from the counts and codes above.
+        affects:
+          type: array
+          items:
+            type: string
+          description: The fields, views and named queries a failure affects, from Malloy's field usage.
+        runId:
+          type: string
+        ranAt:
+          type: string
+          format: date-time
+        durationMs:
+          type: integer
+        detail:
+          type: string
+          description: >-
+            On a run's own record only: what the runner said, which may quote
+            the data. Never in `get-test-results` or a warning.
+    TestRun:
+      type: object
+      required: [id, environment, package, status, surface, select, seed, startedAt]
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        package:
+          type: string
+        versionId:
+          type: string
+        status:
+          type: string
+          enum: [running, passed, failed, error]
+          description: "`failed`: an `error`-severity test failed or did not run, or a strict `xfail` passed."
+        surface:
+          type: string
+          enum: [rest, mcp]
+        select:
+          type: array
+          items:
+            type: string
+        seed:
+          type: integer
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        durationMs:
+          type: integer
+        counts:
+          type: object
+          additionalProperties:
+            type: integer
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestResultRecord"
+        problems:
+          type: array
+          items:
+            type: object
+            properties:
+              severity:
+                type: string
+              code:
+                type: string
+              message:
+                type: string
+        error:
+          type: string
+          description: Why the run itself failed, when it did; its text only to a reader holding what the run held.
+        recorded:
+          type: boolean
+          description: >-
+            Whether its results became the version's latest: only a run with
+            the bypass header and the package's own givens, on the content
+            still served.
+    TestResults:
+      type: object
+      required: [environment, package, results]
+      properties:
+        environment:
+          type: string
+        package:
+          type: string
+        versionId:
+          type: string
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestResultRecord"
     Materialization:
       type: object
       description: A record of one materialization run for a package.

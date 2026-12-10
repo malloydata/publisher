@@ -56,6 +56,7 @@ export const TOOL_SCOPE_RULES: Readonly<Record<string, ScopeRule>> = {
    execute_query: "names",
    compile_model: "names",
    reload_package: "names",
+   run_tests: "names",
    list_reports: "names",
    show_report: "names",
    report_api: "names",

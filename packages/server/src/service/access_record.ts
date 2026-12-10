@@ -64,7 +64,10 @@ export function callerHeaderName(): string {
 }
 
 /** Who the gateway says is asking and the trace the request belongs to. */
-export type AccessIdentity = Pick<AccessRecordBase, "caller" | "traceId">;
+export type AccessIdentity = Pick<
+   AccessRecordBase,
+   "caller" | "traceId" | "testRun"
+>;
 
 /** The identity a request's headers carry, with a key only for what is present so it spreads into a record base. */
 export function accessIdentityOf(
@@ -515,6 +518,14 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    adHoc: boolean;
    caller?: string;
    traceId?: string;
+   /**
+    * The test run that issued the query (docs/testing.md): a `#(test)`
+    * note's query, run by `POST …/testRuns`, MCP `run_tests` or
+    * `--check-tests`, so an audit tells a test's reads from a caller's and
+    * joins them to the run. `decision: "bypassed"` marks a system run. Not
+    * yet a column of the logs store's `publisher.query` event.
+    */
+   testRun?: string;
    outcome: AccessOutcome;
    status: number;
    durationMs: number;
@@ -599,6 +610,9 @@ function setAccessSpanAttributes(record: AccessRecord): void {
          ? { "publisher.access.decision": record.decision }
          : {}),
       ...(record.caller ? { "publisher.access.caller": record.caller } : {}),
+      ...(record.testRun
+         ? { "publisher.access.test_run": record.testRun }
+         : {}),
       ...(record.rowCount !== undefined
          ? { "publisher.access.row_count": record.rowCount }
          : {}),
