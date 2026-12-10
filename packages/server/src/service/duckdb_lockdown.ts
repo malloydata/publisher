@@ -74,6 +74,7 @@ import {
    isIntrospectionName,
 } from "./duckdb_introspection";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
+import { runSQLBounded } from "./bounded_sql";
 import type { BoundCatalogScope } from "./connection_type";
 import {
    boundCatalogReads,
@@ -810,7 +811,9 @@ async function lockDownOnce(
    await step("clear ambient S3 settings", () =>
       clearAmbientS3Settings(connection),
    );
-   await preloadExcel((sql) => connection.runSQL(sql));
+   await preloadExcel(async (sql) => {
+      await connection.runSQL(sql);
+   });
    const temp = await step("read temp_directory", () =>
       setting(connection, "temp_directory"),
    );
@@ -832,7 +835,7 @@ async function lockDownOnce(
    // first after external access is off, it fails, and every later secret
    // lookup (a renewal, a scoped read) with it.
    await step("secret manager start", () =>
-      connection.runSQL("SELECT count(*) FROM duckdb_secrets()"),
+      runSQLBounded(connection, "SELECT count(*) FROM duckdb_secrets()"),
    );
    await step("allowlist", async () => {
       await connection.runSQL(
@@ -862,7 +865,10 @@ async function lockDownOnce(
       // connection off from MotherDuck fails here, by name, not on the first
       // query.
       await step("a catalog read after the lock", () =>
-         connection.runSQL("SELECT count(*) FROM information_schema.schemata"),
+         runSQLBounded(
+            connection,
+            "SELECT count(*) FROM information_schema.schemata",
+         ),
       );
    }
 }
@@ -1347,13 +1353,33 @@ export function runAsInternalStatement<T>(
  * Run Publisher's own `sql` on `connection`, admitted by the gate on a locked
  * instance: a read of the instance's own catalog (which databases are
  * attached, a DuckLake catalog's recorded settings) that caller and author SQL
- * may not make.
+ * may not make. Its rows are read whole, up to `maxRows`, or refused
+ * ({@link runSQLBounded}).
  */
 export function runInternalSQL<R>(
-   connection: { runSQL(sql: string, options?: never): Promise<R> },
+   connection: {
+      runSQL(sql: string, options: { rowLimit: number }): Promise<R>;
+   },
    sql: string,
+   options?: { maxRows?: number },
 ): Promise<R> {
-   return runAsInternalStatement(sql, () => connection.runSQL(sql));
+   return runAsInternalStatement(sql, () =>
+      runSQLBounded(connection, sql, options),
+   );
+}
+
+/**
+ * Run Publisher's own statement `sql` (a `CREATE SECRET`, a commit message)
+ * on `connection`, admitted by the gate on a locked instance. Its rows, if
+ * any, are not read.
+ */
+export async function runInternalStatement(
+   connection: { runSQL(sql: string): Promise<unknown> },
+   sql: string,
+): Promise<void> {
+   await runAsInternalStatement(sql, async () => {
+      await connection.runSQL(sql);
+   });
 }
 
 /**

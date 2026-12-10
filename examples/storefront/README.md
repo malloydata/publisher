@@ -31,6 +31,7 @@ no conversion step. **No credentials required.**
 | `public/vendor/malloy-filter.js` | `@malloydata/malloy-filter`, bundled for the browser, so the page escapes filter values with Malloy's own printer. Regenerate with `bun run vendor:malloy-filter`.                                                                                                                                                                                                                                                                                               |
 | `skill_sets/default/`            | The [`default` skill set](../../docs/packages.md#the-default-skill-set), declared in `publisher.json`: two [package skills](../../docs/packages.md#skills), `storefront-conventions` (what the measures actually count) and `malloy-phrase-detection`, which replaces the bundled guide of that name for this package because the set's `overrides` lists it. |
 | `skill_sets/analyst/`, `workflows/weekly-report/` | A [skill set](../../docs/packages.md#skill-sets) `analyst` and a [workflow](../../docs/packages.md#skill-sets-and-workflows) that lists it beside `default`: the weekly report as its instructions. The `analyst-conventions` skill states a revenue convention that is deliberately wrong (`total_sales` is not net of cancellations) and ends every answer with the line `[storefront-analyst-skill-set]`, so a run can show the skill was loaded and that the query, not the skill, decided the number. |
+| `skill_sets/quality-optimizer/`, `skill_sets/latency-cost-optimizer/`, `workflows/quality-nightly-*/`, `workflows/latency-cost-nightly-*/` | Two skill sets and four workflows that run the [eval loop](../../skills/eval-loop/SKILL.md) on this package's eval set, [`storefront-evals/storefront-tour`](../storefront-evals/storefront-tour). Each optimizer has a `nightly-run` workflow that reports one number (the pass rate, or the queries' time and the build cost) and a `nightly-improve` workflow that tries one edit and leaves an accepted one on a branch. Each workflow lists its optimizer's set, whose one skill holds the rules for every task; neither carries a copy of the bundled `eval-*` skills. Copy them into a package that has an eval set and change the set's path. Nothing runs them on a schedule: a scheduler of your own fetches the workflow. |
 | `tests/`                         | `node --test` coverage (`bun run test:examples`): the filter encoding, and the controls themselves against a real DOM.                                                                                                                                                                                                                                                                                                                                           |
 | `eslint.config.mjs`              | Lints `public/app/`, which nothing else reads: no bundler, no typechecker. Run by the root `bun run lint`.                                                                                                                                                                                                                                                                                                                                                       |
 
@@ -76,6 +77,24 @@ Picked values are bound as givens rather than pasted into query text, and the fi
 [docs/html-data-apps.md](../../docs/html-data-apps.md) and [docs/givens.md](../../docs/givens.md).
 
 ![The storefront HTML data app](../../docs/screenshots/storefront-data-app.png)
+
+## Value search
+
+`category`, `brand`, `region` and `customer_city` on `order_items` carry `#(index)`, so a
+`get_context` `dimensional_value` target finds the field that stores a value: `Denver` finds
+`customer_city`, `Outerwear` finds `category`.
+
+For local development, a local server can index a slice of a source instead of all of it.
+`scoped_orders` in `data_app.malloy` filters on the `REGION` given, so listing a region in the
+server's `publisher.config.json` indexes only that region's values there:
+
+```json
+"retrieval": { "dimensionValues": { "givens": { "storefront": { "REGION": "West" } } } }
+```
+
+After a restart, `Denver` is found on `scoped_orders` and `Miami` is not; both are still found on
+`order_items`, which does not use `REGION`. See
+[Narrowing the value index for local development](../../docs/configuration.md#narrowing-the-value-index-for-local-development).
 
 ## Try it
 

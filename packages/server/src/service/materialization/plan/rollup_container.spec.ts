@@ -2,8 +2,31 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { isPlainNamePath, tableNameProblem } from "../domain/table_name";
+import {
+   isPlainNamePath,
+   RENAMED_TABLE_RECLAIM,
+   tableNameProblem,
+} from "../domain/table_name";
 import { nameContainer, readRollupContainer } from "./rollup_container";
+
+// The specs below compare messages against RENAMED_TABLE_RECLAIM itself, so
+// they would pass if it lost its guidance: pin the guidance here.
+describe("the renamed-table reclaim sentence", () => {
+   it("says which run reclaims the old table, under which rule, and what blocks it", () => {
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, or a later one, reclaims the old one",
+      );
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "docs/materialization.md#the-rename-rule",
+      );
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "a host-instructed run never does",
+      );
+      expect(RENAMED_TABLE_RECLAIM).toContain(
+         "a run still in progress or a run of another serving line names the old table",
+      );
+   });
+});
 
 describe("one container rule for every stored mechanism", () => {
    const ACCEPTED = [
@@ -18,9 +41,10 @@ describe("one container rule for every stored mechanism", () => {
    it.each(ACCEPTED)("accepts the container %p on every route", (c) => {
       expect(isPlainNamePath(c)).toBe(true);
       expect(nameContainer(`${c}.orders`)).toBe(c);
-      expect(readRollupContainer({ namespace: c })).toEqual({
-         container: c,
-         deprecatedNamespace: true,
+      expect(
+         readRollupContainer({ namespace: c, grain: ["category"] }),
+      ).toEqual({
+         retiredKey: `has namespace="${c}", which is retired: write name="${c}.by_category" in its place. A name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`,
       });
       expect(readRollupContainer({ name: `${c}.orders` })).toEqual({
          container: c,
@@ -35,7 +59,7 @@ describe("one container rule for every stored mechanism", () => {
          expect(isPlainNamePath(c)).toBe(false);
          expect(nameContainer(`${c}.orders`)).toBeUndefined();
          expect(readRollupContainer({ namespace: c })).toHaveProperty(
-            "invalid",
+            "retiredKey",
          );
          expect(readRollupContainer({ name: `${c}.orders` })).toHaveProperty(
             "invalid",
@@ -67,8 +91,8 @@ describe("one container rule for every stored mechanism", () => {
 
    it("refuses `$` in a rollup container, as #(materialize) does", () => {
       expect(readRollupContainer({ namespace: "stage$1" })).toEqual({
-         invalid:
-            'has namespace="stage$1", which is not plain dot-separated names',
+         retiredKey:
+            'has namespace="stage$1", which is retired: write name="<schema>.<table>" in its place, its schema or dataset the one to create the table in',
       });
       expect(readRollupContainer({ name: "stage$1.orders" })).toHaveProperty(
          "invalid",

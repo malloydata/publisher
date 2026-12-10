@@ -3,7 +3,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
-import { BadRequestError, ModelNotFoundError } from "../../errors";
+import { BadRequestError, modelNotQueryable } from "../../errors";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
@@ -227,7 +227,7 @@ export function registerExecuteQueryTool(
                   // the catch below.
                   modelNotFound: (command) => {
                      refusal = modelNotFoundDetails(command);
-                     return new ModelNotFoundError(refusal.message);
+                     return modelNotQueryable(command.modelPath);
                   },
                   // The answering package, for the catch's reload advice.
                   resolveModel: async (store, command) => {

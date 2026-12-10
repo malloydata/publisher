@@ -45,7 +45,8 @@ const TOKEN = "dapi-madeup-token-41";
 
 /**
  * One connection per case: its config, and whether its digest moves (it held a
- * credential) relative to the driver's own.
+ * credential, or Publisher's own MySQL session setup, which is left out)
+ * relative to the driver's own.
  */
 const CASES: { connection: ApiConnection; moves: boolean }[] = [
    {
@@ -250,7 +251,7 @@ const CASES: { connection: ApiConnection; moves: boolean }[] = [
       },
    },
    {
-      moves: false,
+      moves: true,
       connection: {
          name: "my",
          type: "mysql",

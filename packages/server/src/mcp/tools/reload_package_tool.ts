@@ -55,7 +55,7 @@ ${RELOAD_FAILURE_IS_SAFE} compile_model at scope "package" first is the faster w
 A package an earlier release installed from a location with versioning off is re-fetched, overwriting on-disk edits.
 
 ## Response
-A JSON object with status "reloaded", a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, any exploresWarnings (unresolved curated-discovery entries), and materializationSummary. Mode "in-place" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;
+A JSON object with a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, any exploresWarnings (unresolved curated-discovery entries), and materializationSummary. Mode "recompiled" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;
 
 /**
  * Registers reload_package: recompiles a package from disk so a saved edit is
@@ -103,8 +103,7 @@ export function registerReloadPackageTool(
          );
 
          const payload = {
-            status: "reloaded" as const,
-            // "in-place" recompiled the tree on disk; "reinstalled"
+            // "recompiled" recompiled the tree on disk; "reinstalled"
             // re-fetched it, so on-disk edits are gone. Only this says which.
             mode,
             // A version answers a reload as a success, so an agent that just

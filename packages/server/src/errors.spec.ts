@@ -14,6 +14,7 @@ import {
    ConnectionError,
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
+   DatabaseBusyError,
    databaseBusyMarker,
    databaseRefusedRead,
    noFreeDatabaseSessionMessage,
@@ -29,7 +30,6 @@ import {
    TableNotFoundError,
    internalErrorToHttpError,
    ModelCompilationError,
-   NotImplementedError,
    NotQueryableError,
    PackageVersionError,
    PayloadTooLargeError,
@@ -116,22 +116,22 @@ describe("internalErrorToHttpError", () => {
       });
    });
 
-   it("names which table-ownership refusal a 400 is", () => {
+   it("answers a build's table-ownership refusal 409, naming which", () => {
       expect(
          internalErrorToHttpError(
-            new TableOwnershipError("table-owned-elsewhere", "held"),
+            new TableOwnershipError("table_owned_elsewhere", "held"),
          ).json,
       ).toEqual({
-         code: 400,
+         code: 409,
          message: "held",
          reason: "TABLE_OWNED_ELSEWHERE",
       });
       expect(
          internalErrorToHttpError(
-            new TableOwnershipError("table-ownership-unverified", "unknown"),
+            new TableOwnershipError("table_ownership_unverified", "unknown"),
          ).json,
       ).toEqual({
-         code: 400,
+         code: 409,
          message: "unknown",
          reason: "TABLE_OWNERSHIP_UNVERIFIED",
       });
@@ -237,14 +237,42 @@ describe("internalErrorToHttpError", () => {
       expect(json.message).not.toContain("upstream broken");
    });
 
-   it("maps ConnectionPoolExhaustedError to 502 with its own message", () => {
+   it("maps ConnectionPoolExhaustedError to 503 CONNECTION_POOL_EXHAUSTED, never the server-wide ADMISSION_REFUSED", () => {
       const message =
          "Connection 'pg' has no free database session: this server opens at most 5 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
-      const { status, json } = internalErrorToHttpError(
+      const { status, json, headers } = internalErrorToHttpError(
          new ConnectionPoolExhaustedError(message),
       );
-      expect(status).toBe(502);
-      expect(json).toEqual({ code: 502, message });
+      expect(status).toBe(503);
+      expect(json).toEqual({
+         code: 503,
+         message,
+         reason: "CONNECTION_POOL_EXHAUSTED",
+      });
+      expect(headers).toEqual({ "Retry-After": "5" });
+   });
+
+   it("maps a load stopped by this server's session cap to CONNECTION_POOL_EXHAUSTED, and by the database's own room to DATABASE_BUSY", () => {
+      const reasonOf = (detail: string) => {
+         const { status, json, headers } = internalErrorToHttpError(
+            new DatabaseBusyError("pg", detail),
+         );
+         return [status, json.reason, headers];
+      };
+      const retry = { "Retry-After": "5" };
+      expect(
+         reasonOf(
+            "Error fetching schema for public.t: Connection 'pg' has no free database session: this server opens at most 5 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
+      ).toEqual([503, "CONNECTION_POOL_EXHAUSTED", retry]);
+      expect(
+         reasonOf("Error fetching schema for public.t: out of shared memory"),
+      ).toEqual([503, "DATABASE_BUSY", retry]);
+      expect(reasonOf("sorry, too many clients already")).toEqual([
+         503,
+         "DATABASE_BUSY",
+         retry,
+      ]);
    });
 
    it("falls through to 500 for unrecognized errors with a generic body", () => {
@@ -300,20 +328,7 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 503,
          message: "Pod at max concurrent queries (32); retry later.",
-      });
-   });
-
-   it("maps NotImplementedError to 501, not the 500 default", () => {
-      // The only thrower is the versionId guard, and every route declaring that
-      // parameter documents 501. Without a branch here it fell through to 500,
-      // reporting an unbuilt feature as an internal failure.
-      const { status, json } = internalErrorToHttpError(
-         new NotImplementedError("Version IDs not implemented."),
-      );
-      expect(status).toBe(501);
-      expect(json).toEqual({
-         code: 501,
-         message: "Version IDs not implemented.",
+         reason: "ADMISSION_REFUSED",
       });
    });
 
@@ -795,8 +810,8 @@ describe("isCredentialRejection", () => {
 describe("PackageVersionError", () => {
    it("answers each reason with its status and carries the reason", () => {
       const expected = {
-         MANIFEST_VERSION_MISSING: 400,
-         MANIFEST_VERSION_INVALID: 400,
+         PACKAGE_VERSION_MISSING: 400,
+         PACKAGE_VERSION_INVALID: 400,
          VERSION_ID_INVALID: 400,
          VERSION_NOT_FOUND: 404,
          VERSION_CONFLICT: 409,
@@ -804,7 +819,7 @@ describe("PackageVersionError", () => {
          VERSION_IS_LATEST: 409,
          VERSION_IS_LAST_ACTIVE: 409,
          VERSION_BUILDING: 409,
-         VERSION_NOT_LATEST: 400,
+         VERSION_NOT_LATEST: 409,
          VERSION_ARCHIVED: 410,
       } as const;
       for (const [name, status] of Object.entries(expected)) {
@@ -938,6 +953,39 @@ describe("statementRejection", () => {
       expect(statementRejection(wrapped)!.message).toBe(
          'column "sundance_name" does not exist',
       );
+   });
+
+   it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
+      // The shape @google-cloud/bigquery raises: an ApiError with `code` 400
+      // and the job's `errors`, each with a `reason`.
+      const bigQuery = (message: string, reason: string, code = 400) =>
+         Object.assign(new Error(message), {
+            code,
+            errors: [{ reason, message, location: "query" }],
+         });
+      for (const message of [
+         "Syntax error: Expected end of input but got keyword FORM at [1:10]",
+         "Syntax error: Unexpected keyword ALL at [1:20]",
+         "Unrecognized name: nope at [1:8]",
+      ]) {
+         const classified = statementRejection(
+            new Error("Failed to run SQL", {
+               cause: bigQuery(message, "invalidQuery"),
+            }),
+         );
+         expect(classified).toBeInstanceOf(InvalidArgumentError);
+         expect(internalErrorToHttpError(classified!)).toEqual({
+            status: 400,
+            json: { code: 400, message },
+         });
+      }
+      // Its other reasons are the connection's or the project's: they keep
+      // their status.
+      for (const reason of ["accessDenied", "notFound", "quotaExceeded"]) {
+         expect(
+            statementRejection(bigQuery("refused", reason, 403)),
+         ).toBeUndefined();
+      }
    });
 
    it("leaves the connection's failures, and anything without a SQLSTATE, alone", () => {
@@ -1120,6 +1168,9 @@ describe("databaseBusyMarker", () => {
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
          `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+         // An error's string form, as a driver that keeps only the text gives it.
+         "Error: Too many connections",
+         "Error fetching schema for etl.persons: Error: out of shared memory",
       ]) {
          expect(databaseBusyMarker(message)).toBeDefined();
       }
@@ -1152,6 +1203,7 @@ describe("databaseRefusedRead", () => {
          "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
          "Error fetching schema for etl.persons: (EMAXCONNSESSION) max clients reached",
          "Connection terminated unexpectedly",
+         "Error: sorry, too many clients already",
       ]) {
          expect(databaseRefusedRead(message)).toBe(true);
       }

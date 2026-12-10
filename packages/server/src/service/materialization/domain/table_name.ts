@@ -86,6 +86,49 @@ export function readableSegment(raw: string | undefined): string {
 }
 
 /**
+ * The `name=` leaf a rollup's retired `namespace=` is rewritten with:
+ * `by_<grain>`, lowercased, its words joined by single underscores, so it is
+ * a valid leaf ({@link isReadablePrefix}). No leaf reproduces the readable
+ * name `namespace=` gave the table, which joins its parts with `__`.
+ */
+export function rollupLeafOfGrain(grain: readonly string[]): string {
+   return readableSegment(["by", ...grain].join("_"));
+}
+
+/**
+ * What happens to a table renamed to a new name, said once for every message
+ * that renames one (the retired `namespace=`, a retired preaggregate spelling's
+ * rewrite). It is the rename rule (`run/reclaimer.ts`, `renameVerdict`),
+ * which also requires that Publisher named the old table, that this
+ * package's records show it built it, and that the replacement is live:
+ * those are left to the rule's own section, never claimed exhaustive here.
+ */
+export const RENAMED_TABLE_RECLAIM =
+   "the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, " +
+   "or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, " +
+   "and none does while a run still in progress or a run of another serving line names the old table, " +
+   "while a source the package serves may be at its name, or while another of the rule's guards holds";
+
+/**
+ * The `name=` to write for a retired `namespace=` on a rollup at `grain`,
+ * and what switching does: no `name=` leaf spells the readable name
+ * `namespace=` gave the table, so it is renamed.
+ */
+export function namespaceRewrite(
+   namespace: string,
+   grain: readonly string[],
+): string {
+   const container = namespace.trim();
+   if (!isPlainNamePath(container)) {
+      return 'write name="<schema>.<table>" in its place, its schema or dataset the one to create the table in';
+   }
+   return (
+      `write name="${container}.${rollupLeafOfGrain(grain)}" in its place. ` +
+      `A name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`
+   );
+}
+
+/**
  * `modelPath` with one generated companion suffix ({@link COMPANION_SUFFIXES})
  * removed, so a companion reads as its author's file: `a.malloy.preaggregate.malloy`
  * is `a.malloy`, and `a_preaggregate.malloy` is itself.

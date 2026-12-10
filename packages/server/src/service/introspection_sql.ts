@@ -18,8 +18,9 @@ import { logger } from "../logger";
  *
  * Session settings do not move these in our deployments. The Malloy Postgres
  * driver never touches standard_conforming_strings (on by default since 9.1),
- * the MySQL driver only strips ONLY_FULL_GROUP_BY from sql_mode, the Databricks
- * driver only sets the time zone, and Snowflake has no parameter that disables
+ * every MySQL session clears NO_BACKSLASH_ESCAPES from its sql_mode
+ * (dialects/mysql.ts, MYSQL_SESSION_SETUP_SQL), the Databricks driver only sets
+ * the time zone, and Snowflake has no parameter that disables
  * backslash escapes.
  */
 const BACKSLASH_ESCAPE_DIALECTS = new Set(["databricks", "mysql", "snowflake"]);

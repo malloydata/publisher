@@ -249,12 +249,12 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "an unknown key, with the likely spelling",
+      "#12: an unknown key, with the likely spelling",
       async () => {
          const message = await loadError(
             `${RAW}#@ persist nmae="t"\n${ROLLUP}\n`,
          );
-         expect(message).toContain("did you mean `name=`?");
+         expect(message).toContain("did you mean `#(materialize) name=`?");
          expect(message).toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
@@ -408,7 +408,7 @@ describe("annotation findings on a loaded package", () => {
       "codes a pre-aggregation of a field the source hides",
       async () => {
          const pkg = await loadPackage(`${RAW}source: orders is raw extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   private measure: total is amount.sum()
 }
 `);
@@ -698,14 +698,14 @@ describe("the load failure for invalid materialization annotations", () => {
       });
       expect(
          failureOf([
-            finding("preaggregate", "malformed", "rollup-invalid"),
+            finding("preaggregate", "malformed", "preaggregate-retired"),
             finding("materialize", "malformed", "materialize-unparseable"),
             finding("materialize", "unservable", "materialize-not-built"),
             finding("@", "malformed", "persist-unknown-key"),
             finding("@", "unservable", "persist-view-not-built"),
          ]).split("\n"),
       ).toEqual([
-         "m.malloy: rollup-invalid on preaggregate. [rollup-invalid]",
+         "m.malloy: preaggregate-retired on preaggregate. [preaggregate-retired]",
          "m.malloy: materialize-unparseable on materialize. [materialize-unparseable]",
          "m.malloy: persist-unknown-key on @. [persist-unknown-key]",
       ]);

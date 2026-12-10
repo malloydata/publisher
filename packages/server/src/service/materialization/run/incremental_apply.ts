@@ -49,6 +49,7 @@ import {
 import {
    deltaPredicate,
    markCap,
+   type MarkRule,
    rangeSql,
    type DeltaRange,
 } from "../domain/watermark";
@@ -59,6 +60,7 @@ import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
+import { runSQLBounded } from "../../bounded_sql";
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy
@@ -521,7 +523,9 @@ export async function probeTargetColumns(
       };
    }
    try {
-      const rows = probeRows((await runner(sql)).rows).filter(
+      const rows = probeRows(
+         (await runSQLBounded({ runSQL: runner }, sql)).rows,
+      ).filter(
          (r): r is Record<string, unknown> & { column_name: string } =>
             typeof r["column_name"] === "string" && r["column_name"] !== "",
       );
@@ -785,14 +789,18 @@ export function lineageMatchColumns(lineage: {
    return [...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])])];
 }
 
-/** The text a merge's key guard fails with; {@link isMergeKeyGuardFailure} reads it. */
-export const MERGE_KEY_GUARD_MESSAGE = "incremental-merge-key-not-unique";
+/**
+ * The text a merge's key guard fails with; {@link isMergeKeyGuardFailure}
+ * reads it. Never a code: the warning a repeated key raises is
+ * `incremental-merge-key-not-unique`.
+ */
+export const MERGE_KEY_GUARD_MESSAGE = "__merge_key_guard";
 
 /**
- * The text a merge's key guard fails with for a NULL merge key, and the
- * code of the build failure it becomes ({@link MergeKeyNullError}).
+ * The text a merge's key guard fails with for a NULL merge key, which
+ * becomes a {@link MergeKeyNullError}. Never a code.
  */
-export const MERGE_KEY_NULL_MESSAGE = "incremental-merge-key-null";
+export const MERGE_KEY_NULL_MESSAGE = "__merge_key_null";
 
 /** Whether an error is a merge's key guard failing on a NULL merge key. */
 export function isMergeKeyNullFailure(err: unknown): boolean {
@@ -802,13 +810,13 @@ export function isMergeKeyNullFailure(err: unknown): boolean {
 /**
  * A merge's delta holds a NULL merge key: a NULL key has no identity, so no
  * merge can say which stored row it replaces. The delta rolled back and the
- * build fails, as an extract's does (`extract-merge-key-invalid`); it is
+ * build fails, as an extract's does; it is
  * never rebuilt in full, which would copy the NULL keys a next delta cannot
  * merge.
  */
 export class MergeKeyNullError extends Error {
    /** The SourceFailure `code`. */
-   readonly code = MERGE_KEY_NULL_MESSAGE;
+   readonly code = "incremental_merge_key_null";
 
    constructor(sourceName: string, mergeKeys: readonly string[]) {
       super(
@@ -1245,6 +1253,7 @@ export type RecordedBoundary = Pick<
    | "sourceEntityId"
    | "coveredThroughValue"
    | "coveredThroughType"
+   | "markRule"
    | "watermarkDimension"
    | "mergeKeyDimensions"
    | "derivedStrategy"
@@ -1389,6 +1398,8 @@ export type IncrementalStep =
          * reported on the manifest entry like an advanced one.
          */
         coveredThrough?: WatermarkBound;
+        /** The rule that placed the recorded boundary; absent when unknown. */
+        markRule?: MarkRule;
      }
    | {
         mode: "delta";
@@ -1615,7 +1626,11 @@ export function warehouseDeltaTarget(params: {
          if (!read) return {};
          try {
             return {
-               types: read.typesOf(probeRows((await runner(read.sql)).rows)),
+               types: read.typesOf(
+                  probeRows(
+                     (await runSQLBounded({ runSQL: runner }, read.sql)).rows,
+                  ),
+               ),
             };
          } catch (err) {
             return { error: errMessage(err), errorCode: errorCodeOf(err) };
@@ -1784,6 +1799,7 @@ export async function planIncrementalStep(inputs: {
             ? `the watermark frontier could not be read (${end.error})`
             : "the source has no rows with a non-null watermark",
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
    if (compareBounds(end.bound, start) < 0) {
@@ -1794,6 +1810,7 @@ export async function planIncrementalStep(inputs: {
             `the watermark has not reached ${start.value} ` +
             `(frontier: ${end.bound.value})`,
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
 

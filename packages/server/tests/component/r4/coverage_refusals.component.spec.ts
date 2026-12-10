@@ -12,9 +12,9 @@
  *    warehouse that folds case, and two persisted views that resolve to
  *    one table, each failing the load.
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
- *    hashed names never meet (`rollup_name_collision` does not fire); a
+ *    hashed names never meet, so neither is refused; a
  *    `#(rollup)` whose partial column clashes with a field
- *    (`preaggregate-name-clash`); unmergeable measures, failing the load (v1
+ *    (`rollup-not-built`, `partial_name_collision`); unmergeable measures, failing the load (v1
  *    and v2); a v1 rollup over a
  *    persisted base, served by the rollup leg.
  *  - Warnings: `materialization-unreachable`, for a persisted source nothing
@@ -216,7 +216,7 @@ import "raw.malloy"
 
 source: base is orders_raw extend {
   where: region = '${region}'
-  #@ preaggregate grain="status"
+  #(rollup) grain=["status"]
   measure: total is amount.sum()
 }
 `;
@@ -245,8 +245,8 @@ scenario(
    ],
    {
       // A rollup's name carries a hash of its content, so two rollups of
-      // different content never share a table: rollup_name_collision has
-      // nothing to refuse, and each model reads its own rollup.
+      // different content never share a table: neither is refused, and each
+      // model reads its own rollup.
       "each rollup gets a table of its own, and none is refused": (l) => {
          const names = l.fixture.built.map((b) => b.name);
          expect(names).toHaveLength(2);
@@ -254,7 +254,6 @@ scenario(
          for (const name of names) {
             expect(name).toMatch(/^base__rollup__status__[0-9a-f]{8}$/);
          }
-         expect(codes(l, "persist-source-refused")).toEqual([]);
       },
    },
 );
@@ -320,7 +319,7 @@ source: orders is orders_raw extend {
       await freshLoadPool();
    });
 
-   it("v2 #(rollup) on avg and count_distinct: the load fails, rollup-not-mergeable naming both", async () => {
+   it("#(rollup) on avg and count_distinct: the load fails, rollup-not-mergeable naming both", async () => {
       let error: unknown;
       try {
          const loader = await loadFixture({
@@ -342,30 +341,11 @@ source: orders is orders_raw extend {
       expect(lines.some((l) => l.includes("avg_amount"))).toBe(true);
       expect(lines.some((l) => l.includes("customers"))).toBe(true);
    }, 120_000);
-
-   it("v1 #@ preaggregate on avg: the load fails, naming the measure (non_additive_measure)", async () => {
-      let error: unknown;
-      try {
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "raw.malloy": RAW_MODEL,
-            "m.malloy": model(`#@ preaggregate grain="status"
-  measure: avg_amount is amount.avg()`),
-         });
-         await loader.dispose();
-      } catch (e) {
-         error = e;
-      }
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain('measure "avg_amount"');
-      expect((error as Error).message).toContain("cannot be merged (`avg`)");
-      expect((error as Error).message).toContain("[rollup-not-mergeable]");
-   }, 120_000);
 });
 
 {
    scenario(
-      "a v1 rollup over a persisted base",
+      "a rollup over a persisted base",
       {
          env: {},
          files: {
@@ -374,7 +354,7 @@ import "raw.malloy"
 
 #(materialize) name="stored_base"
 source: stored_base is orders_raw -> { select: id, region, status, amount } extend {
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 `,
@@ -624,16 +604,12 @@ source: tagged_join is orders_raw extend {
          );
          expect(refused).toHaveLength(1);
          expect(refused[0].message).toContain("#(authorize)");
-         // 0.14's one-release alias is gone.
-         expect(codes(l, "persist-source-refused")).toEqual([]);
       },
    },
 );
 
-describe("a #@ preaggregate base with an array column", () => {
-   // Each load is its own temp package, whose path moves the address: the
-   // two spellings are compared by the rollups they plan and refuse.
-   it("plans its rollups as #(rollup) does: the measure reads no array, so nothing is refused, and the package loads", async () => {
+describe("a #(rollup) base with an array column", () => {
+   it("plans its rollup: the measure reads no array, so nothing is refused, and the package loads", async () => {
       const restore = installSettings({
          env: {},
       }).restore;
@@ -668,10 +644,9 @@ source: listed is duckdb.sql("""
                await loader.dispose();
             }
          };
-         const synonym = await planned('#@ preaggregate grain="g"');
-         expect(synonym.refused).toEqual([]);
-         expect(synonym.sources).toHaveLength(1);
-         expect(synonym).toEqual(await planned('#(rollup) grain=["g"]'));
+         const rollup = await planned('#(rollup) grain=["g"]');
+         expect(rollup.refused).toEqual([]);
+         expect(rollup.sources).toHaveLength(1);
       } finally {
          restore();
       }

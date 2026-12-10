@@ -22,7 +22,7 @@ This file covers the question to answer **before** any annotation is written: is
 
 | Fact | From | Method to label it with |
 |---|---|---|
-| Row count, bytes, last modified of a base table | `search_database_schema` with `schemaName` and `tableName` (its `stats`), or REST `GET …/connections/{conn}/schemas/{schema}/tables/{table}/stats` | the response's `method` (`catalog`, `counted`, `sampled`, `history` or `host`) with its `asOf`. A `rowCountBand` marks an estimate (Postgres's `reltuples`; DuckLake where its catalog leaves deletes unaccounted; DuckDB's row-group estimate), not a confidence interval. DuckLake reads its catalog and never counts. `search_database_schema` never counts rows: for a DuckDB or MotherDuck table it answers DuckDB's `estimated_size`, banded from 0, an upper bound that a delete does not lower; the REST route counts (exact, `counted`) and writes an `ungated` access record. A view or external table answers `unsupported` |
+| Row count, bytes, last modified of a base table | `search_database_schema` with `schemaName` and `tableName` (its `stats`), or REST `GET …/connections/{conn}/schemas/{schema}/tables/{table}/stats` | the response's `method` (`catalog`, `counted` or `host`) with its `asOf`. A `rowCountBand` marks an estimate (Postgres's `reltuples`; DuckLake where its catalog leaves deletes unaccounted; DuckDB's row-group estimate), not a confidence interval. DuckLake reads its catalog and never counts. `search_database_schema` never counts rows: for a DuckDB or MotherDuck table it answers DuckDB's `estimated_size`, banded from 0, an upper bound that a delete does not lower; the REST route counts (exact, `counted`) and writes an `ungated` access record. A view or external table answers `unsupported` |
 | A column's native type and collation; the database default collation | `search_database_schema` with `tableName` (its column metadata) | as the response says. A connection that cannot answer returns `unsupported` with a reason: say that, do not guess |
 | Rows at a grain, filter selectivity, per-entity rows, fan-out | `execute_query` aggregates over the model's own sources | `counted`, with the filter it ran under |
 | Which queries a table would serve, and which it would not | the path reports of the author's own queries, run against the local server with simulation on (`SKILL.md` § Validate before publish) | `simulated`: the router's real decision over placeholder tables |
@@ -76,9 +76,10 @@ Test it, do not reason about it: for each narrow candidate, run one aggregate th
 - `#(materialize)` on an existing source, with its options: `inline=` for a join it should store with it, or reference joins (the default);
 - `#(rollup) grain=[…]` on an existing measure;
 - `#(materialize)` on an existing view or named query;
+- `#(extract)` on an existing view, named query, or a source already written as a query (`reference/serving.md`);
 - refresh settings: `freshness.*`, `refresh="incremental"` with `watermark=`, `merge_key=`, `lookback=`.
 
-**Tier 2, shape changes: a last resort.** A child-grain source, a selective extension, a domain rollup source, restructured joins, extracting a named base (`reference/chaining.md`), a moved field. Each changes what the model says, so each is shown as its own diff and approved on its own, after the tier-1 options have been shown not to suffice. Never bundle a shape change into the annotation set.
+**Tier 2, shape changes: a last resort.** A child-grain source, a selective extension, a domain rollup source, restructured joins, extracting a named base (`reference/chaining.md`), a moved field, rewriting a source written on a table into query form so it can take `#(extract)`. Each changes what the model says, so each is shown as its own diff and approved on its own, after the tier-1 options have been shown not to suffice. Never bundle a shape change into the annotation set.
 
 ## The tradeoff table
 

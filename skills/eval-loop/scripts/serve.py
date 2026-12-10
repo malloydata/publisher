@@ -81,16 +81,18 @@ nothing to a response, so the answering agent sees what it would without the
 flag. The line has no per-target ranked results; attribution reads each call's
 rankedSummary, copied at capture, and does not read this line yet.
 
-A server started without EMBEDDING_API_KEY has no provider (`lexical`): it
+A server started without PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY has no provider (`lexical`): it
 ranks get_context with the lexical matcher, and the start line says so. A retrieval number from it is not comparable with a
 semantic run.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -102,6 +104,20 @@ import urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import config  # noqa: E402
+
+
+def gone(pid: int, seconds: float) -> bool:
+    """Whether process `pid` has exited, waiting up to `seconds`."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        time.sleep(0.2)
+    return False
 
 
 def alive(port: int) -> bool:
@@ -181,7 +197,7 @@ def watch_note(watch_env: str | None, seed: bool) -> str | None:
 
     An environment is mounted in place only when it is first loaded from the
     config, so on a preserved root a package already published stays a
-    version: the flag sets PUBLISHER_WATCH and changes nothing an edit
+    version: the flag sets PUBLISHER_WATCH_ENVIRONMENTS and changes nothing an edit
     reaches.
     """
     if not watch_env or seed:
@@ -325,6 +341,22 @@ def warm_retrieval(port: int, mcp_port: int, environment: str, package: str,
                     f"it settles, so nothing measured now is semantic")
 
 
+NPX_PACKAGE = "@malloy-publisher/server"
+
+
+def old_node(log: str) -> str | None:
+    """What to say when the server exited because Node is too old, or None.
+
+    Publisher's own check prints `PUBLISHER_UNSUPPORTED_NODE required=<range>
+    detected=<version>` and exits 1 before binding a port. Without reading it
+    here, all this script said was "server exited with 1"."""
+    m = re.search(r"PUBLISHER_UNSUPPORTED_NODE required=(\S+) detected=(\S+)", log)
+    if not m:
+        return None
+    return (f"the server needs Node {m[1]}, and the `node` it ran is {m[2]}. Fix: put a newer "
+            f"Node first on PATH (nvm use 24), then start it again as a separate command")
+
+
 def lexical_line(index: dict | None) -> str:
     """What a `lexical` index means, by its `reason`.
 
@@ -353,12 +385,74 @@ def lexical_line(index: dict | None) -> str:
             "discoverability findings")
 
 
-def server_cmd(server: pathlib.Path, root: pathlib.Path, port: int,
-               mcp_port: int, seed: bool) -> list[str]:
-    """The argv for one Publisher, with `--init` only when seeding."""
-    cmd = ["node", str(server), "--server_root", str(root),
-           "--port", str(port), "--mcp_port", str(mcp_port)]
+# The release whose settings registry derived every flag and variable name
+# from its key (--root, --mcp-port, PUBLISHER_ROOT, PUBLISHER_WATCH_ENVIRONMENTS).
+# Every release reads the older names too, with a deprecation warning, so an
+# older pinned release is started with those.
+DERIVED_NAMES_FROM = (0, 12, 3)
+
+
+def derived_names(version: str | None) -> bool:
+    """Whether the server started takes the derived names: a clone, the
+    latest release, or a pinned release from DERIVED_NAMES_FROM on."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version or "")
+    return not m or tuple(int(x) for x in m.groups()) >= DERIVED_NAMES_FROM
+
+
+# The row limit of a model query that sets none of its own
+# (`query.defaultRowLimit`, 1000 by default). A replay hashes a query's rows
+# and the judge reads them, so the harness's servers raise it to the row cap
+# `query.maxRows`, whose default this is: past that cap the server refuses the
+# query with a 413, so a higher default would cut nothing more. A result that
+# still reaches it says so (`queryRowLimitSource`), and is read as cut.
+HARNESS_ROW_LIMIT = 100_000
+# The variable every release reads, for a release older than the derived names.
+ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
+
+
+# The server's logs store holds every earlier query and tool call on that
+# server, and its built-in `logs` environment serves them, so an answerer could
+# look up how an earlier attempt answered. The environment also changes what a
+# bare get_context lists. Off on every harness server, even when the caller's
+# shell or a release's default turns it on: no harness step reads the store of
+# a server the harness started. A variable, not a flag: a release without the
+# logs store ignores it.
+LOGS_ENV = "PUBLISHER_LOGS_ENABLED"
+
+
+def server_env(base: dict[str, str], root: pathlib.Path, derived: bool) -> dict[str, str]:
+    """The environment every harness server starts with."""
+    env = {**base, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root),
+           LOGS_ENV: "false"}
+    if not derived:
+        env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
+    return env
+
+
+def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,
+               mcp_port: int, seed: bool, derived: bool = True) -> list[str]:
+    """The argv for one Publisher, with `--init` only when seeding.
+
+    `server` is a clone's dist/server.mjs, run with node, or an argv that
+    starts one (the npx form `npx_launch` builds). An older release gets the
+    row limit from ROW_LIMIT_ENV instead of the flag.
+    """
+    launch = ["node", str(server)] if isinstance(server, pathlib.Path) else list(server)
+    cmd = [*launch, "--root" if derived else "--server_root", str(root),
+           "--port", str(port), "--mcp-port" if derived else "--mcp_port", str(mcp_port)]
+    if derived:
+        cmd += ["--query-default-row-limit", str(HARNESS_ROW_LIMIT)]
     return [*cmd, "--init"] if seed else cmd
+
+
+def npx_launch(version: str | None) -> list[str]:
+    """The published server through npx, for a machine with no built clone.
+
+    No .mcp.json: the server would otherwise write one into its working
+    directory, the server root, which no session reads.
+    """
+    return ["npx", "-y", f"{NPX_PACKAGE}@{version or 'latest'}",
+            "--no-mcp-config-file-enabled" if derived_names(version) else "--no-mcp-config"]
 
 
 def truth_inside_model(cfg: config.Config) -> str | None:
@@ -405,9 +499,39 @@ def role_config(cfg: config.Config, role: str) -> dict:
         if not location.is_dir():
             raise SystemExit(f"no truth package at {location}. Fix: set "
                              f"[truth] package_dir in {cfg.file_hint}")
+    extra = environment_file(cfg) if role == "model" else {}
     return {"frozenConfig": False, "environments": [
-        {"name": env, "connections": [],
+        {"name": env, "connections": extra.get("connections", []),
+         **({"storageDestinations": extra["storageDestinations"]} if "storageDestinations" in extra else {}),
          "packages": [{"name": name, "location": str(location)}]}]}
+
+
+ENVIRONMENT_KEYS = ("connections", "storageDestinations")
+
+
+def environment_file(cfg: config.Config) -> dict:
+    """The model environment's `connections` and `storageDestinations`, from
+    the JSON file `[model] environment_file` names, or {} when it names none.
+    A local #(extract) needs both: a managed DuckLake connection named as its
+    `into=`, and a destination over the same catalog
+    (reference/optimizing-locally.md). Any other key is refused, not dropped:
+    a misspelled key would otherwise start a server with no destination."""
+    path = cfg.get("model", "environment_file")
+    if not path:
+        return {}
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Invalid [model] environment_file in {cfg.file_hint}: cannot read "
+                         f"{path} as JSON ({exc}). Fix: a JSON object such as "
+                         f'{{"connections": [...], "storageDestinations": [...]}}')
+    if not isinstance(data, dict) or set(data) - set(ENVIRONMENT_KEYS) or not all(
+            isinstance(data[k], list) for k in data):
+        got = sorted(data) if isinstance(data, dict) else type(data).__name__
+        raise SystemExit(f"Invalid [model] environment_file {path}: expected an object whose keys "
+                         f"are among {', '.join(ENVIRONMENT_KEYS)}, each a list, got {got}. "
+                         f'Fix: {{"connections": [...], "storageDestinations": [...]}}')
+    return data
 
 
 def port_clash(cfg: config.Config, role: str, port: int, mcp_port: int) -> str | None:
@@ -458,11 +582,21 @@ def restore_config(root: pathlib.Path, previous: str | None) -> None:
         path.write_text(previous)
 
 
+EMBEDDING_KEY = "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY"
+OLD_EMBEDDING_KEY = "EMBEDDING_API_KEY"   # deprecated alias, still read by the server
+
+
+def has_embedding_key(env: dict[str, str]) -> bool:
+    """Whether the server will find an embedding key: its own name, or the
+    deprecated one every release still reads."""
+    return any((env.get(k) or "").strip() for k in (EMBEDDING_KEY, OLD_EMBEDDING_KEY))
+
+
 def retrieval_note(env: dict[str, str]) -> str | None:
     """The warning for a server that will rank lexically, or None."""
-    if (env.get("EMBEDDING_API_KEY") or "").strip():
+    if has_embedding_key(env):
         return None
-    return ("  ! no EMBEDDING_API_KEY: this server ranks get_context lexically, "
+    return (f"  ! no {EMBEDDING_KEY}: this server ranks get_context lexically, "
             "so a run against it measures the lexical matcher. Its retrieval "
             "numbers are not comparable with a semantic run")
 
@@ -478,7 +612,7 @@ def warm_by_default(role: str, opted_out: bool, env: dict[str, str]) -> bool:
     `retrieval_note` says so.
     """
     return (role == "model" and not opted_out
-            and bool((env.get("EMBEDDING_API_KEY") or "").strip()))
+            and has_embedding_key(env))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -501,7 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-proxy", action="store_true")
     ap.add_argument("--trace-retrieval", action="store_true")
     ap.add_argument("--watch-env", metavar="ENV",
-                    help="serve ENV in watch mode (PUBLISHER_WATCH): its local "
+                    help="serve ENV in watch mode (PUBLISHER_WATCH_ENVIRONMENTS): its local "
                          "packages are mounted in place, so an edit is read on "
                          "reload, which eval-improve needs. Without it each "
                          "package is a published version, which no edit "
@@ -522,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
                          "--environment and --package")
     ap.add_argument("--no-warm-retrieval", action="store_true",
                     help="with --role model: skip the warm-up that is on by "
-                         "default when EMBEDDING_API_KEY is set")
+                         "default when PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is set")
     ap.add_argument("--environment", help="environment to warm (--warm-retrieval)")
     ap.add_argument("--package", help="package to warm (--warm-retrieval)")
     ap.add_argument("--stop", action="store_true",
@@ -575,6 +709,12 @@ def main(argv: list[str] | None = None) -> int:
         info = json.loads(pidfile.read_text())
         try:
             os.killpg(info["pid"], signal.SIGTERM)
+            # Wait for it to go. A start right after a stop that returned early
+            # met the old server still holding publisher.db's lock, and the new
+            # one failed to initialise while its port answered.
+            if not gone(info["pid"], 20):
+                os.killpg(info["pid"], signal.SIGKILL)
+                gone(info["pid"], 5)
             print(f"stopped pid {info['pid']} (port {info['port']})")
         except ProcessLookupError:
             print(f"pid {info['pid']} was not running")
@@ -583,16 +723,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.warm_retrieval and not (a.environment and a.package):
         raise SystemExit("--warm-retrieval needs --environment and --package")
-    if not a.publisher_dir:
-        raise SystemExit("--publisher-dir is required to start. Build Publisher "
-                         "in this clone (bun run build), or set [paths] "
-                         "publisher_dir in the set's eval.toml")
-    # Resolved: it is also the child's cwd, so a relative path would be read
-    # twice over, once from here and once from inside itself.
-    a.publisher_dir = a.publisher_dir.resolve()
-    server = a.publisher_dir / "dist" / "server.mjs"
-    if not server.exists():
-        raise SystemExit(f"{server} not found; build Publisher first")
+    if a.publisher_dir:
+        # Resolved: it is also the child's cwd, so a relative path would be read
+        # twice over, once from here and once from inside itself.
+        a.publisher_dir = a.publisher_dir.resolve()
+        server: pathlib.Path | list[str] = a.publisher_dir / "dist" / "server.mjs"
+        derived = True
+        if not server.exists():
+            raise SystemExit(f"{server} not found; build Publisher first")
+        cwd = a.publisher_dir
+    elif cfg is not None:
+        version = cfg.get("paths", "publisher_version")
+        server = npx_launch(version)
+        derived = derived_names(version)
+        cwd = a.server_root.resolve()
+        print(f"no built Publisher clone: running {NPX_PACKAGE}@{version or 'latest'}"
+              + ("" if version else f". Pin it with [paths] publisher_version in "
+                 f"{cfg.file_hint}, so every run is answered by the same server"))
+    else:
+        raise SystemExit("--publisher-dir is required to start without --role. "
+                         "Build Publisher (bun run build), or pass --role and "
+                         "--set to run the published server through npx")
     for key, port in (("port", a.port), ("mcp_port", a.mcp_port)):
         if listening(port):
             fix = (f"change `{key}` under [{a.role}] in {cfg.file_hint}; every "
@@ -610,13 +761,16 @@ def main(argv: list[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=True)
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
-    env = {**os.environ, "SERVER_ROOT": str(root)}
+    env = server_env(os.environ, root, derived)
+    if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
+        # Unset leaves the server's default (on, from 0.13).
+        env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"
     if a.allow_proxy:
         env["PUBLISHER_ALLOW_PROXY_CONNECTIONS"] = "true"
     if a.trace_retrieval:
         env["PUBLISHER_MCP_TRACE"] = "retrieval"
     if a.watch_env:
-        env["PUBLISHER_WATCH"] = a.watch_env
+        env["PUBLISHER_WATCH_ENVIRONMENTS" if derived else "PUBLISHER_WATCH"] = a.watch_env
     seed, why = init_decision(root, a.reinit, changed)
     print(why)
     stale_watch = watch_note(a.watch_env, seed)
@@ -625,10 +779,12 @@ def main(argv: list[str] | None = None) -> int:
     note = retrieval_note(env) if a.role != "truth" else None
     if note:
         print(note)
-    cmd = server_cmd(server, root, a.port, a.mcp_port, seed)
-    log = (root / "publisher.log").open("a")
+    cmd = server_cmd(server, root, a.port, a.mcp_port, seed, derived)
+    logfile = root / "publisher.log"
+    log_start = logfile.stat().st_size if logfile.exists() else 0   # this start's lines follow
+    log = logfile.open("a")
     p = subprocess.Popen(
-        cmd, cwd=str(a.publisher_dir), stdout=log, stderr=log, env=env,
+        cmd, cwd=str(cwd), stdout=log, stderr=log, env=env,
         start_new_session=True)   # its own session: the shell's exit cannot reach it
     pidfile.write_text(json.dumps({"pid": p.pid, "port": a.port, "mcpPort": a.mcp_port,
                                    "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ",
@@ -639,11 +795,24 @@ def main(argv: list[str] | None = None) -> int:
         if p.poll() is not None:
             if changed:
                 restore_config(root, previous)
-            print(f"server exited with {p.returncode}; see {root / 'publisher.log'}")
+            mine = logfile.read_bytes()[log_start:].decode(errors="replace")
+            print(old_node(mine) or
+                  f"server exited with {p.returncode}; see {root / 'publisher.log'}")
             return 1
-        if alive(a.port):
-            text = (root / "publisher.log").read_text()
-            errs = [l for l in text.splitlines() if "load_errors=" in l]
+        mine = logfile.read_bytes()[log_start:].decode(errors="replace")
+        failed = [l for l in mine.splitlines() if "PUBLISHER_INIT_FAILED" in l]
+        if failed:
+            # The REST port answers before storage initialises, so a server that
+            # failed to start can still look alive. Its own signal says otherwise.
+            os.killpg(p.pid, signal.SIGTERM)
+            if changed:
+                restore_config(root, previous)
+            print(f"the server failed to initialise: {failed[-1].strip()[:400]}")
+            return 1
+        # PUBLISHER_READY is the server's own word that it serves; the REST port
+        # alone answers before storage has initialised.
+        if alive(a.port) and "PUBLISHER_READY" in mine:
+            errs = [l for l in mine.splitlines() if "load_errors=" in l]
             print(f"serving: http://localhost:{a.port}  mcp: http://localhost:{a.mcp_port}"
                   f"  pid {p.pid}  log {root / 'publisher.log'}")
             if errs and "load_errors=0" not in errs[-1]:

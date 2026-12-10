@@ -184,15 +184,15 @@ Publisher never takes a package offline for a skill set or workflow mistake. Wha
 | `skill-set-not-served`   | the set's name   | The set's declaration is refused (a key, a path, a description, a duplicate path), or it would cross the 8 MiB package cap; `message` is the refusal.                                                                                                          |
 | `skill-shadowed`         | the workflow's name | Two of its sets hold a skill of one name. Both are served whole; an installer keeps the first-listed set's copy. At most 20 are named per workflow, then one line counts the rest. Also on `Workflow.warnings`.                                                                                                              |
 | `skill-file-skipped`     | the set's name   | A served skill has a file of its directory left out: a reserved name, a link, a file over a limit, a file `get_skill` may not return whole. Also on `SkillSet.warnings`.                                                                                    |
-| `skill-finding`          | the set's name   | Any other finding of a set: a skill that is not served, a skill served with a gap (no `description`, frontmatter read line by line), a folder that is a skill and not a set, a set with no skills or past its 64-skill cap, a bundled name not in `overrides`, a bad `overrides` value, an `overrides` name that matches no skill the set serves, an `overrides` on a set that is not `default`, a Markdown file listed instead of inlined. Also on `SkillSet.warnings`. |
-| `skill-sets-unavailable` | none             | The walk could not finish, or the declaration could not be read at all or names more than 100 sets or workflows (below): no set or workflow is served until the package reloads.                                                                                                                                                                     |
+| `skill-finding`          | the set's name   | One of these, a closed list: a skill that is not served, a skill served with a gap (no `description`, frontmatter read line by line), a folder that is a skill and not a set, a set with no skills or past its 64-skill cap, a bundled name not in `overrides`, a bad `overrides` value, an `overrides` name that matches no skill the set serves, an `overrides` on a set that is not `default`, a Markdown file listed instead of inlined. Also on `SkillSet.warnings`. |
+| `skill-sets-not-served`  | none             | The walk could not finish, or the declaration could not be read at all or names more than 100 sets or workflows (below): no set or workflow is served until the package reloads.                                                                                                                                                                     |
 
 A set's findings are published once however many workflows list it. Each refused workflow and each refused set is also logged once per load at `warn`, with the package name, the workflow or set name and the code.
 
 - **A workflow is refused** (not served; `Workflow '<name>' is not served: <why>`): a bad name, a key Publisher does not know, an entry that is not an object, an empty `description`, an `instructions` file that is missing or not `.md`, over 16 KiB, outside the package, a link loop or a name too long, or under a nested `publisher.json`, a bad `skillSets` list (not a list, more than 8, a name listed twice, a name no set declares, or a set that is refused). Other workflows, the sets and the models keep serving.
 - **A set is refused** (not served; `Skill set '<name>' is not served: <why>`): a bad name, a key Publisher does not know, a `path` that is missing, a link loop or a name too long, a file, outside the package, or holding or sitting under a nested `publisher.json`, an empty `description`, a path another set also declares, or a set that would take the package past 8 MiB of listed files. Every workflow that lists it is refused too.
-- **The whole declaration is refused**: `skillSets` or `workflows` is present and not an object, there are more than 32 sets or 64 workflows, or the two together are over 1 MiB or too deeply nested. Then every set name and every workflow name answers `*_NOT_SERVED`, with the message that says why. When a count refused it, each declared name (the first 100 of each kind) has its own `skill-set-not-served` or `workflow-not-served` warning, and past 100 of a kind one `skill-sets-unavailable` follows them; when the declaration could not be read at all (not an object, too large or too deeply nested) the one warning is a `skill-sets-unavailable`, with no subject.
-- **The walk cannot finish** (nothing is refused, and nothing is served until the package reloads): a skill set folder or an `instructions` file that exists but cannot be read (`EACCES`, `EIO`), a package path that no longer resolves, or a walk that throws. The models still load, one `skill-sets-unavailable` warning names the cause, every workflow route and every set route answers 409 `SKILL_SETS_UNAVAILABLE` with the reason, and so do `get_workflow` and `get_skill_set`. The skills routes and scoped `get_skill` answer 409 too when the package declares a `default` set, even for a bundled skill's name, because a `default` skill can replace a bundled one and the walk that would say so did not finish (without a `default` set the bundled skills serve as usual). `get_context` does not answer 409: it lists no package skills, and its skill note says the package's guidance could not be read. A name the manifest never declares, or declares and Publisher refuses for what the author wrote, is still a 404, with its `reason`. Fixing the cause and reloading serves everything again.
+- **The whole declaration is refused**: `skillSets` or `workflows` is present and not an object, there are more than 32 sets or 64 workflows, or the two together are over 1 MiB or too deeply nested. Then every set name and every workflow name answers `*_NOT_SERVED`, with the message that says why. When a count refused it, each declared name (the first 100 of each kind) has its own `skill-set-not-served` or `workflow-not-served` warning, and past 100 of a kind one `skill-sets-not-served` follows them; when the declaration could not be read at all (not an object, too large or too deeply nested) the one warning is a `skill-sets-not-served`, with no subject.
+- **The walk cannot finish** (nothing is refused, and nothing is served until the package reloads): a skill set folder or an `instructions` file that exists but cannot be read (`EACCES`, `EIO`), a package path that no longer resolves, or a walk that throws. The models still load, one `skill-sets-not-served` warning names the cause, every workflow route and every set route answers 409 `SKILL_SETS_UNAVAILABLE` with the reason, and so do `get_workflow` and `get_skill_set`. The skills routes and scoped `get_skill` answer 409 too when the package declares a `default` set, even for a bundled skill's name, because a `default` skill can replace a bundled one and the walk that would say so did not finish (without a `default` set the bundled skills serve as usual). `get_context` does not answer 409: it lists no package skills, and its skill note says the package's guidance could not be read. A name the manifest never declares, or declares and Publisher refuses for what the author wrote, is still a 404, with its `reason`. Fixing the cause and reloading serves everything again.
 - **One skill is skipped** (the set still serves, with a finding on it): a `SKILL.md` that cannot be read or is not UTF-8, a frontmatter `name` that is not its directory name, a `SKILL.md` that would take the set's inline Markdown past 256 KiB, a `publisher.json` inside the skill, a skill directory whose name has a control character, `..` or a character outside `[A-Za-z0-9_][A-Za-z0-9._-]*`, a directory that differs from another skill's only by case (the second is skipped), a skill whose `assets/` the search for a `publisher.json` cannot finish within the set's 10,000-entry budget (it counts every entry it lists, and sets aside the skill that runs it out and each later skill of the set with anything under `assets/`), or a strict finding under `assets/` (a link, a link out of the skill, `..` or two names that differ only by case, a `SKILL.md`). A file that `.skillignore` or a walk budget hides is never looked at, so a `SKILL.md` below `assets/` that either one hides sets nothing aside; a `publisher.json` is the exception, found whether or not `.skillignore` matches it.
 
 A 404 from a set or workflow route says why. `GET …/skill-sets/{name}` and `GET …/skill-sets/{name}/skills/{path}` carry a `reason`, and so does `get_skill_set`'s reply (with `skillSet: null`), when the set is not found: `SKILL_SET_NOT_SERVED` when the manifest declares it and Publisher refuses it (the message is the refusal, the text of its `skill-set-not-served` warning), and `SKILL_SET_NOT_DECLARED` when the manifest declares no set of that name. The workflow routes and `get_workflow` do the same with `WORKFLOW_NOT_SERVED` and `WORKFLOW_NOT_DECLARED`. A served set with no file of the path asked for is a 404 with no `reason`.
@@ -335,7 +335,7 @@ with the line and the spelling it meant:
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
-  `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(preaggregates)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
+  `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
 - `<route>-invalid` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
@@ -356,7 +356,7 @@ with the line and the spelling it meant:
   failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
   its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these
   fails the load, with the file, the line, the text and the fix: `#(index_values)` in any form
-  (write `#(index)`), `#(index)` spelled another way (`#( index )`, `#(index)n=1`, `#[index]`), a
+  (`index-values-retired`; write `#(index)`), `#(index)` spelled another way (`#( index )`, `#(index)n=1`, `#[index]`), a
   near miss of either (`#(Index)`, `#(indexed)`, `#(idnex)`, `#(index_value)`), text after it on its
   line (`#(index) #(doc) "…"`: move `#(doc)` to its own line; `#(index) # …`, `-- …` or `// …`:
   remove the text after `#(index)` and write a comment as `// …` on the line above), a bare word or a value list (`#(index) primary_key`: remove it; a
@@ -366,6 +366,16 @@ with the line and the spelling it meant:
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
+- `entities-…` (warnings): an `#(index)` or a required `#(filter)` an index cannot honor. The
+  field is left out of `GET …/entities`, and a host that indexes may refuse the publish.
+
+  | Code | Means |
+  |---|---|
+  | `entities-parameterized-source` | An `#(index)` dimension on a source with a required parameter, whose values an indexer cannot enumerate. |
+  | `entities-multiple-required-filters` | An `#(index)` dimension partitioned by more than one required `#(filter)`; an index supports one. |
+  | `entities-required-filter-missing-dimension` | A required `#(filter)` names a dimension the source does not have. |
+  | `entities-required-filter-non-public-dimension` | A required `#(filter)` names a dimension that is not public. |
+  | `entities-unknown` | An index finding of a kind this server does not classify. |
 
 Near misses of other routes are warnings, not refusals: a route that only looks like one of these
 may belong to another application, and a publish still succeeds. Materialization routes and gates
@@ -400,7 +410,6 @@ Some older spellings of Publisher's annotation keys and values fail the publish 
 | --- | --- |
 | `merge_key="a,b"` | `merge_key=["a","b"]` |
 | `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
-| `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a","b"]` |
 | `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
 | a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a tile entry's `rowspan="2"`, `row="1"` or `col="1"`, a given's `range_min="0"` or `range_max="100"` | the number unquoted: `lookback=100`, `columns=12`, `colspan=6`, `rowspan=2`, `range_min=0` |
 | `lookback="2 days"` | `lookback="2d"` |
@@ -461,10 +470,10 @@ follow from how an install is recorded:
   recompiled beyond what a new `manifestLocation` requires. A `PATCH` with a different `location`
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
   fetch the same location again, reload the package.
-- A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused, with 400
-  `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is there is not a
-  build manifest, 503 `MANIFEST_BIND_FAILED` when it failed on a transient database error (send it
-  again shortly), and otherwise 500 `MANIFEST_BIND_FAILED`; nothing of that `PATCH` is applied: `publisher.json` and the
+- A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
+  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what is there is not a build
+  manifest, 503 when it failed on a transient database error (send it again shortly), and
+  otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.
 - A `PATCH` that arrives while a load of the package is in progress waits for it, and is applied

@@ -50,6 +50,7 @@ const SERVES_TEXT: Record<string, string> = {
   serves: "served from its table",
   after_build: "served from its table once built",
   live: "answered live",
+  extract: "answered from the extract it reads",
   not_judged: "serving not judged",
 };
 
@@ -113,7 +114,7 @@ export function builtButNotServed(
     sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
   return items.filter(
     (item) =>
-      item.state === "built" &&
+      item.state === "bound" &&
       item.serves === "live" &&
       !LIVE_BY_DESIGN.has(item.reason ?? "") &&
       (built === undefined ||
@@ -362,7 +363,7 @@ export async function stopMaterialization(
     environmentName,
     packageName,
     materializationId,
-    "stop",
+    "cancel",
   );
   logSuccess(
     `Stopped materialization: ${materializationId} (status: ${result.status})`,

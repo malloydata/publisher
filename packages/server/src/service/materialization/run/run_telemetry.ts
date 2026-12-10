@@ -59,6 +59,11 @@ import {
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
+import {
+   emitEvent,
+   type EventAttributes,
+   jsonAttribute,
+} from "../../logs/events";
 import { BilledReadNotCapturedError } from "./billed_read_error";
 
 /**
@@ -235,6 +240,23 @@ export class RunTelemetry {
          trigger,
          sourceCount,
       });
+      emitEvent("publisher.build_run", {
+         ...this.runEventIdentity(),
+         "publisher.build_run.event": "started",
+         "publisher.build_run.trigger": trigger,
+         "publisher.build_run.source_count": sourceCount,
+      });
+   }
+
+   /** The `publisher.build_run` attributes every run event carries. */
+   private runEventIdentity(): EventAttributes<"publisher.build_run"> {
+      return {
+         "publisher.build_run.run_id": this.runId,
+         "publisher.build_run.environment": this.where.environmentName,
+         "publisher.build_run.package": this.packageName,
+         "publisher.build_run.version": this.where.version ?? undefined,
+         "publisher.build_run.mode": this.mode,
+      };
    }
 
    /**
@@ -271,6 +293,20 @@ export class RunTelemetry {
          // A cancelled run's too: an abort can race a genuine failure.
          ...(err !== undefined ? errorLogFields(err) : {}),
       });
+      emitEvent("publisher.build_run", {
+         ...this.runEventIdentity(),
+         "publisher.build_run.event": "finished",
+         "publisher.build_run.outcome": outcome,
+         "publisher.build_run.duration_ms": durationMs,
+         "publisher.build_run.counts": jsonAttribute({
+            built,
+            reused,
+            refused,
+            failed,
+            cancelled,
+            ...(err !== undefined ? { code: errorCodeOf(err) } : {}),
+         }),
+      });
    }
 }
 
@@ -301,6 +337,34 @@ export function runFailureReported(err: unknown): boolean {
 }
 
 const currentRun = new AsyncLocalStorage<RunTelemetry>();
+
+/** The `publisher.build` attributes every source event carries: its run and its source. */
+function buildEventIdentity(
+   source: {
+      sourceEntityId?: string;
+      sourceName: string;
+      kind: BuildKind;
+      tier: BuildTier;
+      physicalTableName?: string;
+   },
+   run: RunTelemetry | undefined,
+): EventAttributes<"publisher.build"> {
+   return {
+      "publisher.build.run_id": run?.runId,
+      "publisher.build.environment": run?.where.environmentName,
+      "publisher.build.package": run?.packageName,
+      "publisher.build.version": run?.where.version ?? undefined,
+      "publisher.build.run_mode": run?.mode,
+      "publisher.build.source_entity_id": source.sourceEntityId,
+      "publisher.build.source_name": source.sourceName,
+      "publisher.build.kind": source.kind,
+      "publisher.build.tier": source.tier,
+      "publisher.build.physical_table":
+         source.physicalTableName && run?.mode === "auto"
+            ? source.physicalTableName
+            : undefined,
+   };
+}
 
 /** Run `fn` with `run` as the run every source event in it belongs to. */
 export function withRunTelemetry<T>(
@@ -381,6 +445,21 @@ export function reportSourceBuilt(
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
       ...(storedTable ? { storedTable } : {}),
    });
+   emitEvent("publisher.build", {
+      ...buildEventIdentity(source, run),
+      "publisher.build.method": method,
+      "publisher.build.outcome": "built",
+      "publisher.build.duration_ms": durationMs,
+      "publisher.build.rows":
+         typeof entry.rowCount === "number" ? entry.rowCount : undefined,
+      "publisher.build.bytes_read":
+         typeof entry.queryCostBytes === "number"
+            ? entry.queryCostBytes
+            : undefined,
+      "publisher.build.refresh":
+         entry.refresh === "none" ? "skipped" : undefined,
+      "publisher.build.stored_table": jsonAttribute(storedTable),
+   });
 }
 
 /**
@@ -443,6 +522,16 @@ export function reportSourceFailed(
       failureClass,
       ...errorLogFields(err),
    });
+   emitEvent("publisher.build", {
+      ...buildEventIdentity(source, run),
+      "publisher.build.method": source.method,
+      "publisher.build.outcome":
+         failureClass === "none" ? "cancelled" : "failed",
+      "publisher.build.failure_class": failureClass,
+      // The code only: an error's text can quote a statement's literals.
+      "publisher.build.reason": errorCodeOf(err),
+      "publisher.build.duration_ms": source.durationMs,
+   });
 }
 
 /**
@@ -478,6 +567,11 @@ export function reportSourceRefused(
          ...(reason ? { reason } : {}),
       },
    );
+   emitEvent("publisher.build", {
+      ...buildEventIdentity(source, run),
+      "publisher.build.outcome": "refused",
+      "publisher.build.reason": reason,
+   });
 }
 
 /**
@@ -588,7 +682,7 @@ export async function withReclaimReport<T>(
 
 /** Record a best-effort table drop, and count it in the reclaim pass it is in. */
 export function recordDropTables(
-   outcome: "success" | "failure",
+   outcome: "success" | "failed",
    tier: BuildTier,
    occasion: DropOccasion,
 ): void {

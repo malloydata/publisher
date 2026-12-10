@@ -15,6 +15,9 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import type { BoundCatalogScope } from "../connection_type";
 import { authorSqlInventory } from "../author_sql_inventory";
 import { authorSqlRefusals } from "../duckdb_lockdown";
@@ -35,8 +38,22 @@ const SCOPE: BoundCatalogScope = {
 let connection: DuckDBConnection;
 let runtime: Runtime;
 
+// db-duckdb shares one `:memory:` instance per working directory across the
+// process, so a directory of this file's own keeps what it creates apart.
+const workingDirectory = fs.mkdtempSync(
+   path.join(os.tmpdir(), "extract-author-sql-"),
+);
+
+function session(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory,
+   });
+}
+
 beforeAll(async () => {
-   connection = new DuckDBConnection("credible", ":memory:");
+   connection = session("credible");
    await connection.runSQL("ATTACH ':memory:' AS credible_db");
    runtime = new Runtime({
       urlReader: { readURL: async () => "" },
@@ -49,6 +66,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
    await connection?.close();
+   fs.rmSync(workingDirectory, { recursive: true, force: true });
 });
 
 async function refusalsOf(text: string, bound: boolean): Promise<string[]> {
@@ -184,7 +202,7 @@ source: s is credible.sql("SELECT 1 AS n") extend {
 
    it("scopes a WITH's names as DuckDB binds them: never a later CTE, a recursive one to itself, a nested one inward", async () => {
       // What DuckDB itself reads, with a real table `b` beside a CTE `b`.
-      const duck = new DuckDBConnection("probe", ":memory:");
+      const duck = session("probe");
       try {
          await duck.runSQL("CREATE TABLE b AS SELECT 'TABLE_B' AS x");
          const answer = async (sql: string) =>

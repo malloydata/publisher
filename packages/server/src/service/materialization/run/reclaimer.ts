@@ -82,7 +82,7 @@ import {
    dropStorageTable as dropDestinationTableSql,
    expireGenerationSnapshots,
 } from "./storage_admin";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
@@ -481,7 +481,7 @@ async function dropStorageTable(
          ...(table.leftoversOf !== undefined
             ? {
                  alsoDrop: [
-                    `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+                    backupNameOf(table.physicalTableName, table.leftoversOf),
                  ],
               }
             : {}),
@@ -490,7 +490,7 @@ async function dropStorageTable(
       logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
-      recordDropTables("failure", "extract", occasion);
+      recordDropTables("failed", "extract", occasion);
       logger.warn("Failed to drop a table in a storage destination", {
          ...context,
          // The drop attaches read-write, so a failure can echo the catalog
@@ -675,7 +675,7 @@ async function dropDatabaseTable(
          );
          return "unquotable";
       }
-      recordDropTables("failure", "database", occasion);
+      recordDropTables("failed", "database", occasion);
       logger.warn("Failed to drop materialized table on delete", {
          runId: materializationId,
          physicalTableName,
@@ -1568,12 +1568,10 @@ export class Reclaimer {
          .find(
             (e) =>
                e.physicalTableName &&
-               [stagingSuffix, backupSuffix].some(
-                  (suffix) =>
+               [stagingNameOf, backupNameOf].some(
+                  (nameOf) =>
                      leafKey(physicalTableName) ===
-                     leafKey(
-                        `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
-                     ),
+                     leafKey(nameOf(e.physicalTableName, e.sourceEntityId)),
                ),
          );
       if (copyOf) {
@@ -1857,10 +1855,10 @@ export class Reclaimer {
             (e) =>
                e.storageDestinationName === destinationName &&
                e.physicalTableName &&
-               [stagingSuffix, backupSuffix].some((suffix) =>
+               [stagingNameOf, backupNameOf].some((nameOf) =>
                   mayBeSameTable(
                      physicalTableName,
-                     `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
+                     nameOf(e.physicalTableName, e.sourceEntityId),
                   ),
                ),
          );
@@ -1983,7 +1981,7 @@ export class Reclaimer {
          // The table alone: what the answer reports on.
          await DATABASE.drop(tier, { physicalTableName });
       } catch (err) {
-         recordDropTables("failure", "database", "caller");
+         recordDropTables("failed", "database", "caller");
          logger.warn(
             "Failed to drop a materialized table at a caller's request",
             {
@@ -2014,12 +2012,12 @@ export class Reclaimer {
       // that cannot be dropped is logged and counted as a failed drop.
       if (leftoversOf) {
          for (const copy of [
-            `${physicalTableName}${stagingSuffix(leftoversOf)}`,
-            `${physicalTableName}${backupSuffix(leftoversOf)}`,
+            stagingNameOf(physicalTableName, leftoversOf),
+            backupNameOf(physicalTableName, leftoversOf),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {
-                  recordDropTables("failure", "database", "caller");
+                  recordDropTables("failed", "database", "caller");
                   logger.warn(
                      "Dropped a table at a caller's request, but not a build's leftover copy of it",
                      {
@@ -2726,8 +2724,7 @@ export class Reclaimer {
                         packageName,
                         versionId,
                      );
-                     if (row !== null && row.archiveStatus !== "archive")
-                        return;
+                     if (row !== null && !row.archived) return;
                      await this.reclaimOwnedRuns(
                         environment,
                         environmentName,
@@ -3003,7 +3000,7 @@ export class Reclaimer {
                );
                const archived = new Set(
                   rows
-                     .filter((row) => row.archiveStatus === "archive")
+                     .filter((row) => row.archived)
                      .map((row) => `${row.packageName}@${row.versionId}`),
                );
                // Each version with its own auto-runs still recorded, once:

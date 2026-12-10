@@ -1158,7 +1158,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             logs.filter(
                (meta) =>
                   (meta as { code?: string } | undefined)?.code ===
-                  "duckdb_connection_unrecoverable",
+                  "duckdb_instance_unrecoverable",
             ),
          ).toEqual([
             expect.objectContaining({
@@ -1324,7 +1324,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          });
          expect(logs).toContainEqual(
             expect.objectContaining({
-               code: "duckdb_connection_unrecoverable",
+               code: "duckdb_instance_unrecoverable",
                source: "file_instance",
                instance,
             }),

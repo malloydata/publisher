@@ -68,6 +68,8 @@ on:
       - "packages/server/tests/integration/extracts/**"
       # The capability table observed on a real engine (test_helpers/dialect_evidence.ts).
       - "packages/server/tests/conformance/**"
+      - "packages/server/src/service/dialects/mysql.ts"
+      - "packages/server/tests/integration/mysql_session/**"
       # Every other spec that needs a real Postgres, so an edit to one runs it
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
@@ -176,6 +178,8 @@ on:
       - "packages/server/tests/integration/extracts/**"
       # The capability table observed on a real engine (test_helpers/dialect_evidence.ts).
       - "packages/server/tests/conformance/**"
+      - "packages/server/src/service/dialects/mysql.ts"
+      - "packages/server/tests/integration/mysql_session/**"
       # Every other spec that needs a real Postgres, so an edit to one runs it
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
@@ -489,6 +493,16 @@ jobs:
           cd packages/server
           bun test --timeout 100000 ./tests/conformance/mysql.conformance.spec.ts ./tests/conformance/trino.conformance.spec.ts
 
+      # A MySQL connection reads string literals as written on a server whose
+      # default sql_mode is NO_BACKSLASH_ESCAPES. The spec sets that global
+      # mode and restores it, so it runs in its own step.
+      - name: Run MySQL session escaping integration tests
+        env:
+          PUBLISHER_TEST_MYSQL_URL: mysql://root:mysql@127.0.0.1:3306
+        run: |
+          cd packages/server
+          bun test --timeout 100000 ./tests/integration/mysql_session
+
       # The storage= build's warehouse read reaches BigQuery job records the unit
       # suite cannot: bigquery_execute's returned job id, the child job a
       # parentJobId listing finds, and the anonymous result table it names. Those
@@ -766,7 +780,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:gated-ci-x7kq@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./tests/integration/connection_secrets/pg_attach_introspection.integration.spec.ts ./tests/integration/connection_secrets/pg_attach_system_schemas.integration.spec.ts ./tests/integration/duckdb_hard_close/churn.integration.spec.ts ./tests/integration/extracts/extract_builds.integration.spec.ts ./tests/integration/extracts/extract_runs.integration.spec.ts ./tests/integration/extracts/extracts_binding.integration.spec.ts ./tests/integration/extracts/extracts_surfaces.integration.spec.ts ./tests/integration/materialization/gated_persist_stored_stage_postgres.integration.spec.ts ./tests/integration/materialization/one_rename_rule_postgres.integration.spec.ts ./tests/integration/extracts/extract_reader_stored_chain.integration.spec.ts ./tests/integration/extracts/stored_join_over_extract.integration.spec.ts ./tests/integration/extracts/extract_over_stored.integration.spec.ts ./tests/integration/extracts/mixed_file_runs.integration.spec.ts ./tests/integration/extracts/extract_serve_guards.integration.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./tests/integration/connection_secrets/pg_attach_introspection.integration.spec.ts ./tests/integration/connection_secrets/pg_attach_system_schemas.integration.spec.ts ./tests/integration/duckdb_hard_close/churn.integration.spec.ts ./tests/integration/extracts/extract_builds.integration.spec.ts ./tests/integration/extracts/extract_runs.integration.spec.ts ./tests/integration/extracts/extracts_binding.integration.spec.ts ./tests/integration/extracts/extracts_surfaces.integration.spec.ts ./tests/integration/materialization/gated_persist_stored_stage_postgres.integration.spec.ts ./tests/integration/materialization/one_rename_rule_postgres.integration.spec.ts ./tests/integration/extracts/extract_reader_stored_chain.integration.spec.ts ./tests/integration/extracts/stored_join_over_extract.integration.spec.ts ./tests/integration/extracts/extract_over_stored.integration.spec.ts ./tests/integration/extracts/mixed_file_runs.integration.spec.ts ./tests/integration/extracts/extract_serve_guards.integration.spec.ts ./tests/integration/extracts/extract_generated_text.integration.spec.ts ./tests/integration/extracts/managed_database_deleted.integration.spec.ts
 
       # The DuckLake connection spec's Postgres-catalog case with a local data
       # path; its cases that also need S3 or GCS credentials stay skipped.

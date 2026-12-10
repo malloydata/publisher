@@ -18,6 +18,7 @@
  * Pure.
  */
 
+import { parseSourceID } from "../../source_id";
 import { contractKeyName } from "./column_contract";
 import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";
@@ -63,19 +64,6 @@ export interface KeptAlias {
    range: KeptRange;
 }
 
-/**
- * `<name>@<url>` split, or undefined for any other shape. Anchored on the
- * URL's scheme, so a `@` in the name or in the URL's path (`/x/@scope/pkg/`)
- * splits where the URL starts, and a name may hold any character, a newline
- * among them.
- */
-export function splitSourceID(
-   sourceID: string,
-): { name: string; url: string } | undefined {
-   const match = /^([\s\S]+)@([a-z][a-z0-9+.-]*:[\s\S]*)$/i.exec(sourceID);
-   return match ? { name: match[1], url: match[2] } : undefined;
-}
-
 /** Appended to a declaring file's URL to name its persisted-view companion. */
 export const PERSISTED_VIEW_COMPANION_SUFFIX = ".persist-view.malloy";
 
@@ -85,7 +73,7 @@ export const PERSISTED_VIEW_COMPANION_SUFFIX = ".persist-view.malloy";
  */
 export function isPersistedResultSourceID(sourceID: string): boolean {
    return (
-      splitSourceID(sourceID)?.url.endsWith(PERSISTED_VIEW_COMPANION_SUFFIX) ??
+      parseSourceID(sourceID)?.url.endsWith(PERSISTED_VIEW_COMPANION_SUFFIX) ??
       false
    );
 }
@@ -98,7 +86,7 @@ export function isPersistedResultSourceID(sourceID: string): boolean {
 export function isPersistedQuerySourceID(sourceID: string): boolean {
    return (
       isPersistedResultSourceID(sourceID) &&
-      (splitSourceID(sourceID)?.name.endsWith("__query") ?? false)
+      (parseSourceID(sourceID)?.name.endsWith("__query") ?? false)
    );
 }
 
@@ -721,8 +709,8 @@ export interface RollupPathColumn {
 
 export interface RollupVariantPlan extends RollupPlan {
    /**
-    * Marks a rollup the rollup leg plans and serves: a `#(rollup)`
-    * one, or a v1 `#@ preaggregate` line read as one.
+    * Marks a rollup the rollup leg plans and serves from a `#(rollup)`
+    * declaration.
     */
    variant: true;
    baseSourceID: string;
@@ -930,15 +918,14 @@ type TableKind = Exclude<StoredTableKind, "query">;
  * `origin` the wire reports on a plan entry, a refusal record, a storage
  * binding and the path report. `persist` is `#@ persist` on a source,
  * `materialize` is `#(materialize)`, `view` and `query` are `#@ persist` on
- * a view or a named query, and `rollup` is a rollup (`#(rollup)`, or v1's
- * `#@ preaggregate`).
+ * a view or a named query, and `rollup` is a `#(rollup)` rollup.
  */
 export type TableOrigin = Exclude<StoredTableKind, "pair">;
 
 /**
- * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, the word
- * releases before this one wrote, which a host may still echo back on a
- * manifest entry it stored.
+ * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, which
+ * Publisher never writes but accepts on a manifest entry a host stored from
+ * an older release and echoes back.
  */
 export function isRollupOrigin(origin: string | null | undefined): boolean {
    return origin === "rollup" || origin === "preaggregate";

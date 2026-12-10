@@ -29,13 +29,10 @@
 import path from "path";
 import { fileURLToPath } from "url";
 import type { components } from "./api";
-import {
-   CHECK_COULD_NOT_RUN,
-   checkErrorLine,
-   redactCheckText,
-} from "./check_signals";
+import { CHECK_COULD_NOT_RUN, checkErrorLine } from "./check_signals";
 import { type TemporaryLoadMode, withTemporaryLoad } from "./load_and_exit";
 import { logger } from "./logger";
+import { redactSecrets } from "./redaction";
 import { externalEnv, Settings } from "./settings";
 import type { EnvironmentStore } from "./service/environment_store";
 import type { MaterializationSummary } from "./service/materialization";
@@ -86,7 +83,7 @@ export interface CheckOptions {
 
 /** One line of text, redacted: a load error's message spans several. */
 function oneLine(text: string): string {
-   return redactCheckText(text)
+   return redactSecrets(text)
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0)
@@ -383,6 +380,7 @@ const SERVES_TEXT: Record<
    serves: "served from its table",
    after_build: "served from its table once built",
    live: "answered live",
+   extract: "answered from the extract it reads",
    not_judged: "serving not judged",
 };
 

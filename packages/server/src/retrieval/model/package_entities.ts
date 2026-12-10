@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "../../service/source_id";
 import { isUnconditionalDenyAuthorize } from "../../service/entities/access_gates";
 import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
 import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";
@@ -13,7 +14,6 @@ import type { ModelDef } from "@malloydata/malloy";
 import type { PackageLookup } from "../../service/environment_ports";
 import { Package } from "../../service/package";
 import { referencedGivenNames } from "../../service/authorize";
-import { splitSourceId } from "../../service/source_id";
 import { identifier, MALLOY_BARE_KEYWORDS } from "../../service/malloy_text";
 import {
    findIrSource,
@@ -684,8 +684,8 @@ interface CompiledJoin {
  */
 function joinTargetSource(
    join: CompiledJoin,
-): { source: string; url: string } | undefined {
-   return splitSourceId(join.sourceID ?? join.referenceID);
+): { name: string; url: string } | undefined {
+   return parseSourceID(join.sourceID ?? join.referenceID);
 }
 
 /**
@@ -754,7 +754,7 @@ function buildJoinReaches(args: {
          : undefined;
       if (target && targetModelPath !== undefined) {
          out.push({
-            targetSource: target.source,
+            targetSource: target.name,
             targetModelPath,
             path: hopPath,
             fanout: here.fanout,

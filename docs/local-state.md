@@ -33,6 +33,10 @@ it serves, so nothing here is deleted under a running server.
       .legacy/<package>-<uuid>/         an unversioned tree held during a first versioned publish
       .install-records/<package>.json   where a package was installed from
       .storage-destinations/<name>.duckdb   a DuckLake destination's local DuckDB file
+    logs/                               the built-in logs environment, when logs are on (see below)
+      .publisher-builtin                marks the directory as the built-in environment's
+      logs.duckdb                       the logs store
+      logs/                             the bundled logs package, copied at each boot
 ```
 
 ## What each one is
@@ -50,6 +54,48 @@ it serves, so nothing here is deleted under a running server.
 | `.storage-destinations/<name>.duckdb`                                                | A storage destination of type DuckLake: the local DuckDB instance that attaches the lake's catalog and data.                                                                | A local session over remote state. The catalog (Postgres) and the data files (object storage) are the truth.                                                                                                             | Yes, when the destination's catalog and data are intact: it is re-attached on use.                                                                                                                        | Opened on first use.                                                                                                                                                                                                                                                                                                                                                  | No; back up the catalog database and the data bucket.                                                                                                    |
 | DuckDB spill (`duckdb.tempDirectory`; `.tmp` under the working directory when unset) | DuckDB, per instance. A build uses its own directory, removed with the build.                                                                                               | None.                                                                                                                                                                                                                    | Yes.                                                                                                                                                                                                      | Not read.                                                                                                                                                                                                                                                                                                                                                             | No.                                                                                                                                                      |
 | A package's own `duckdb` connection                                                  | The package. In memory: it lives in the process.                                                                                                                            | None.                                                                                                                                                                                                                    | Not applicable.                                                                                                                                                                                           | Gone. A table built into it is rebuilt by the next build, and a binding to it is not served until it is.                                                                                                                                                                                                                                                              | No.                                                                                                                                                      |
+
+## The logs store
+
+With `PUBLISHER_LOGS_ENABLED=true` (off by default), `publisher_data/logs/logs.duckdb` holds this
+server's own events, one row each, written within a few seconds of the event. Publisher owns the
+file; nothing else should write to it. Anyone who can reach the server can read it, over REST and
+over MCP ([security-posture.md](security-posture.md)), so turn it on only where every caller may see
+every environment's activity.
+
+| Table               | One row per                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.query`      | Query: the [access record](access-record.md), without `#(secure)` given values and without the error's message. The `error` column holds the error's code (`errorCode`). |
+| `server.tool_call`  | MCP tool call: the tool, its outcome and duration, the caller, and its arguments. Arguments hold what a user searched for and the queries an agent wrote; given and filter values are replaced by `?`. |
+| `server.build`      | Source a materialization run built, failed, cancelled or refused.                                                                                                 |
+| `server.build_run`  | Materialization run start and finish, and each simulated build.                                                                                                  |
+
+Every row carries `event_id`, `recorded_at`, the OpenTelemetry `trace_id` and `span_id` of the span
+it was written in, `server_id`, and `origin` (`local`). A query an MCP tool ran has its tool call's
+`span_id`. The built-in `logs` environment serves the file through its `logs` connection, with the
+bundled `logs` package (`queries`, `tool_calls`, `builds` and `build_runs`) on top. Raw SQL on that
+connection is refused, and the environment cannot be created, changed or deleted through the API.
+An environment of your own named `logs` (in any case) keeps it: one `publisher.config.json`
+declares, or one created over the API before this release. The built-in environment is then off,
+nothing is stored, and a startup warning says so. Publisher tells its own directory from yours by
+the `.publisher-builtin` file in it, and never removes or reuses files it did not put there.
+
+- **Retention.** Rows older than `PUBLISHER_LOGS_RETENTION_DAYS` (30) are deleted at startup and
+  every six hours. Only the `server.*` tables are pruned; a table in another schema of the file is
+  left alone.
+- **Turning it off.** Off is the default. Off writes nothing to the store and serves no `logs`
+  environment; a file an earlier boot wrote stays, and so does its stored row, which is skipped.
+  A collector set with `OTEL_EXPORTER_OTLP_ENDPOINT` still receives every event.
+  `PUBLISHER_LOGS_PACKAGE_ENABLED=false` keeps the store and drops the package.
+  `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` keeps tool calls without their arguments.
+- **On restart.** The environment and its package are set up again on every boot; the file is
+  opened and kept. A boot with `--init` deletes it, with the rest of `publisher_data/`.
+- **Upgrades.** A newer server adds the columns it needs. An older server opens a store a newer one
+  wrote when the newer one only added tables or columns. Otherwise it refuses the store, names the
+  versions, and leaves the file alone; the environment is reported as a load error and the server
+  still serves.
+- **Safe to delete.** Yes, with the server stopped. It is recreated empty.
+- **In a backup.** Only if you want the history.
 
 ## The recovery contract
 
@@ -78,9 +124,12 @@ case in it (`CRASH_MATRIX_KNOWN_FAILURES=1` runs it) that starts passing when th
 
 The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
 other known gaps the same way: each asserts the fixed behaviour, names its issue, and is skipped unless
-`DURABILITY_KNOWN_FAILURES=1`. Among them is #2345: nothing checkpoints `publisher.db`, not even a
-clean stop, so a copy of the store taken without its `.wal` restores an empty server. CI sets neither
-variable, so a fix PR unskips the test its issue names.
+`DURABILITY_KNOWN_FAILURES=1`. CI sets neither variable, so a fix PR unskips the test its issue names.
+
+A clean stop closes `publisher.db` last, which checkpoints it, so after one the store has no `.wal`
+(#2345, `cor_wal_loss.integration.spec.ts`). A crash or a SIGKILL still leaves one, which the next boot
+replays, logging `store_not_closed` and counting `publisher_store_opens_total{previous_close="unclean"}`.
+A copy taken from a running server, or after a crash, still needs the `.wal` with it. A boot cannot tell a copy that left the `.wal` behind from a store that was closed: both open with no log to replay and count as `previous_close="no_wal"`, so the copy restores whatever it held without the commits that lived only in the log.
 
 ## Run leases and stops
 

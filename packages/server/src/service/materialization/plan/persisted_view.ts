@@ -84,6 +84,7 @@
  * `persisted_view_compile.ts`.
  */
 
+import { parseSourceID } from "../../source_id";
 import { refusalKey } from "./refusal_key";
 import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
 import {
@@ -110,7 +111,6 @@ import { persistDeclarationProblems } from "./persist_annotation_validation";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { persistedViewCompanionHref } from "../text/read_text";
 import {
-   splitSourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
@@ -196,7 +196,7 @@ function planSourcePersistedViews(
 } {
    const plans: PersistedViewPlan[] = [];
    const refused: PersistedViewRefusal[] = [];
-   const declared = splitSourceID(node.sourceID);
+   const declared = parseSourceID(node.sourceID);
    if (!declared) return { plans, refused };
    for (const f of (node.def.fields ?? []) as FieldLike[]) {
       if (f.type !== "turtle") continue;
@@ -328,7 +328,7 @@ export function planModelPersistedViews(
    );
    const scope = nodes.map((n) => n.def);
    for (const node of nodes) {
-      const declaredIn = splitSourceID(node.sourceID)?.url;
+      const declaredIn = parseSourceID(node.sourceID)?.url;
       if (!declaredIn) continue;
       if (declaredHere && !declaredHere(declaredIn)) continue;
       const planned = planSourcePersistedViews(node, scope);
@@ -397,7 +397,7 @@ export function persistedViewRefusalFinding(
       model,
       refused: resultRefusalKey(
          persistedViewBuildName(refusal.sourceName, refusal.viewName),
-         splitSourceID(refusal.sourceID)?.url ?? "",
+         parseSourceID(refusal.sourceID)?.url ?? "",
          outcome.refused,
       ),
    };
@@ -412,7 +412,7 @@ export function persistedViewRefusalSourceID(
 ): string {
    return resultSourceID(
       persistedViewBuildName(refusal.sourceName, refusal.viewName),
-      splitSourceID(refusal.sourceID)?.url ?? "",
+      parseSourceID(refusal.sourceID)?.url ?? "",
    );
 }
 
@@ -538,7 +538,7 @@ export function planModelPersistedQueries(
          const entry = contents[ref] as { sourceID?: unknown } | undefined;
          const declared =
             typeof entry?.sourceID === "string"
-               ? splitSourceID(entry.sourceID)
+               ? parseSourceID(entry.sourceID)
                : undefined;
          if (!declared) {
             refuse(

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { refuseBuiltinEnvironment } from "../service/logs/builtin_environment";
 import {
    lazyCounter,
    lazyHistogram,
@@ -42,7 +43,7 @@ import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { runWithQueryTimeout } from "../query_timeout";
 import {
    type AccessIdentity,
@@ -327,7 +328,7 @@ function classifyDriverFailure(
  * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
  * names does not exist (404: a Postgres table, or a Snowflake object other
  * than the connection's own database or schema, which Snowflake also answers
- * for one the role cannot see), or -- Postgres only --
+ * for one the role cannot see), or -- Postgres and BigQuery only --
  * rejected the statement itself (400 with the driver's message).
  *
  * `home` is read when the connection that ran the statement was resolved,
@@ -567,7 +568,7 @@ function catalogTablePath(
          : `${connectionName}.${schemaName}.${tablePath}`;
    }
    const underCatalog =
-      tablePath.startsWith(connectionName) || parsed?.[0] === connectionName;
+      (parsed?.[0] ?? tablePath.split(".")[0]) === connectionName;
    return parts === 2 && !underCatalog
       ? `${connectionName}.${tablePath}`
       : tablePath;
@@ -955,6 +956,35 @@ export class ConnectionController {
    }
 
    /**
+    * How {@link listTables} writes a table's `resource` for `schemaName`: the
+    * connection's Malloy dialect, and how many identifiers the path holds
+    * (the schema's, the table, and a catalog the listing puts in front).
+    * `depth` is undefined where the listing is not this server's (a proxied
+    * connection relays its remote's).
+    */
+   public async listedTablePathShape(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      packageName?: string,
+   ): Promise<{ dialectName: string; depth: number | undefined }> {
+      const { dialectName } = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      return { dialectName, depth: listedPathDepth(connection, schemaName) };
+   }
+
+   /**
     * The Malloy connection a route runs against. Failures are classified here,
     * before any route's own catch, because resolving a connection can already
     * reach the database (a Postgres SSH tunnel opens on first lookup).
@@ -1266,6 +1296,11 @@ export class ConnectionController {
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiSqlSource> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // A managed database runs one SELECT and nothing else (single_select.ts).
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
@@ -1331,6 +1366,11 @@ export class ConnectionController {
       connectionName: string,
       body: unknown,
    ): Promise<ExtractDescription> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       let request;
       try {
          request = extractDescribeRequestOf(body);
@@ -1806,6 +1846,11 @@ export class ConnectionController {
       metadata?: { queryMetadata?: unknown; queryClass?: unknown },
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiQueryData> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // Express parses repeated query parameters (?sqlStatement=a&sqlStatement=b)
       // and array-shaped JSON bodies as `string[]`, not `string`. The route
       // handlers up-cast for TypeScript's benefit, so re-validate here at the
@@ -2032,6 +2077,8 @@ export class ConnectionController {
             try {
                return await metered(() =>
                   runFirstAccepted(statements, (sql) =>
+                     // Its rowLimit is the row cap's, set above.
+                     // eslint-disable-next-line no-restricted-syntax
                      malloyConnection.runSQL(sql, optionsWithSignal),
                   ),
                );
@@ -2051,6 +2098,7 @@ export class ConnectionController {
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
                `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+               "rows",
             );
          }
 
@@ -2099,6 +2147,11 @@ export class ConnectionController {
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiTemporaryTable> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // Re-validated for the same reason as in getConnectionQueryData.
       if (typeof sqlStatement !== "string") {
          throw new BadRequestError("sqlStatement must be a string");
@@ -2251,7 +2304,7 @@ export class ConnectionController {
             // resolves failures into a ConnectionStatus, so this fires only if
             // it throws before its own catch-all (untestable without a module
             // mock). The redaction that matters is in service/connection.ts.
-            errorMessage: redactConnectionSecretShapes(
+            errorMessage: redactSecrets(
                `Connection test failed: ${
                   error instanceof Error ? error.message : String(error)
                }`,
@@ -2393,4 +2446,20 @@ export function lookupFailureDriverMessage(
       return source.slice(sqlserverPrefix.length).replace(/^\d+: /, "");
    }
    return undefined;
+}
+
+/**
+ * The number of identifiers in a table's `resource` as the connection's
+ * listing builds it: `<schema>.<table>`, with a catalog in front where its
+ * introspector says so. Undefined for a connection whose tables another
+ * server lists (the `publisher` type), or an unregistered type.
+ */
+export function listedPathDepth(
+   connection: ApiConnection,
+   schemaName: string,
+): number | undefined {
+   const introspector = connectionDialectOf(connection.type)?.introspector;
+   if (!introspector || introspector.forwardsTableReads) return undefined;
+   const catalog = introspector.listedPathHasCatalog?.(connection, schemaName);
+   return schemaName.split(".").length + (catalog ? 2 : 1);
 }

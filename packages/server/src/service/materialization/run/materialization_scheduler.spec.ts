@@ -40,7 +40,7 @@ interface FakeVersion {
    packageName: string;
    versionId: string;
    dirName: string;
-   archiveStatus: "archive" | "unarchive";
+   archived: boolean;
    manifestPath: string | null;
    hostOwned?: boolean;
    /** Its publisher.json. */
@@ -56,7 +56,7 @@ function fakeVersion(
       packageName: "v",
       versionId,
       dirName: versionId,
-      archiveStatus: "unarchive",
+      archived: false,
       manifestPath: null,
       manifest,
       ...overrides,
@@ -77,7 +77,7 @@ function fakeEnv(
             ? null
             : {
                  activeVersions: async () =>
-                    versions.filter((v) => v.archiveStatus !== "archive"),
+                    versions.filter((v) => !v.archived),
                  publishedManifestOf: async (v: FakeVersion) => v.manifest,
               },
    };
@@ -501,11 +501,11 @@ describe("MaterializationScheduler: published versions", () => {
       const sched = versionScheduler([v1], service);
       await sched.tick(t0);
 
-      v1.archiveStatus = "archive";
+      v1.archived = true;
       await sched.tick(dueLater);
       expect(service.calls).toEqual([]);
 
-      v1.archiveStatus = "unarchive";
+      v1.archived = false;
       // Armed afresh: not due on the arming tick.
       await sched.tick(dueLater + 1);
       expect(service.calls).toEqual([]);

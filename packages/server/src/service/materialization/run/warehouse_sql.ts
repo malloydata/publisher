@@ -33,7 +33,13 @@ import {
    type DeltaBound,
    type DeltaRange,
 } from "../domain/watermark";
-import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
+import {
+   foldUnquoted,
+   manifestTableParts,
+   quoteIdentifier,
+   quotePathParts,
+   UnquotableIdentifierError,
+} from "../../quoting";
 import {
    bigqueryColumnCollation,
    type Collation,
@@ -165,7 +171,7 @@ export function field(row: Record<string, unknown>, key: string): unknown {
 class RelationProbeUnsupportedError extends Error {}
 
 function quotedPath(segments: string[], dialect: DialectName): string {
-   return quoteTablePath(segments.join("."), dialect);
+   return quotePathParts(segments, dialect);
 }
 
 /**
@@ -361,7 +367,7 @@ export function ownedTableProbeSql(
             : "current_schema";
       const from =
          segments.length === 3
-            ? `${quoteTablePath(segments[0], dialect)}.information_schema.tables`
+            ? `${quoteIdentifier(segments[0], dialect)}.information_schema.tables`
             : "information_schema.tables";
       return (
          `SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, ` +
@@ -381,7 +387,7 @@ export function tableCommentSql(
    comment: string,
    dialect: string,
 ): string {
-   const table = quoteTablePath(segments.join("."), dialect);
+   const table = quotePathParts(segments, dialect);
    const literal = sqlString(comment, dialect);
    const commentOnTable = `COMMENT ON TABLE ${table} IS ${literal}`;
    const knownDialect = registeredDialect(dialect);
@@ -1081,6 +1087,20 @@ function informationSchemaType(row: Record<string, unknown>): string {
 }
 
 /**
+ * A table name's parts as the manifest reads them, so a quoted path finds the
+ * table its build wrote. A name the manifest cannot parse keeps its plain
+ * `.` split; every part is quoted either way.
+ */
+function catalogPathParts(name: string, dialect: string): string[] {
+   try {
+      return manifestTableParts(name, dialect);
+   } catch (error) {
+      if (error instanceof UnquotableIdentifierError) return name.split(".");
+      throw error;
+   }
+}
+
+/**
  * The catalog query for a table's columns, how to read its rows, and, for a
  * read that can match more than one table, which table a row describes.
  * DuckDB's `DESCRIBE`, Postgres's `format_type`, and
@@ -1100,7 +1120,7 @@ export function nativeTypeCatalogRead(
    | undefined {
    const parts =
       typeof physicalTableName === "string"
-         ? physicalTableName.split(".")
+         ? catalogPathParts(physicalTableName, dialect)
          : [...physicalTableName];
    const quoted = quotePathParts(parts, dialect);
    const table = parts[parts.length - 1];
@@ -1210,14 +1230,14 @@ function informationSchemaCatalogRead(
       parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
    const precision = informationSchemaPrecision(knownDialect);
    const schemaFilter = schema
-      ? ` AND lower(table_schema) = lower(${sqlString(schema, dialect)})`
+      ? ` AND ${catalogNameEquals("table_schema", schema, dialect)}`
       : unqualifiedSchemaFilter(knownDialect);
    return {
       sql:
          "SELECT table_catalog, table_schema, table_name, column_name, data_type" +
          precision +
          ` FROM ${catalog}information_schema.columns` +
-         ` WHERE lower(table_name) = lower(${sqlString(table, dialect)})` +
+         ` WHERE ${catalogNameEquals("table_name", table, dialect)}` +
          schemaFilter +
          " ORDER BY ordinal_position",
       read: (r) => ({
@@ -1413,6 +1433,47 @@ export function nativeTypeCatalogBatches(
 }
 
 /**
+ * Whether a dialect folds an unquoted name (Snowflake to upper case): its
+ * catalog stores every name exactly as the engine resolves it, unquoted
+ * names folded and quoted ones as written, which is what each part already
+ * is (`foldedTablePathParts` for a model's name, and a name Publisher wrote,
+ * created quoted). Such a dialect may narrow an information_schema read only
+ * on a plain equality of its name columns: Snowflake's `lower(table_name)`
+ * scans every column of the database, which a large one times out on or
+ * refuses as too much data.
+ */
+function foldsNames(dialect: string): boolean {
+   return foldUnquoted("aZ", dialect) !== "aZ";
+}
+
+/**
+ * `column` names `value` in an information_schema read: by plain equality
+ * where the dialect folds names ({@link foldsNames}), case-sensitive as the
+ * engine resolves a quoted name; otherwise case-insensitively.
+ */
+function catalogNameEquals(
+   column: string,
+   value: string,
+   dialect: string,
+): string {
+   const lit = sqlString(value, dialect);
+   return foldsNames(dialect)
+      ? `${column} = ${lit}`
+      : `lower(${column}) = lower(${lit})`;
+}
+
+/** A catalog row's name is `value`, as {@link catalogNameEquals} matches it. */
+function sameCatalogName(
+   catalog: string,
+   value: string,
+   dialect: string,
+): boolean {
+   return foldsNames(dialect)
+      ? catalog === value
+      : catalog.toLowerCase() === value.toLowerCase();
+}
+
+/**
  * {@link nativeTypeCatalogBatches} from `information_schema.columns`, for
  * tables in one catalog: the rows of every table asked, each matched back by
  * its schema and name as {@link informationSchemaCatalogRead} matches one.
@@ -1422,7 +1483,6 @@ function informationSchemaBatch(
    dialect: string,
    knownDialect: DialectName | undefined,
 ): CatalogBatch {
-   const lit = (v: string) => sqlString(v, dialect);
    const parts = batch[0].parts;
    const catalog =
       parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
@@ -1432,12 +1492,16 @@ function informationSchemaBatch(
       table: t.parts[t.parts.length - 1],
       schema: t.parts.length > 1 ? t.parts[t.parts.length - 2] : undefined,
    }));
+   const equals = (column: string, value: string) =>
+      catalogNameEquals(column, value, dialect);
+   const same = (catalog: string, value: string) =>
+      sameCatalogName(catalog, value, dialect);
    const condition = named
       .map(
          (t) =>
-            `(lower(table_name) = lower(${lit(t.table)})` +
+            `(${equals("table_name", t.table)}` +
             (t.schema !== undefined
-               ? ` AND lower(table_schema) = lower(${lit(t.schema)})`
+               ? ` AND ${equals("table_schema", t.schema)}`
                : unqualifiedSchemaFilter(knownDialect)) +
             ")",
       )
@@ -1454,11 +1518,9 @@ function informationSchemaBatch(
          for (const t of named) {
             const own = rows.filter(
                (r) =>
-                  String(field(r, "table_name")).toLowerCase() ===
-                     t.table.toLowerCase() &&
+                  same(String(field(r, "table_name")), t.table) &&
                   (t.schema === undefined ||
-                     String(field(r, "table_schema")).toLowerCase() ===
-                        t.schema.toLowerCase()),
+                     same(String(field(r, "table_schema")), t.schema)),
             );
             if (own.length === 0) continue;
             const tables = new Set(

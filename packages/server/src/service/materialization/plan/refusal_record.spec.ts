@@ -5,7 +5,7 @@
  * The one refusal record: a planner's refusal finding moves into the plan's
  * `refusedSources` once, keeps its warning's code and subject as a notice,
  * and the package's not-built warnings come from the records alone, with the
- * `persist-not-built` alone (0.14's `persist-source-refused` alias is gone).
+ * `persist-not-built` alone.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -184,7 +184,7 @@ describe("persistRefusalWarnings", () => {
          {
             graphs: [],
             sources: {},
-            refusedSources: record(id, { tier: "preaggregate" }),
+            refusedSources: record(id, { origin: "rollup" }),
          },
          {},
          {},
@@ -228,6 +228,26 @@ describe("persistRefusalWarnings", () => {
          ["orders__by_x__view", "persist-view-not-built"],
          ["mat", "materialize-not-built"],
          ["lake", "persist-not-built"],
+      ]);
+   });
+
+   it("wording (refused view or query under two names): names a persisted view or query the way its author does, never by its build source", () => {
+      const view = `orders__by_x__view@${URL}.persist-view.malloy`;
+      const query = `totals__query@${URL}.persist-view.malloy`;
+      const subjects = persistRefusalWarnings(
+         {
+            graphs: [],
+            sources: {},
+            refusedSources: { ...record(view), ...record(query) },
+         },
+         {},
+         {},
+         {},
+         { [view]: { sourceName: "orders", viewName: "by_x" } },
+      ).map((w) => [w.subject, w.code]);
+      expect(subjects).toEqual([
+         ["orders -> by_x", "persist-view-not-built"],
+         ["totals", "persist-query-not-built"],
       ]);
    });
 });

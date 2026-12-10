@@ -115,15 +115,15 @@ describe("getInternalError does not leak driver detail over MCP (F-12 Part A)", 
       expect(message).toContain("Package name is undefined");
    });
 
-   it("keeps the message of an operational error that is not a ConnectionError", () => {
-      // Only the driver-wrapping class is withheld. Blanking everything here
-      // returns callers to the unhelpful generic text classifyToolError exists
-      // to avoid, so a store failure must still say what failed.
+   it("generalizes an unrecognized error, as the HTTP side does", () => {
+      // Its message can carry a filesystem path or driver text; the
+      // operation it names says what failed.
       const { message } = getInternalError(
          "getContext",
          new Error("the store exploded"),
       );
-      expect(message).toContain("the store exploded");
+      expect(message).toContain("getContext");
+      expect(message).not.toContain("the store exploded");
    });
 });
 

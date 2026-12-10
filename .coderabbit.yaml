@@ -2,35 +2,92 @@
 #
 # CodeRabbit review settings for malloydata/publisher.
 # Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
-# Reviews are advisory and on request only: nothing here approves, blocks or requests
-# changes on a PR, and nothing reviews a PR until someone asks.
+# Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
+#
+# CodeRabbit reviews a pull request on its own when it opens ready or is marked ready (a
+# draft counts from then), and again on every push. Comment `@coderabbitai full review`
+# to review the whole pull request again.
 
 language: en-US
 
-reviews:
-  profile: chill
+# The voice of every review comment.
+# This changes wording only; how much is posted is set by `profile` and the `**` instruction.
+tone_instructions: >-
+  Crisp and clear. Start each comment with Must fix (blocking), Nit or Follow-up, then
+  introduced, made worse or pre-existing. Cite file and line; give the failure and the fix.
 
-  # The PR description is the author's: the title and body drive the release, so the
-  # summary goes in CodeRabbit's walkthrough comment instead of being appended to it.
-  high_level_summary: false
+reviews:
+  # assertive: every finding is posted inline, whatever its severity. chill moves
+  # lower-priority findings into collapsed sections, and quiet posts only Critical and
+  # Major inline.
+  profile: assertive
+
+  # A summary that opens with a verdict, so the outcome is clear at a glance (REVIEW.md,
+  # "The summary"). The PR description is the author's: the title and body drive the
+  # release, so the summary goes in CodeRabbit's walkthrough comment, never into it.
+  high_level_summary: true
   high_level_summary_in_walkthrough: true
+  high_level_summary_instructions: >-
+    The summary is written from the change itself, before the review's inline comments
+    exist, so it neither counts nor quotes them. First line: "No blockers. Ship it." when
+    nothing in the change breaks, loses data, leaks or misleads if it ships; "Needs
+    changes before merge", naming what, when something does; or "Needs a closer look",
+    naming the question the change raises and where to look. Then short bullets: what the
+    pull request does, in two sentences; the run modes and public surfaces it touches;
+    whether it is breaking, with its `!` title and deprecation path; decisions that are
+    hard to undo; anything done notably well; and, when the `@malloydata/*` version
+    changes, a short "Malloy upgrade" list of what changed between the two versions that
+    could affect packages. List a check to run only when the change needs one that CI
+    does not already run. No file-by-file restatement of the diff.
 
   in_progress_fortune: false
   poem: false
   auto_apply_labels: false
   auto_assign_reviewers: false
 
+  # Keep the comments and the walkthrough to what the author acts on: no "Prompt for
+  # AI agents" block in each comment, no effort score or label suggestions, and no
+  # offer to generate tests. Sequence diagrams stay on: they show how a change moves
+  # through the code, which is the hard part of reviewing a read path or a workflow.
+  # The walkthrough is open, not folded, so its summary is read; the review details
+  # inside it stay collapsed and show which guidelines and files a review used. Status
+  # messages stay on: when a review is skipped or paused, the walkthrough says why.
+  enable_prompt_for_ai_agents: false
+  sequence_diagrams: true
+  estimate_code_review_effort: false
+  suggested_labels: false
+  collapse_walkthrough: false
+  review_status: true
+  review_details: true
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    # These push commits to the pull request's branch from a walkthrough checkbox; changes
+    # here are made by the author.
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
   # Advisory only: never approve or request changes, and never fail a commit status.
   auto_approvals:
     enabled: false
   fail_commit_status: false
 
-  # No automatic reviews: CodeRabbit reviews a PR only when someone comments
-  # `@coderabbitai review` (new commits since its last review) or
-  # `@coderabbitai full review` (the whole PR), draft or not.
+  # A pull request into the default branch is reviewed once, when it opens ready or is
+  # marked ready, and then pauses: a later push is not reviewed until a person comments
+  # `@coderabbitai review` (one more review) or `@coderabbitai resume` (review again,
+  # pausing after the next reviewed commit). Reviewing every push turned each fix for a
+  # finding into another round. (With `auto_incremental_review: false` CodeRabbit
+  # reviews only the first open, so a pull request opened as a draft and marked ready
+  # later was never reviewed; the pause keeps that case covered.)
   auto_review:
-    enabled: false
-    auto_incremental_review: false
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 1
 
   # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
   # the whole review with "Consumption pre-merge execution is not available yet". The
@@ -48,55 +105,298 @@ reviews:
     - "!**/package-lock.json"
     - "!**/vendor/**"
     - "!**/*.min.js"
-    - "!packages/sdk/src/client/**"
     - "!packages/server/src/service/skills/skills_bundle.json"
     - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
     - "!packages/server/tests/goldens/**"
-    - "!changelog/RELEASE_NOTES.md"
+    # Release output: changesets, release notes and changelogs are written for the release
+    # and checked by the Release workflow, not reviewed here.
+    - "!.changeset/**"
+    - "!changelog/**"
+    - "!**/CHANGELOG.md"
     - "!**/*.parquet"
     - "!**/*.xlsx"
     - "!**/*.gif"
     - "!**/*.png"
 
+  # Short, path-scoped rules: the invariant that holds in that code, and what to flag.
+  # REVIEW.md holds the full method (labels, what is worth a comment, what not to report).
   path_instructions:
+    - path: "**"
+      instructions: >-
+        Follow REVIEW.md: a label and origin on every comment, and the always-check rules.
+        Post every finding as an inline comment on the line it concerns, including nits and
+        follow-ups; when that line is outside the diff, where GitHub cannot anchor a comment,
+        put it in the review body with the file and line. The summary does not replace
+        either. Publisher runs as a local server, a
+        standalone deployment behind a gateway, and a worker driven by a control plane such
+        as Credible's; name the mode a finding affects. The Malloy language, compiler,
+        dialects and database connections are upstream in malloydata/malloy. AGENTS.md files
+        document Publisher for agents that use it, not rules for this repository. Plans and
+        designs for upcoming work live in `docs/`, each with a status line at the top
+        (proposed, decided, plan of record, shipped); when a pull request implements part of
+        one, read it and say where the change departs from it. This repository is public:
+        flag any customer, tenant or private name.
     - path: "packages/server/src/**/*.ts"
       instructions: >-
-        Read a server setting with `settings.get("<key>")`. Flag any read of `process.env`,
-        `process.argv` or the config file outside `src/settings`, the specs and the test
-        helpers. A variable Publisher reads but does not own goes through `externalEnv()`
-        (declared in `src/settings/external.ts`), and a `${VAR}` the config file names is
-        read with `referencedVariable()`. Publisher does not authenticate anyone: its access
-        controls hold only behind the gateway (docs/security-posture.md), so do not suggest
-        adding authentication inside Publisher.
+        The server has one mechanism for each concern (REVIEW.md, "Always check"): errors in
+        `errors.ts` with an `ERROR_TABLE` row; `errorCodeOf` and `redactSensitive` in logs;
+        `lazyCounter`/`lazyHistogram` with low-cardinality labels; `path_safety.ts` for
+        paths; `quoteIdentifier`/`escapeSQL` for SQL; `settings.get`, `externalEnv()` and
+        `referencedVariable()` for configuration. Flag code that goes around one. Work that
+        grows with a model runs in the package load worker, which holds no native state and
+        reaches connections through `package_load/protocol.ts`. Publisher authenticates no
+        one; its access controls hold behind the gateway (docs/security-posture.md).
+    - path: "packages/server/src/service/{dialects/**,connection*.ts}"
+      instructions: >-
+        Maps a connection's configuration onto the upstream `@malloydata/db-*` classes and
+        adds DuckDB attaches, DuckLake, MotherDuck and storage destinations; the driver,
+        dialect and query execution are upstream. Flag a connection secret that reaches a
+        log line or an API response.
+    - path: "{package.json,packages/*/package.json,patches/**}"
+      instructions: >-
+        When the diff changes the `@malloydata/*` version (Publisher pins the compiler and
+        every `db-*` connection together), compare the old and new versions in
+        malloydata/malloy: the GitHub releases and `CHANGELOG.md` between the two `vX.Y.Z`
+        tags (breaking entries are marked `*`) and the compare view. Give a heads-up,
+        labelled Follow-up and never blocking, for each change that can reach a Publisher
+        user: new syntax or reserved words; compiler or SQL changes for a dialect Publisher
+        serves; an experimental feature (`##! experimental.<name>`) promoted, renamed or
+        removed; annotations or render tags parsed differently; a deprecated API Publisher
+        calls; and anything that makes a package that loaded on the old version fail or
+        warn on the new one, which RELEASING.md counts as breaking. A patch in `patches/`
+        names the old version and needs regenerating or dropping.
+    - path: "patches/**"
+      instructions: >-
+        A patch to an upstream package's built output: it names the exact pinned version and
+        is listed in `patchedDependencies`. Say whether the fix belongs upstream, so the
+        patch can go.
     - path: "packages/server/src/settings/registry/**"
       instructions: >-
-        A setting's key gives every name: the variable is `PUBLISHER_` plus the key in upper
-        snake case, the flag is `--` plus the key in kebab case (a boolean also gets `--no-`),
-        and the file key is the key. Flag a name chosen by hand. `aliases` is only for a
-        name that already shipped in a release. A `secret: true` setting has no flag, is
-        never logged, and in the file must be a whole `${VAR}` reference. A changed setting
-        needs `docs/configuration.md` and `publisher.config.json.example` regenerated
-        (`bun run generate-settings-reference`), and a new flag that takes a value needs
-        adding to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`.
-    - path: ".changeset/**"
+        The key gives every name: variable `PUBLISHER_` + UPPER_SNAKE, flag `--kebab-case`
+        (`--no-` for booleans), file key = key. Flag a hand-chosen name, an alias for a name
+        that never shipped, and a `secret: true` setting with a flag or a file value that is
+        not a whole `${VAR}`. A flag that takes a value also goes in `SERVER_VALUE_FLAGS`
+        (`packages/create-malloy-package/src/scaffold.ts`).
+    - path: "packages/server/src/storage/migrations/**"
       instructions: >-
-        A changeset's level is `patch`, even for a feature, unless the PR title has `!`;
-        then it is `minor` and its note is the migration step. Flag a `minor` or `major`
-        level on a PR whose title has no `!`.
+        Forward-only (docs/migrations.md). Flag an edit to a shipped migration (every store
+        that applied it refuses to start with PUBLISHER_STORE_MIGRATION_CHANGED), and
+        `compatibleWithPrior: true` on a change the previous release cannot read and write: a
+        rename, a dropped or retyped column it reads, a column it must write. `guards.ts` is
+        frozen; DuckDB's `ADD COLUMN` takes no constraint.
+    - path: "{api-doc.yaml,api-doc.v1.yaml,admin-api-doc.yaml}"
+      instructions: >-
+        `api-doc.yaml` is the source of truth for the served REST API; the server's types and
+        the SDK and CLI clients are generated from it at build time. Resources live under
+        `/environments`; flag a new `/projects` path. Flag a removed or renamed endpoint,
+        field or parameter, a changed default, or a changed status for a succeeding request,
+        without a `!` title. `api-doc.v1.yaml` is the planned v1 API, not
+        served yet.
+    - path: "packages/server/src/{controller/**,routes/**,server*.ts}"
+      instructions: >-
+        Every route is in `api-doc.yaml`. The `/projects/...` routes (`server-old.ts`) are
+        deprecated aliases with no spec and no header, kept for old clients such as
+        `@malloydata/db-publisher`: flag a new `/projects` route or caller, and an
+        `/environments` change its alias no longer mirrors. Errors go through `errors.ts`;
+        a long request observes `disconnectSignal`.
+    - path: "packages/server/src/mcp/**"
+      instructions: >-
+        MCP tools are a public API: a removed or renamed tool or argument, or a changed
+        default, is breaking. `get_context`'s response shape matches a hosted Malloy
+        retrieval API (docs/ai-agents.md): flag any change but an added optional field. A
+        deprecated tool or argument keeps working, names its replacement in its description,
+        and is counted with `recordDeprecatedUsage`.
+    - path: "packages/server/src/service/{duckdb_*.ts,dialects/**,catalog_admin.ts,connection.ts,materialization/run/**}"
+      instructions: >-
+        Caller SQL and model text run in DuckDB. Flag a `DuckDBConnection`, `ATTACH`,
+        `LOAD`, `INSTALL` or `CREATE SECRET` outside the lockdown options in
+        `duckdb_lockdown.ts`, and a capability set in `setupSQL` instead of the normalized
+        options.
+    - path: "packages/server/src/service/materialization/**"
+      instructions: >-
+        Standalone, the opt-in scheduler drives one-phase builds. Under a control plane the
+        host drives two-phase builds, the scheduler stays off and skips packages with a
+        `manifestLocation`, `forceRefresh` does nothing and `reseed` rebuilds
+        (docs/materialization.md). Flag a change that lets the scheduler or a local run act
+        on a host-driven package. Deleting a materialization removes records, not tables.
+    - path: "packages/server/src/retrieval/**"
+      instructions: >-
+        LLM calls go through `llm/llm_calls.ts` (pooled, budgeted). A provider error degrades
+        the answer rather than failing the request or the build, and reaches a caller only
+        through `publicMessage`. Flag results that depend on the order calls complete in. A
+        prompt or ranking change moves the retrieval replay snapshots, which the review does
+        not see: ask which answers changed.
+    - path: "packages/server/src/{health.ts,query_concurrency.ts,storage/duckdb/run_lease.ts}"
+      instructions: >-
+        Shutdown order in `health.ts` is load-bearing: readiness fails, work drains, servers
+        close, the logger closes last; a new listener joins `otherServers`. A materialization
+        run renews its lease (`run_lease.ts`); one that stops renewing may be swept as
+        abandoned.
+    - path: "packages/sdk/**"
+      instructions: >-
+        Published as `@malloy-publisher/sdk` and embedded by other applications. Removing or
+        renaming an export or prop, or changing a default, is breaking; the old one stays,
+        marked `@deprecated`. Flag the dashboard, explorer or renderer imported into
+        `client-entry.ts` or `text-entry.ts`, and data fetching that skips
+        `useQueryWithApiError`/`useMutationWithApiError` or drops the query's `signal`.
+    - path: "{packages/cli/**,packages/create-malloy-package/**}"
+      instructions: >-
+        Commands and flags are public: an old flag keeps working and warns. The scaffolder's
+        templates are copied into users' projects: flag a deprecated key, annotation or
+        setting name in them.
+    - path: "examples/**"
+      instructions: >-
+        Ships: a release serves the bundled examples at its own tag, and users copy them.
+        Flag a deprecated key, annotation or API, or anything that makes an example load with
+        a warning.
+    - path: "{skills/**,manifests/**,packages/skills/**}"
+      instructions: >-
+        Skills ship through npm, MCP prompts and `.claude/skills/`;
+        `manifests/publisher-local.json` decides which. Flag a shared skill that names a
+        tool, annotation or command this server lacks, and any `credible-*` skill.
+        Registration, references, description length and the bundle are checked in CI.
+    - path: ".github/workflows/**"
+      instructions: >-
+        A workflow on `pull_request_target` or `workflow_run` holds a write token: flag one
+        that checks out or runs a pull request's code. Flag broad `permissions:` and a
+        third-party action not pinned to a full commit SHA.
+    - path: "docs/**"
+      instructions: >-
+        Docs are where plans and designs for implementation are written, as well as user
+        documentation. For a plan or design: check its claims about current behavior against
+        the code at this commit, that its status line is accurate, and that it agrees with the
+        docs and contracts it cites (RELEASING.md's breaking rules, api-doc.yaml); flag a step
+        that would break a shipped contract without saying so, and a decision left open that
+        the plan depends on. For user documentation: flag behavior it describes that the code
+        does not have.
+    - path: "{**/*.spec.*,**/*.test.*,**/tests/**,e2e/**,hammer/**,packages/server/k6-tests/**}"
+      instructions: >-
+        Test and benchmark code, which does not ship. Flag a test that cannot fail, passes
+        for the wrong reason, or is flaky (timing, ordering, shared state, real network).
 
-# Only malloydata members can start a review or talk to CodeRabbit in a comment (this
-# repository is public), and it replies only when tagged. Nothing in this file can turn
-# off a review a member asks for; removing the repository from the CodeRabbit App does.
+  # CI lints and formats (`build.yml`, "Lint and check formatting": ESLint, Prettier and
+  # the typecheck), so CodeRabbit runs no linter of its own on top: ESLint also cannot
+  # resolve the configs' plugins in CodeRabbit's sandbox, and Biome and oxc apply their
+  # own rules. markdownlint, Vale and LanguageTool flag prose style the docs do not
+  # follow. actionlint, ShellCheck and the secret and dependency scanners stay on.
+  tools:
+    # CodeRabbit would wait for CI to finish to read its results. Publisher's checks run
+    # longer than it waits, so every review hit the timeout and skipped them anyway; CI
+    # failures are on the pull request's Checks tab. The review starts without waiting.
+    github-checks:
+      enabled: false
+    eslint:
+      enabled: false
+    biome:
+      enabled: false
+    oxc:
+      enabled: false
+    markdownlint:
+      enabled: false
+    vale:
+      enabled: false
+    languagetool:
+      enabled: false
+
+# Anyone can ask for a review or talk to CodeRabbit in a comment: most people who open pull requests here
+# are repository collaborators rather than malloydata organization members, and CodeRabbit
+# can only allow organization members or everyone. It replies only when tagged.
 chat:
   art: false
-  allow_non_org_members: false
+  allow_non_org_members: true
   auto_reply: false
 
 knowledge_base:
+  web_search:
+    enabled: true
+  # Each design doc below is mapped on purpose to the code it governs (`applyTo`), so a
+  # review reads only the docs for the files a pull request changes. That keeps reviews
+  # fast and inside CodeRabbit's per-review limit on guideline text; a doc listed
+  # without `applyTo` would be read for every file.
+  #
+  # CLAUDE.md and AGENTS.md are read by default (the root AGENTS.md is user
+  # documentation; the `**` path instruction above says so); these add to them. Only
+  # docs that describe what ships are listed. Plans such as docs/publisher-v1.md describe
+  # intended behavior and run to hundreds of kilobytes, so they are read when a pull
+  # request implements one (the `**` and `docs/**` instructions say so) rather than
+  # mapped here. docs/materialization.md is too long to read whole, so its deployment
+  # rules are a path instruction instead.
   code_guidelines:
     enabled: true
     filePatterns:
-      - "**/AGENTS.md"
-      - "**/CLAUDE.md"
       - "CONTRIBUTING.md"
       - "RELEASING.md"
+      # The CI and release guide, for changes to the workflows it describes.
+      - files: ".github/workflows/CONTEXT.md"
+        applyTo: ".github/workflows/**"
+      # How Malloy, the server, the Console and the SDK fit together.
+      - files: "docs/architecture.md"
+        applyTo: "packages/**,examples/**,skills/**"
+      # Who Publisher trusts, and what holds only behind a gateway.
+      - files: "docs/security-posture.md"
+        applyTo: "packages/server/src/**"
+      # The served REST API (/api/v0) and the server's lifecycle and probes.
+      - files: "docs/api-overview.md"
+        applyTo: "packages/server/src/controller/**,packages/server/src/routes/**,packages/server/src/server*.ts,api-doc.yaml,admin-api-doc.yaml"
+      - files: "docs/deployment.md"
+        applyTo: "packages/server/src/health.ts,packages/server/src/main_server.ts,packages/server/src/server.ts"
+      # The package format authors write: publisher.json, versions and annotations.
+      - files: "docs/packages.md,docs/package-versions.md"
+        applyTo: "packages/server/src/service/package*.ts,packages/server/src/service/package_sources/**,packages/server/src/service/versions/**,packages/server/src/service/deprecated/**"
+      - files: "docs/annotation-rules.md"
+        applyTo: "packages/server/src/service/annotation_reader.ts,packages/server/src/service/deprecated/**"
+      # MCP tools and retrieval, including the get_context shape shared with the hosted API.
+      - files: "docs/ai-agents.md"
+        applyTo: "packages/server/src/mcp/**,packages/server/src/retrieval/**"
+      - files: "docs/access-record.md"
+        applyTo: "packages/server/src/service/access_record*.ts"
+      - files: "docs/classification.md"
+        applyTo: "packages/server/src/service/classification*.ts"
+      - files: "docs/console.md"
+        applyTo: "packages/app/**"
+      # Each published package's own README, for changes to that package.
+      - files: "packages/sdk/README.md"
+        applyTo: "packages/sdk/**"
+      - files: "packages/cli/README.md"
+        applyTo: "packages/cli/**"
+      - files: "packages/create-malloy-package/README.md"
+        applyTo: "packages/create-malloy-package/**"
+      # The store: forward-only migrations, and every file the server writes under its root.
+      - files: "docs/migrations.md,docs/local-state.md"
+        applyTo: "packages/server/src/storage/**,packages/server/src/package_load/**"
+      - files: "docs/connections.md"
+        applyTo: "packages/server/src/service/connection*.ts,packages/server/src/service/dialects/**"
+      - files: "docs/ducklake.md"
+        applyTo: "packages/server/src/service/dialects/ducklake*.ts"
+      - files: "docs/extracts.md"
+        applyTo: "packages/server/src/service/extracts/**"
+      # Who may query, and which rows.
+      - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md,packages/server/src/service/governance/ir/README.md"
+        applyTo: "packages/server/src/service/governance/**,packages/server/src/service/authorize*.ts,packages/server/src/service/given*.ts,packages/server/src/service/secure_givens.ts,packages/server/src/service/composite_row_filter.ts,packages/server/src/service/caller_joins.ts"
+      - files: "docs/authorize-bypass-deployment.md"
+        applyTo: "packages/server/src/authorize_bypass_header.ts"
+      # Materialization's domain model of record (its rules are also ESLint allowlists).
+      - files: "packages/server/src/service/materialization/README.md"
+        applyTo: "packages/server/src/service/materialization/**"
+      - files: "docs/reports.md"
+        applyTo: "packages/server/src/controller/report*.ts,packages/server/src/routes/report*.ts,packages/server/src/mcp/tools/report*.ts,packages/server/src/service/legacy_report_views.ts,packages/server/src/service/report*.ts"
+      - files: "docs/theming.md"
+        applyTo: "packages/sdk/src/theme/**"
+      # Malloy's own architecture guide (dialects, database adapters, the two-phase
+      # compiler), for the server code that drives them. Read from malloydata/malloy,
+      # where the CodeRabbit App is also installed.
+      - files: "malloydata/malloy:CONTEXT.md"
+        applyTo: "packages/server/src/service/**,packages/server/src/package_load/**"
+  # The upstream repository, so a change can be checked against the code it calls.
+  linked_repositories:
+    - repository: "malloydata/malloy"
+      instructions: >-
+        Upstream of Publisher. Holds the Malloy language and compiler
+        (packages/malloy, SQL generation per dialect in packages/malloy/src/dialect), the
+        database connections (packages/malloy-db-bigquery, -snowflake, -postgres, -duckdb,
+        -mysql, -trino, -databricks, -sqlserver, -publisher), the renderer
+        (packages/malloy-render) and the tag, filter and malloy-sql libraries. Publisher
+        depends on these as the @malloydata/* npm packages, pinned together at one version
+        in packages/server/package.json. When a Publisher change calls into them, check the
+        upstream signature and behavior at that version; when a problem is in them, it is
+        fixed upstream and picked up by a version bump, not worked around in Publisher.

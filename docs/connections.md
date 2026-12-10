@@ -301,7 +301,9 @@ there, and one bad entry must not take an environment offline.
 A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
 connection is built inside that connection's catalog, where the connection reads it:
 a bare `name=` in the catalog's `main`, a qualified one in `main` or a
-`readableSchemas` schema. The connection's serve attach is read-only, so its build,
+`readableSchemas` schema. Publisher builds into `main` when asked, but a host may
+refuse `main` as a build target and keep built tables in a schema of its own,
+leaving `main` to users' own tables. The connection's serve attach is read-only, so its build,
 the ownership mark that follows it and a drop of its tables run on a session of
 their own that holds the catalog read-write. That session attaches with the
 **catalog and storage credentials of the storage destination over the same
@@ -689,7 +691,9 @@ When a package load reads a schema while its database has no room (this server's
 the connection are all taken, or the database answers too many connections, out of shared
 memory, starting up, shutting down or in recovery, or a statement timeout), or the session is
 lost or the connect refused or timed out, the whole package fails to load with a
-`database_busy` 503, its models on other connections included. A package that is already
+503, its models on other connections included: `reason` `CONNECTION_POOL_EXHAUSTED` when this server's
+sessions for the connection were all taken, `DATABASE_BUSY` otherwise (the load's status is `database_busy`
+either way). A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
 A statement timeout shorter than the schema read never passes, so size it above that read.
 
@@ -713,7 +717,7 @@ or a managed database's failover.
   the bind applies nothing, so the tables bound before keep serving rather than answering live,
   and the whole bind is tried again (a new bind of a different manifest, not a retry, starts a window of its own). A
   refusable bind (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`)
-  answers 503 `MANIFEST_BIND_FAILED` with `Retry-After` instead, with nothing applied, and is the
+  answers 503 `MANIFEST_UNAVAILABLE` with `Retry-After` instead, with nothing applied, and is the
   caller's to send again. A table served live now binds as before, answering live until a read
   of it succeeds.
 - A configured package's **boot publish** (the first load outside watch mode), from a local

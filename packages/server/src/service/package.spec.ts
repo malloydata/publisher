@@ -707,7 +707,17 @@ describe("service/package", () => {
       });
    });
 
+   // The deprecated inline field, on the package's metadata only while
+   // PUBLISHER_PACKAGE_INLINE_FIELDS is on.
    describe("secureGivens", () => {
+      let restoreInline: () => void = () => {};
+      beforeEach(() => {
+         restoreInline = installSettings({
+            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
+         }).restore;
+      });
+      afterEach(() => restoreInline());
+
       const stubModel = (
          modelPath: string,
          givens: { name: string; type: string; secure?: boolean }[],

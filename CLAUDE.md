@@ -13,7 +13,7 @@ A PR's title sets how it releases. Write a conventional title (`fix(server): …
 
 ## CodeRabbit
 
-CodeRabbit reviews a PR only when a malloydata member asks, with a `@coderabbitai review` or `@coderabbitai full review` comment ([.coderabbit.yaml](.coderabbit.yaml)). Asking is a person's call: an agent never posts an `@coderabbitai` command on a PR or issue, and does not change `.coderabbit.yaml` to turn automatic reviews back on. When a review has run, answer each of its comments like any other reviewer's: fix it, or reply with why not.
+CodeRabbit reviews a PR into `main` once, when it opens ready or is marked ready, then pauses: later pushes are not reviewed ([.coderabbit.yaml](.coderabbit.yaml)). A person can comment `@coderabbitai review` for one more review, `@coderabbitai full review` for the whole PR again, or `@coderabbitai resume` to review the next push. Asking is a person's call: an agent never posts an `@coderabbitai` command on a PR or issue. When a review has run, answer each of its comments like any other reviewer's: fix it, or reply with why not.
 
 ## Adding or changing a setting
 

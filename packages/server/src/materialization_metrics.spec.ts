@@ -92,7 +92,13 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
-import { invalidCodes, parseCodes } from "./service/annotation_placement";
+import {
+   deprecatedRouteCodes,
+   invalidCodes,
+   ownedTagCodes,
+   parseCodes,
+} from "./service/annotation_placement";
+import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/annotation_reader";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -295,7 +301,7 @@ describe("materialization_metrics", () => {
       ]);
    });
 
-   it("labels an annotation finding by outcome in the warning suffixes' words", async () => {
+   it("labels an annotation finding by its severity", async () => {
       recordAnnotationFindings([
          { code: "persist-unknown-key", severity: "error" },
          { code: "persist-not-built", severity: "warn" },
@@ -303,20 +309,20 @@ describe("materialization_metrics", () => {
       expect(
          await harness.collectAttributes("publisher_annotation_findings_total"),
       ).toEqual([
-         { code: "persist-unknown-key", outcome: "invalid" },
-         { code: "persist-not-built", outcome: "not_built" },
+         { code: "persist-unknown-key", severity: "error" },
+         { code: "persist-not-built", severity: "warn" },
       ]);
    });
 
    it("counts drop-table outcomes by tier and occasion, and connection-digest skips", async () => {
       recordDropTables("success", "extract", "caller");
-      recordDropTables("failure", "database", "reclaim");
+      recordDropTables("failed", "database", "reclaim");
       recordConnectionDigestSkipped();
 
       expect(
          await harness.collectCounter(
             "publisher_materialization_drop_tables_total",
-            { outcome: "failure", tier: "database", occasion: "reclaim" },
+            { outcome: "failed", tier: "database", occasion: "reclaim" },
          ),
       ).toBe(1);
       expect(
@@ -360,7 +366,7 @@ describe("materialization_metrics", () => {
    });
 
    it("counts serving's binds by scope, outcome and reason", async () => {
-      recordManifestBind("success");
+      recordManifestBind("bound");
       recordManifestBind("timeout");
       recordSourceBound();
       recordSourceBound();
@@ -368,7 +374,7 @@ describe("materialization_metrics", () => {
       const bind = (labels: Record<string, string>) =>
          harness.collectCounter("publisher_served_copy_bind_total", labels);
       expect(
-         await bind({ scope: "manifest", outcome: "success", reason: "none" }),
+         await bind({ scope: "manifest", outcome: "bound", reason: "none" }),
       ).toBe(1);
       expect(
          await bind({ scope: "manifest", outcome: "timeout", reason: "none" }),
@@ -386,13 +392,13 @@ describe("materialization_metrics", () => {
    });
 
    it("counts eligibility refusals", async () => {
-      recordEligibilityRefused("given");
+      recordEligibilityRefused("reads_given");
       recordEligibilityRefused("free_parameter");
 
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
-            { reason: "given" },
+            { reason: "reads_given" },
          ),
       ).toBe(1);
    });
@@ -587,7 +593,6 @@ describe("the routing and bind label vocabularies", () => {
          "ROW_LEVEL_GATE",
          "GRAIN_TOO_COARSE",
          "TIME_ZONE",
-         "CROSS_CONNECTION",
          "COUNT_SEMANTICS",
          "COMPARISON_SEMANTICS",
          "STALE",
@@ -598,12 +603,11 @@ describe("the routing and bind label vocabularies", () => {
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {
       expect([...BIND_SCOPES]).toEqual(["manifest", "source"]);
       expect([...BIND_OUTCOMES]).toEqual([
-         "success",
-         "failure",
-         "timeout",
-         "unchanged",
          "bound",
          "declined",
+         "failed",
+         "timeout",
+         "unchanged",
       ]);
       expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
@@ -755,8 +759,8 @@ describe("labels filled from runtime values", () => {
          await harness.collectAttributes("publisher_annotation_findings_total"),
       ).toEqual(
          expect.arrayContaining([
-            { code: "persist-unknown-key", outcome: "invalid" },
-            { code: "other", outcome: "not_built" },
+            { code: "persist-unknown-key", severity: "error" },
+            { code: "other", severity: "warn" },
          ]),
       );
    });
@@ -832,7 +836,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
 
    it("counts rebinds by trigger and outcome", async () => {
       recordRebind("store", "success");
-      recordRebind("catalog", "failure");
+      recordRebind("catalog", "failed");
       expect(
          await harness.collectAttributes(
             "publisher_materialization_rebind_total",
@@ -840,7 +844,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       ).toEqual(
          expect.arrayContaining([
             { trigger: "store", outcome: "success" },
-            { trigger: "catalog", outcome: "failure" },
+            { trigger: "catalog", outcome: "failed" },
          ]),
       );
    });
@@ -988,11 +992,11 @@ describe("one served-copy outcome per source per compile", () => {
 // is `<family>-<words>`, written as a string literal or, where pinned, built
 // by a template.
 const CODE_FAMILY =
-   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column)";
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column|incremental)";
 
-/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks and the planners. */
+/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note|filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1010,22 +1014,23 @@ const PLAN_WARNING =
  * ANNOTATION_FINDING_CODES.
  */
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
-   "persist-incremental-shared-address": SET_ASIDE,
-   "deprecated-filter-annotation": DEPRECATION,
+   "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,
    "materialization-table-incompatible": SERVE_VERDICT,
    "materialization-summary": "the summary line `check` prints, not a warning",
-   "persist-incremental-late-rows": RUN_CHECK,
-   "persist-incremental-merge-key-not-unique": RUN_CHECK,
-   "persist-incremental-check-failed": RUN_CHECK,
+   "incremental-late-rows": RUN_CHECK,
+   "incremental-merge-key-not-unique": RUN_CHECK,
+   "incremental-check-failed": RUN_CHECK,
    "materialize-extension-generation-unproven": RUN_CHECK,
    "persist-reads-current-time": BOUND,
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "materialization-plan-rederive-failed":
+      "a re-derivation of the build plan a run asked for that failed",
 };
 
 /**
@@ -1045,6 +1050,12 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
       invalidCodes(),
    "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
+   "service/annotation_reader.ts: `deprecated-${word}`":
+      deprecatedRouteCodes().filter((c) => c.startsWith("deprecated-")),
+   "service/annotation_reader.ts: `${word}-retired`":
+      deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
+   'service/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
+      ownedTagCodes().filter((c) => c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE),
 };
 
 /** The words after a listed code's family, for a template outside the producers. */
