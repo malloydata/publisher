@@ -3,8 +3,11 @@
 
 import type { LoadInputsResult } from "../package_load/protocol";
 import {
+   contractForms,
    inferredContractsOf,
    inputRowsOf,
+   type ContractForms,
+   type PackageLoadInputs,
    type InferredContractWire,
    type InputRowWire,
    type VersionContract,
@@ -725,6 +728,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private refreshesUpstreamSchemas = false;
    /** What this load captured of the version's input contracts (docs/inputs.md). */
    private inputs: LoadInputsResult | undefined;
+   /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
+   private capturedContract = false;
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -1423,6 +1428,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * bound, and a reader of a target reads the managed connection.
           */
          extracts?: ExtractEnvironment;
+         /**
+          * The version's input contract (docs/inputs.md, §2): the stored one
+          * to load with, or whether to capture one. Absent, a published
+          * version's load captures one.
+          */
+         inputs?: PackageLoadInputs;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1447,6 +1458,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.database,
                   options.refreshSchemas === true,
                   options.extracts,
+                  options.inputs,
                ),
             ),
       );
@@ -1463,6 +1475,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
       extracts?: ExtractEnvironment,
+      inputs?: PackageLoadInputs,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1498,6 +1511,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             versionId,
             database,
             refreshSchemas,
+            inputs,
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
@@ -1954,8 +1968,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
+      inputs?: PackageLoadInputs,
    ): Promise<Package> {
       const pool = getPackageLoadPool();
+      // A published version captures its contract unless it has one, or its
+      // caller says not to (docs/inputs.md, §2).
+      const capture =
+         versionId !== undefined &&
+         inputs?.contract === undefined &&
+         inputs?.capture !== false;
       const dispatchTime = performance.now();
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
       const workerOutcome = loadOutcomeOrThrow(
@@ -1975,7 +1996,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
             // A published version's inferred contract, captured from what
             // this compile reads (docs/inputs.md, §2).
-            ...(versionId !== undefined ? { inputs: { capture: true } } : {}),
+            ...(capture ? { inputs: { capture: true } } : {}),
             adoptExtracts: true,
          }),
       );
@@ -2140,7 +2161,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
-      pkg.inputs = outcome.inputs;
+      pkg.inputs = inputs?.contract
+         ? { contract: inputs.contract }
+         : outcome.inputs;
+      pkg.capturedContract = outcome.inputs?.contract !== undefined;
       if (outcome.inputs?.captureError !== undefined) {
          logger.warn("A published version's input contract was not captured", {
             packageName,
@@ -2292,13 +2316,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public inputsAnswer(): {
       inferredContracts?: InferredContractWire[];
       inputs?: InputRowWire[];
+      contract?: ContractForms;
    } {
       const contract = this.getInputContract();
       if (!contract) return {};
       return {
          inferredContracts: inferredContractsOf(contract),
          inputs: inputRowsOf(contract),
+         // The load that captured it returns it in both forms, for a host
+         // to keep (docs/inputs.md, §2).
+         ...(this.capturedContract
+            ? { contract: contractForms(contract) }
+            : {}),
       };
+   }
+
+   /** Whether this load captured its contract (a strict load), rather than being handed one. */
+   public capturedInputContract(): boolean {
+      return this.capturedContract;
    }
 
    public getVersionId(): string | undefined {

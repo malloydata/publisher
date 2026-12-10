@@ -8,6 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -634,6 +635,12 @@ function registerPackageRoutes(
             req.params.packageName,
             reload,
             versionRefOf(req),
+            {
+               strict: booleanParam(req, "strict"),
+               contractLocation: requestContractLocation(
+                  req.query.contractLocation,
+               ),
+            },
          );
       }),
    );

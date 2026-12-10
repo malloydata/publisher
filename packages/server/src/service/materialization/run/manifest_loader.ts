@@ -124,7 +124,7 @@ function parseBucketUri(
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
  * so for one the digest covers the decompressed bytes.
  */
-async function readManifestBytes(uri: string): Promise<Uint8Array> {
+export async function readManifestBytes(uri: string): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
       gcsClient ??= new Storage();

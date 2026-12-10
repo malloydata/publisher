@@ -11,6 +11,7 @@ import { MaterializationRepository } from "./MaterializationRepository";
 import type { RunLeasePolicy } from "./run_lease";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
+import { VersionContractRepository } from "./VersionContractRepository";
 import { VersionRepository } from "./VersionRepository";
 
 /**
@@ -27,6 +28,7 @@ export function createDuckDBRepository(
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
    const versions = new VersionRepository(db);
+   const contracts = new VersionContractRepository(db);
    const connections = new ConnectionRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const materializations = new MaterializationRepository(db, lease);
@@ -123,6 +125,24 @@ export function createDuckDBRepository(
             versionId,
             manifestPath,
          ),
+      getVersionContract: (environmentId, packageName, versionId) =>
+         contracts.get(environmentId, packageName, versionId),
+      putCapturedVersionContract: (
+         environmentId,
+         packageName,
+         versionId,
+         captured,
+      ) =>
+         contracts.putCaptured(environmentId, packageName, versionId, captured),
+      setVersionContractLocation: (
+         environmentId,
+         packageName,
+         versionId,
+         location,
+      ) =>
+         contracts.setLocation(environmentId, packageName, versionId, location),
+      deleteVersionContract: (environmentId, packageName, versionId) =>
+         contracts.delete(environmentId, packageName, versionId),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
       setVersionRestoreStatus: (

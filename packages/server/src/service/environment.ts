@@ -1,6 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   contractsMalloyText,
+   decodeContract,
+   type PackageLoadInputs,
+} from "./inputs/contract";
+import { readContractLocation } from "./inputs/contract_location";
+import type {
+   StoredVersionContract,
+   VersionContractStore,
+} from "../storage/DatabaseInterface";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    type DigestPeers,
@@ -3467,12 +3477,15 @@ export class Environment {
             packageName: string,
             tx: TransactionQueries,
          ): Promise<void>;
+         /** Where a standalone server keeps its versions' input contracts. */
+         contracts?: VersionContractStore;
       },
    ): VersionService<Package> {
       if (this.versionService && this.boundEnvironmentId === environmentId) {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
+      this.contractStore = hooks.contracts;
       this.versionService = new VersionService<Package>(
          registry,
          environmentId,
@@ -3485,6 +3498,7 @@ export class Environment {
                      versionPath,
                      version,
                      options?.refreshSchemas === true,
+                     options?.contractLocation,
                   ),
                ),
             trackPublish: (packageName, fn) =>
@@ -3533,6 +3547,16 @@ export class Environment {
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
+               // Its contract goes with it.
+               void this.contractStore
+                  ?.deleteVersionContract(environmentId, packageName, versionId)
+                  .catch((error) =>
+                     logger.warn("Could not delete a version's contract", {
+                        packageName,
+                        versionId,
+                        error: errMessage(error),
+                     }),
+                  );
                // A version published again under this id starts unmarked.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
                this.versionDeletedHook?.(packageName, versionId);
@@ -3573,6 +3597,210 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** Where this server keeps its versions' input contracts; none without a store. */
+   private contractStore: VersionContractStore | undefined;
+
+   /**
+    * Record where a version's host keeps its input contract, named on a bind
+    * or a reload (docs/inputs.md, §2): read now, so a location that does not
+    * hold a contract is refused, and read in place of capturing at the
+    * version's next load. A server with no store keeps none.
+    */
+   public async recordVersionContractLocation(
+      packageName: string,
+      versionId: string,
+      location: string,
+   ): Promise<void> {
+      await readContractLocation(location);
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return;
+      await store.setVersionContractLocation(
+         environmentId,
+         packageName,
+         versionId,
+         location,
+      );
+   }
+
+   /**
+    * A host's capture load (docs/inputs.md, §2 and §4): a one-time strict
+    * load of a published version that has no contract yet, from its own
+    * folder, which captures the contract and returns it, in both forms, for
+    * the host to keep and name as `contractLocation` from then on. The
+    * version being served is left as it is. Refused for a version that has a
+    * contract, stored or at a location.
+    */
+   public async captureVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      served: Package,
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      const { versionId } = version;
+      const stored = await this.storedContractOf(packageName, versionId);
+      if (
+         stored?.contractLocation ||
+         stored?.contract ||
+         served.getInputContract()
+      ) {
+         throw new BadRequestError(
+            `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
+         );
+      }
+      const capture = await Package.create(
+         this.environmentName,
+         packageName,
+         served.getPackagePath(),
+         () => this.malloyConfig.malloyConfig,
+         false,
+         {
+            dryRun: true,
+            versionId,
+            extracts: this.extractEnvironment(),
+            refreshSchemas: true,
+            inputs: { capture: true },
+         },
+      );
+      try {
+         const answer = capture.inputsAnswer();
+         if (!answer.contract) {
+            throw new Error(
+               `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,
+            );
+         }
+         await this.keepVersionContract(
+            packageName,
+            version,
+            capture,
+            undefined,
+         );
+         return answer;
+      } finally {
+         await Environment.releasePackageConnections(
+            capture,
+            `capture load of ${packageName} ${versionId}`,
+         );
+      }
+   }
+
+   /**
+    * The input contract a version loads with (docs/inputs.md, §2): the one
+    * its host keeps at a `contractLocation` (named on this placement, or on
+    * an earlier placement, bind or reload), else the one this server stored
+    * for the version's content. With neither, a standalone server's load
+    * captures one; a version a host owns is loaded live, since a worker never
+    * infers a host's contract (the host's capture load does).
+    */
+   private async versionContractFor(
+      packageName: string,
+      version: { versionId: string; hostOwned: boolean; contentHash?: string },
+      contractLocation: string | undefined,
+   ): Promise<{ load: PackageLoadInputs; location?: string }> {
+      const stored = await this.storedContractOf(
+         packageName,
+         version.versionId,
+      );
+      const location =
+         contractLocation ?? stored?.contractLocation ?? undefined;
+      if (location !== undefined) {
+         return {
+            load: { contract: await readContractLocation(location) },
+            location,
+         };
+      }
+      if (
+         stored?.contract &&
+         (version.contentHash === undefined ||
+            stored.contentHash === version.contentHash)
+      ) {
+         try {
+            return {
+               load: { contract: decodeContract(JSON.parse(stored.contract)) },
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's stored contract is unreadable; it is captured again",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  error: errMessage(error),
+               },
+            );
+         }
+      }
+      return { load: { capture: !version.hostOwned } };
+   }
+
+   /** This server's row for the version's contract; none without a store, or on a failed read. */
+   private async storedContractOf(
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionContract | null> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return null;
+      try {
+         return await store.getVersionContract(
+            environmentId,
+            packageName,
+            versionId,
+         );
+      } catch (error) {
+         logger.warn("Could not read a version's stored contract", {
+            packageName,
+            versionId,
+            error: errMessage(error),
+         });
+         return null;
+      }
+   }
+
+   /**
+    * Keep what a version's load settled about its contract: the location its
+    * host named, or, standalone, the contract the load captured, for the
+    * content it was captured from. A failed write is logged: the version
+    * still serves, and its next load captures again.
+    */
+   private async keepVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      loaded: Package,
+      location: string | undefined,
+   ): Promise<void> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return;
+      try {
+         if (location !== undefined) {
+            await store.setVersionContractLocation(
+               environmentId,
+               packageName,
+               version.versionId,
+               location,
+            );
+            return;
+         }
+         const contract = loaded.getInputContract();
+         if (!contract || !loaded.capturedInputContract()) return;
+         await store.putCapturedVersionContract(
+            environmentId,
+            packageName,
+            version.versionId,
+            {
+               contentHash: version.contentHash ?? null,
+               contract: JSON.stringify(contract),
+               contractsMalloy: contractsMalloyText(contract),
+               capturedAt: contract.capturedAt,
+            },
+         );
+      } catch (error) {
+         logger.warn("Could not keep a version's contract", {
+            packageName,
+            versionId: version.versionId,
+            error: errMessage(error),
+         });
+      }
+   }
 
    /**
     * Compile one published version from its own folder. Its files are never
@@ -3587,12 +3815,19 @@ export class Environment {
          manifestPath: string | null;
          sourceLocation: string | null;
          hostOwned: boolean;
+         contentHash?: string;
       },
       refreshSchemas: boolean = false,
+      contractLocation?: string,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
       return withPackageRelativeErrors(versionPath, async () => {
+         const inputs = await this.versionContractFor(
+            packageName,
+            version,
+            contractLocation,
+         );
          // Read the manifest while the version compiles, and compile it
          // once: its models hydrate over the database entries, so the bind
          // below binds them without the reload a bind after a plain load
@@ -3644,7 +3879,14 @@ export class Environment {
                   () => undefined,
                ),
                ...(refreshSchemas ? { refreshSchemas } : {}),
+               inputs: inputs.load,
             },
+         );
+         await this.keepVersionContract(
+            packageName,
+            version,
+            loaded,
+            inputs.location,
          );
          this.attachDeploymentFacts(loaded);
          // The version's serving state lives on its registry row, not in its

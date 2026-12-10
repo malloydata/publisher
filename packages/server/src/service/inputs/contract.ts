@@ -454,3 +454,40 @@ export function inputRowsOf(contract: VersionContract): InputRowWire[] {
       contractOrigin: i.origin,
    }));
 }
+
+/** What a load is handed, or told, about a published version's contract. */
+export interface PackageLoadInputs {
+   /** The stored contract to load with; the load captures none. */
+   contract?: VersionContract;
+   /** False: capture none (a host's version with no contract). */
+   capture?: boolean;
+}
+
+/**
+ * A contract in both forms, as the load that captured it returns it and a
+ * host keeps it at its `contractLocation`: the generated `contracts.malloy`
+ * and the machine form.
+ */
+export interface ContractForms {
+   contractsMalloy: string;
+   /** The {@link VersionContract}, opaque to a host. */
+   machine: { [key: string]: unknown };
+}
+
+/** `contract` in both forms. */
+export function contractForms(contract: VersionContract): ContractForms {
+   return {
+      contractsMalloy: contractsMalloyText(contract),
+      machine: { ...contract },
+   };
+}
+
+/** The machine form a host's stored {@link ContractForms} holds, or {@link ContractUnreadableError}. */
+export function decodeContractForms(raw: unknown): VersionContract {
+   if (!isRecord(raw) || !("machine" in raw)) {
+      throw new ContractUnreadableError(
+         "The contract is unreadable: it is not an object with a `machine` form",
+      );
+   }
+   return decodeContract(raw.machine);
+}

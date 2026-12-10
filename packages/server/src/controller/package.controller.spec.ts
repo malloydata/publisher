@@ -1514,6 +1514,8 @@ describe("PackageController.dryRunPackage", () => {
       verdicts: unknown[] = [],
       summary: (verdicts: unknown[]) => unknown = () => undefined,
    ) => ({
+      // No contract captured: a dry run adds nothing about its inputs.
+      inputsAnswer: () => ({}),
       materialization: () => ({
          previewServeVerdicts: async () => verdicts,
          materializationSummary: (draft: unknown, judged: unknown[]) => {

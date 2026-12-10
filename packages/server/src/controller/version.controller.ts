@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   readContractLocation,
+   requestContractLocation,
+} from "../service/inputs/contract_location";
+import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
@@ -127,12 +131,33 @@ export class VersionController {
       const location = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
+      // Where the version's host keeps its input contract (docs/inputs.md,
+      // §2), read in place of a capture at the version's next load.
+      const contractLocation = request.legacyPatch
+         ? undefined
+         : requestContractLocation(
+              (body as Record<string, unknown> | null | undefined)
+                 ?.contractLocation,
+           );
+      // Read before anything is bound: a location holding no contract is
+      // refused, and binds nothing.
+      if (contractLocation) await readContractLocation(contractLocation);
       const { versions, environment } = await this.service(environmentName);
       const loaded: Package = await versions.setManifest(
          packageName,
          version,
          location as string | null,
       );
+      if (contractLocation) {
+         const boundVersion = loaded.getVersionId();
+         if (boundVersion !== undefined) {
+            await environment.recordVersionContractLocation(
+               packageName,
+               boundVersion,
+               contractLocation,
+            );
+         }
+      }
       return environment.describePackage(loaded);
    }
 
@@ -228,13 +253,13 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation",
+      (key) => key !== "manifestLocation" && key !== "contractLocation",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation`.",
+            "only `manifestLocation` and `contractLocation`.",
       );
    }
    return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");
