@@ -146,21 +146,18 @@ function TestRow({
          <Collapse in={open} unmountOnExit>
             <Stack sx={{ gap: 0.5, px: 2, pb: 1.5, pl: 4.5 }}>
                {r.description && (
-                  <Typography variant="body2">{r.description}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                     {r.description}
+                  </Typography>
                )}
                {r.measure && r.expected && r.actual ? (
-                  <Stack
-                     direction="row"
-                     sx={{ gap: 3, flexWrap: "wrap", alignItems: "baseline" }}
-                  >
-                     <Typography variant="body2">{r.measure}</Typography>
+                  <>
+                     <Detail label="Measure">{r.measure}</Detail>
                      <Detail label="Expected">{r.expected}</Detail>
                      <Detail label="Actual">{r.actual}</Detail>
-                  </Stack>
+                  </>
                ) : (
-                  <Typography variant="body2" color="text.secondary">
-                     {outcome(r)}
-                  </Typography>
+                  <Detail label="Result">{outcome(r)}</Detail>
                )}
                <Detail label="Location">
                   <Box component="span" sx={{ fontFamily: MONO_FONT_FAMILY }}>
@@ -185,11 +182,16 @@ function Detail({
    children: React.ReactNode;
 }) {
    return (
-      <Typography variant="caption" color="text.secondary">
-         <Box component="span" sx={{ fontWeight: 600, mr: 1 }}>
+      <Typography
+         variant="caption"
+         color="text.secondary"
+         component="div"
+         sx={{ display: "grid", gridTemplateColumns: "72px 1fr", gap: 1 }}
+      >
+         <Box component="span" sx={{ fontWeight: 600 }}>
             {label}
          </Box>
-         {children}
+         <Box component="span">{children}</Box>
       </Typography>
    );
 }

@@ -1165,12 +1165,25 @@ describe("the build gate on an extract (D8)", () => {
 
    it("rolls back a delta that breaks a test on the table it extends, and the base keeps serving", async () => {
       const p = planned({ incremental: { watermark: "updated_at" } });
-      const g1 = (await build(p, 1, context(() => ROWS), undefined, [unique]))
-         .entry;
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+            undefined,
+            [unique],
+         )
+      ).entry;
       expect(g1).toBeDefined();
       // A later row repeats id 1: the table the delta would leave fails it.
       const repeat = `SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2026-01-05 00:00:00', 9.90::DECIMAL(12,2))) t(id, updated_at, amount)`;
-      const g2 = await build(p, 2, context(() => repeat), g1, [unique]);
+      const g2 = await build(
+         p,
+         2,
+         context(() => repeat),
+         g1,
+         [unique],
+      );
       expect(g2.entry).toBeUndefined();
       expect(g2.failure).toMatchObject({
          code: "tests_failed",

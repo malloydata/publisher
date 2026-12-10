@@ -455,7 +455,10 @@ const CASES: Array<[string, () => unknown]> = [
       "BuildTestsFailedError",
       () =>
          new BuildTestsFailedError("orders", [
-            { name: "orders.order_id.unique", message: "2 failing rows, 0 allowed" },
+            {
+               name: "orders.order_id.unique",
+               message: "2 failing rows, 0 allowed",
+            },
          ]),
    ],
    [
@@ -629,10 +632,7 @@ const CASES: Array<[string, () => unknown]> = [
       "MaterializationNotFoundError",
       () => new MaterializationNotFoundError("No materialization m1"),
    ],
-   [
-      "TestRunNotFoundError",
-      () => new TestRunNotFoundError("No test run r1"),
-   ],
+   ["TestRunNotFoundError", () => new TestRunNotFoundError("No test run r1")],
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
