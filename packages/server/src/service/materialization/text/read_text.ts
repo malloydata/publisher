@@ -16,6 +16,7 @@
  * Pure.
  */
 
+import { parseSourceID } from "../../source_id";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { annotationTexts, type AnnotationsDef } from "../../annotations";
@@ -44,7 +45,6 @@ import type {
 } from "../domain/rollup_measures";
 import {
    PERSISTED_VIEW_COMPANION_SUFFIX,
-   splitSourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
    type RollupVariantPlan,
@@ -196,7 +196,7 @@ export function packageRelativeSourceID(
    packagePath: string,
    sourceID: string,
 ): string {
-   const at = splitSourceID(sourceID);
+   const at = parseSourceID(sourceID);
    if (!at) return sourceID;
    try {
       const file = fileURLToPath(at.url);

@@ -1029,6 +1029,8 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "materialization-plan-rederive-failed":
+      "a re-derivation of the build plan a run asked for that failed",
 };
 
 /**

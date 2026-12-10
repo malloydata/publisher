@@ -205,6 +205,17 @@ export interface MaterializationPackage extends BuildPlanPackage {
       options?: { isStale?: () => boolean },
    ): Promise<boolean>;
    /**
+    * Re-derive the package's plan when a run found sources dispatched at
+    * addresses of it (`dispatched`) compiling to others now
+    * (`definition_changed`), so the plan the host reads next names them
+    * (see Package.replanWhereDefinitionChanged). Nothing when the plan
+    * names none of them.
+    */
+   replanWhereDefinitionChanged?(
+      dispatched: readonly string[],
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
+   /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
     * them (Reclaimer.dropConnectionTable). Required: a host object without
