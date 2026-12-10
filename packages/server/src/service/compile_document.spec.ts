@@ -647,7 +647,11 @@ export { customers }
       };
 
       it("gives a missing source and a hidden gated one the same refusal", async () => {
-         const missing = await refusal("nosuch -> v");
+         // The refusal names the caller's own word, so only that word differs.
+         const missing = (await refusal("nosuch -> v")).replace(
+            "'nosuch'",
+            "'locked_hidden'",
+         );
          expect(await refusal("locked_hidden -> v")).toBe(missing);
          expect(await refusal("locked_hidden -> v", { ROLE: "analyst" })).toBe(
             missing,
@@ -673,12 +677,13 @@ export { customers }
             throw new Error("expected a refusal");
          };
 
-         it("gives a hidden gated source and a missing one the same generic 404, so the construct gate is no oracle", async () => {
+         it("gives a hidden gated source and a missing one the same 404, so the construct gate is no oracle", async () => {
             for (const name of ["locked_hidden", "nosuch"]) {
                const error = await cellRefusal(name);
                expect(error).toBeInstanceOf(NotQueryableError);
                expect((error as Error).message).toBe(
-                  "Query target is not queryable.",
+                  `No published source named '${name}' in index.malloy. ` +
+                     "Published sources: customers. Fix: query one of those.",
                );
             }
          });

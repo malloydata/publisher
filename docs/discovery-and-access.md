@@ -108,10 +108,17 @@ What the 404 says depends on whether a gate is in play. When the model that refu
 carries no `#(authorize)` and no `#(access_filter)` anywhere, the 404 says the target is off the surface, names the surface
 file, and gives the fix. A modeler who saves a new file and queries it would otherwise read a typo,
 and there is nothing to hide: `/compile` already answers a hidden file differently from a missing
-one. When the model carries a gate, every refusal is the plain `No queryable model "…"`,
-`No queryable source "…"` or `Query target is not queryable.`, worded exactly as for a name that
-does not exist, so a hidden gated name cannot be told from a missing one. A name that does not exist
-always gets the plain form.
+one. When the model carries a gate, every refusal is the plain form, worded exactly as for a name
+that does not exist, so a hidden gated name cannot be told from a missing one. A name that does not
+exist always gets the plain form.
+
+The plain form for a source the caller named, by `sourceName` or as a `run:` target, names that
+source and lists what the model publishes, for example `No published source named 'sites' in
+index.malloy. Published sources: observations, observations_coordinator. Fix: query one of those.`
+The list holds only what the model read already shows: the published sources, less any locked with
+`#(authorize) false`. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
+and, where the caller's text names no run target the boundary can read (a join, a source the text
+declares itself), `Query target is not queryable.`
 
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources
