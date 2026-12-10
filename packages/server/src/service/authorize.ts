@@ -270,6 +270,45 @@ export function lastCallerGuardRefusalKind(): CallerGuardRefusalKind {
    return lastRefusalKind;
 }
 
+/**
+ * `text` lexed and parsed by Malloy's own parser: its tokens, each token's
+ * symbolic name, and whether the lexer or parser reported an error. The one
+ * place this file reads the parser's token stream. Undefined when the parser
+ * is not loaded or its token stream is not of the expected shape.
+ */
+function lexMalloy(text: string):
+   | {
+        tokens: LexedToken[];
+        nameOf: (type: number) => string | undefined;
+        errors: number;
+     }
+   | undefined {
+   const factory = malloyParserFactory();
+   if (!factory) return undefined;
+   const counter = (): ErrorCounter => ({
+      errors: 0,
+      syntaxError() {
+         this.errors++;
+      },
+   });
+   const lexerErrors = counter();
+   const parserErrors = counter();
+   // MALLOY-GAP: Malloy exports no lexer, so this reads the parser's token stream.
+   const { tokenStream, parser } = factory(text, {
+      lexerErrorListener: lexerErrors,
+      parserErrorListener: parserErrors,
+   });
+   parser.malloyDocument();
+   const vocabulary = tokenStream.tokenSource?.vocabulary;
+   const symbolic = vocabulary?.getSymbolicName;
+   if (typeof symbolic !== "function") return undefined;
+   return {
+      tokens: tokenStream.getTokens(),
+      nameOf: (type) => symbolic.call(vocabulary, type) ?? undefined,
+      errors: lexerErrors.errors + parserErrors.errors,
+   };
+}
+
 function proseRanges(text: string): [number, number][] | undefined {
    if (lastLexed.text !== text)
       lastLexed = { text, prose: lexProseRanges(text) };
@@ -297,26 +336,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       return undefined;
    }
    try {
-      const counter = (): ErrorCounter => ({
-         errors: 0,
-         syntaxError() {
-            this.errors++;
-         },
-      });
-      const lexerErrors = counter();
-      const parserErrors = counter();
-      const { tokenStream, parser } = factory(text, {
-         lexerErrorListener: lexerErrors,
-         parserErrorListener: parserErrors,
-      });
-      parser.malloyDocument();
-      const vocabulary = tokenStream.tokenSource?.vocabulary;
-      if (
-         lexerErrors.errors > 0 ||
-         parserErrors.errors > 0 ||
-         typeof vocabulary?.getSymbolicName !== "function"
-      )
-         return undefined;
+      const lexed = lexMalloy(text);
+      if (!lexed || lexed.errors > 0) return undefined;
       // ANTLR indexes code points; the regex runs over UTF-16 units.
       const utf16: number[] = [];
       for (let i = 0; i < text.length; ) {
@@ -333,8 +354,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       };
       const prose: [number, number][] = [];
       let block: { prose: boolean; next: number } | undefined;
-      for (const token of tokenStream.getTokens()) {
-         const name = vocabulary.getSymbolicName(token.type);
+      for (const token of lexed.tokens) {
+         const name = lexed.nameOf(token.type);
          const range = rangeOf(token);
          if (
             name === "BLOCK_ANNOTATION_TEXT" ||
@@ -394,16 +415,9 @@ export function gateGrammarRefusalsInText(text: string): string[] {
    let tokens: LexedToken[];
    let nameOf: (type: number) => string | undefined;
    try {
-      const quiet = (): ErrorCounter => ({ errors: 0, syntaxError() {} });
-      const { tokenStream, parser } = factory(text, {
-         lexerErrorListener: quiet(),
-         parserErrorListener: quiet(),
-      });
-      parser.malloyDocument();
-      const vocabulary = tokenStream.tokenSource?.vocabulary;
-      if (typeof vocabulary?.getSymbolicName !== "function") return [];
-      tokens = tokenStream.getTokens();
-      nameOf = (type) => vocabulary.getSymbolicName?.(type) ?? undefined;
+      const lexed = lexMalloy(text);
+      if (!lexed) return [];
+      ({ tokens, nameOf } = lexed);
    } catch {
       return [];
    }

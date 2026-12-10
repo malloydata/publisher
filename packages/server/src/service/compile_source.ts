@@ -1521,6 +1521,8 @@ async function compileVirtualFile(
          ? base.extendModel(virtualUrl)
          : runtime.loadModel(virtualUrl);
       const model = await modelMaterializer.getModel();
+      // MALLOY-GAP: the checks below read the compiled IR, which Model does not expose.
+      const modelDef = model._modelDef;
 
       // Resolve the final query's materializer once (if there is one).
       let queryMaterializer: QueryMaterializer | null = null;
@@ -1553,7 +1555,7 @@ async function compileVirtualFile(
       // call of an extract's view target re-rooted on its stored copy, and
       // any use of one the query route refuses refused alike, in its words.
       const rerooted = queryMaterializer
-         ? viewCallAsServed(ctx, modelMaterializer, model._modelDef)
+         ? viewCallAsServed(ctx, modelMaterializer, modelDef)
          : undefined;
       if (rerooted) {
          queryMaterializer = rerooted.materializer;
@@ -1594,7 +1596,7 @@ async function compileVirtualFile(
       // query must also be the caller's: a saved model's own `run:` is not
       // SQL they asked for.
       const hasRunnable = finalQueryIsCallers(
-         model._modelDef.queryList,
+         modelDef.queryList,
          ctx.callerRegion,
       );
       if (includeSql && queryMaterializer && hasRunnable) {
@@ -1627,7 +1629,7 @@ async function compileVirtualFile(
       const readerProblem = notebookReaderProblem(
          modelName,
          fullSource,
-         model._modelDef,
+         modelDef,
          virtualUri,
       );
       // Its positions are in the concatenated file at "append", so the lint is for a whole file only.
@@ -1640,13 +1642,13 @@ async function compileVirtualFile(
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
          scope === "append"
-            ? appendedIndexProblems(model._modelDef, ctx.callerRegion)
-            : nearMissLogMessages(model._modelDef);
+            ? appendedIndexProblems(modelDef, ctx.callerRegion)
+            : nearMissLogMessages(modelDef);
       // A parameter default publish refuses (a 424 on load), reported as the
       // compile error it is, at every scope: a saved model with one never
       // loaded, so at "append" it is the caller's new text's.
       const parameterDefaultProblems: LogMessage[] =
-         undescribableParameterDefaults(model._modelDef).map((d) => ({
+         undescribableParameterDefaults(modelDef).map((d) => ({
             severity: "error",
             code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
             message: d.message,
