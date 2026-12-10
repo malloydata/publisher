@@ -96,7 +96,7 @@ import {
    keptAncestorChainOrDeclared,
    type DeclaringModelLookup,
 } from "../text/kept_ancestors";
-import { declaredParentOf } from "../text/declared_parent";
+import { declaredParentID, declaredParentOf } from "../text/declared_parent";
 import { classificationFindingsBySource } from "../../classification_findings";
 import { readCompiledSourceClassifications } from "../../classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
@@ -1843,7 +1843,17 @@ export class ServedCopyServe {
       const readsRerootedBase = (c: (typeof candidates)[number]) => {
          const node = map.node(c.reroot.sourceID);
          const chain = node ? map.chainOf(node.def) : [];
-         const text = lift.fileText(c.reroot.url);
+         // The parent, resolved in the declaring file's own compile, is
+         // compared by `sourceID`: another file's namesake is not it. Only
+         // a parent that cannot be resolved is matched by name, which can
+         // only leave the source as written (answered live).
+         const parentID = declaredParentID(
+            c.reroot.sourceID,
+            (u) => lift.fileText(u),
+            [this.declaringModelOf?.(c.reroot.sourceID), map.model()],
+         )?.sourceID;
+         const text =
+            parentID === undefined ? lift.fileText(c.reroot.url) : undefined;
          const base =
             text === undefined
                ? undefined
@@ -1851,12 +1861,17 @@ export class ServedCopyServe {
                     ?.name;
          const reads =
             refinesRerootedSource(c.reroot.sourceID) ||
+            (parentID !== undefined && rerootedIDs.has(parentID)) ||
             (base !== undefined && rerootedNames.has(base));
          if (reads) {
+            const ancestors = chain.slice(1);
             throughBase.push({
                sourceID: c.reroot.sourceID,
                sourceName: c.reroot.sourceName,
-               chain: chain.slice(1),
+               chain:
+                  parentID === undefined || ancestors.includes(parentID)
+                     ? ancestors
+                     : [...ancestors, parentID],
                ...(base !== undefined ? { baseName: base } : {}),
             });
          }
