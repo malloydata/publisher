@@ -74,7 +74,7 @@
  * readers are `governance/ir/source_graph.ts`'s single walk).
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { refusalKey } from "./refusal_key";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
@@ -316,7 +316,10 @@ export function measureRefusalKey(
    // The tier its table would live in; a refusal of every rollup on a
    // source names no table, and reads as the database's.
    return refusalKey(
-      `${name}${at}@${rollupCompanionURLOf(url)?.href ?? `${url}${ROLLUP_COMPANION_SUFFIX}`}`,
+      mkSourceID(
+         `${name}${at}`,
+         rollupCompanionURLOf(url)?.href ?? `${url}${ROLLUP_COMPANION_SUFFIX}`,
+      ),
       name,
       reason,
       "database",

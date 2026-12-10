@@ -36,7 +36,7 @@ import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
 import { forwardedTableCollations, forwardedTableStats } from "../db_utils";
 import { DUCKLAKE } from "../dialects/ducklake";
 import { PUBLISHER } from "../dialects/publisher";
-import { tablePathParts } from "../quoting";
+import { TablePath } from "../quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
@@ -516,7 +516,7 @@ function hostSchemaName(
    connection: MalloyConnection,
    tablePath: string,
 ): string | undefined {
-   const parts = tablePathParts(tablePath, connection.dialectName);
+   const parts = TablePath.parts(tablePath, connection.dialectName);
    if (parts && parts.length > 1) return parts[parts.length - 2];
    return parts && remoteConnectionTypeOf(connection) === DUCKLAKE.type
       ? tablePath

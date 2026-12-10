@@ -20,7 +20,7 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { parseSourceID } from "../../service/source_id";
+import { mkSourceID, parseSourceID } from "../../service/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { createHash } from "crypto";
 import { isIndexNote, marksSecure } from "../../service/annotation_reader";
@@ -521,7 +521,7 @@ function joinSourceIds(
 
 /** The catalog key of a source: its name and the file that defines it. */
 function sourceKeyOf(name: string, definedIn: string): string {
-   return `${name}@${definedIn}`;
+   return mkSourceID(name, definedIn);
 }
 
 /** The catalog key of a node. */

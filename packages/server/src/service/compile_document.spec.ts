@@ -601,6 +601,61 @@ source: secured is duckdb.sql("SELECT 'acme' AS tenant, 1 AS x") extend {
       });
    });
 
+   describe("a tile that runs a name the document's own definition declares", () => {
+      // The run target is declared only in the document, so the pre-compile
+      // boundary reads it as missing unless it is given the definitions. A
+      // tile the authorize gate denies runs that boundary check, so it must
+      // come back restricted, not refuse the whole document.
+      beforeEach(async () => {
+         await install({
+            "index.malloy": `##! experimental.givens
+#(secure)
+given:
+  ROLE :: string
+source: customers is duckdb.sql("select 1 as id") extend {
+  measure: c is count()
+  view: v is { aggregate: c }
+}
+#(authorize) 'analyst' = $ROLE
+source: locked_pub is duckdb.sql("select 1 as id") extend {
+  measure: c is count()
+}
+export { customers, locked_pub }
+`,
+         });
+      });
+      const JOINS_LOCKED =
+         "d -> { extend: { join_one: l is locked_pub on id = l.id } aggregate: n is l.c }";
+
+      it("restricts a denied tile", async () => {
+         const result = await env.compileSource(
+            "pkg",
+            "index.malloy",
+            `## artifact { tiles=["d -> v", "${JOINS_LOCKED}"] }\nsource: d is customers extend {}\n`,
+         );
+         expect(restrictedTiles(result)).toEqual([undefined, true]);
+         expect(restrictedCells(result)).toEqual([undefined]);
+      });
+
+      it("still refuses the document for a name it does not declare", async () => {
+         const error = await env
+            .compileSource(
+               "pkg",
+               "index.malloy",
+               `## artifact { tiles=["${JOINS_LOCKED.replace("d ->", "nosuch ->")}"] }\n`,
+            )
+            .then(
+               () => undefined,
+               (caught: unknown) => caught,
+            );
+         expect(error).toBeInstanceOf(NotQueryableError);
+         expect((error as Error).message).toBe(
+            "No published source named 'nosuch' in index.malloy. " +
+               "Published sources: customers, locked_pub. Fix: query one of those.",
+         );
+      });
+   });
+
    describe("a tile over a name the viewer cannot confirm", () => {
       beforeEach(async () => {
          await install({
@@ -647,7 +702,11 @@ export { customers }
       };
 
       it("gives a missing source and a hidden gated one the same refusal", async () => {
-         const missing = await refusal("nosuch -> v");
+         // The refusal names the caller's own word, so only that word differs.
+         const missing = (await refusal("nosuch -> v")).replace(
+            "'nosuch'",
+            "'locked_hidden'",
+         );
          expect(await refusal("locked_hidden -> v")).toBe(missing);
          expect(await refusal("locked_hidden -> v", { ROLE: "analyst" })).toBe(
             missing,
@@ -673,12 +732,13 @@ export { customers }
             throw new Error("expected a refusal");
          };
 
-         it("gives a hidden gated source and a missing one the same generic 404, so the construct gate is no oracle", async () => {
+         it("gives a hidden gated source and a missing one the same 404, so the construct gate is no oracle", async () => {
             for (const name of ["locked_hidden", "nosuch"]) {
                const error = await cellRefusal(name);
                expect(error).toBeInstanceOf(NotQueryableError);
                expect((error as Error).message).toBe(
-                  "Query target is not queryable.",
+                  `No published source named '${name}' in index.malloy. ` +
+                     "Published sources: customers. Fix: query one of those.",
                );
             }
          });

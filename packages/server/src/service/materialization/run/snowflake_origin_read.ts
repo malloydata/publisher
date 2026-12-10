@@ -42,6 +42,7 @@ import {
 } from "../domain/extract_generation";
 import { fromSubselect, subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
+import { duckdbLiteral, snowflakeIdentifier } from "../../quoting";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -56,12 +57,12 @@ interface SnowflakeRead {
 
 /** A double-quoted identifier, as Snowflake and DuckDB both write one. */
 function quoted(name: string): string {
-   return `"${name.replace(/"/g, '""')}"`;
+   return snowflakeIdentifier(name);
 }
 
 /** A DuckDB string literal. */
 function literal(text: string): string {
-   return `'${text.replace(/'/g, "''")}'`;
+   return duckdbLiteral(text);
 }
 
 type TimestampKind = "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ";

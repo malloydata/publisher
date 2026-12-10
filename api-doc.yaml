@@ -4117,12 +4117,22 @@ paths:
         This is a long-lived `text/event-stream` connection, not a JSON
         endpoint, and is therefore not surfaced through the generated API
         clients — consume it with an `EventSource`. The stream emits:
-          - `event: hello` (`data: connected`) once on connect.
+          - `event: hello` (`data: connected`) once on connect. Its `id` is
+            the number of `changed` events the package has sent since the
+            server started, so a client that reconnects can tell a change
+            happened while it had no stream open. A server that predates it
+            sends no `id`.
           - `event: mode` (`data: enabled|disabled`) reporting whether watch
             mode is currently active for the environment. When `disabled`, no
             `changed` events will follow until watch mode is started.
-          - `event: changed` (`data: changed`) each time a watched file in the
-            package changes.
+          - `event: changed` each time a watched file in the package changes.
+            Its data is JSON naming the changed files by their path inside the
+            package, `/`-separated, as in `{"paths":["public/app.js"]}`. The
+            publisher.js runtime reloads a page only for a model file,
+            `publisher.json`, a file outside `public/`, or a file the page
+            loaded. An older server sends `data: changed`, with no paths, and
+            a client should reload on it. Its `id` is the package's change
+            count after it.
           - periodic `: heartbeat` comments to keep idle proxies from closing
             the connection.
 

@@ -24,7 +24,7 @@
  * onto its source's own table.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import {
    boundInvocationReason,
    readsBoundArgument,

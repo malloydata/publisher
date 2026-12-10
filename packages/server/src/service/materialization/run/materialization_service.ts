@@ -30,10 +30,7 @@ import {
    PackageVersionError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import {
-   quoteManifestTablePath,
-   UnquotableIdentifierError,
-} from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import type { MaterializationMode } from "../../../materialization_metrics";
@@ -2752,7 +2749,7 @@ export class MaterializationService {
          throw databaseAccessFailure(error) ?? error;
       }
       try {
-         quoteManifestTablePath(tableName, connection.dialectName);
+         TablePath.renderManifest(tableName, connection.dialectName);
       } catch (error) {
          if (error instanceof UnquotableIdentifierError) {
             throw new InvalidArgumentError(error.message);

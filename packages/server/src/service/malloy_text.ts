@@ -29,8 +29,11 @@ const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * a keyword Malloy adds fails the build here rather than a generated model.
  * The lexer reads a timeframe with or without a plural `s` (`minute`,
  * `minutes`), which its keyword table does not spell, so the plurals are here
- * too; a second spec compiles every word bare to pin them.
+ * too; a second spec compiles every word bare to pin them. It is the same set
+ * `queryToMalloy` quotes by (a spec pins that too); prefer printing a
+ * `Malloy.Query` with `queryToMalloy` where the text is a query.
  */
+// MALLOY-GAP(unfiled): export maybeQuoteIdentifier/RESERVED_WORDS from malloy-interfaces
 export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "all",
    "and",
@@ -192,6 +195,7 @@ function escapeControl(text: string): string {
  * cannot break out. Use it wherever the text is not meant to be read by a
  * person (probes, `run:` strings).
  */
+// MALLOY-GAP(unfiled): an always-quoting identifier printer exported from malloy-interfaces
 export function quotedIdentifier(name: string): string {
    return "`" + escapeIdentifierText(name) + "`";
 }

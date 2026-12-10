@@ -43,7 +43,7 @@ import type {
 } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import { ownModelNoteObjects } from "./annotations";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
 import {
    dashboardDescriptionNotes,
    isMarkdownNote,
@@ -1902,11 +1902,10 @@ export async function compileTileGivens(
             ? target
             : (target as { as?: string; name?: string } | undefined)?.as ||
               (target as { name?: string } | undefined)?.name;
-      const gateReads = new Set<string>();
-      for (const expr of sourceName ? (gatesOf(sourceName) ?? []) : []) {
-         for (const name of referencedGivenNames(expr)) gateReads.add(name);
-      }
-      compiled.set(key, { reads, gateReads: Array.from(gateReads) });
+      const gateReads = gateGivens(
+         sourceName ? (gatesOf(sourceName) ?? []) : [],
+      );
+      compiled.set(key, { reads, gateReads });
    }
    return compiled;
 }

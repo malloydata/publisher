@@ -16,7 +16,7 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
-import { parseSourceID } from "../source_id";
+import { parseSourceID } from "../source_identity";
 import type { TestDeclaration } from "./test_note";
 
 interface JoinField {

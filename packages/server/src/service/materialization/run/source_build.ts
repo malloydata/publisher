@@ -13,7 +13,7 @@
  */
 
 import type { GateTest } from "../../testing/build_gate";
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../governance/ir/compiled_model";
 import type {

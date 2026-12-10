@@ -27,7 +27,7 @@ import { ModelCompilationError } from "../errors";
 import { logger } from "../logger";
 import {
    annotationTexts,
-   modelAnnotations,
+   modelNoteTexts,
    type AnnotationNote,
    type AnnotationsDef,
 } from "./annotations";
@@ -36,7 +36,6 @@ import {
    gateFilterText,
    isLegacyQuotedPayload,
    liftProbeFilterCondition,
-   referencedGivenNames,
    type AuthorizeMap,
    type AuthorizeOwnNotesMap,
    type RowLevelGateClassification,
@@ -60,6 +59,7 @@ import {
    modelDefGateGraph,
 } from "./governance/gate_plan";
 import { resolveDeclaredSource } from "./governance/ir/source_graph";
+import { gateGivens } from "./governance/gate";
 
 /** One reachable authorize gate found by {@link collectEntryPointGates}. */
 export type GateEntry = {
@@ -529,7 +529,7 @@ export async function resolveGateShape(
                // Belt-and-braces: every `$NAME` literally in the filter text
                // must be among the resolved names; a mismatch means the IR
                // walk missed something, so fail closed.
-               const literalNames = referencedGivenNames(filterText);
+               const literalNames = gateGivens([filterText]);
                const accountedFor = new Set(givenNames);
                const unaccounted = literalNames.filter(
                   (name) => !accountedFor.has(name),
@@ -999,18 +999,20 @@ export function assertNoFanoutFieldPath(
  * Checks own notes and, via {@link reachesRetiredRouteTagBelow}, the rest of
  * a source's IR, plus top-level `query:` statements and the model's file-level
  * annotations (the same positions `assertNoMisplacedAuthorizeAnnotations`
- * covers for `#(authorize)`).
+ * covers for `#(authorize)`). `modelNotes` are the model's `##` note texts
+ * at every level of its import lineage, as `extractSourcesFromModelDef`
+ * takes them.
  */
 export function collectRetiredRouteMarkers(
    modelDef: ModelDef | undefined,
+   modelNotes?: readonly string[],
 ): string[] {
    const found: string[] = [];
    if (!modelDef) return found;
 
-   const fileMatch = containsRetiredRouteTag(
-      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
-      annotationTexts(modelAnnotations(modelDef)) ?? [],
-   );
+   const fileMatch = containsRetiredRouteTag([
+      ...(modelNotes ?? modelNoteTexts(modelDef)),
+   ]);
    if (fileMatch) {
       found.push(
          `the model itself declares a retired \`##(${fileMatch})\` annotation`,

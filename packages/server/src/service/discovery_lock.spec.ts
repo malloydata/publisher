@@ -15,7 +15,11 @@ import {
    loadAuthorizeModel,
    type LoadedAuthorizeModel,
 } from "../test_helpers/authorize_fixture";
-import { lockedForCaller } from "./discovery_lock";
+import {
+   lockedForCaller,
+   refusalForCaller,
+   UnpublishedSourceError,
+} from "./discovery_lock";
 import { QueryGovernor } from "./governance/query_governor";
 
 const MODEL = `##! experimental.givens
@@ -172,5 +176,44 @@ describe("discovery when the gates could not be read", () => {
          compute.mockRestore();
          await broken?.cleanup();
       }
+   });
+});
+
+describe("the unpublished-source refusal", () => {
+   // A judge that locks `secret` for every caller holding givens.
+   const judge = {
+      lockOutcome: async (name: string) =>
+         name === "secret" ? "deny" : "admit",
+   };
+   const bare = () =>
+      new UnpublishedSourceError(
+         "nope",
+         "index.malloy",
+         ["orders", "secret"],
+         judge,
+      );
+
+   it("names no published source as thrown, so a path that skips the caller's narrowing leaks none", () => {
+      const error = bare();
+      expect(error.message).toBe(
+         "No published source named 'nope' in index.malloy.",
+      );
+      expect(JSON.stringify(error)).not.toContain("orders");
+      expect(JSON.stringify(error)).not.toContain("secret");
+   });
+
+   it("lists only what the caller's discovery shows once narrowed", async () => {
+      expect(
+         ((await refusalForCaller(bare(), { G: "x" })) as Error).message,
+      ).toBe(
+         "No published source named 'nope' in index.malloy. " +
+            "Published sources: orders. Fix: query one of those.",
+      );
+      expect(
+         ((await refusalForCaller(bare(), undefined)) as Error).message,
+      ).toBe(
+         "No published source named 'nope' in index.malloy. " +
+            "Published sources: orders, secret. Fix: query one of those.",
+      );
    });
 });

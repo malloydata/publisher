@@ -134,14 +134,26 @@ Publisher compiles and checks against. When #3216 and #3330 land, the Malloy fil
 everything and the machine form goes. Authors' files are never edited. The publish and its dry run
 return the contracts as `inferredContracts` (handle, columns, types, kinds), never as findings.
 
+**Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
+`contracts.malloy` text and the machine form. Publisher never writes either into the package format.
+
+- **Behind a host,** the host stores the contract as a per-version artifact beside
+  `manifestLocation`, and sends its location, as `contractLocation` on the placement body, on every
+  placement, bind and reload. A worker reads the contract from there in place of
+  inferring one, so every replica checks against the same capture. On main a placement reads only
+  `location` into the worker's own root and nothing is written back, so a contract captured on one
+  worker reaches no other replica.
+- **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
+
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
 republish of the same files, which makes a new version.
 
 **A declared contract must cover what the model reads.** A declared type that omits a column the
 model reads rejects the publish, with a finding naming the column.
 
-**A version published before contracts** infers its contract from the live tables on its first
-load on a release that has them, and the load counts it.
+**A version published before contracts** infers its contract from the live tables once, at its first
+strict load on a release that has them, and the load counts it. Behind a host that is the first
+strict load under the host, which stores what it returns as above; a worker never infers its own.
 
 **The type binds every provider, in Malloy types alone.** A provider whose own types differ fails
 the check; it does not widen the type. An ingest goes further: it passes the type's columns and
@@ -228,8 +240,9 @@ belongs on the serve verdict. A freshness refusal is `refused`, with `load-table
 
 - **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
   rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
-- **Behind a host,** the host keeps the record and sends it to every replica of the version. Later
-  writes come from a replica's reported refusal or heal, and from an admin's environment-binding
+- **Behind a host,** the host keeps the record and sends it to every replica of the version,
+  through the per-version push of bindings and flags, which applies with no reload
+  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks), P13). Later writes come from a replica's reported refusal or heal, and from an admin's environment-binding
   write, which the host sends as a recompile. The host records a replica's report before it
   converges anyone, and never reverts a refusal or heal newer than the record.
 - **Standalone,** with no host, Publisher keeps the record itself, per version.
@@ -238,11 +251,15 @@ belongs on the serve verdict. A freshness refusal is `refused`, with `load-table
 
 - **Refused and back is a flag.** Binding a handle to the refusal provider, or back to the target
   the resolution order chose, changes no path. It is a flag a query reads when it is pinned to the
-  version, set with no reload and no recompile. Queries already pinned finish as they started.
+  version, set with no reload and no recompile. Behind a host it reaches each replica through the
+  per-version push of bindings and flags
+  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks), P13); without that push, a refusal
+  costs a reload, which defeats the flag. Queries already pinned finish as they started.
 - **A rebind is treated like a republish.** A `table()` path is fixed at compile, so moving a
   handle to a different target (an environment binding, a provider, a fixture) recompiles that
-  version against the new target, which is checked against the same contract. The host coordinates
-  it as it coordinates a reload. The stored tables, rollups and extracts over that handle are
+  version against the new target, which is checked against the same contract. The host sends an
+  environment-binding target through the same push (P13), and coordinates the recompile it
+  triggers as it coordinates a reload. The stored tables, rollups and extracts over that handle are
   invalidated and rebuilt, since their input changed and so did their build identity, and the
   values index for those sources is rebuilt. Until a rebuild lands, those sources follow
   [§5](#5-serving-and-refusal)'s rule: a source with no valid table is refused, never served from
@@ -695,6 +712,11 @@ contract-backed connection and the refused flag must also reach:
 - `modelInfoOf`;
 - a `.sql()` whose `%{}` embeds a handle, which needs a map at translation time.
 
+The contract must reach every replica of its version. Behind a host, every placement, bind and
+reload carries it (`contractLocation`), and the worker reads it in place of inference
+([§2](#2-contracts)); standalone, it is read from `publisher.db`. Binding and flag changes reach
+every replica through the per-version push (P13), with no reload.
+
 The paths that still read live are listed in [§4](#4-the-binding-check).
 
 ## Appendix C: what a declared type cannot say yet
@@ -731,6 +753,8 @@ type and the connection's own name case, so only the last two limits apply to it
 | P10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy | P8 |
 | P11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan | P10 |
 | P12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, advising an extract of each side into one database | — |
+| P13 | **A per-version push of bindings and flags,** applied with no reload: refuse a handle, heal a handle, and set an environment-binding target. A target change still recompiles the version, as [§3](#3-resolution-and-binding) says. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | P7 |
+| P14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`) and read it in place of inference; a pre-contract version inferred once, at its first strict load under the host; standalone, the contract kept in `publisher.db`. Publisher never writes the package format | P3, P4 |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
 `…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector.

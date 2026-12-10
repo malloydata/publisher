@@ -43,7 +43,7 @@
  * only with gated sources on, which they are not until a security review.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { runTargetName } from "./run_target";

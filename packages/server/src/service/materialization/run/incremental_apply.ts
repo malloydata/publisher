@@ -32,7 +32,7 @@ import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface"
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
-import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
+import { quoteIdentifier, TablePath } from "../../quoting";
 import {
    deltaColumnTypesSql,
    inOneTransaction,
@@ -463,7 +463,7 @@ export type SqlRunner = (
  * physical name arrives as SQL (bare or quoted segments) while
  * `information_schema` compares RAW identifier text,
  * so it is decoded by the one parser of a table name
- * ({@link foldedTablePathParts}): a bare segment folded as the engine folds
+ * ({@link TablePath.foldedParts}): a bare segment folded as the engine folds
  * it (Postgres to lower case, Snowflake to UPPER, ASCII only; BigQuery and
  * DuckDB not at all), a quoted one kept.
  */
@@ -472,7 +472,7 @@ export function decodeTablePathSegments(
    tablePath: string,
 ): string[] | undefined {
    if (!capabilitiesOf(dialect).decodedTablePath) return undefined;
-   return foldedTablePathParts(tablePath, dialect);
+   return TablePath.foldedParts(tablePath, dialect);
 }
 
 /** A probe's rows as plain objects (see {@link probeSelect}). */

@@ -251,4 +251,48 @@ source: drilled is shop -> { drill: by_customer.name = 'a'; select: id }`,
       expect(tablesIn(sql)).toEqual(["customers", "orders"]);
       expect(names(reads)).toEqual(tablesIn(sql));
    });
+
+   // A differential corpus: for each query, the tables `queryTableReads`
+   // reports are exactly the tables Malloy's generated SQL names. A join the
+   // query never reaches must be absent from both.
+   const CORPUS: [string, string][] = [
+      ["a plain aggregate", "run: shop -> { aggregate: n is count() }"],
+      ["a group_by through a join", "run: shop -> { group_by: c.name }"],
+      [
+         "a where: through a join",
+         "run: shop -> { where: r.label = 'w'; aggregate: n is count() }",
+      ],
+      [
+         "a measure through a join",
+         "run: shop -> { aggregate: names is c.count() }",
+      ],
+      ["two joins", "run: shop -> { group_by: c.name, r.label }"],
+      ["a named view", "run: shop -> by_customer"],
+      [
+         "a second stage",
+         "run: shop -> { group_by: c.name; aggregate: t is amount.sum() } -> { select: name }",
+      ],
+      [
+         "a nest through a join",
+         "run: shop -> { group_by: r.label; nest: by_c is { group_by: c.name } }",
+      ],
+      [
+         "a filter reaching a join in an extended source",
+         "run: shop extend { where: c.name = 'a' } -> { aggregate: n is count() }",
+      ],
+   ];
+   for (const [label, text] of CORPUS) {
+      it(`for ${label}`, async () => {
+         const { materializer } = await load(DRILL_BASE);
+         const query = materializer.loadQuery(text);
+         const sql = (await query.getPreparedResult()).sql;
+         const prepared = await readPreparedQuery(query);
+         const reads = queryTableReads(
+            prepared.compositeResolvedSourceDef ??
+               resolveStructRefSource(prepared.structRef, prepared.modelDef),
+            prepared.pipeline,
+         );
+         expect(names(reads)).toEqual(tablesIn(sql));
+      });
+   }
 });

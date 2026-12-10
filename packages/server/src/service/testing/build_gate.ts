@@ -23,12 +23,8 @@ import type { ModelDef } from "@malloydata/malloy";
 import { BuildTestsFailedError } from "../../errors";
 import { logger } from "../../logger";
 import { authoredNotes } from "../annotation_near_miss";
-import {
-   duckdbStringExpression,
-   quoteIdentifier,
-   sqlStringLiteral,
-} from "../quoting";
-import { parseSourceID } from "../source_id";
+import { duckdbStringExpression, quoteIdentifier, sqlString } from "../quoting";
+import { parseSourceID } from "../source_identity";
 import { readTestNotes } from "./test_discovery";
 import type { FieldCheck, TestDeclaration, TestScalar } from "./test_note";
 
@@ -207,23 +203,19 @@ function readOverrides(
 }
 
 /**
- * A string as a literal `dialect` reads. BigQuery and Databricks take
- * backslash escapes and no doubled quote, so a backslash is doubled and a
- * quote escaped. MySQL takes backslash escapes unless `NO_BACKSLASH_ESCAPES`
- * is set, so a quote is doubled, which reads the same in both modes. DuckDB's
- * connector splits a statement on a separator, which
- * {@link duckdbStringExpression} keeps out of a literal. Every other dialect
- * reads standard strings.
+ * A string as a literal `dialect` reads: {@link sqlString}, with two
+ * exceptions it leaves to its callers. MySQL takes backslash escapes unless
+ * `NO_BACKSLASH_ESCAPES` is set, so a backslash is doubled and a quote is
+ * doubled, which reads the same in both modes. DuckDB's connector splits a
+ * statement on a separator, which {@link duckdbStringExpression} keeps out of
+ * a literal.
  */
 function stringLiteral(value: string, dialect: string): string {
-   if (dialect === "standardsql" || dialect === "databricks") {
-      return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-   }
    if (dialect === "mysql") {
       return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
    }
    if (dialect === "duckdb") return duckdbStringExpression(value);
-   return sqlStringLiteral(value);
+   return sqlString(value, dialect);
 }
 
 function literal(value: TestScalar, dialect: string): string {

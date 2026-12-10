@@ -15,7 +15,7 @@
  * declared name. Every name goes through `malloy_text`.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { doubleQuotedString, identifier } from "../../malloy_text";

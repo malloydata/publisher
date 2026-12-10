@@ -31,7 +31,7 @@ import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import type { QueryMetadata } from "../query_metadata";
-import { quoteIdentifier, sqlStringLiteral } from "../quoting";
+import { quoteIdentifier, sqlString } from "../quoting";
 
 /** One column a staged read loads, and the DuckDB type it is stored as. */
 export interface StagedColumn {
@@ -146,9 +146,12 @@ export function stagedSelect(
 ): string {
    const q = (name: string) => quoteIdentifier(name, "duckdb");
    const types = columns
-      .map((c) => `${sqlStringLiteral(c.name)}: ${sqlStringLiteral(c.type)}`)
+      .map(
+         (c) =>
+            `${sqlString(c.name, "duckdb")}: ${sqlString(c.type, "duckdb")}`,
+      )
       .join(", ");
-   return `SELECT ${columns.map((c) => q(c.name)).join(", ")} FROM read_json(${sqlStringLiteral(file)}, format = 'newline_delimited', columns = {${types}})`;
+   return `SELECT ${columns.map((c) => q(c.name)).join(", ")} FROM read_json(${sqlString(file, "duckdb")}, format = 'newline_delimited', columns = {${types}})`;
 }
 
 /** The origin a staged read runs on. */
