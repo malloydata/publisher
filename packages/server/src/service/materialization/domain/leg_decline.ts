@@ -98,8 +98,8 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `<leg>_access_unproven`: not a leg's own decline. The leg answered, then
  *   `govern()` refused its answer while the live compile, checked in full,
  *   was allowed, so the query was answered live (model_serving.ts). A
- *   Publisher defect, counted and warned of; `ROW_LEVEL_GATE`, and the
- *   served copy's `NOT_SERVED` with `served_copy`.
+ *   Publisher defect, counted and warned of; `ACCESS_UNPROVEN` on every leg,
+ *   the served copy's included.
  */
 const DECLINES = {
    rollup_missing_field: { reason: "MISSING_FIELD" },
@@ -171,10 +171,10 @@ const DECLINES = {
    query_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
    query_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
    // Governance refused the leg's answer and allowed live's.
-   rollup_access_unproven: { reason: "ROW_LEVEL_GATE" },
-   view_access_unproven: { reason: "ROW_LEVEL_GATE" },
-   query_access_unproven: { reason: "ROW_LEVEL_GATE" },
-   served_copy_access_unproven: { reason: "NOT_SERVED", code: "served_copy" },
+   rollup_access_unproven: { reason: "ACCESS_UNPROVEN" },
+   view_access_unproven: { reason: "ACCESS_UNPROVEN" },
+   query_access_unproven: { reason: "ACCESS_UNPROVEN" },
+   served_copy_access_unproven: { reason: "ACCESS_UNPROVEN" },
 } as const satisfies Record<string, { reason: SkipReason; code?: string }>;
 
 type LegDeclineCode = keyof typeof DECLINES;

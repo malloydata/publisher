@@ -599,6 +599,7 @@ describe("the routing and bind label vocabularies", () => {
          "COMPARISON_SEMANTICS",
          "STALE",
          "READ_FAILED",
+         "ACCESS_UNPROVEN",
       ]);
    });
 

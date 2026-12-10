@@ -368,6 +368,7 @@ describe("R4: rollup gaps closed (opportunity 13)", () => {
                expect.objectContaining({
                   kind: "rollup",
                   outcome: "skipped",
+                  reason: "ACCESS_UNPROVEN",
                   declineCode: "rollup_access_unproven",
                }),
             );

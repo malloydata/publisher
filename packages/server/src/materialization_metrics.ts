@@ -327,6 +327,7 @@ export const ROUTE_REASONS = [
    "COMPARISON_SEMANTICS",
    "STALE",
    "READ_FAILED",
+   "ACCESS_UNPROVEN",
 ] as const satisfies readonly ("NONE" | SkipReason)[];
 export type RouteReason = (typeof ROUTE_REASONS)[number];
 // Every public SkipReason is a route reason (the array above lists no other).

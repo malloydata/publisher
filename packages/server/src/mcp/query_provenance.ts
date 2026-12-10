@@ -79,6 +79,8 @@ const SKIP_MESSAGES: Record<SkipReason, string> = {
    STALE: "It is past its freshness window.",
    READ_FAILED:
       "Reading it failed at run time, so the query was answered live.",
+   ACCESS_UNPROVEN:
+      "The access checks could not prove its answer, though they allow the live one, so the query was answered live.",
 };
 
 function shortened(text: string): string {

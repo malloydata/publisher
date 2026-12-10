@@ -382,9 +382,14 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
 
    const warnings = applyServeVerdicts(considered, skipped, input);
    // A gate's skip never names what the gate reads, and a grain dimension may
-   // be one: the grain is left off it, whichever decided the skip.
+   // be one: the grain is left off it, whichever decided the skip. So is an
+   // access check's that could not prove the stored answer.
    for (const c of considered) {
-      if (c.reason === "ROW_LEVEL_GATE" || c.code === "row_level_gate") {
+      if (
+         c.reason === "ROW_LEVEL_GATE" ||
+         c.reason === "ACCESS_UNPROVEN" ||
+         c.code === "row_level_gate"
+      ) {
          delete c.grain;
       }
    }

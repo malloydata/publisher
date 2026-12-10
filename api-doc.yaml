@@ -10624,7 +10624,10 @@ components:
             query's own filters), `served_copy_result_order_comparison` (over
             what the result groups or orders by),
             `served_copy_row_scope_comparison` (over the source's row scope),
-            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
+            `rollup_filter_comparison`, `view_shape_mismatch`, and
+            `rollup_access_unproven`, `view_access_unproven`,
+            `query_access_unproven` and `served_copy_access_unproven` for an
+            `ACCESS_UNPROVEN` skip. Finer than
             `code`, which a `NOT_SERVED` skip of the served copy reports as
             `served_copy` whichever check declined. Always snake_case. An
             open set: treat a code you do not know as a decline like any
@@ -10733,6 +10736,7 @@ components:
         - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
+        - ACCESS_UNPROVEN
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
         this package yet; `NOT_SERVED`, either its serve verdict is `live`,
@@ -10780,7 +10784,14 @@ components:
         chosen but reading it failed at run time and the query was answered
         live: its freshness fallback allowed live, or the failure answers live
         whatever the fallback says (DECIMAL arithmetic past what the
-        destination holds, or a destination catalog missing on the worker).
+        destination holds, or a destination catalog missing on the worker);
+        `ACCESS_UNPROVEN`, the table answered, but the access checks could not
+        prove that answer while they allowed the live one, checked in full, so
+        the query was answered live with live's rows (a Publisher bug, with a
+        `materialization-answer-unproven` package warning; its `declineCode`
+        is `rollup_access_unproven`, `view_access_unproven`,
+        `query_access_unproven` or `served_copy_access_unproven`, by the leg
+        that answered).
 
 
         A closed list to which codes may be added, so a client treats an
