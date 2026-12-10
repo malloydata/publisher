@@ -65,6 +65,9 @@ but looks plausible — and the same question returns the same numbers tomorrow.
 
 Node.js 24 or newer (the server refuses to start on anything older and says so). Building from a clone
 also needs [Bun](https://bun.sh/) 1.4.4+. The Docker image runs Publisher under Bun and needs neither.
+A version manager (`nvm use`, `mise`) selects Node 24 only in the terminal you ran it in. An agent's
+shell does not inherit it and must select it itself, and so must the second terminal that runs
+`npm start`.
 
 ## Quick start
 
@@ -240,7 +243,7 @@ The running server serves its full OpenAPI spec at `http://localhost:4000/api-do
   small table instead of the fact table — [docs/preaggregation.md](docs/preaggregation.md).
 - **Store it where you like.** Attach a [DuckLake](docs/ducklake.md) catalog read-only and run
   offline or air-gapped, or copy a query's rows into a lake with an
-  [extract](docs/extracts.md) (in development).
+  [extract](docs/extracts.md).
 - **Attribute every query.** [Query metadata](docs/query-metadata.md) tags each statement with a team,
   a workload, a request id, so the warehouse's own reporting can say who asked.
 
