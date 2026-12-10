@@ -50,7 +50,8 @@ the rules below, but it is not the primary model: nothing checks the string agai
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
 `into=` names. The *target* is what `into=` names (`credible.orders`). The *address* is the
-extract's content-addressed name, `<target>__x<hash>`, with the target's table part lower-cased
+extract's content-addressed name, `<table>__x<hash>`, where `<table>` is the target's table part,
+lower-cased
 ([The table's name](#the-tables-name)). A
 *generation* is one build of an address: a full one is the table `<address>__g<N>`, an
 incremental one a DuckLake snapshot on its chain's table. A *generated extract* is one the load
@@ -885,8 +886,9 @@ its place. On a view or a named query `storage=` already fails the load, as
 
 ## The table's name
 
-Each extract's content address is `<target>__x<hash>`, and each build of it writes a new
-generation, the table `<target>__x<hash>__g<generation>`; a refresh binds the new generation, and
+Each extract's content address is `<table>__x<hash>`, where `<table>` is the target's table part,
+lower-cased, and each build of it writes a new generation, the table
+`<table>__x<hash>__g<generation>`; a refresh binds the new generation, and
 no table is refreshed in place. Binding one recompiles nothing: readers compile to the address,
 and each statement names the generation bound when it runs. The address is the target's name
 lower-cased, so each part of a target matches `^[A-Za-z_][A-Za-z0-9_]*$`: a letter or underscore,
@@ -992,7 +994,7 @@ query-shaped source.
 | Field | | Meaning |
 |---|---|---|
 | `target` | required | `<connection>.<name>`, as `into=` names it (`credible.orders`) |
-| `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
+| `address` | required | `<table>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
 | `queryName`, or `sourceName` and `viewName`, or `sourceName` | one form, required | the target: a named query, a view of a source, or a query-shaped source |
 | `modelPath` | required | the target's file |
 | `generatedFrom` | exactly for a generated extract | the retired `storage=` declaration it was generated from: `modelPath`, `annotation` (`materialize` or `persist`), and its target form |

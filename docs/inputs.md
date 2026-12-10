@@ -147,7 +147,8 @@ load on a release that has them, and the load counts it.
 the check; it does not widen the type. An ingest goes further: it passes the type's columns and
 types to dlt as column hints, so the table is created in the declared types from its first run
 ([§9](#9-decided-and-open), item 2). A declared type states no physical type: Malloy's `type:` is
-logical (`number`), and there is no `#(column) type=` (item 4). [Appendix C](#appendix-c-what-a-declared-type-cannot-say-yet)
+logical (`number`), and there is no `#(column) type=` (item 4).
+[Appendix C](#appendix-c-what-a-declared-type-cannot-say-yet)
 lists what a declared type cannot say yet.
 
 ## 3. Resolution and binding
@@ -294,8 +295,8 @@ with `load-table-expired`. The freshness keys follow the annotation pass.
 **When it runs.**
 
 - **On every load:** publish, placement, reload and manifest bind.
-- **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused handles
-  or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
+- **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
+  handles, or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
   version with a gate for `mode: gates`, with caps per connection. Standalone, there is no built-in
   sweep; a cron job that calls the re-check gives one (below).
@@ -325,8 +326,9 @@ connection routes, collation probes, the upstream `DESCRIBE` of a build, the row
 **The collation rule.** A column a gate compares must have a deterministic collation, or the gate
 could fail open. A column without one refuses that source at once, `load-gate-collation-unsafe`,
 on every load and re-check, whatever it was at publish, with no confirming delay. The rule needs no
-stored baseline. Publisher reads collation per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read is `load-table-unreadable`, not a
-collation change.
+stored baseline. Publisher reads collation per column where the warehouse exposes it (Postgres,
+Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read is
+`load-table-unreadable`, not a collation change.
 
 **Strict loads.** Every load path takes `strict`: `POST …/packages?strict=`,
 `GET …/packages/{pkg}?reload=true&strict=`, and the manifest bind (`strict=false` only). A strict
@@ -350,8 +352,9 @@ never becomes one.
 operator-only `detail`. `message` uses model names; physical names go in `detail`, with
 `detail.provider` and, on every finding about one input's contract, `detail.contractOrigin`
 (`declared` or `inferred`). A finding with no single contract (`load-nothing-servable`,
-`load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in `why` as written. For a contract finding the subject is the
-source and the handle is `detail.virtualName`, so a rebind to another broken table keeps the same
+`load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in
+`why` as written. For a contract finding the subject is the source and the handle is
+`detail.virtualName`, so a rebind to another broken table keeps the same
 `id`. The `id` hash has a published test vector. Every code is in
 [Appendix A](#appendix-a-codes-and-warnings).
 
@@ -493,7 +496,8 @@ extract-bound connection, and the load pool's schema handler). A probe on Malloy
 A declared `table('t')::T` compiles against `T`. The same connection answers
 `fetchSchemaForSQLStruct` for a `.sql()` source from its whole-output contract. For a handle bound
 to a target other than its own path, it answers with the bound target's path, so the compiled SQL
-reads the target, and the rebind recompiles the version ([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). Authoring paths (`compile_model`, a
+reads the target, and the rebind recompiles the version
+([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). Authoring paths (`compile_model`, a
 newly written `table()`) keep fetching live. For a literal `conn.virtual()` handle, the output is
 still the `virtualMap` Malloy compiles with, built from the binding record for each compile.
 
@@ -512,12 +516,12 @@ case for a handle.
 **Model info.** `modelInfoOf` compiles every query to SQL only to read its output schema. It
 compiles through the contract-backed connection, as the load does.
 
-**Two settings carry the rollout.** Both are server settings in the registry, on by default:
+**Two settings carry the rollout.** Both are proposed in #2372, which adds them to the settings
+registry, on by default:
 
 - `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish, and a configured
   package's first load on a fresh server root, load strictly. A publish request's `strict`
-  parameter overrides it for that request. A host's workers run with it off, since the host sends
-  `strict` on every load.
+  parameter overrides it for that request.
 - `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
   binding check fails on a later load refuses only what the failure breaks, with `SOURCE_REFUSED`
   or `MODEL_REFUSED`, and serves the rest. Off restores today's behaviour: such a load fails, and a
@@ -627,7 +631,9 @@ Decided:
     narrows it by curation, with `accept:` and `except:`.
 19. **Contract size has no cap.** A load warning, `load-contract-large`, fires above a threshold,
     naming the contract's column and table counts. The threshold is a setting.
-20. **Gate collation is read** per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and a non-deterministic one refuses at once with `load-gate-collation-unsafe`, with no
+20. **Gate collation is read** per column where the warehouse exposes it (Postgres, Snowflake) and
+    from the dataset's catalog on BigQuery, and a non-deterministic one refuses at once with
+    `load-gate-collation-unsafe`, with no
     confirming delay. An unreadable catalog is `load-table-unreadable`, not a collation change.
 21. **A rebind to a different target is treated like a republish.** The version recompiles; the
     stored tables, rollups and extracts over that handle are invalidated and rebuilt, since their
@@ -642,9 +648,12 @@ data arrived", wait for the annotation pass. A host's sweep cadence and caps are
 
 ## Appendix A: codes and warnings
 
-Every `load-*` finding carries `detail.provider`. A finding about one input's contract also carries
-`detail.contractOrigin` and `detail.virtualName`, the handle; a finding with no single contract
-(`load-nothing-servable`, `load-curation-refused`, `load-virtual-source-bound-twice`) omits them. Each v1 reason is its code upper-cased.
+A finding about one input carries `detail.provider` and `detail.virtualName`, the handle; one about
+that input's contract also carries `detail.contractOrigin`. `load-virtual-source-bound-twice` names
+one handle, so it carries `detail.virtualName`, and its `detail.provider` names both suppliers, the
+environment and the package's provider; it omits `detail.contractOrigin`. `load-nothing-servable`
+and `load-curation-refused` concern no single input, so they omit all three. Each v1 reason is its
+code upper-cased.
 
 | Code | Severity | When | Refuses |
 | --- | --- | --- | --- |
@@ -718,9 +727,9 @@ type and the connection's own name case, so only the last two limits apply to it
 | P6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones, the codes, `detail.contractOrigin` | P4 |
 | P7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | P1, P6 |
 | P8 | **Stored tables under the contract:** serve within the bound, stale past the window, refused past the bound or with none built; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | P7 |
-| P9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings, both on by default ([§8](#8-how-publisher-builds-it)) | P6, P7 |
-| P10 | **Builds over joined stored sides.** A chained build re-roots only its parent: an extension's build reads its parent's table, but a stored source it joins is read from its origin, so a build over two stored rollups recomputes from raw data. Re-root every stored side a build reads, and treat a plan with a stored joined side as one that needs a build copy | P8 |
-| P11 | **Build order over joined sides.** `chainLevels` orders builds by parent only, so a stored side a build joins may build after it. Order by parents and every stored side a build reads, and refuse a cycle at plan | P10 |
+| P9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings proposed in #2372, both on by default ([§8](#8-how-publisher-builds-it)) | P6, P7 |
+| P10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy | P8 |
+| P11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan | P10 |
 | P12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, advising an extract of each side into one database | — |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
