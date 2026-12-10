@@ -1539,6 +1539,13 @@ source: sales_copy is pg.table('main.src_sales') -> {
    });
 
    describe("each output's class on its copy", () => {
+      // Every test here reads main.src_obs, so the block creates it: a test
+      // run on its own (bun test -t) must not depend on copyOf having run.
+      beforeAll(async () => {
+         await origin.runSQL(
+            "CREATE OR REPLACE TABLE src_obs AS SELECT 'US-NY' AS state, 3::BIGINT AS how_many",
+         );
+      });
       const OBS = `source: obs is pg.table('main.src_obs') extend {
   dimension:
     #(classification) "geo"
