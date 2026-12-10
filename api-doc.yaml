@@ -8988,8 +8988,9 @@ components:
         sourceInfos:
           type: array
           description:
-            Array of JSON strings containing source information for each data
-            source
+            Array of JSON strings, one Malloy `SourceInfo` for each source the
+            model can resolve. A named query is not a source and is listed in
+            `queries` only.
           items:
             type: string
         queries:

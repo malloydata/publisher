@@ -7966,7 +7966,8 @@ components:
             compiler's, not this API's.
         sourceInfos:
           type: array
-          description: Malloy's own per-source structure, as objects. Included with `?include=sourceInfos`.
+          description: Malloy's own per-source structure, as objects, one per source the file can resolve; a named
+            query is not a source and is not listed here. Included with `?include=sourceInfos`.
           items:
             type: object
             additionalProperties: true

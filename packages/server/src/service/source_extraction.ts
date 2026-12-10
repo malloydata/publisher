@@ -43,7 +43,7 @@ import {
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
 } from "./authorize_routes";
-import { modelInfoOf } from "./model_info";
+import { sourceInfoOf } from "./model_info";
 import {
    parseFilterNotes,
    servedFilters,
@@ -180,20 +180,13 @@ function considerNoteOwner(
  * The `SourceInfo` for every source THIS model can resolve: `modelDef.contents`,
  * its own declarations plus exactly the names its imports selected (the same
  * set as Malloy's `Model.explores`). Not every source of each imported file,
- * which would report names that resolve nowhere here.
- *
- * `modelDefToModelInfo` emits only `exports`, and imported names are stored
- * `exported: false`, so `exports` is widened for the call
- * (`sourceDefToSourceInfo` is not exported).
+ * which would report names that resolve nowhere here, and not its named
+ * queries, which the model's `queries` lists.
  */
 export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
-   const names = Object.keys(modelDef.contents).filter((name) =>
-      isSourceDef(modelDef.contents[name]),
-   );
-   const exports = [...new Set([...modelDef.exports, ...names])];
-   return modelInfoOf({ ...modelDef, exports }).entries.filter(
-      (entry) => entry.kind === "source",
-   ) as Malloy.SourceInfo[];
+   return Object.entries(modelDef.contents)
+      .filter(([, entry]) => isSourceDef(entry))
+      .map(([name]) => sourceInfoOf(modelDef, name));
 }
 
 /**
