@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-urban-birds-share-2020",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2021'; aggregate: value is HOW_MANY.sum() { where: st.housing_density = 4 } / HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2021'; group_by: SUB_ID, h is st.housing_density; aggregate: n is HOW_MANY.sum() } -> { aggregate: u is n.sum() { where: h = 4 }, t is n.sum() } -> { select: value is u / t }",
+ "truthRows": [
+  {
+   "value": 0.04196999675771205
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 0.04196999675771205
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

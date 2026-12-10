@@ -84,6 +84,7 @@ import {
    removeInstanceSecretDirectory,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import { sqlString } from "./quoting";
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
 interface NormalizedDuckDBConfig {
@@ -515,7 +516,7 @@ export function installDuckDBInstanceSharing(): void {
             if (typeof workingDirectory === "string") {
                await raw
                   .run(
-                     `SET GLOBAL file_search_path='${workingDirectory.replace(/'/g, "''")}'`,
+                     `SET GLOBAL file_search_path=${sqlString(workingDirectory, "duckdb")}`,
                   )
                   .catch(() => {});
             }
@@ -530,7 +531,7 @@ export function installDuckDBInstanceSharing(): void {
                await raw
                   .run(
                      `SET allowed_paths=[${files
-                        .map((file) => `'${file.replace(/'/g, "''")}'`)
+                        .map((file) => sqlString(file, "duckdb"))
                         .join(",")}]`,
                   )
                   .catch(() => {});

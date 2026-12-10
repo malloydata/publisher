@@ -73,6 +73,7 @@ there for the primitive, then follow the application you need.
 | [security-posture.md](security-posture.md)         | Understand what Publisher does and does not defend against, before deploying it or adding a feature.   |
 | [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
 | [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
+| [inputs.md](inputs.md)                             | Proposed: how a source's data is supplied. Interfaces, providers (fixtures, dbt, ingest, extracts, environment bindings) and one resolution order. |
 
 ## Deploy & operate
 
@@ -106,6 +107,7 @@ there for the primitive, then follow the application you need.
 | [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md) | _Design doc:_ the grammar and architecture behind Publisher's dashboards, now grid reports.                                                                                  |
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |
+| [testing-design.md](testing-design.md)                         | _Design proposal, nothing shipped:_ testing a Malloy package at parity with dbt — hermetic fixture tests, `#(test)` queries, field data tests, contracts — and how it lines up with the dbt roadmap and extracts. |
 
 ## Full public docs
 

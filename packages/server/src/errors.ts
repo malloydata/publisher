@@ -9,6 +9,7 @@ import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   classifyDriverError,
    hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
@@ -401,8 +402,9 @@ export function databaseAccessFailure(
       return error;
    }
    const message = error instanceof Error ? error.message : String(error);
-   if (isCredentialRejection(error)) return new ConnectionAuthError(message);
-   if (isConnectionFailure(error)) return new ConnectionFailedError(message);
+   const kind = classifyDriverError(error);
+   if (kind === "auth") return new ConnectionAuthError(message);
+   if (kind === "unreachable") return new ConnectionFailedError(message);
    return undefined;
 }
 
@@ -3786,9 +3788,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    conflict: { status: 409, mcp: { advice: "internal" } },
-   // A query-boundary denial is a deliberate 404; `not_found` also drops the
-   // source name this class is careful not to confirm.
-   not_queryable: NOT_FOUND,
+   // A query-boundary denial is a deliberate 404. Its message reads the same
+   // for a hidden name and a missing one, and names only what the caller sent
+   // and what is published, so it is passed through as REST sends it.
+   not_queryable: {
+      status: 404,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the same query is refused the same way.",
+            "Call get_context for this package and use the source names and model_path it returns, verbatim.",
+         ],
+      },
+   },
    off_surface: {
       status: 404,
       mcp: {

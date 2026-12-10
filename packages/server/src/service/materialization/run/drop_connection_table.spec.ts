@@ -25,7 +25,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { quoteManifestTablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
@@ -300,8 +300,8 @@ describe("ownership", () => {
       const id = recorded.sourceEntityId;
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
-         `DROP TABLE IF EXISTS ${quoteManifestTablePath(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
-         `DROP TABLE IF EXISTS ${quoteManifestTablePath(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
       ]);
    });
 
@@ -513,7 +513,7 @@ describe("what the warehouse refuses", () => {
       // The table, then the backup copy; the staging copy's drop failed.
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
-         `DROP TABLE IF EXISTS ${quoteManifestTablePath(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
       ]);
       expect(h.locks).toContain("forget");
       expect(await failures()).toBe(1);
@@ -666,15 +666,15 @@ describe("quoting, per registered dialect", () => {
             }),
          ).toBe("dropped");
          expect(h.statements[0]).toBe(
-            `DROP TABLE IF EXISTS ${quoteManifestTablePath(name, dialect)}`,
+            `DROP TABLE IF EXISTS ${TablePath.renderManifest(name, dialect)}`,
          );
       });
    }
 
    it("the quoting is the dialect's own", () => {
-      expect(quoteManifestTablePath("a.b", "standardsql")).toBe("`a`.`b`");
-      expect(quoteManifestTablePath("a.b", "mysql")).toBe("`a`.`b`");
-      expect(quoteManifestTablePath('"Sales"."orders"', "postgres")).toBe(
+      expect(TablePath.renderManifest("a.b", "standardsql")).toBe("`a`.`b`");
+      expect(TablePath.renderManifest("a.b", "mysql")).toBe("`a`.`b`");
+      expect(TablePath.renderManifest('"Sales"."orders"', "postgres")).toBe(
          '"Sales"."orders"',
       );
    });

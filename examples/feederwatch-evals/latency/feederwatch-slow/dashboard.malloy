@@ -1,0 +1,16 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The dashboard the latency example times: ten tiles, each a view of the model, so a
+// tile is a call by name (`observations -> season_summary`) that a stored copy of the
+// view can answer. On a package's own DuckDB the tiles run one after another, so the
+// page waits for the sum of them.
+##" Every FeederWatch season since 1988-89: what was counted, where, and how often.
+##"
+##" Each tile reads the whole history (45 million counts) or one season of it.
+##"
+##" **Nothing here is stored**: every tile runs live over the counts, one after another, so the page takes about half a minute to fill.
+## artifact { layout="grid" title="FeederWatch at a glance (slow)" tiles=["observations -> season_summary" { colspan=6 }, "observations -> decade_summary" { colspan=6 }, "checklists -> avg_species_by_country" { colspan=4 }, "observations -> top_species_2023" { colspan=4 }, "checklists -> checklists_by_state_2023" { colspan=4 }, "observations -> richness_by_state_2023" { colspan=6 }, "observations -> species_share_2023" { colspan=6 }, "observations -> busiest_map_cells" { colspan=12 }, "sites -> sites_by_season" { colspan=6 }, "sites -> housing_density_2023" { colspan=6 }] } dashboard { columns=12 }
+
+import { observations, checklists } from "feederwatch.malloy"
+import { sites } from "sites.malloy"

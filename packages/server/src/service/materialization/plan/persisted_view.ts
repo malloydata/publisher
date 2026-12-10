@@ -84,11 +84,13 @@
  * `persisted_view_compile.ts`.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
+import type { ResultLeg } from "../domain/vocabulary";
 import { refusalKey } from "./refusal_key";
 import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
 import {
    byCodepoint,
+   MATERIALIZE_QUERY_NOT_BUILT_CODE,
    MATERIALIZE_VIEW_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    PERSIST_VIEW_UNPARSEABLE_CODE,
@@ -116,6 +118,7 @@ import {
 } from "../domain/table_plans";
 import {
    declaredPersistQueries,
+   PERSIST_QUERY_NOT_BUILT,
    persistQueryNotBuiltFinding,
    persistQueryProblems,
    spellingText,
@@ -131,6 +134,24 @@ import {
 
 /** The package warning for a persisted view that is not built, or not served. */
 export const PERSIST_VIEW_NOT_BUILT = "persist-view-not-built";
+
+/**
+ * The `*-not-built` code of a persisted view or named query, by the spelling
+ * its author declared it with: `materialize-view-not-built` or
+ * `materialize-query-not-built` for `#(materialize)`, else
+ * `persist-view-not-built` or `persist-query-not-built` for `#@ persist`.
+ */
+export function persistedResultNotBuiltCode(
+   kind: ResultLeg,
+   spelling: "materialize" | undefined,
+): string {
+   if (kind === "query") {
+      return spelling
+         ? MATERIALIZE_QUERY_NOT_BUILT_CODE
+         : PERSIST_QUERY_NOT_BUILT;
+   }
+   return spelling ? MATERIALIZE_VIEW_NOT_BUILT_CODE : PERSIST_VIEW_NOT_BUILT;
+}
 
 /** A declaration the planner would not build. */
 export interface PersistedViewRefusal {
@@ -228,7 +249,10 @@ function planSourcePersistedViews(
             sourceName: declared.name,
             viewName,
             buildSourceName,
-            buildSourceID: `${buildSourceName}@${persistedViewCompanionHref(declared.url)}`,
+            buildSourceID: mkSourceID(
+               buildSourceName,
+               persistedViewCompanionHref(declared.url),
+            ),
             persistLines,
             declaringURL: declared.url,
             ...(spelling ? { spelling } : {}),
@@ -456,7 +480,7 @@ export function persistedQueryReadsGivenRefusal(
 
 /** A persisted result's generated build source's `sourceID`. */
 function resultSourceID(buildSourceName: string, declaringURL: string): string {
-   return `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`;
+   return mkSourceID(buildSourceName, persistedViewCompanionHref(declaringURL));
 }
 
 /**
@@ -484,6 +508,16 @@ export interface PersistedQueryRefusal {
    declaringURL: string;
    /** `materialize` for a query declared with `#(materialize)`. */
    spelling?: "materialize";
+}
+
+/** The `refusedSources` key of a persisted query's refusal. */
+export function persistedQueryRefusalSourceID(
+   refusal: Pick<PersistedQueryRefusal, "queryName" | "declaringURL">,
+): string {
+   return resultSourceID(
+      persistedQueryBuildName(refusal.queryName),
+      refusal.declaringURL,
+   );
 }
 
 /** The generated build source's name for query `q`. */
@@ -584,7 +618,10 @@ export function planModelPersistedQueries(
          ...(runTarget ?? {}),
          ...(importedSource !== undefined ? { importedSource } : {}),
          buildSourceName,
-         buildSourceID: `${buildSourceName}@${persistedViewCompanionHref(query.declaringURL)}`,
+         buildSourceID: mkSourceID(
+            buildSourceName,
+            persistedViewCompanionHref(query.declaringURL),
+         ),
          persistLines: notes.map((n) => n.text.trim()),
          declaringURL: query.declaringURL,
          ...(query.spelling ? { spelling: query.spelling } : {}),

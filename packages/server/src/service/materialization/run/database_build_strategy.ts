@@ -17,7 +17,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
-import { quoteRenameTarget, quoteManifestTablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
@@ -118,7 +118,7 @@ export class DatabaseTier {
       const dialect = connection.dialectName;
       const dropTable = async (name: string) => {
          await connection.runSQL(
-            `DROP TABLE IF EXISTS ${quoteManifestTablePath(name, dialect)}`,
+            `DROP TABLE IF EXISTS ${TablePath.renderManifest(name, dialect)}`,
             runOptions,
          );
       };
@@ -173,8 +173,11 @@ export class DatabaseTier {
       const stagingTableName = stagingNameOf(physicalTableName, sourceEntityId);
       // Names arrive logical (unquoted); quote for valid DDL (e.g. a hyphenated
       // BigQuery project id). The manifest echoes the logical name.
-      const quotedStaging = quoteManifestTablePath(stagingTableName, dialect);
-      const quotedPhysical = quoteManifestTablePath(physicalTableName, dialect);
+      const quotedStaging = TablePath.renderManifest(stagingTableName, dialect);
+      const quotedPhysical = TablePath.renderManifest(
+         physicalTableName,
+         dialect,
+      );
 
       // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
       // a boundary for data that no longer exists for the next delta to trust.
@@ -356,7 +359,7 @@ export async function capturedDatabaseSchema(args: {
    const key = args.physicalTableName;
    // Read as the build CREATEd it: quoted for the dialect, so a name a
    // case-folding warehouse (Snowflake) keeps in its case is found.
-   const tablePath = quoteManifestTablePath(key, args.dialect);
+   const tablePath = TablePath.renderManifest(key, args.dialect);
    try {
       const read = await args.connection.fetchSchemaForTables(
          { [key]: tablePath },
@@ -417,7 +420,7 @@ async function dropStagingAfterFailure({
 }): Promise<void> {
    try {
       await connection.runSQL(
-         `DROP TABLE IF EXISTS ${quoteManifestTablePath(stagingTableName, dialect)}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(stagingTableName, dialect)}`,
          runOptions,
       );
    } catch (cleanupErr) {
@@ -490,9 +493,9 @@ async function swapInTransaction({
       await connection.runSQL(sql, runOptions);
    };
    const swap = transactionalSwapSql(dialect, {
-      quotedPhysical: quoteManifestTablePath(physicalTableName, dialect),
-      quotedStaging: quoteManifestTablePath(stagingTableName, dialect),
-      renameTarget: quoteRenameTarget(physicalTableName, dialect),
+      quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
+      quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
+      renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
    });
    try {
       // Publisher's own transaction, several statements in one call: admitted
@@ -593,13 +596,16 @@ async function swapByRenamingAside({
    const run = async (sql: string) => {
       await connection.runSQL(sql, runOptions);
    };
-   const quotedPhysical = quoteManifestTablePath(physicalTableName, dialect);
-   const quotedStaging = quoteManifestTablePath(stagingTableName, dialect);
-   const quotedBackup = quoteManifestTablePath(backupTableName, dialect);
+   const quotedPhysical = TablePath.renderManifest(physicalTableName, dialect);
+   const quotedStaging = TablePath.renderManifest(stagingTableName, dialect);
+   const quotedBackup = TablePath.renderManifest(backupTableName, dialect);
    // Not always the bare name: on some dialects a bare rename target moves
    // the table into the session's default container.
-   const renameToPhysical = quoteRenameTarget(physicalTableName, dialect);
-   const moveAside = `ALTER TABLE ${quotedPhysical} RENAME TO ${quoteRenameTarget(backupTableName, dialect)}`;
+   const renameToPhysical = TablePath.renderRenameTarget(
+      physicalTableName,
+      dialect,
+   );
+   const moveAside = `ALTER TABLE ${quotedPhysical} RENAME TO ${TablePath.renderRenameTarget(backupTableName, dialect)}`;
    const dropStaging = () =>
       dropStagingAfterFailure({
          connection,

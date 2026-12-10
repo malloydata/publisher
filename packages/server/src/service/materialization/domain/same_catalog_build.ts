@@ -13,7 +13,7 @@
  * carries author SQL.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { components } from "../../../api";
 
 type ApiConnection = components["schemas"]["Connection"];

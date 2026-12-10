@@ -45,9 +45,9 @@ import {
 } from "../annotations";
 import {
    containsAuthorizeAnnotationTag,
-   referencedGivenNames,
    type RowLevelGateRejectionCause,
 } from "../authorize";
+import { gateGivens } from "./gate";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "../authorize_routes";
 import { OracleGuard } from "./oracle_guard";
 import { parseFilterAnnotation, type FilterDefinition } from "../filter";
@@ -1209,9 +1209,7 @@ export class QueryGovernor {
    private computeAuthorizeReferencedGivenNames(): Set<string> {
       const names = new Set<string>();
       const addExprs = (exprs: string[]) => {
-         for (const expr of exprs) {
-            for (const name of referencedGivenNames(expr)) names.add(name);
-         }
+         for (const name of gateGivens(exprs)) names.add(name);
       };
       for (const gates of this.entryPointGatesBySource.values()) {
          for (const entry of gates) {

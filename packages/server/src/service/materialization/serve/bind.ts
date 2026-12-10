@@ -22,10 +22,7 @@
  */
 
 import type { AnnotationFields } from "../domain/types";
-import {
-   quoteManifestTablePath,
-   UnquotableIdentifierError,
-} from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import {
    type MaterializePlan,
    type StoredColumn,
@@ -187,7 +184,7 @@ export function bindDatabaseEntries(args: {
          try {
             entries[sourceEntityId] = {
                ...entry,
-               tableName: quoteManifestTablePath(entry.tableName, dialect),
+               tableName: TablePath.renderManifest(entry.tableName, dialect),
             };
          } catch (err) {
             if (!(err instanceof UnquotableIdentifierError)) throw err;
@@ -312,7 +309,7 @@ export function deriveDatabaseServeBindings(args: {
       if (!source.dialect) continue;
       let tablePath: string;
       try {
-         tablePath = quoteManifestTablePath(entry.tableName, source.dialect);
+         tablePath = TablePath.renderManifest(entry.tableName, source.dialect);
       } catch (err) {
          if (!(err instanceof UnquotableIdentifierError)) throw err;
          continue;

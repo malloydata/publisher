@@ -1085,9 +1085,14 @@ ${rows}
          ],
       ]) {
          const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
+         // A property name that is not plain names the rename, at its note.
+         const rename =
+            code === "query-metadata-invalid"
+               ? "; rename it to a plain name: a letter or underscore, then letters, digits and underscores"
+               : "";
          expect([keys, r.findings.map((f) => [f[0], f[2]])]).toEqual([
             keys,
-            [[code, `#(extract) on orders: ${problem}`]],
+            [[code, `#(extract) on orders: ${problem}${rename}`]],
          ]);
          expect([keys, materializeReason(keys)]).toEqual([
             keys,

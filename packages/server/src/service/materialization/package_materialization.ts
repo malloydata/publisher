@@ -28,7 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
-import { parseSourceID } from "../source_id";
+import { mkSourceID, parseSourceID } from "../source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -881,7 +881,7 @@ export class PackageMaterialization {
          return (
             root !== undefined &&
             item.modelPath !== undefined &&
-            exported.has(`${root}@${item.modelPath}`)
+            exported.has(mkSourceID(root, item.modelPath))
          );
       };
    }
@@ -918,7 +918,7 @@ export class PackageMaterialization {
                   // Not a file this package holds: named by its model.
                }
             }
-            exported.add(`${declared?.name ?? name}@${file}`);
+            exported.add(mkSourceID(declared?.name ?? name, file));
          }
       }
       return exported;
@@ -1096,7 +1096,10 @@ export class PackageMaterialization {
          this.plan.refusedRollups,
          this.plan.materializePlans,
          this.plan.refusalNotices,
-         this.plan.persistedViews,
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
          only,
       );
    }
@@ -1220,6 +1223,7 @@ export class PackageMaterialization {
             incrementalDeclarations: this.plan.incrementalDeclarations,
             materializePlans: this.plan.materializePlans,
             persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
             modelGateLines: {
                nearMiss: this.nearMissLines(),
                nameProblems: [...nameProblems],
@@ -1254,6 +1258,10 @@ export class PackageMaterialization {
          this.plan.buildPlan,
          this.plan.materializePlans,
          this.plan.versionOwnsTables(),
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
       );
    }
 }

@@ -1,0 +1,22 @@
+{
+ "qid": "feederwatch-last-date-2020",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021'; group_by: d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date } -> { aggregate: l is d.max() } -> { select: value is cast(l as string) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021'; group_by: y is `Year`, m is `Month`, dd is `Day` } -> { select: value is concat(cast(y as string), '-', pick '0' when m < 10 else '', cast(m as string), '-', pick '0' when dd < 10 else '', cast(dd as string)), k is y * 10000 + m * 100 + dd; order_by: k desc; limit: 1 }",
+ "truthRows": [
+  {
+   "value": "2021-04-30"
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": "2021-04-30",
+   "k": 20210430
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

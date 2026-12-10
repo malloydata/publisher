@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-urban-richness-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code; join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and st.housing_density = 4; group_by: k is pick s.alt_full_spp_code when s.alt_full_spp_code is not null pick null when s.american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else SPECIES_CODE } -> { where: k is not null; aggregate: value is count() }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code; join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and st.housing_density = 4; group_by: SUB_ID, k is pick alt_full_spp_code when alt_full_spp_code is not null pick null when s.american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else SPECIES_CODE } -> { where: k is not null; group_by: k } -> { aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 204
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 204
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

@@ -22,6 +22,7 @@ import type { DeclaredFreshness } from "./freshness";
 import type { Omission } from "./omitted_sources";
 import type {
    ModelGateLines,
+   PersistedQueryName,
    PersistedViewName,
    SourceBuild,
 } from "./package_plan";
@@ -123,6 +124,8 @@ export interface CompiledBuildPlan<Finding = unknown> {
    modelGateLines?: ModelGateLines;
    /** Each persisted view's build source, named as its author wrote it. */
    persistedViews?: Record<string, PersistedViewName>;
+   /** Each persisted named query's build source, named as its author wrote it. */
+   persistedQueries?: Record<string, PersistedQueryName>;
    /**
     * Each `#(materialize)` uniqueness check's compiler over a run's compiler
     * manifest, by `keyCheckCompilerKey`; set only on a plan compiled on the thread

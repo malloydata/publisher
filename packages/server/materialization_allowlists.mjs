@@ -251,7 +251,7 @@ export const RATCHET_DIALECT_LITERALS = {
    // DialectName, CURRENT_SCHEMA_SQL's two keys and type, DuckDB's own
    // literal in duckdbNameMatch, and Snowflake's in its query-tag and cost
    // statements.
-   "service/materialization/run/warehouse_sql.ts": { count: 17, step: "table" },
+   "service/materialization/run/warehouse_sql.ts": { count: 15, step: "table" },
    // READ_ONLY_DIALECTS: a capability kept as a deny-list, so an unknown
    // dialect is not refused.
    "service/materialization/plan/materialization_eligibility.ts": {
@@ -328,7 +328,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       step: "table",
    },
    // the SQL half of the dialect table: comparisons on a dialect that shares a type's spelling.
-   "service/materialization/run/warehouse_sql.ts": { count: 14, step: "table" },
+   "service/materialization/run/warehouse_sql.ts": { count: 13, step: "table" },
    // the same-catalog rule's `ducklake`, data the registry agrees with.
    "service/materialization/domain/same_catalog_build.ts": {
       count: 2,
@@ -356,7 +356,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       step: "table",
    },
    // the quoting sets, keyed by dialect.
-   "service/quoting.ts": { count: 7, step: "table" },
+   "service/quoting.ts": { count: 6, step: "table" },
    // the package sandbox's name, a DuckLake table path and a DuckDB
    // connection's Azure attachments.
    "controller/connection.controller.ts": { count: 12, step: "D3" },

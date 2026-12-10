@@ -19,6 +19,7 @@ import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_NOT_BUILT_CODE,
    MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
@@ -31,8 +32,7 @@ import {
    isPersistedResultSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { PERSIST_VIEW_NOT_BUILT } from "./persisted_view";
-import { PERSIST_QUERY_NOT_BUILT } from "./persisted_query";
+import { persistedResultNotBuiltCode } from "./persisted_view";
 import {
    authorNameOf,
    describeMembers,
@@ -42,6 +42,7 @@ import {
 import type { IncrementalDeclaration } from "../domain/incremental";
 import type {
    ModelGateLines,
+   PersistedQueryName,
    PersistedViewName,
    PersistNameProblem,
 } from "../domain/package_plan";
@@ -64,6 +65,8 @@ interface GatedPlan {
    materializePlans?: Readonly<Record<string, MaterializePlan>>;
    /** Each persisted view's build source, named as its author wrote it. */
    persistedViews?: Readonly<Record<string, PersistedViewName>>;
+   /** Each persisted named query's build source, with its spelling. */
+   persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
    /** The models' own lines, as the plan collected them from the files. */
    modelGateLines?: Partial<ModelGateLines>;
 }
@@ -96,11 +99,38 @@ export function invalidFindingLines(
       );
 }
 
-/** The not-built code of a planned source: a persisted view's, a query's, or a source's. */
-export function refusalCodeOf(sourceID: string, name: string): string {
+/** The names and spellings of a plan's persisted views and named queries. */
+export interface PersistedResultNames {
+   persistedViews?: Readonly<Record<string, { spelling?: "materialize" }>>;
+   persistedQueries?: Readonly<Record<string, { spelling?: "materialize" }>>;
+}
+
+/**
+ * The not-built code of a planned source: a `#(materialize)` source's
+ * (`materialize`), a persisted view's or a query's in the spelling its
+ * author declared it with ({@link persistedResultNotBuiltCode}), or a
+ * `#@ persist` source's.
+ */
+export function refusalCodeOf(
+   sourceID: string,
+   name: string,
+   names: PersistedResultNames = {},
+   materialize = false,
+): string {
+   if (materialize) return MATERIALIZE_NOT_BUILT_CODE;
    if (isPersistedResultSourceID(sourceID)) {
-      if (name.endsWith("__view")) return PERSIST_VIEW_NOT_BUILT;
-      if (name.endsWith("__query")) return PERSIST_QUERY_NOT_BUILT;
+      if (name.endsWith("__view")) {
+         return persistedResultNotBuiltCode(
+            "view",
+            names.persistedViews?.[sourceID]?.spelling,
+         );
+      }
+      if (name.endsWith("__query")) {
+         return persistedResultNotBuiltCode(
+            "query",
+            names.persistedQueries?.[sourceID]?.spelling,
+         );
+      }
    }
    return PERSIST_NOT_BUILT_CODE;
 }
@@ -117,6 +147,7 @@ export function planCollisions(
    plan: BuildPlan | null,
    materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
    versionScoped: boolean,
+   names: PersistedResultNames = {},
 ): {
    /** The opt-out's warning: each refused alone and answered live. */
    message: string;
@@ -164,7 +195,7 @@ export function planCollisions(
             ...(target.written !== undefined
                ? { written: target.written }
                : {}),
-            kind: refusalCodeOf(sourceID, source.name),
+            kind: refusalCodeOf(sourceID, source.name, names, !!materialize),
          });
       }
       targets.set(target.key, bucket);
@@ -326,6 +357,7 @@ export function loadGateText(
             gated.plan,
             gated.materializePlans,
             judgement.versionScoped,
+            gated,
          ),
       ),
       ...incrementalGateLines(

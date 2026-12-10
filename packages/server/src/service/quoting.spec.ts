@@ -3,29 +3,22 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   bareTableName,
    isQuotedIdentifierPath,
    quoteIdentifier,
-   quoteManifestTablePath,
-   quoteRenameTarget,
-   quotePathParts,
-   isUsableTableName,
-   foldedTablePathParts,
-   readTablePath,
-   sqlStringLiteral,
-   tablePathParts,
+   sqlString,
+   TablePath,
    UnquotableIdentifierError,
 } from "./quoting";
 import { getDialect } from "@malloydata/malloy";
 import { decodeTablePathSegments } from "./materialization/run/incremental_apply";
 
-describe("bareTableName", () => {
+describe("TablePath.leaf", () => {
    it("returns the segment after the last dot for a qualified name", () => {
-      expect(bareTableName("my_schema.my_table")).toBe("my_table");
+      expect(TablePath.leaf("my_schema.my_table")).toBe("my_table");
    });
 
    it("returns the name unchanged when it is unqualified", () => {
-      expect(bareTableName("my_table")).toBe("my_table");
+      expect(TablePath.leaf("my_table")).toBe("my_table");
    });
 });
 
@@ -191,7 +184,7 @@ describe("quoteIdentifier on hostile name parts", () => {
       expect(() => quoteIdentifier("", "standardsql")).toThrow(
          UnquotableIdentifierError,
       );
-      expect(() => quoteManifestTablePath("ds..t", "standardsql")).toThrow(
+      expect(() => TablePath.renderManifest("ds..t", "standardsql")).toThrow(
          UnquotableIdentifierError,
       );
    });
@@ -226,11 +219,11 @@ describe("quoteIdentifier on hostile name parts", () => {
    });
 });
 
-describe("quotePathParts on hostile name parts", () => {
+describe("TablePath.render on hostile name parts", () => {
    const parts = ["my-proj", "d`s\\", "t\"'x"];
 
    it("quotes project.dataset.table so it decodes to the intended parts", () => {
-      const path = quotePathParts(parts, "standardsql");
+      const path = TablePath.render(parts, "standardsql");
       expect(path).toBe("`my-proj`.`d\\`s\\\\`.`t\"'x`");
       expect(decodeTablePathSegments("standardsql", path)).toEqual(parts);
       let rest = path;
@@ -250,7 +243,7 @@ describe("quotePathParts on hostile name parts", () => {
       expect(
          decodeTablePathSegments(
             "postgres",
-            quotePathParts(['s"x', "t\\"], "postgres"),
+            TablePath.render(['s"x', "t\\"], "postgres"),
          ),
       ).toEqual(['s"x', "t\\"]);
    });
@@ -353,24 +346,24 @@ describe("dialect/connection-type quoting conformance", () => {
    }
 });
 
-describe("quoteManifestTablePath on a plain path", () => {
+describe("TablePath.renderManifest on a plain path", () => {
    it("quotes each segment of a container path independently", () => {
       expect(
-         quoteManifestTablePath(
+         TablePath.renderManifest(
             "my-proj.mydataset.engaged_events_ab12_v0",
             "standardsql",
          ),
       ).toBe("`my-proj`.`mydataset`.`engaged_events_ab12_v0`");
-      expect(quoteManifestTablePath("mydataset.t_ab12_v0", "postgres")).toBe(
+      expect(TablePath.renderManifest("mydataset.t_ab12_v0", "postgres")).toBe(
          '"mydataset"."t_ab12_v0"',
       );
    });
 
    it("quotes a bare (unqualified) name", () => {
-      expect(quoteManifestTablePath("t_ab12_v0", "standardsql")).toBe(
+      expect(TablePath.renderManifest("t_ab12_v0", "standardsql")).toBe(
          "`t_ab12_v0`",
       );
-      expect(quoteManifestTablePath("t_ab12_v0", "postgres")).toBe(
+      expect(TablePath.renderManifest("t_ab12_v0", "postgres")).toBe(
          '"t_ab12_v0"',
       );
    });
@@ -388,44 +381,44 @@ describe("isQuotedIdentifierPath", () => {
    });
 });
 
-// quoteManifestTablePath is the single quoting authority the serve-side bind,
+// TablePath.renderManifest is the single quoting authority the serve-side bind,
 // the build-side manifest and the DDL that writes and drops a table route
 // through, so this pins the exact per-dialect contract that keeps read (a
 // Malloy FROM) byte-identical to write (the CREATE DDL) on every dialect —
 // case-folding or not.
-describe("quoteManifestTablePath", () => {
+describe("TablePath.renderManifest", () => {
    it("double-quotes each segment on a case-folding double-quote dialect (Snowflake)", () => {
       expect(
-         quoteManifestTablePath("schema.order_summary__g0", "snowflake"),
+         TablePath.renderManifest("schema.order_summary__g0", "snowflake"),
       ).toBe('"schema"."order_summary__g0"');
    });
 
    it("double-quotes on Postgres and DuckDB (unchanged for lowercase names, correct for mixed case)", () => {
-      expect(quoteManifestTablePath("public.daily", "postgres")).toBe(
+      expect(TablePath.renderManifest("public.daily", "postgres")).toBe(
          '"public"."daily"',
       );
-      expect(quoteManifestTablePath("main.orders_mz", "duckdb")).toBe(
+      expect(TablePath.renderManifest("main.orders_mz", "duckdb")).toBe(
          '"main"."orders_mz"',
       );
    });
 
    it("backticks each segment on BigQuery (standardsql) — required for hyphenated ids", () => {
-      expect(quoteManifestTablePath("my-proj.ds.events", "standardsql")).toBe(
+      expect(TablePath.renderManifest("my-proj.ds.events", "standardsql")).toBe(
          "`my-proj`.`ds`.`events`",
       );
    });
 
    it("passes an already-quoted name through unchanged (any dialect)", () => {
-      expect(quoteManifestTablePath('"schema"."already"', "snowflake")).toBe(
+      expect(TablePath.renderManifest('"schema"."already"', "snowflake")).toBe(
          '"schema"."already"',
       );
-      expect(quoteManifestTablePath("`ds`.`events`", "standardsql")).toBe(
+      expect(TablePath.renderManifest("`ds`.`events`", "standardsql")).toBe(
          "`ds`.`events`",
       );
    });
 });
 
-describe("tablePathParts on hostile parts, per dialect", () => {
+describe("TablePath.parts on hostile parts, per dialect", () => {
    // Hostile parts, minus a dot: BigQuery reads a dot inside backticks as a
    // path separator, so a part holding one does not survive a round trip.
    const PARTS = HOSTILE.filter((p) => !p.includes("."));
@@ -437,15 +430,15 @@ describe("tablePathParts on hostile parts, per dialect", () => {
                const quoted = [a, b]
                   .map((p) => quoteIdentifier(p, dialect))
                   .join(".");
-               expect(tablePathParts(quoted, dialect)).toEqual([a, b]);
+               expect(TablePath.parts(quoted, dialect)).toEqual([a, b]);
             }
          }
       });
    }
 
    it("reads bare and partly quoted paths", () => {
-      expect(tablePathParts('"S".t', "snowflake")).toEqual(["S", "t"]);
-      expect(tablePathParts("my-proj.ds.t", "standardsql")).toEqual([
+      expect(TablePath.parts('"S".t', "snowflake")).toEqual(["S", "t"]);
+      expect(TablePath.parts("my-proj.ds.t", "standardsql")).toEqual([
          "my-proj",
          "ds",
          "t",
@@ -470,12 +463,12 @@ describe("tablePathParts on hostile parts, per dialect", () => {
          ["`ds`.`a``b`", "standardsql"],
       ];
       for (const [path, dialect] of refused) {
-         expect(tablePathParts(path, dialect)).toBeUndefined();
+         expect(TablePath.parts(path, dialect)).toBeUndefined();
       }
    });
 });
 
-describe("isUsableTableName: one rule for every dialect", () => {
+describe("TablePath.isUsable: one rule for every dialect", () => {
    const NAMES = [
       "s.t",
       '"S".t',
@@ -495,49 +488,49 @@ describe("isUsableTableName: one rule for every dialect", () => {
    it("accepts a name only when every dialect reads and quotes it", () => {
       for (const name of NAMES) {
          const everyDialect = Object.keys(READERS).every(
-            (d) => tablePathParts(name, d) !== undefined,
+            (d) => TablePath.parts(name, d) !== undefined,
          );
-         if (isUsableTableName(name)) expect(everyDialect).toBe(true);
+         if (TablePath.isUsable(name)) expect(everyDialect).toBe(true);
       }
    });
 
    it("refuses a backslash or control character anywhere, and a path BigQuery reads differently", () => {
-      expect(isUsableTableName("a\\b")).toBe(false);
-      expect(isUsableTableName("`a\\`b`.t")).toBe(false);
-      expect(isUsableTableName("s.a\nb")).toBe(false);
+      expect(TablePath.isUsable("a\\b")).toBe(false);
+      expect(TablePath.isUsable("`a\\`b`.t")).toBe(false);
+      expect(TablePath.isUsable("s.a\nb")).toBe(false);
       // A doubled backtick reads as one on every dialect but BigQuery.
-      expect(isUsableTableName("`a``b`.t")).toBe(false);
+      expect(TablePath.isUsable("`a``b`.t")).toBe(false);
       // A backticked dot is one part elsewhere, a separator (here, an empty
       // part) on BigQuery.
-      expect(isUsableTableName("`a.`.t")).toBe(false);
-      expect(isUsableTableName('"S".t')).toBe(true);
-      expect(isUsableTableName("`p.d.t`")).toBe(true);
+      expect(TablePath.isUsable("`a.`.t")).toBe(false);
+      expect(TablePath.isUsable('"S".t')).toBe(true);
+      expect(TablePath.isUsable("`p.d.t`")).toBe(true);
    });
 });
 
-describe("quoteManifestTablePath on a path written as SQL", () => {
+describe("TablePath.renderManifest on a path written as SQL", () => {
    it("re-quotes each part, folding a bare one as the dialect does", () => {
-      expect(quoteManifestTablePath('"S".t', "snowflake")).toBe('"S"."T"');
-      expect(quoteManifestTablePath('"S".T', "postgres")).toBe('"S"."t"');
-      expect(quoteManifestTablePath("`p-1.ds.t`", "standardsql")).toBe(
+      expect(TablePath.renderManifest('"S".t', "snowflake")).toBe('"S"."T"');
+      expect(TablePath.renderManifest('"S".T', "postgres")).toBe('"S"."t"');
+      expect(TablePath.renderManifest("`p-1.ds.t`", "standardsql")).toBe(
          "`p-1`.`ds`.`t`",
       );
-      expect(quoteManifestTablePath("`ds`.`a\\`b`", "standardsql")).toBe(
+      expect(TablePath.renderManifest("`ds`.`a\\`b`", "standardsql")).toBe(
          "`ds`.`a\\`b`",
       );
    });
 
    it("never inlines a path as given: one that does not parse is refused", () => {
       expect(() =>
-         quoteManifestTablePath("`ds`.`a``b`", "standardsql"),
+         TablePath.renderManifest("`ds`.`a``b`", "standardsql"),
       ).toThrow(UnquotableIdentifierError);
-      expect(() => quoteManifestTablePath('"s"."t', "postgres")).toThrow(
+      expect(() => TablePath.renderManifest('"s"."t', "postgres")).toThrow(
          UnquotableIdentifierError,
       );
    });
 
    it("keeps a plain dotted path's case", () => {
-      expect(quoteManifestTablePath("Sch.Orders", "snowflake")).toBe(
+      expect(TablePath.renderManifest("Sch.Orders", "snowflake")).toBe(
          '"Sch"."Orders"',
       );
    });
@@ -546,22 +539,22 @@ describe("quoteManifestTablePath on a path written as SQL", () => {
 describe("a dotted quoted part, and folding", () => {
    it("is usable everywhere but refused alone at a BigQuery build or bind, never quoted as another path", () => {
       for (const name of ['"a.b".t', '"a.".t', '"my.schema"."t"']) {
-         expect(isUsableTableName(name)).toBe(true);
-         expect(() => quoteManifestTablePath(name, "standardsql")).toThrow(
+         expect(TablePath.isUsable(name)).toBe(true);
+         expect(() => TablePath.renderManifest(name, "standardsql")).toThrow(
             UnquotableIdentifierError,
          );
-         expect(tablePathParts(name, "standardsql")).toBeUndefined();
+         expect(TablePath.parts(name, "standardsql")).toBeUndefined();
       }
-      expect(quoteManifestTablePath('"my.schema"."t"', "postgres")).toBe(
+      expect(TablePath.renderManifest('"my.schema"."t"', "postgres")).toBe(
          '"my.schema"."t"',
       );
-      expect(quoteManifestTablePath('"a.b".t', "mysql")).toBe("`a.b`.`t`");
+      expect(TablePath.renderManifest('"a.b".t', "mysql")).toBe("`a.b`.`t`");
    });
 
    it("folds a bare part's ASCII letters only, as Postgres and Snowflake do", () => {
-      expect(quoteManifestTablePath('"s".Ä', "postgres")).toBe('"s"."Ä"');
-      expect(quoteManifestTablePath('"s".ÄbC', "postgres")).toBe('"s"."Äbc"');
-      expect(quoteManifestTablePath('"s".straße', "snowflake")).toBe(
+      expect(TablePath.renderManifest('"s".Ä', "postgres")).toBe('"s"."Ä"');
+      expect(TablePath.renderManifest('"s".ÄbC', "postgres")).toBe('"s"."Äbc"');
+      expect(TablePath.renderManifest('"s".straße', "snowflake")).toBe(
          '"s"."STRAßE"',
       );
    });
@@ -569,32 +562,35 @@ describe("a dotted quoted part, and folding", () => {
    it("refuses a legacy name holding a doubled backtick, which BigQuery reads otherwise", () => {
       // Readable on MySQL and Databricks, but not one name in every dialect:
       // refused where host names are checked, so its source answers live.
-      expect(tablePathParts("`s`.`a``b`", "mysql")).toEqual(["s", "a`b"]);
-      expect(isUsableTableName("`s`.`a``b`")).toBe(false);
+      expect(TablePath.parts("`s`.`a``b`", "mysql")).toEqual(["s", "a`b"]);
+      expect(TablePath.isUsable("`s`.`a``b`")).toBe(false);
    });
 });
 
-describe("quoteRenameTarget", () => {
+describe("TablePath.renderRenameTarget", () => {
    it("qualifies the target on Snowflake, which resolves a bare one against the session", () => {
-      expect(quoteRenameTarget("MY_SCHEMA.orders_v3", "snowflake")).toBe(
-         '"MY_SCHEMA"."orders_v3"',
-      );
+      expect(
+         TablePath.renderRenameTarget("MY_SCHEMA.orders_v3", "snowflake"),
+      ).toBe('"MY_SCHEMA"."orders_v3"');
    });
 
    it("qualifies every segment of a catalog-qualified Snowflake path", () => {
       expect(
-         quoteRenameTarget("WAREHOUSE.MY_SCHEMA.orders_v3", "snowflake"),
+         TablePath.renderRenameTarget(
+            "WAREHOUSE.MY_SCHEMA.orders_v3",
+            "snowflake",
+         ),
       ).toBe('"WAREHOUSE"."MY_SCHEMA"."orders_v3"');
    });
 
    it("qualifies the target on MySQL, which also resolves a bare one against the session", () => {
-      expect(quoteRenameTarget("mydb.orders_v3", "mysql")).toBe(
+      expect(TablePath.renderRenameTarget("mydb.orders_v3", "mysql")).toBe(
          "`mydb`.`orders_v3`",
       );
    });
 
    it("qualifies the target on Trino, whose connectors differ on a bare one", () => {
-      expect(quoteRenameTarget("s1.orders_v3", "trino")).toBe(
+      expect(TablePath.renderRenameTarget("s1.orders_v3", "trino")).toBe(
          '"s1"."orders_v3"',
       );
    });
@@ -602,31 +598,37 @@ describe("quoteRenameTarget", () => {
    it("keeps the target bare on dialects that reject a qualified one", () => {
       // Postgres, BigQuery and DuckDB all name the table within its existing
       // container and refuse a qualified rename target.
-      expect(quoteRenameTarget("public.orders_v3", "postgres")).toBe(
+      expect(TablePath.renderRenameTarget("public.orders_v3", "postgres")).toBe(
          '"orders_v3"',
       );
-      expect(quoteRenameTarget("ds.orders_v3", "standardsql")).toBe(
+      expect(TablePath.renderRenameTarget("ds.orders_v3", "standardsql")).toBe(
          "`orders_v3`",
       );
-      expect(quoteRenameTarget("main.orders_v3", "duckdb")).toBe('"orders_v3"');
+      expect(TablePath.renderRenameTarget("main.orders_v3", "duckdb")).toBe(
+         '"orders_v3"',
+      );
    });
 
    it("is a no-op on an already-unqualified name", () => {
-      expect(quoteRenameTarget("orders_v3", "snowflake")).toBe('"orders_v3"');
-      expect(quoteRenameTarget("orders_v3", "postgres")).toBe('"orders_v3"');
+      expect(TablePath.renderRenameTarget("orders_v3", "snowflake")).toBe(
+         '"orders_v3"',
+      );
+      expect(TablePath.renderRenameTarget("orders_v3", "postgres")).toBe(
+         '"orders_v3"',
+      );
    });
 
    it("reads a target written as SQL as the build and serve read it", () => {
-      expect(quoteRenameTarget('"Sales"."orders"', "postgres")).toBe(
+      expect(TablePath.renderRenameTarget('"Sales"."orders"', "postgres")).toBe(
          '"orders"',
       );
-      expect(quoteRenameTarget('"Sales"."orders"', "snowflake")).toBe(
-         '"Sales"."orders"',
-      );
+      expect(
+         TablePath.renderRenameTarget('"Sales"."orders"', "snowflake"),
+      ).toBe('"Sales"."orders"');
    });
 });
 
-describe("tablePathParts: the one parser of a bound table name", () => {
+describe("TablePath.parts: the one parser of a bound table name", () => {
    const cases: [string, string, string[] | undefined][] = [
       ["an unquoted path", "s.t", ["s", "t"]],
       ["a quoted path", '"s"."t"', ["s", "t"]],
@@ -641,21 +643,21 @@ describe("tablePathParts: the one parser of a bound table name", () => {
    ];
    for (const [label, path, parts] of cases) {
       it(label, () => {
-         expect(tablePathParts(path, "postgres")).toEqual(parts);
+         expect(TablePath.parts(path, "postgres")).toEqual(parts);
       });
    }
 
    it("reads a BigQuery path in one pair of backticks as its parts", () => {
-      expect(tablePathParts("`proj.ds.t`", "standardsql")).toEqual([
+      expect(TablePath.parts("`proj.ds.t`", "standardsql")).toEqual([
          "proj",
          "ds",
          "t",
       ]);
       // Elsewhere a backticked dot is part of the name.
-      expect(tablePathParts("`a.b`", "mysql")).toEqual(["a.b"]);
+      expect(TablePath.parts("`a.b`", "mysql")).toEqual(["a.b"]);
    });
 
-   it("is the inverse of quotePathParts", () => {
+   it("is the inverse of TablePath.render", () => {
       for (const dialect of ["postgres", "standardsql", "snowflake"]) {
          for (const path of [
             "s.t",
@@ -666,8 +668,8 @@ describe("tablePathParts: the one parser of a bound table name", () => {
             "a`.\\b.c\\`",
          ]) {
             expect(
-               tablePathParts(
-                  quotePathParts(path.split("."), dialect),
+               TablePath.parts(
+                  TablePath.render(path.split("."), dialect),
                   dialect,
                ),
             ).toEqual(path.split("."));
@@ -676,11 +678,11 @@ describe("tablePathParts: the one parser of a bound table name", () => {
    });
 });
 
-describe("sqlStringLiteral", () => {
+describe("sqlString on DuckDB", () => {
    it("quotes a value as a standard string, doubling a single quote", () => {
-      expect(sqlStringLiteral("it's")).toBe("'it''s'");
-      expect(sqlStringLiteral("a\\b")).toBe("'a\\b'");
-      expect(sqlStringLiteral("")).toBe("''");
+      expect(sqlString("it's", "duckdb")).toBe("'it''s'");
+      expect(sqlString("a\\b", "duckdb")).toBe("'a\\b'");
+      expect(sqlString("", "duckdb")).toBe("''");
    });
 });
 
@@ -732,29 +734,29 @@ describe("a strict table path reading", () => {
    it("reads only SQL names, folded as the dialect folds an unquoted one", () => {
       for (const [path, pg, sf, lenient] of TABLE) {
          expect(
-            foldedTablePathParts(path, "postgres", { strict: true }),
+            TablePath.foldedParts(path, "postgres", { strict: true }),
             path,
          ).toEqual(pg);
          expect(
-            foldedTablePathParts(path, "snowflake", { strict: true }),
+            TablePath.foldedParts(path, "snowflake", { strict: true }),
             path,
          ).toEqual(sf);
-         expect(foldedTablePathParts(path, "postgres"), path).toEqual(lenient);
+         expect(TablePath.foldedParts(path, "postgres"), path).toEqual(lenient);
       }
    });
 
    it("takes only the dialect's own quote character", () => {
       expect(
-         readTablePath("`p-1`.ds.t", "standardsql", { strict: true }),
+         TablePath.parse("`p-1`.ds.t", "standardsql", { strict: true }),
       ).toEqual([
          { value: "p-1", quoted: true },
          { value: "ds", quoted: false },
          { value: "t", quoted: false },
       ]);
       expect(
-         readTablePath('"ds".t', "standardsql", { strict: true }),
+         TablePath.parse('"ds".t', "standardsql", { strict: true }),
       ).toBeUndefined();
-      expect(readTablePath('"ds".t', "postgres", { strict: true })).toEqual([
+      expect(TablePath.parse('"ds".t', "postgres", { strict: true })).toEqual([
          { value: "ds", quoted: true },
          { value: "t", quoted: false },
       ]);

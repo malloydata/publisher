@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-avg-feeders-2023",
+ "truthQuery": "run: t_sites -> { where: proj_period_id = 'PFW_2024'; aggregate: value is avg(ifnull(numfeeders_suet, 0) + ifnull(numfeeders_ground, 0) + ifnull(numfeeders_hanging, 0) + ifnull(numfeeders_platfrm, 0) + ifnull(numfeeders_humming, 0) + ifnull(numfeeders_water, 0) + ifnull(numfeeders_thistle, 0) + ifnull(numfeeders_fruit, 0) + ifnull(numfeeders_hopper, 0) + ifnull(numfeeders_tube, 0) + ifnull(numfeeders_other, 0)) }",
+ "verifyQuery": "run: t_sites -> { where: proj_period_id = 'PFW_2024'; aggregate: t is sum((numfeeders_suet ?? 0) + (numfeeders_ground ?? 0) + (numfeeders_hanging ?? 0) + (numfeeders_platfrm ?? 0) + (numfeeders_humming ?? 0) + (numfeeders_water ?? 0) + (numfeeders_thistle ?? 0) + (numfeeders_fruit ?? 0) + (numfeeders_hopper ?? 0) + (numfeeders_tube ?? 0) + (numfeeders_other ?? 0)), n is count() } -> { select: value is t / n }",
+ "truthRows": [
+  {
+   "value": 6.21620018975332
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 6.21620018975332
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}
