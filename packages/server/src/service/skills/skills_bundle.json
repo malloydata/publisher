@@ -568,8 +568,8 @@
                "size": 20727
             },
             "scripts/run_baseline.py": {
-               "digest": "sha256:8ea662c7928cda0c9b91d17a3c308a3ff8d684051464ade6aa5f633b5df2daea",
-               "size": 295769
+               "digest": "sha256:96d4f93cac7440a6b7f0345c44a8f585c67e90198b128df4266691a8471a4cf0",
+               "size": 295828
             },
             "scripts/run_index.py": {
                "digest": "sha256:6e9024eca1d95d7b47238edcb685bd32cb417d25357044b23aa17c0bebd15b9b",
