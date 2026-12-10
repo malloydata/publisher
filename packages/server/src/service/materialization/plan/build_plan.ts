@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { parseSourceID } from "../../source_id";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
@@ -112,7 +113,6 @@ import {
    materializeKindOf,
    isRollupOrigin,
    originOfTable,
-   splitSourceID,
    type TableOrigin,
    type MaterializePlan,
    type OverStoredBase,
@@ -721,7 +721,7 @@ async function collectGeneratedMaterialize(
    const unplannedGenerated = (id: string) =>
       !rename.has(id) &&
       (ownIDs.has(id) ||
-         generated.generatedURLs.has(splitSourceID(id)?.url ?? ""));
+         generated.generatedURLs.has(parseSourceID(id)?.url ?? ""));
    parts.builds.push(
       ...sourceBuildsOf(targets).map((b) =>
          renameBuildSourceIDs(withoutSourceIDs(b, unplannedGenerated), rename),
@@ -955,7 +955,7 @@ function viewUnusableUpstream(
          : [];
    if (declined.length === 0) return undefined;
    const names = declined
-      .map((id) => `'${splitSourceID(id)?.name ?? id}'`)
+      .map((id) => `'${parseSourceID(id)?.name ?? id}'`)
       .join(", ");
    return (
       `its build over the table of persisted upstream ${names} does not ` +
@@ -1603,7 +1603,7 @@ function dotDirectoryFiles(
    const map = SourceMap.of(authorDef);
    const byFile = new Map<string, string[]>();
    for (const node of map.nodes()) {
-      const at = splitSourceID(node.sourceID);
+      const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:")) continue;
       let relative: string;
       try {
@@ -1661,7 +1661,7 @@ function recordServedThroughFreshness(
       if (!def || typeof def !== "object") continue;
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
-      const at = splitSourceID(sourceID);
+      const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, file.href)) continue;
       if (file.only && !file.only.has(sourceID)) continue;
       let owner: string | undefined;
@@ -2857,7 +2857,7 @@ function overMissingUpstreams(
             if (why === undefined) continue;
             const name =
                upstream?.source.name ??
-               splitSourceID(upstreamID)?.name ??
+               parseSourceID(upstreamID)?.name ??
                upstreamID;
             dropped.add(sourceID);
             changed = true;
@@ -2895,7 +2895,7 @@ function omittedIn(
    }
    return (sourceID) => {
       if (ids.has(sourceID)) return true;
-      const url = splitSourceID(sourceID)?.url;
+      const url = parseSourceID(sourceID)?.url;
       return url !== undefined && files.has(url);
    };
 }

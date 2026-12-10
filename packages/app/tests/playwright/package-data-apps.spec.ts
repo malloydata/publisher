@@ -212,14 +212,14 @@ test.describe("package-data-apps", () => {
       // given the path just requested is satisfied on its first poll, before
       // React has rendered, so it would pass whether or not a rewrite happened.
       // The message is written by the app and quotes the path, so it cannot pass
-      // early and changes if the path is rewritten. The file need not exist; not
-      // existing is what produces a message naming it.
+      // early and changes if the path is rewritten. The file need not exist; the
+      // refusal of a missing model names it.
       await page.goto(
          `/${DEFAULT_ENV}/${PACKAGES.dataApp}/pages/report.malloy`,
       );
 
       await expect(
-         page.getByText("pages/report.malloy does not exist"),
+         page.getByText('No queryable model "pages/report.malloy".'),
       ).toBeVisible();
       await expect(page).not.toHaveURL(/data-apps/);
    });

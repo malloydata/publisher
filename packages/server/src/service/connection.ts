@@ -29,7 +29,7 @@ import {
 } from "./duckdb_instance_sharing";
 import "@malloydata/db-duckdb/native";
 import "@malloydata/db-mysql";
-import type { MySQLConnection } from "@malloydata/db-mysql";
+import { MySQLConnection } from "@malloydata/db-mysql";
 import "@malloydata/db-postgres";
 import {
    PooledPostgresConnection,
@@ -113,6 +113,7 @@ import { secretFreeDigest } from "./secret_free_digest";
 import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
+import { guardMySQLSessionSetup } from "./mysql_session_guard";
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
@@ -2769,6 +2770,11 @@ export function buildEnvironmentMalloyConfig(
             if (metadata?.apiConnection.type === "bigquery") {
                guardBigQueryTruncation(connection);
                extendBigQueryRequestTimeout(connection);
+            }
+            if (connection instanceof MySQLConnection) {
+               guardMySQLSessionSetup(connection, name ?? "", (message) =>
+                  redactTestFailure(message, metadata?.apiConnection ?? {}),
+               );
             }
             if (metadata) {
                await attachOnce(connection, metadata);

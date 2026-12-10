@@ -801,6 +801,10 @@ describe("suggestGivenLookup", () => {
             pipeline: [],
             givenUsage: [{ id: "g-brand" }],
          },
+         // The model's surface: what `Model.givens`, and so a query's givens, name.
+         BRAND: { type: "given", id: "g-brand" },
+         REGION: { type: "given", id: "g-region" },
+         TENANT: { type: "given", id: "g-tenant" },
       },
       givens: {
          "g-brand": { name: "BRAND" },

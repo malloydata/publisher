@@ -38,10 +38,12 @@ import {
    DatabaseBusyError,
    DryRunCapacityError,
    DuckDBInstanceReplacingError,
+   DuckDBStreamStalledError,
    DuckDBInstanceUnrecoverableError,
    StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
+   BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
    internalErrorToHttpError,
@@ -500,6 +502,10 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
    [
+      "BuiltinEnvironmentError",
+      () => new BuiltinEnvironmentError("logs", "deleting it"),
+   ],
+   [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
    ],
@@ -832,6 +838,7 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   ["DuckDBStreamStalledError", () => new DuckDBStreamStalledError(600_000)],
    [
       "DuckLakeCatalogUnavailableError",
       () => new DuckLakeCatalogUnavailableError("lake"),
@@ -1038,7 +1045,13 @@ describe("error mapping snapshot", () => {
       for (const [, make] of CASES) {
          const error = make();
          const kind = errors.errorKind(error);
-         if (error instanceof Error && registered.has(error.constructor)) {
+         // A refused filesystem access on the cause chain answers from its
+         // own row, whatever the error's class.
+         if (
+            error instanceof Error &&
+            registered.has(error.constructor) &&
+            !errors.filesystemAccessFailure(error)
+         ) {
             expect(kind as string).toBe(registered.get(error.constructor)!);
          }
       }

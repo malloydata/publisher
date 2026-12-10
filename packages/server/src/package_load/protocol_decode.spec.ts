@@ -53,6 +53,13 @@ const fullModel = {
    ],
    renderTagResults: [{ label: "v" }],
    entities: plannedEntities(),
+   physicalTableReads: [
+      {
+         connection: "duckdb",
+         table: "t__x0123456789abcdef",
+         what: "A .sql() source",
+      },
+   ],
 };
 
 /** A well-formed entities plan for `m.malloy`, with `overrides`. */
@@ -143,6 +150,22 @@ describe("decodeSerializedModel", () => {
          "gateWarnings that are not an array",
          { modelPath: "m.malloy", modelType: "model", gateWarnings: "w" },
          /gateWarnings of kind string; expected array/,
+      ],
+      [
+         "physicalTableReads that are not an array",
+         { modelPath: "m.malloy", modelType: "model", physicalTableReads: {} },
+         /physicalTableReads of kind object; expected array/,
+      ],
+      [
+         "a physical table read without its table",
+         {
+            modelPath: "m.malloy",
+            modelType: "model",
+            physicalTableReads: [
+               { connection: "duckdb", what: "A .sql() source" },
+            ],
+         },
+         /physical table read that is not \{ connection, table, what \}/,
       ],
       [
          "a governsAccess that is not a boolean",

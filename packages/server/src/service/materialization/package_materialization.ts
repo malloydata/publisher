@@ -28,6 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { parseSourceID } from "../source_id";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -886,9 +887,11 @@ export class PackageMaterialization {
    }
 
    /**
-    * Each name the published surface exports, as `name@file` with the file
-    * that declares it: a hidden source that shares an exported source's name
-    * in another file is not on the surface.
+    * Each name the published surface exports, as `name@file` with the name
+    * and file that declare it, read from the source's `sourceID`: a hidden
+    * source that shares an exported source's name in another file is not on
+    * the surface, and an export renamed on import (`orders is
+    * internal_orders`) is keyed by the source it declares.
     */
    private exportedDeclarations(
       surface: { modelPath: string; names: string[]; queries?: string[] }[],
@@ -899,9 +902,11 @@ export class PackageMaterialization {
       for (const { modelPath, names, queries } of surface) {
          const contents = models.get(modelPath)?.getModelDef()?.contents;
          for (const name of [...names, ...(queries ?? [])]) {
-            const url = (
-               contents?.[name] as { location?: { url?: string } } | undefined
-            )?.location?.url;
+            const def = contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            const declared = parseSourceID(def?.sourceID);
+            const url = declared?.url ?? def?.location?.url;
             let file = modelPath;
             if (url?.startsWith("file:")) {
                try {
@@ -913,7 +918,7 @@ export class PackageMaterialization {
                   // Not a file this package holds: named by its model.
                }
             }
-            exported.add(`${name}@${file}`);
+            exported.add(`${declared?.name ?? name}@${file}`);
          }
       }
       return exported;

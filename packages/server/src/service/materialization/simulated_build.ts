@@ -30,7 +30,7 @@ import { errorCodeOf } from "../../error_code";
 import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
-import { quoteTablePath } from "../quoting";
+import { quoteManifestTablePath } from "../quoting";
 import {
    BINARY_COLLATION,
    type Collation,
@@ -1013,7 +1013,7 @@ async function simulateBuildUnmetered(
          runPlan.connections.get(p.source.connectionName)?.dialectName ??
          p.source.dialect.name;
       databaseEntries[p.address] = {
-         tableName: quoteTablePath(p.physicalTableName, dialect),
+         tableName: quoteManifestTablePath(p.physicalTableName, dialect),
       };
    }
    const tables = new Map<string, SimulatedTable>();
