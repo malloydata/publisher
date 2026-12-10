@@ -1088,3 +1088,9 @@ test('a query a stored table answered before, and that ran live with the candida
   assert.equal(lostWords(r.lost[0]), `0.01 s → 3.58 s, ${LOST_TABLE}`)
   assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '1'], ['Live now, from a table before', '1']])
 })
+test('a try measured in parts reads every part, and rows without run_ids read the one run', async () => {
+  const { partRunIds } = await import('./words.js')
+  assert.deepEqual(partRunIds({ run_id: 'r_a1', run_ids: 'r_a1,r_a2' }), ['r_a1', 'r_a2'])
+  assert.deepEqual(partRunIds({ run_id: 'r_a1' }), ['r_a1'])
+  assert.deepEqual(partRunIds({ run_id: 'r_a1', run_ids: '' }), ['r_a1'])
+})

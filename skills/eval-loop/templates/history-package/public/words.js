@@ -965,6 +965,8 @@ const DIFF_SHOWN = (e) => new TextEncoder().encode(String(e?.diff ?? '')).length
 /** The first 7 characters of a commit, as git shows it. */
 export const shortCommit = (sha) => (sha ? String(sha).slice(0, 7) : null)
 /** A link's address only when it is a web address: a stored value never becomes a script link. */
+/** Every part's run id of a retrieval point: its `run_ids` (comma-joined) when the rows carry it, else its `run_id`. */
+export const partRunIds = (p) => { const ids = String(p?.run_ids ?? '').split(',').map((x) => x.trim()).filter(Boolean); return ids.length ? ids : p?.run_id ? [p.run_id] : [] }
 export const webUrl = (url) => (/^https?:\/\/[^\s]+$/i.test(String(url ?? '').trim()) ? String(url).trim() : null)
 /**
  * What the app calls a change it shows beside a candidate's own: the flaw the candidate undoes, said plainly when it

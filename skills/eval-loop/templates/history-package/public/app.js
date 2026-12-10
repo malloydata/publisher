@@ -36,7 +36,7 @@ import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, que
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
-  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
+  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords,
   searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, noHoldoutLine, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
@@ -1066,7 +1066,9 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the newest measu
           const slot = h('div', {})
           put(body, h('p', { class: 'lead2__say' }, 'From ', link('measurement', p.run_id, p.label || measurementName(p.run_id)), '.'), slot)
           // Returned, so the block is ready only once the table is in; a failed read reaches the block's error state.
-          return Promise.all([kitQuery(Q.misses(p.run_id)), kitQuery(Q.runIssues(p.run_id))]).then(([ms, is]) => {
+          // A try measured in parts stores its misses and issues with each part: read every part's.
+          const each = (q) => Promise.all(partRunIds(p).map((id) => kitQuery(q(id)))).then((rs) => rs.flatMap(arr))
+          return Promise.all([each(Q.misses), each(Q.runIssues)]).then(([ms, is]) => {
             const rowsOf = arr(ms).map((a) => ({ a, w: missWords(a, arr(is).filter((x) => x.qid === a.qid)) }))
             if (!rowsOf.length) return put(slot, missing('The questions it missed were not stored with it.'))
             put(slot, plainTable(rowsOf, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || r.a.qid) }, { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
