@@ -1,0 +1,11 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A refused `#(materialize)` view or named query warns under its own code, naming the view or query
+
+A view or named query declared with `#(materialize)` and refused at load warned `persist-view-not-built` or `persist-query-not-built`. Examples of a refusal: a BigQuery `name=` with no dataset, an `@env.` reference, a gate on the source it reads, or a connection that cannot hold a table. The message named the generated build source (`tq__v1__view`, `q1__query`) and gave the fix "in place of a `#@ persist` line". Found in dev testing.
+
+It now warns `materialize-view-not-built` or `materialize-query-not-built`, as [docs/materialization.md](docs/materialization.md) documents. The message names the author's object, "view 'v1' of source 'tq'" or "query 'q1'", and gives the fix in the spelling the author wrote. A view or query declared with `#@ persist` keeps its `persist-view-not-built` / `persist-query-not-built` code and wording.
+
+**What to do:** if you match the old `persist-view-not-built` or `persist-query-not-built` code for a `#(materialize)` view or query, match `materialize-view-not-built` or `materialize-query-not-built` instead.
