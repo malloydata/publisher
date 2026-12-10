@@ -371,13 +371,18 @@ export const ACCESS_UNPROVEN_DECLINE = {
 /**
  * The live answer to a query whose routed answer `govern()` refused while it
  * allowed live's: the leg that answered is recorded skipped
- * (`<leg>_access_unproven`, and for a rollup, that rollup's own decline), so
- * the path report and the route metrics say a stored table could have
- * answered and why it did not.
+ * (`<leg>_access_unproven`, and for a rollup, that rollup's own decline; for
+ * the served copy, the tables it read, so a database `#@ persist` table it
+ * answered from is named), so the path report and the route metrics say a
+ * stored table could have answered and why it did not.
  */
 export function unprovenAnswer(answer: RoutedAnswer): Answer {
    const code = ACCESS_UNPROVEN_DECLINE[answer.leg];
    const member = answer.answer.rollupMember;
+   const tableIds =
+      answer.leg === "served"
+         ? (answer.answer.tablesRead ?? []).map((b) => b.virtualHandle)
+         : [];
    return Object.freeze({
       leg: "live" as const,
       considered: answer.considered.map((c) =>
@@ -388,6 +393,7 @@ export function unprovenAnswer(answer: RoutedAnswer): Answer {
                  reason: "does_not_answer" as const,
                  code,
                  ...(member ? { members: { [member]: { code } } } : {}),
+                 ...(tableIds.length > 0 ? { tableIds } : {}),
               }
             : c,
       ),

@@ -776,6 +776,41 @@ describe("buildQueryPath", () => {
       ]);
    });
 
+   it("names the #@ persist table the served copy read ACCESS_UNPROVEN when governance refused its answer", () => {
+      // The served copy answered from `daily`'s database `#@ persist` table
+      // (never among the `#(materialize)` bindings the report is given);
+      // governance refused that answer while it allowed live's.
+      const live = unprovenAnswer({
+         leg: "served",
+         considered: [{ kind: "served", outcome: "used" }],
+         answer: {
+            tablesRead: [{ kind: "persist", virtualHandle: "id_daily" }],
+         },
+         pastEntryPointGate: true,
+         runFailed: false,
+         databaseRead: new Set(),
+      } as unknown as RoutedAnswer);
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")], {
+               id_daily: "daily_built",
+               id_orders: "orders_built",
+            }),
+            considered: live.considered,
+         }),
+      );
+      expect(report.servedBy).toEqual({ kind: "live" });
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "ACCESS_UNPROVEN",
+            declineCode: "served_copy_access_unproven",
+         },
+      ]);
+   });
+
    it("reports a run-time served copy failure without its error text", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(
