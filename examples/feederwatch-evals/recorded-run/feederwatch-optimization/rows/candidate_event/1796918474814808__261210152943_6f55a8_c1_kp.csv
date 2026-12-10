@@ -1,2 +1,0 @@
-key,candidate_id,workflow_run_id,target,at,event,metric,before,after,basis,reason,pr_number,pr_url,version,dry_run
-261210152943_6f55a8_c1|kept,261210152943_6f55a8_c1,261210152943_6f55a8,feederwatch,2026-12-10T16:00:16+00:00,kept,,,,,,,,,

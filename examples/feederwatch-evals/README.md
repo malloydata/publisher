@@ -29,10 +29,14 @@ Earlier runs, including an older latency run on `examples/feederwatch`, are in g
 
 ## Open the app
 
-`recorded-run/feederwatch-optimization/` is a package. It needs only a running Publisher (0.22.1
-or newer): no Python, no data download, no second server.
+`recorded-run/feederwatch-optimization/` is a package. It is not committed, because it is about
+12 MB: `scripts/fetch-recording.sh` downloads it (1.5 MB) and checks its checksum. Then it needs
+only a running Publisher (0.22.1 or newer): no Python, no bird data, no second server.
 
 ```bash
+# 0. Fetch the app (does nothing if it is already there).
+examples/feederwatch-evals/scripts/fetch-recording.sh
+
 # 1. Any Publisher you already run will do. If you have none:
 npx @malloy-publisher/server@latest --port 4000
 

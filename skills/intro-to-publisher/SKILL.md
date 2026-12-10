@@ -228,7 +228,8 @@ in the address), so the person can check every row of your table themselves.
 Lab 2 is a walkthrough, not hands-on. Open it with one line: "In Lab 2 we switch to a ready-made
 app and model, and walk through a real optimization we ran on it." Say it is a recording, made on
 December 9, and that nothing in it reruns live. Load `feederwatch-reference` (labs.md, "If you're
-behind") and the recording (labs.md, "Lab 2"), check each load answered 200, and show the
+behind") and the recording (labs.md, "Lab 2", whose first command fetches it if Step 1 did
+not), check each load answered 200, and show the
 optimization app on the board. Never run an evaluation or an optimization loop, and never apply
 a change to the person's own package.
 

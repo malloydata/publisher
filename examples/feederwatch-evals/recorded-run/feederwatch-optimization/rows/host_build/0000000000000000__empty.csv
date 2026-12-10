@@ -1,1 +1,0 @@
-key,run_id,workflow_run_id,target,build_id,build_number,trigger,status,version,started_at,ended_at,build_ms,overlaps_replay,partial_failure,error,has_plan,sources_built,sources_reused,sources_failed,sources_refused,indexes_built,indexes_reused,indexes_failed,indexes_skipped

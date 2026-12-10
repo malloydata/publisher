@@ -1,1 +1,0 @@
-key,workflow_run_id,target,run_id,simulation_id,option,domain,recorded_from,serving,freshness_hours,tail_ms,staleness_hours,refreshes_per_day,p95_ms,p95_basis,queries,runs_per_day,slowest_tile,slowest_tile_ms,slowest_report,report_load_ms,report_tiles,report_load_basis,option_usd_per_day,price_basis,meets,why_not,closest,chosen

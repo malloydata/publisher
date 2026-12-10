@@ -1,2 +1,0 @@
-key,workflow_run_id,target,origin,started_at,base_version,request,agents_version,harness_commit,harness_dirty,caveat
-261210155008_1f735c,261210155008_1f735c,feederwatch,local,2026-12-10T15:50:08+00:00,,"Make the slow ad hoc queries fast: by-month-since-2010, calendar-2023-by-date and heavy-group-trend. Store them as named queries and rewrite their callers",,2ade63c529aa8557af0bccca9495e4a203b4adc6,false,"Local Publisher 0.23.0 over local Parquet: times are relative, before and after on one machine, not a hosted latency"

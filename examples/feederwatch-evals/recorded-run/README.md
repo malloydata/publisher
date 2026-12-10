@@ -15,7 +15,8 @@ Two improve steps of the eval loop (`skills/eval-loop`) on the FeederWatch refer
 4. **Improve again**: one candidate with those three edits, decided by the keep rule.
 5. **Measure**: the same 88 questions with both kept edits.
 
-This folder holds the history app (`feederwatch-optimization/`), the two workflow runs' records
+This folder holds the history app (`feederwatch-optimization/`, downloaded by
+`../scripts/fetch-recording.sh`, which also says how to publish a new one), the two workflow runs' records
 (`runs/`) and their kept edits (`edits/`). The app also holds the latency run that
 `../latency/README.md` tells. `../README.md` says how to open the app.
 

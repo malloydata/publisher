@@ -69,7 +69,8 @@ The agent does all of this, and shows each command before it runs it:
 - Checks ports 4000 and 4040 are free. If another program holds one, it names the program and
   its folder and stops. It never stops another program; you decide what to do.
 - Downloads FeederWatch's May 2024 files from Cornell with `examples/feederwatch/scripts/fetch.sh`
-  (about a minute).
+  (about a minute), and the recorded optimization app Lab 2 shows with
+  `examples/feederwatch-evals/scripts/fetch-recording.sh` (1.5 MB, a few seconds).
 - Scaffolds your package with Publisher's own scaffolder, in `examples/intro-to-publisher/work/`,
   which is never committed, and copies the data and the tour board into it:
   ```bash
@@ -209,6 +210,7 @@ The agent loads two packages into your running Publisher, beside yours, with no 
   optimization app that shows them. The agent runs, from the clone's root:
 
 ```bash
+examples/feederwatch-evals/scripts/fetch-recording.sh   # does nothing if Step 1 already fetched it
 curl -s -X POST localhost:4000/api/v0/environments \
   -H 'content-type: application/json' -d '{"name":"recordings"}'
 curl -s -X POST localhost:4000/api/v0/environments/recordings/packages \
