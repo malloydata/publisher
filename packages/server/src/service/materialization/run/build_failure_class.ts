@@ -14,7 +14,7 @@
  * guess.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
@@ -392,8 +392,7 @@ export function classifySourceFailure(
 function sourceNameOf(sourceID: string): string {
    const parsed = parseSourceID(sourceID);
    if (parsed) return parsed.name;
-   const at = sourceID.indexOf("@");
-   return at < 0 ? sourceID : sourceID.slice(0, at);
+   return parseRelativeSourceID(sourceID)?.name ?? sourceID;
 }
 
 function modelLabelOf(
@@ -403,8 +402,7 @@ function modelLabelOf(
    const parsed = parseSourceID(sourceID);
    if (!parsed) {
       // A package-relative id (`name@m.malloy`): its file as it is.
-      const at = sourceID.indexOf("@");
-      return at < 0 ? undefined : sourceID.slice(at + 1) || undefined;
+      return parseRelativeSourceID(sourceID)?.file || undefined;
    }
    const model = parsed.url;
    if (packagePath !== undefined) {

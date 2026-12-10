@@ -52,6 +52,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { mkSourceID } from "../source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
    Annotations,
@@ -5174,7 +5175,7 @@ export class ExtractBinder {
             : undefined;
          planned.push({
             sourceEntityId: target.address,
-            sourceID: `${d.queryName}@${d.modelPath}`,
+            sourceID: mkSourceID(d.queryName, d.modelPath),
             target: target.declared,
             connection: d.connection,
             table: d.target,

@@ -37,7 +37,7 @@
  * Pure, but for {@link indexReachesYielding}'s yields.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
 import { fileURLToPath } from "url";

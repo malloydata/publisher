@@ -24,7 +24,7 @@
  * Pure.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";
@@ -298,7 +298,7 @@ function declaredBaseID(
    nodeOf: (sourceID: string) => SourceNode | undefined,
 ): string | undefined {
    const bound = fileScope(text, url, fileText)?.bindings.get(name);
-   const id = bound ? `${bound.name}@${bound.file}` : undefined;
+   const id = bound ? mkSourceID(bound.name, bound.file) : undefined;
    return id !== undefined && nodeOf(id) !== undefined ? id : undefined;
 }
 

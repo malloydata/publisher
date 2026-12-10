@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { parseSourceID } from "../../service/source_id";
+import { parseSourceID } from "../../service/source_identity";
 import { isUnconditionalDenyAuthorize } from "../../service/entities/access_gates";
 import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
 import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";

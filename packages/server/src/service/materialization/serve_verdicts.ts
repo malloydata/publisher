@@ -12,6 +12,7 @@
  * named reason (`not_rerooted`).
  */
 
+import { sourceIDNamed } from "../source_identity";
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";
@@ -286,7 +287,7 @@ export class ServeVerdicts {
       ) =>
          sourceID !== undefined
             ? ids.has(sourceID)
-            : [...ids].some((id) => id.startsWith(`${sourceName}@`));
+            : [...ids].some((id) => sourceIDNamed(id, sourceName));
       const verdicts = computeServeVerdicts({
          plan: buildPlan,
          reachable: (sourceID, sourceName) =>

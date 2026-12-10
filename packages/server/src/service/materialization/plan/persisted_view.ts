@@ -84,7 +84,7 @@
  * `persisted_view_compile.ts`.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { refusalKey } from "./refusal_key";
 import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
 import {
@@ -228,7 +228,10 @@ function planSourcePersistedViews(
             sourceName: declared.name,
             viewName,
             buildSourceName,
-            buildSourceID: `${buildSourceName}@${persistedViewCompanionHref(declared.url)}`,
+            buildSourceID: mkSourceID(
+               buildSourceName,
+               persistedViewCompanionHref(declared.url),
+            ),
             persistLines,
             declaringURL: declared.url,
             ...(spelling ? { spelling } : {}),
@@ -456,7 +459,7 @@ export function persistedQueryReadsGivenRefusal(
 
 /** A persisted result's generated build source's `sourceID`. */
 function resultSourceID(buildSourceName: string, declaringURL: string): string {
-   return `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`;
+   return mkSourceID(buildSourceName, persistedViewCompanionHref(declaringURL));
 }
 
 /**
@@ -584,7 +587,10 @@ export function planModelPersistedQueries(
          ...(runTarget ?? {}),
          ...(importedSource !== undefined ? { importedSource } : {}),
          buildSourceName,
-         buildSourceID: `${buildSourceName}@${persistedViewCompanionHref(query.declaringURL)}`,
+         buildSourceID: mkSourceID(
+            buildSourceName,
+            persistedViewCompanionHref(query.declaringURL),
+         ),
          persistLines: notes.map((n) => n.text.trim()),
          declaringURL: query.declaringURL,
          ...(query.spelling ? { spelling: query.spelling } : {}),

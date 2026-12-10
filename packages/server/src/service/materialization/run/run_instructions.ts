@@ -12,7 +12,7 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import {
    contractDigest,
    parseContract,

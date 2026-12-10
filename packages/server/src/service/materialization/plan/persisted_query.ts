@@ -21,6 +21,7 @@
  * persisted views'.
  */
 
+import { mkSourceID } from "../../source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
@@ -151,7 +152,7 @@ export function declaredPersistQueries(
             continue;
          }
       }
-      const id = `${name}@${url}`;
+      const id = mkSourceID(name, url);
       if (materialize.length > 0) {
          const read = readMaterializeResult(materialize, "query");
          const problems = persisted
