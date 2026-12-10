@@ -13,8 +13,8 @@
  * carries author SQL.
  */
 
+import { parseSourceID } from "../../source_id";
 import { components } from "../../../api";
-import { splitSourceID } from "./table_plans";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -221,7 +221,7 @@ const UNREADABLE: Found = { kind: "unreadable" };
 function sourceNameOf(record: Record<string, unknown>): string {
    const id = typeof record.sourceID === "string" ? record.sourceID : "";
    const name = typeof record.name === "string" ? record.name : "";
-   return splitSourceID(id)?.name || (name.startsWith("sql://") ? "" : name);
+   return parseSourceID(id)?.name || (name.startsWith("sql://") ? "" : name);
 }
 
 /** {@link authorSqlCause}'s words for a finding beneath `frames`. */

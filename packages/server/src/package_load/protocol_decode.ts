@@ -92,6 +92,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["governsAccess", "boolean"],
    ["annotationFindings", "array"],
    ["authorSql", "object"],
+   ["physicalTableReads", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -219,6 +220,20 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
          ) {
             throw new PackageLoadProtocolError(
                `${where} has a notebook cell without a code/markdown type and text`,
+            );
+         }
+      }
+   }
+   if (Array.isArray(raw.physicalTableReads)) {
+      for (const read of raw.physicalTableReads) {
+         if (
+            !isRecord(read) ||
+            typeof read.connection !== "string" ||
+            typeof read.table !== "string" ||
+            typeof read.what !== "string"
+         ) {
+            throw new PackageLoadProtocolError(
+               `${where} has a physical table read that is not { connection, table, what }`,
             );
          }
       }

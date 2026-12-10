@@ -34,6 +34,10 @@ function buildController(
       getModel?: sinon.SinonStub;
       assertFileOnSurface?: () => void;
       showsFileText?: (text: string) => boolean;
+      lockOutcome?: (
+         name: string,
+         givens: Readonly<Record<string, unknown>>,
+      ) => Promise<"admit" | "deny" | "unresolvable">;
    },
    getModelFileText: sinon.SinonStub = sinon.stub().resolves(SOURCE_TEXT),
    plan: { getServedBuildPlan?: () => unknown } = {},
@@ -87,6 +91,15 @@ describe("ModelController.getModel", () => {
       const { controller } = buildController({
          getType: () => "model",
          getModel: sinon.stub().resolves(compiled),
+         // `chart`'s lock, as the query route's evaluator decides it.
+         lockOutcome: async (
+            name: string,
+            givens: Readonly<Record<string, unknown>>,
+         ) =>
+            name !== "chart" ||
+            (Array.isArray(givens.ROLES) && givens.ROLES.includes("clinician"))
+               ? "admit"
+               : "deny",
       });
       const asBilling = await controller.getModel(
          "env",
