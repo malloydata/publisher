@@ -55,6 +55,23 @@ dimension:
   store_city is city
 ```
 
+A local server reads each `#(index)` dimension's values when it builds its index, and keeps at most 5,000 per dimension, the most frequent. Check a tag worked with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds.
+
+**When the local index cannot read a source, or should read less of it (local development only).** Givens listed in the server's `publisher.config.json` are passed to every value read:
+
+```json
+"retrieval": { "dimensionValues": { "givens": {
+  "storefront": { "REGION": ["West"] }
+} } }
+```
+
+A source whose model filters on a listed given is read with that value, so its values come only from the matching rows. A source that does not use the given is read whole. Reach for it in two cases:
+
+- A source is gated by a given (`#(access_filter) report_id = $REPORT_ID`) or filters on one with no default. With nothing listed, the index skips it and the server log names the setting to add.
+- A source is too large to read on every local build. If its model does not filter on a given yet, add one with a default that keeps every row (`given: REGION :: filter<string> is f''` and `where: region ~ $REGION`), so queries that pass nothing still see every row. Then list the slice you want.
+
+Write each value the way the data stores it: a value that matches no rows indexes nothing, with no warning. The setting takes a restart, never ships with a package, and hosted Credible ignores it. Full rules: docs/configuration.md, "Narrowing the value index for local development".
+
 ### Writing Doc Strings for Retrieval
 
 Doc strings power natural-language search: users type plain-English questions and the system matches against your `#(doc)` strings. Write descriptions that match how analysts would search:

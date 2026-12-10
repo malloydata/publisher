@@ -472,7 +472,7 @@ credentials, what may leave the machine and the spend ceilings are all in the op
 | `embedding.model`, `dimensions`, `baseUrl`, `projectId`, `location` | As for `llm`. `model` defaults to `text-embedding-3-small` for `openai` and is required for the other providers. `dimensions` is omitted from requests when unset.                                                                     |
 | `embedding.queryPrefix` / `documentPrefix`                          | Text put before a search query / before indexed text (default empty). `nomic-embed-text` wants `search_query: ` and `search_document: `. Changing `documentPrefix` re-embeds; changing `queryPrefix` does not.                         |
 | `dimensionValues.enabled`                                           | See "Dimension value search".                                                                                                                                                                                                          |
-| `dimensionValues.givens`                                            | See "Dimension value search".                                                                                                                                                                                                          |
+| `dimensionValues.givens`                                            | Local development only: givens passed to value-index reads. See "Narrowing the value index for local development".                                                                                                                     |
 
 **Keys.** Secrets are environment variables only, never file entries: `PUBLISHER_RETRIEVAL_LLM_API_KEY` for the chat
 model and `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` for the embedding model (they are separate because the two are often
@@ -843,8 +843,8 @@ combination of listed givens. A later build reuses it instead of reading again, 
 edit, a reload or a restart. A stored read is reused while it is less than 24 hours old and its source's
 compiled definition is unchanged, apart from docs and line positions. So editing a doc reads nothing.
 Changing anything else in a source (its table, a `where:`, a join, any field, a gate) reads that source's
-`#(index)` dimensions again, and other sources keep theirs. Listing one more report reads only that
-report. A source is read once for each combination of the listed givens it names, so a source that
+`#(index)` dimensions again, and other sources keep theirs. Listing one more given value reads only
+that value. A source is read once for each combination of the listed givens it names, so a source that
 names none is read once. A read is also redone when a connection is pointed at another database,
 account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from
 those of a package the config no longer lists.
@@ -855,12 +855,12 @@ those of a package the config no longer lists.
   in `retrieval.dimensionValues.givens` (below), and skipped otherwise, with a server log line that names
   the setting. That means every `#(access_filter)` term is `column = $GIVEN` over a scalar given, no
   given in the source's model is secure, and no source it joins has an `#(authorize)` or a secure given.
-  An example is `#(access_filter) report_id = $REPORT_ID`. Each listed report is read through the gate,
-  like any query for that report, and each value is stored with its report id. A search returns a value
-  only to a caller whose `givens` name that report, as hosted Credible does. A number given's report id
-  is compared as a number (`7` and `"7.0"` match); any other given's is compared as text (`"001"` and
-  `"1"` do not). Nothing reads every report at once: on a production model that is a scan of the whole
-  table, and the cap would keep values for almost none of the reports.
+  An example is `#(access_filter) report_id = $REPORT_ID`. Each listed value is read through the gate,
+  like any query that passes it, and each stored value is tagged with the given value it was read
+  with. A search returns a stored value only to a caller whose `givens` name that same given value, as
+  hosted Credible does. A number given is compared as a number (`7` and `"7.0"` match); any other given's is compared as text (`"001"` and
+  `"1"` do not). Nothing reads every given value at once: on a production model that is a scan of the whole
+  table, and the cap would keep values for almost none of them.
 - **A source with an `#(authorize)` lock**, under the same rules, is read with the givens you list, and
   its values are stored. A lock decides only whether a caller may query the source, never which rows,
   so at search time the lock is checked against the caller's `givens` with the same check a query runs.
@@ -869,18 +869,18 @@ those of a package the config no longer lists.
 - **Any other gated source** is never read at index time and its values are never embedded. When a
   `dimensional_value` target reaches one of its dimensions, because the target is scoped to it or because
   the search picked it by its name or doc, the values are read when asked, through the query path, with
-  the caller's givens. The same read answers for a report-gated source's dimension when the caller's
-  report is not listed.
+  the caller's givens. The same read answers for a source gated by `column = $GIVEN` when the caller's
+  given value is not listed.
   - `#(authorize)`: a caller whose givens do not pass gets no values from that source. The source still
     returns, with its dimensions and no `values`, and a warning says the values were withheld.
   - `#(access_filter)`: values come only from rows the filter admits. With no givens the gate cannot
     apply and the source is withheld.
 
   That read takes up to 2,000 values in no set order, so a rare value can be missed, and a dimension the
-  search did not pick is not read. For a report-gated source, listing the reports in
+  search did not pick is not read. For a source gated by `column = $GIVEN`, listing its values in
   `retrieval.dimensionValues.givens` is the reliable path.
 - `get_context` takes an optional `givens` argument, with the trust `execute_query`'s `givens` has: the
-  caller asserts them. It is read by this lookup, and it picks which report's stored values a search
+  caller asserts them. It is read by this lookup, and it picks which given value's stored values a search
   returns. See [authorize.md](authorize.md#security-model).
 
 A value search that pins no dimension says which gated sources it skipped.
@@ -891,23 +891,88 @@ package never carries.
 - `retrieval.dimensionValues.enabled` (default `true`): `false` reads no `#(index)` value when a
   package's index is built, whatever the package's `fcj.values` says. A `dimensional_value` target then
   answers with the "No index for target_type" warning.
-- `retrieval.dimensionValues.givens`: for local development against a large model. Per package, the
-  givens the index reads with, each one value or a list:
+- `retrieval.dimensionValues.givens`: for local development only. The givens the index reads with,
+  per package. See the next section.
 
-  ```json
+#### Narrowing the value index for local development
+
+`retrieval.dimensionValues.givens` is a local development tool. It decides what a local server's
+value index reads. Hosted Credible never reads it, and publishing a package never carries it, because
+it lives in the server's own `publisher.config.json`.
+
+**The rule.** The givens you list are passed to every value read. A source whose model filters on one
+of them is read with the value you listed, so its stored values come only from the matching rows. A
+source that never uses the given is read whole.
+
+Use it when:
+
+- **A source needs a given to be read at all**, because it is gated by one or filters on one with no
+  default. With nothing listed, its `#(index)` dimensions are skipped and value search finds nothing
+  there.
+- **A source is too large to read whole on every local build**, and a slice is enough to work against.
+
+**An example, with the bundled `storefront` package.** Its `data_app.malloy` declares
+`scoped_orders`, which filters `region ~ $REGION`. `REGION` defaults to every region. List one region:
+
+```json
+{
+  "environments": [ ... ],
   "retrieval": { "dimensionValues": { "givens": {
-    "campaigns": { "REPORT_ID": [1042, 1077] }
+    "storefront": { "REGION": "West" }
   } } }
-  ```
+}
+```
 
-  Each indexed dimension is then read once for each combination of the listed values (at most 50),
-  with that combination as its givens and up to the cap for each read. A source gated by
-  `column = $GIVEN` gets only the listed reports' values. A source that filters on a given with a plain
-  `where:` and no default, which cannot be read at all without one, is read too. Each model is sent
-  only the givens it declares. A read that needs a given nobody listed is skipped, and the server log
-  names the given and this setting. Every read counts against the build's 5-minute budget above, so
-  list only the reports you are working on: on one production model, two reports took 160 seconds.
-  Changing the setting takes a restart. It is not a way to limit what hosted Credible indexes.
+After a restart, the index reads `scoped_orders` for the West only. `storefront.malloy`'s
+`order_items` does not use `REGION`, so it is still read whole:
+
+| `dimensional_value` search | scoped to `scoped_orders` | scoped to `order_items` |
+| -------------------------- | ------------------------- | ----------------------- |
+| `Denver` (a West city)     | found                     | found                   |
+| `Miami` (a South city)     | not found                 | found                   |
+
+**To narrow a source the model does not filter**, add the filter to the model first: declare a given
+with a default that keeps every row, and filter on it.
+
+```malloy
+##! experimental.givens
+given: REGION :: filter<string> is f''
+
+source: scoped_orders is order_items extend {
+  where: region ~ $REGION
+}
+```
+
+The default matters. The filter applies to every query, not only to the index, so a given with no
+default makes every query that does not pass it fail. With `f''`, a caller who passes nothing sees
+every row, and only your local index reads the slice you listed.
+
+**Each value can be one value or a list.** `{ "REGION": ["West", "South"] }` reads each listed value
+separately and keeps the values from both. Several givens are read in every combination of their
+values, at most 50 combinations per package.
+
+**What each kind of source does with a listed given:**
+
+| The source's model                                     | Nothing listed                     | A value listed                                                 |
+| ------------------------------------------------------ | ---------------------------------- | -------------------------------------------------------------- |
+| Does not use the given                                 | read whole                         | read whole                                                     |
+| Filters on it with `where:`, given has a default       | read with the default              | read with the listed value; every caller sees the values       |
+| Filters on it with `where:`, given has no default      | skipped; the server log says why  | read with the listed value; every caller sees the values       |
+| Gated by `#(access_filter) column = $GIVEN`            | skipped; the server log says why   | read through the gate; a caller sees a value only when its `givens` name the same given value |
+| Locked with `#(authorize)`                             | skipped                            | read with the listed givens; the lock is checked again for each caller |
+
+The [Access](#dimension-value-search) list above has the full rules for gated sources.
+
+**Things that catch people:**
+
+- **Write the value the way the data stores it.** A value that matches no rows reads nothing, and
+  nothing warns you. If the column holds `Colorado`, the value `CO` indexes no values for that source.
+- **Changing the setting takes a restart.** `--init` is not needed. A restart reads only what
+  changed: one more listed value reads only that value.
+- **The first search after a restart can come back empty** while the index builds. Search again after
+  a few seconds.
+- **Every read counts against the build's 5-minute budget.** List only the values you are working on.
+  On one large production model, two values of one given took 160 seconds to read.
 
 ## Semantic ranking for `search_database_schema`
 
