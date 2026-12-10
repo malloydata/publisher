@@ -134,6 +134,10 @@ describe("a rollup's name= places its table", () => {
          'has namespace="analytics", which is retired: write name="analytics.by_category" in its place.',
       );
       expect(message).toContain(RENAMED_TABLE_RECLAIM);
+      // Not only the constant: the guidance itself reaches the message.
+      expect(message).toContain(
+         "or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule)",
+      );
    });
 
    it("reads a -namespace deletion as declaring nothing, as on every route", () => {
