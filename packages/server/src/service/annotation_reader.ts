@@ -26,7 +26,7 @@ import {
    type DocumentLocation,
    type LogMessage,
 } from "@malloydata/malloy";
-import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
+import { parseAnnotation, quoteString, Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
 
 export { routeGroup, writesPath };
@@ -1682,12 +1682,15 @@ const PERSIST_PUBLISHER_KEYS: ReadonlySet<string> = new Set(
    [...PERSIST_KEYS].filter((k) => k !== "persist" && k !== "storage"),
 );
 
-/** One MOTLY value as an author writes it: a quoted string, a bare number, `@true`. */
+/**
+ * One MOTLY value as an author writes it, reading back as the same type: a
+ * quoted string, a bare number, `@true`, a date as `@<ISO instant>`.
+ */
 function motlyScalar(value: unknown): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "boolean") return value ? "@true" : "@false";
-   if (value instanceof Date) return JSON.stringify(value.toISOString());
-   return JSON.stringify(String(value));
+   if (value instanceof Date) return `@${value.toISOString()}`;
+   return quoteString(String(value));
 }
 
 /**
