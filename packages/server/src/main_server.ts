@@ -429,6 +429,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    );
    const materializationController = new MaterializationController(
       materializationService,
+      environmentStore,
    );
    const versionController = new VersionController(environmentStore);
    // Archiving a version reclaims the tables it alone owns, in the background.

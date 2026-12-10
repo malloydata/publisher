@@ -37,6 +37,7 @@
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import type { PhysicalTableRead } from "../service/physical_table_reads";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -120,8 +121,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
  * `LoadPackageResult.refused`.
+ *
+ * 17: `SerializedModel.physicalTableReads`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -373,6 +376,13 @@ export interface SerializedModel {
     * model did not compile.
     */
    authorSql?: AuthorSqlInventory;
+   /**
+    * The model's reads of a table by a name Publisher may give one it writes
+    * (`physicalTableReads` in service/physical_table_reads.ts), found here so
+    * the main thread never walks the IR for them. Absent when the model did
+    * not compile.
+    */
+   physicalTableReads?: PhysicalTableRead[];
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";

@@ -237,7 +237,9 @@ const TEXT_MAY_IMPORT = (m) =>
    // The Compiler port's factory: text/generated_files.ts compiles through it.
    m === "service/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
-   m === "service/malloy_lexer_core";
+   m === "service/malloy_lexer_core" ||
+   // The one sourceID reader, a leaf that imports nothing.
+   m === "service/source_id";
 // What the read walkers lean on besides domain/ and governance/ir: the
 // authorize grammar's routes, the gate classifier, and the query-text and
 // Malloy-text readers.
@@ -288,10 +290,10 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R5",
       from: (f) => MZ_DOMAIN.test(f),
-      to: (m) => !MZ_DOMAIN.test(m) && m !== "api",
+      to: (m) => !MZ_DOMAIN.test(m) && m !== "api" && m !== "service/source_id",
       allowTypeImports: false,
       message:
-         "materialization/domain/ is the shared vocabulary: it imports only itself and api.ts types",
+         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types and source_id.ts (the one sourceID reader, a leaf)",
    },
    {
       id: "R6",
@@ -299,7 +301,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory) and malloy_lexer_core.ts",
+         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts and source_id.ts",
    },
    {
       id: "R11",
@@ -679,6 +681,23 @@ const RUN_SQL_RESULT_USED =
    `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
 const ROW_LIMIT_KEY =
    ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
+// A file URL spelled by hand keeps `#`, `%` and `?` as written, so it never
+// equals the `pathToFileURL` spelling Malloy and the package compile record.
+const HAND_BUILT_FILE_URL_MESSAGE =
+   'Spell a file URL with pathToFileURL (node:url), never by concatenating "file://" with a path.';
+const HAND_BUILT_FILE_URL = [
+   {
+      selector:
+         "BinaryExpression[operator='+'][left.type='Literal'][left.value=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+   {
+      selector:
+         "TemplateLiteral[expressions.length>0][quasis.0.value.raw=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+];
+
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -875,7 +894,8 @@ export default [
       // A `runSQL` whose rows are used names its `rowLimit` (see
       // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
-      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
+      // refuses a hand-built file URL (HAND_BUILT_FILE_URL).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
@@ -883,7 +903,11 @@ export default [
          "src/package_load/test_fixtures/**",
       ],
       rules: {
-         "no-restricted-syntax": ["error", ...UNBOUNDED_RUN_SQL],
+         "no-restricted-syntax": [
+            "error",
+            ...UNBOUNDED_RUN_SQL,
+            ...HAND_BUILT_FILE_URL,
+         ],
       },
    },
    {

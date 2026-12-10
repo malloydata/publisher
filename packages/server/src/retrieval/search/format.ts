@@ -647,6 +647,7 @@ async function valuesFor(
             : {}),
          timeoutMs: GATED_LOOKUP_TIMEOUT_MS,
          ...(args.identity ? { identity: args.identity } : {}),
+         ...(args.signal ? { clientSignal: args.signal } : {}),
       });
       return matchValues(phrase, got.values).map((h) => ({
          value: h.value,

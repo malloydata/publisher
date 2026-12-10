@@ -68,6 +68,8 @@ on:
       - "packages/server/tests/integration/extracts/**"
       # The capability table observed on a real engine (test_helpers/dialect_evidence.ts).
       - "packages/server/tests/conformance/**"
+      - "packages/server/src/service/dialects/mysql.ts"
+      - "packages/server/tests/integration/mysql_session/**"
       # Every other spec that needs a real Postgres, so an edit to one runs it
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
@@ -176,6 +178,8 @@ on:
       - "packages/server/tests/integration/extracts/**"
       # The capability table observed on a real engine (test_helpers/dialect_evidence.ts).
       - "packages/server/tests/conformance/**"
+      - "packages/server/src/service/dialects/mysql.ts"
+      - "packages/server/tests/integration/mysql_session/**"
       # Every other spec that needs a real Postgres, so an edit to one runs it
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
@@ -488,6 +492,16 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 100000 ./tests/conformance/mysql.conformance.spec.ts ./tests/conformance/trino.conformance.spec.ts
+
+      # A MySQL connection reads string literals as written on a server whose
+      # default sql_mode is NO_BACKSLASH_ESCAPES. The spec sets that global
+      # mode and restores it, so it runs in its own step.
+      - name: Run MySQL session escaping integration tests
+        env:
+          PUBLISHER_TEST_MYSQL_URL: mysql://root:mysql@127.0.0.1:3306
+        run: |
+          cd packages/server
+          bun test --timeout 100000 ./tests/integration/mysql_session
 
       # The storage= build's warehouse read reaches BigQuery job records the unit
       # suite cannot: bigquery_execute's returned job id, the child job a
