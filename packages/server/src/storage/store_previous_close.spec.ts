@@ -9,7 +9,7 @@
 // shutdown that skipped the close) still has its `.wal`, which DuckDB replays.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { existsSync } from "fs";
+import { existsSync, writeFileSync } from "fs";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -19,6 +19,10 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
+import {
+   DuckDBConnection,
+   StoreCloseIncompleteError,
+} from "./duckdb/DuckDBConnection";
 import { StorageManager } from "./StorageManager";
 
 const OPENS = "publisher_store_opens_total";
@@ -114,6 +118,39 @@ describe("opening publisher.db reports how the previous process left it", () => 
 
       expect(() => manager?.getDuckDbConnection()).toThrow();
       expect(existsSync(`${dbPath}.wal`)).toBe(false);
+   });
+
+   it("a close after a failed startup whose own cleanup failed reports that failure, not a clean close", async () => {
+      writeFileSync(dbPath, Buffer.alloc(16_384, 0x5a));
+      const cleanup = new StoreCloseIncompleteError("the checkpoint failed");
+      const close = spyOn(DuckDBConnection.prototype, "close");
+      close.mockRejectedValueOnce(cleanup);
+      try {
+         manager = new StorageManager({
+            type: "duckdb",
+            duckdb: { path: dbPath },
+         });
+         await expect(manager.initialize()).rejects.toThrow(
+            "not a valid DuckDB database file",
+         );
+
+         await expect(manager.close()).rejects.toBe(cleanup);
+         // Reported once: a later close has nothing left to say.
+         await expect(manager.close()).resolves.toBeUndefined();
+      } finally {
+         close.mockRestore();
+      }
+   });
+
+   it("a close after a failed startup whose cleanup succeeded is a no-op", async () => {
+      writeFileSync(dbPath, Buffer.alloc(16_384, 0x5a));
+      manager = new StorageManager({
+         type: "duckdb",
+         duckdb: { path: dbPath },
+      });
+      await expect(manager.initialize()).rejects.toThrow();
+
+      await expect(manager.close()).resolves.toBeUndefined();
    });
 
    it("counts a store left unclosed, says so, and still replays what the log held", async () => {

@@ -169,6 +169,9 @@ export class StorageManager {
    /** The initialization in progress or done, for close() to wait on. */
    private initializing: Promise<void> | null = null;
 
+   /** A failed initialization's own close that failed too, for close() to report once. */
+   private startupCloseError: unknown = undefined;
+
    initialize(reinit: boolean = false): Promise<void> {
       const initializing = this.open(reinit);
       this.initializing = initializing;
@@ -197,14 +200,15 @@ export class StorageManager {
          await initializeSchema(connection, reinit);
       } catch (error) {
          // Never assigned, so close() would not reach it: release it here.
-         await connection
-            .close()
-            .catch((closeError: unknown) =>
-               logger.warn(
-                  "Could not close the storage database after a failed initialization",
-                  { code: errorCodeOf(closeError) },
-               ),
+         await connection.close().catch((closeError: unknown) => {
+            // Kept for close(): a shutdown must not report a clean close of
+            // a store whose own cleanup left its log unapplied.
+            this.startupCloseError = closeError;
+            logger.warn(
+               "Could not close the storage database after a failed initialization",
+               { code: errorCodeOf(closeError) },
             );
+         });
          throw error;
       }
 
@@ -384,6 +388,11 @@ export class StorageManager {
       this.closing = true;
       this.stopLeaseSweep?.();
       this.stopLeaseSweep = null;
+      if (this.startupCloseError !== undefined) {
+         const error = this.startupCloseError;
+         this.startupCloseError = undefined;
+         throw error;
+      }
       if (this.connection) {
          await this.connection.close();
          this.connection = null;
