@@ -105,7 +105,7 @@ when no annotation can help, and then as a separate proposal.
    rows. An extract of a source also stops every rollup on a source that
    reads or joins it from building: Publisher warns `rollup-not-built`
    (reason `extract_reader_stored`) at publish and answers those queries
-   live. Do not offer an extract of a joined source and rollups on the
+   from the extract's copy, never from a rollup. Do not offer an extract of a joined source and rollups on the
    source that joins it as one option.
 3. **A persisted view or query** (`#@ persist` on a `view:` or `query:`)
    answers only the exact call, never a refinement, and never one that reads a
