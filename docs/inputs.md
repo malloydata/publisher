@@ -82,23 +82,15 @@ prefix is refused, and a served copy's handle never goes through the resolution 
 handle is one identifier: `into="credible.shop.orders"` is not an extract target, because a
 schema-qualified name reads the database's own schema.
 
-**Reading another package's provider is explicit.** A reader in package B never binds to package
-A's provider by accident. It names it, `credible.virtual('A/orders')::OrdersT` (a proposed
-spelling), and resolves to A's `latest` version. So publishing one package can never redirect
-another package's readers; only an environment admin rebinds what readers see. An ingested table
-needs no such name: its handle is a real table, so a reader in any package reaches it through the
-identity default.
-
 ## 3. One resolution order
 
 For each `{connection, handle}` a load resolves, the first match wins:
 
 1. **A test fixture**, in a test run only.
 2. **The package's own provider** of that handle: its `#(ingest)`, `#(dbt)` or `#(extract)`.
-3. **A named provider in another package** (`'<package>/<handle>'`), at that package's `latest`.
-4. **An environment binding.**
-5. **The identity default**, only on a connection where the environment binds nothing. Once an
-   environment binds any handle on a connection, every handle on it that steps 1 to 3 do not
+3. **An environment binding.**
+4. **The identity default**, only on a connection where the environment binds nothing. Once an
+   environment binds any handle on a connection, every handle on it that steps 1 and 2 do not
    resolve must be bound too, or it is `load-virtual-source-unbound`. A dev environment that maps
    some names to samples can then never fall through to a production table by accident.
 
@@ -107,6 +99,10 @@ inside the package. The environment binds what no package provides, which is how
 swaps a production table for a sample. An environment binding of a handle a package provides does
 not reach that package; it is listed with a warning on the package's inputs.
 
+**Cross-package references are not supported; they are on ice.** No step resolves a handle to
+another package's provider. So publishing one package can never redirect another package's readers:
+nothing reads another package's provider, and only an environment admin rebinds what readers see.
+
 The resolver's output is the `virtualMap` Malloy compiles with. It is built once per load and merged
 into every per-call map Publisher builds (served copies, view and rollup variants, compile workers).
 It is not a store.
@@ -114,10 +110,8 @@ It is not a store.
 **An extract resolves to a pinned relation, not a path.** A reader of an extract reads one
 generation at one snapshot ([extracts](extracts.md#readers-are-bound-at-load)). A `virtualMap` value
 is a path that Malloy pastes into SQL as written, so resolving a handle to an extract needs the
-resolver to hand Malloy a snapshot-pinned relation, which Malloy cannot take today. And a reader in
-another package that follows the provider's `latest` must count as a reader in that generation's
-retention, so the generation it reads is not reclaimed under it. Until both exist, step 3 does not
-resolve extracts.
+resolver to hand Malloy a snapshot-pinned relation, which Malloy cannot take today. Until it can, a
+package reads its own extracts as it does now, through the target's `.table()`.
 
 ## 4. Ownership
 
@@ -203,18 +197,19 @@ Each plan that uses this rule waits on the same Malloy work:
 
 To confirm (open, for Kyle):
 
-1. **A package's own provider before the environment** (steps 2 and 4), with an environment binding
+1. **A package's own provider before the environment** (steps 2 and 3), with an environment binding
    of a provided handle only warning.
-2. **Cross-package reads name the package** (`'<package>/<handle>'`), so no publish can redirect
-   another package's readers.
-3. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
+2. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
    `string` until Malloy carries integer types, or the load refuses it. The alternative exempts
    ingest until then.
+
+Decided:
+
+3. **Cross-package references are on ice.** No reader resolves another package's provider, so no
+   resolution step and no spelling exists for one.
 
 Open:
 
 4. A contracts package: a convention only, or a package kind with its own versioning?
-5. The cross-package spelling `'<package>/<handle>'`: a handle convention, or a Malloy form? A
-   fixture file for such a handle also needs a way to spell the `/`.
-6. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
+5. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
    for the annotation pass.
