@@ -577,12 +577,15 @@ hold.
 
 ### Who fills a shape
 
-| Producer                 | How it is named (sketch)                                                                  | Where the rows live                                                   | Open source |
-| ------------------------ | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------- |
-| A dbt node               | `#(dbt) unique_id="…"` on the shape                                                       | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
-| A plain relation         | no tag: `conn.table('schema.orders')::orders_shape`, or a virtual handle mapped in config | in place                                                              | yes         |
-| A fixture, in tests only | a CSV per shape under `fixtures/`                                                         | the package's duckdb sandbox                                          | yes         |
-| A sync stream            | `#(ingest)` on a source over a `sync` connection                                          | `into=`, a load schema in the lake                                    | yes         |
+Each row is a provider in [inputs](inputs.md#2-providers-their-handles-and-who-may-set-them). A
+provider tag sits on the source that reads the shape, never on the shape.
+
+| Producer                 | How it is named (sketch)                                                                                | Where the rows live                                                   | Open source |
+| ------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------- |
+| A dbt node               | `#(dbt) unique_id="…"` on the source, whose handle is the `unique_id`                                   | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
+| A plain relation         | no tag: `conn.table('schema.orders')::orders_shape`, or a virtual handle the environment binds          | in place                                                              | yes         |
+| A fixture, in tests only | a file per handle, `tests/fixtures/<set>/<connection>.<handle>.csv`                                     | the package's duckdb sandbox                                          | yes         |
+| A sync stream            | `#(ingest)` on a `virtual()` source whose handle is `<sync>.<stream>`                                    | the sync's load schema in the lake, as table `<sync>.<stream>`        | yes         |
 
 A plain relation needs no tag of its own: `conn.table()` already says which relation it is, and a
 tag named for binding would clash with [materialization](materialization.md), where "binding" and
@@ -595,13 +598,46 @@ dialect (numeric scale, collation, unconstrained numerics) that should be shared
 
 A sync stream is planned, not built: `#(ingest)` is a reserved route today. Its connector (a dlt
 source file, its settings and a write-only secret) lives on the `sync` connection, like any
-connection's; the tag keeps the target (`into=`), the author's cadence (`freshness.window`) and the
-fields to keep or drop. The raw table keeps dlt's types, so ingestion writes no `#(column) type=`.
+connection's. The tag sits on the `virtual()` source it provides, not on a type: several pipelines
+may ingest the same shape, and the tag is what injects this pipeline's data into this source. It
+takes no `into=`, because the handle names the table: `shop.orders` is sync `shop`, stream
+`orders`, landed in the sync's load schema of the catalog `lake` reads. It does not select fields
+with `except:` either. The type picks the fields: a column the stream carries and the type does not
+declare is never landed, so a personal field such as an email cannot reach the lake by being left
+off a list.
 
 ```malloy
-#(ingest) into="lake.shop.orders" freshness.window="1h"
-source: orders is shop.table('orders') extend { except: email }
+##! experimental.virtual_source
+type: OrdersT is {
+  order_id :: string,
+  amount :: number,
+  status :: string,
+  created_at :: timestamp
+}
+
+#(ingest) freshness.window="1h"
+source: orders is lake.virtual('shop.orders')::OrdersT
 ```
+
+`freshness.window` is the author's cadence as the ingest design has it today; its spelling and
+meaning are pending the annotation pass across freshness and schedules, so this sketch does not
+settle it. Ownership is one package per sync, decided by the ownership marks on the sync's tables
+([inputs](inputs.md#4-ownership)). The ingest checks the staged rows against `OrdersT` before it
+commits, so a stream that drifts from the type fails that run and never lands in the table readers
+see.
+
+**Ingest and `#(column) type=`.** The type carries any physical-type constraint, and every provider
+meets it ([inputs](inputs.md#1-the-pieces)); ingestion never writes one. A type with no
+`#(column) type=` takes whatever physical types dlt lands, checked only against the Malloy types.
+A type that declares `#(column) type="decimal(10,2)"` holds the stream to it at the pre-commit
+check. Whether the ingest also passes that type to dlt as a column hint, so dlt lands it in that
+form rather than failing the check, is **open, for Kyle**: (a) no, the check only refuses;
+(b) yes, the type drives dlt's column hints; (c) yes, but only where dlt's own type is wider.
+
+**Ingest and integer ids: open, for Kyle.** The load refuses a field declared `number` over a
+bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
+Applied to ingest, a sync's integer ids are declared `string` until Malloy carries integer types,
+as `order_id` is above. The alternative exempts ingest from that rule until then.
 
 ### The binding checks
 
