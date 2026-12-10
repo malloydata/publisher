@@ -120,6 +120,25 @@ The calendar units are real and exact. If one fails, read the message: it is tel
 a / b                 a / nullif(b, 0)
 ```
 
+## A Share of a Total: `all()` in a View, Never a Given
+
+```malloy
+// WRONG: the subject is a given. A caller who filters to the bird with where: gets 100%.
+given: BIRD :: string
+measure: reporting_rate is checklist_count { where: species.common_name = $BIRD } / nullif(checklist_count, 0)
+
+// WRONG: compiles, but as a source-level measure all() drops `season` and divides by the grand total
+measure: reporting_rate is checklist_count / all(checklist_count, season)
+
+// RIGHT: in a view, grouped by the thing measured
+view: reporting_rate_by_season is {
+  group_by: season, species_name
+  aggregate: reporting_rate is checklist_count / all(checklist_count, season)
+}
+```
+
+A `where:` on the subject also shrinks the total, so filter in a later stage. See `skill:malloy-model` § A share of a total.
+
 ## String Columns Need Casts for Aggregates
 
 ```malloy
