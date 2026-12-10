@@ -47,6 +47,7 @@ import {
    sourcesIn,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { installSettings } from "../../../test_helpers/settings_env";
+import { parseSourceID } from "../../source_id";
 
 /** {@link wirePlanOf} over a hand-made plan, its addresses computed. */
 function deriveBuildPlan(
@@ -396,7 +397,9 @@ describe("a companion that fails is a package warning, not a log line only", () 
          severity: "warn",
       });
       const message = warnings[0]?.message ?? "";
-      expect(message).toContain(omitted[0]?.sourceID.split("@")[0] as string);
+      expect(message).toContain(
+         parseSourceID(omitted[0]?.sourceID)?.name as string,
+      );
       expect(message).toContain("no_such_source");
       // Never the server's paths.
       expect(message).not.toContain(bad.dir);
@@ -439,7 +442,7 @@ source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregat
          const warnings = companionWarnings(bad.parts, bad.dir);
          expect(warnings.map((w) => w.reason)).toEqual([reason]);
          expect(warnings[0]?.message).toContain(
-            omitted[0]?.sourceID.split("@")[0] as string,
+            parseSourceID(omitted[0]?.sourceID)?.name as string,
          );
          expect(warnings[0]?.message).not.toContain("secret-value");
          expect(warnings[0]?.message).not.toContain(bad.dir);

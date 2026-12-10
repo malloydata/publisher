@@ -23,6 +23,7 @@ import {
    InheritedFilterUnverifiedError,
    type InheritedFilterReason,
 } from "../../filter_binding_guard";
+import { parseSourceID } from "../../source_id";
 
 /** At most this many package files are compiled for one proof. */
 const MAX_FILES_COMPILED = 64;
@@ -52,8 +53,8 @@ export async function unprovenInheritedWhere(
       (v) =>
          (v as { sourceID?: unknown } | undefined)?.sourceID === baseSourceID,
    ) as SourceDef | undefined;
-   if (!base) return {};
-   const declaringURL = baseSourceID.slice(baseSourceID.indexOf("@") + 1);
+   const declaringURL = parseSourceID(baseSourceID)?.url;
+   if (!base || declaringURL === undefined) return {};
    const compiled = new Map<string, ModelDef | undefined>([
       [canonical(declaringURL), declaringDef],
    ]);
