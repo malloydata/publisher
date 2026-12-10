@@ -105,6 +105,16 @@ Storage holds two kinds of rows:
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).
     Write `--what` for the person who reviews the pull request: what the
     edit is and why, with no golden value in it.
+  - Per candidate, its change to the model's files (`model_edit`), when
+    eval.toml's `[model] repo` is in a git repository. `R candidate` notes
+    the commit and branch the edit starts from. `R decide`, `R predict` and
+    `R reject` store the unified diff of the model's files from there: to
+    the new commit when the edit is committed, else the working tree's, with
+    no commit. The set's own folder is left out. At most 200,000 bytes of the
+    diff are kept, cut at a line and marked `truncated`; the file and line
+    counts are for the whole diff. `R pr` adds the pull request. The history
+    app shows it on the candidate's page, added lines in green and removed
+    in red.
   - Per step: a label R writes ("Baseline, run a of check 1"). A command's
     label is its name, never its arguments or output.
 
@@ -114,6 +124,21 @@ Storage holds two kinds of rows:
   hold every split's answers, so you do not read them: not the `answer` CSVs
   in `<out>`, and not the history package's `answers` source
   (`../workflows/concepts.md`, "Who reads which key").
+
+**A caveat on a run.** When a reader must know something about a run
+before trusting it, say it with `R begin --caveat "..."`, or `R caveat
+--text "..."` while the run is open. For example: the flaw this run fixes
+was planted on purpose for a demo. The history app shows it on the run's
+page, on each of its candidates' pages, and beside their marks on the
+charts. Write it in plain words, and never put a key in it.
+
+**A change stored by hand.** `R model-edit` stores one change from the
+model repo (`--base` to `--commit`) or from a diff file (`--diff`). Use it
+for a candidate recorded before R stored changes (`--candidate <id>`), or
+for a change the run did not make that a reader must see, such as a flaw
+planted for a demo (`--planted --id <name>`, with the run's caveat). A
+candidate that undoes it names it with `--undoes <name>`, and its page then
+shows that change beside its own.
 
 **Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
 stores those answers again with their text blank (the final query, the

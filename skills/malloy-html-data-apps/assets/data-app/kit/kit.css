@@ -48,9 +48,9 @@ code, pre { font-family: var(--mono); }
 
 /* ---- Masthead ---- */
 .mast { background: var(--mast-bg, transparent); border-top: 4px solid var(--mast-top, transparent); border-bottom: var(--mast-line-w, 1px) solid var(--mast-line, var(--rule)); --ink: var(--mast-ink); --muted: var(--mast-muted); --faint: var(--mast-muted); --rule: var(--mast-rule); }
-.mast__row { display: flex; align-items: center; gap: 40px; height: 56px; }
-.mast__name { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; text-decoration: none; min-width: 0; flex: 0 1 auto; }
-.mast__nav { flex: none; }
+.mast__row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 40px; min-height: 56px; }
+.mast__name { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; text-decoration: none; min-width: 0; flex: 0 1 auto; padding: 18px 0; }
+.mast__nav { flex: none; min-height: 44px; max-width: 100%; }
 .mast__sub { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mast__title { font-weight: 600; font-size: 15px; color: var(--ink); letter-spacing: -0.01em; }
 .mast__sub { color: var(--muted); font-size: 13px; }
@@ -388,7 +388,7 @@ body[data-check="fail"] .self-check { background: color-mix(in srgb, var(--bad) 
 @media (max-width: 640px) {
   :root { --pad: 20px; }
   .mast__row { flex-wrap: wrap; height: auto; gap: 2px 16px; padding-top: 12px; }
-  .mast__name { flex-wrap: wrap; white-space: normal; row-gap: 0; }
+  .mast__name { flex-wrap: wrap; white-space: normal; row-gap: 0; padding: 0; }
   .mast__nav { order: 3; width: 100%; height: 40px; gap: 22px; }
   .mast__fresh { margin-left: 0; justify-content: flex-start; }
   .mast__search { order: 4; flex-basis: 100%; margin: 6px 0 4px; }

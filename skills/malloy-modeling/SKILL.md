@@ -43,14 +43,33 @@ Keep it compact, with these sections:
 
 ```markdown
 # Modeling notes - <package>
-## Scope           what was confirmed, what the model is FOR, skip list with reasons
-## Grain and keys  proven by query, not by column name
-## Coverage        coverage cliffs; columns excluded for nullity
-## Decisions       each with its evidence
-## Open decisions  ASSUMPTIONS, NOT CONFIRMED: every threshold or definition the user
-                   has not settled, one entry each, mirrored by a hedge in its #(doc)
-## Validation      reconciliation checks performed, and their results
+## Worth your eyes   at most five bullets, typed (below): what a person should look at first
+## Scope             what was confirmed, what the model is FOR, skip list with reasons
+## Findings          what the data showed during discovery, each with its evidence
+## Grain and keys    proven by query, not by column name
+## Coverage          coverage cliffs; columns excluded for nullity
+## Decisions         each with its evidence
+## Open decisions    ASSUMPTIONS, NOT CONFIRMED: every threshold or definition the user
+                     has not settled, one entry each, mirrored by a hedge in its #(doc)
+## Added             views and measures added later to answer a question, and the question
+## Validation        reconciliation checks performed, and their results
 ```
+
+**Worth your eyes** is what a reader sees first, so keep it current as the work goes on. Each bullet
+starts with one of five types in bold, then one sentence, then where it lives and the evidence:
+
+```markdown
+- **Finding:** 41 orders total over $1M, all test accounts. Evidence: max(total) by account type.
+- **Decision:** revenue excludes cancelled and returned items. Where: order_items.malloy, revenue.
+- **Assumption:** "active customer" means an order in the last 90 days. Where: one query only.
+- **Added:** a view of revenue by month and channel. Where: orders.malloy, by_month_channel.
+- **Open question:** does a refunded order count toward order_count? Where: its #(doc).
+```
+
+A note earns a place there when it changes a headline number, is a business call a person should
+confirm, is a data problem the model guards against, or adds something the next question will
+reuse. Everything else stays in its section below. Move a bullet out once a person has confirmed
+or settled it.
 
 ## 8-Step Modeling Workflow
 
