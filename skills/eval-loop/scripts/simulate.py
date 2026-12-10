@@ -3531,7 +3531,7 @@ def surface_lines(option: dict[str, Any] | None) -> list[str]:
     out = ["", f"by surface, today -> {option['option']} (open time if a surface's queries load together; "
                f"{rows_[0]['open_basis']}):"]
     for x in sorted(rows_, key=lambda x: -x["open_before_ms"]):
-        out.append(f"  {x['surface'][:18]:18s} {x['queries']:3d} queries {x['runs']:5d} runs/day  "
+        out.append(f"  {x['surface'][:18]:18s} {x['queries']:3d} queries {domains.runs_text(x['runs'], 5)} runs/day  "
                    f"p95 {span(x['p95_before_ms']):>8} -> {span(x['p95_after_ms']):>8}  "
                    f"over {span(option.get('slow_query_ms'))}: {x['slow_share_before']:.0%} -> "
                    f"{x['slow_share_after']:.0%}  open {span(x['open_before_ms']):>8} -> "

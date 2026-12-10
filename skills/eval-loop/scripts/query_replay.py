@@ -116,6 +116,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import domains  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
 import slices  # noqa: E402
@@ -1601,7 +1602,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"  source {src:30s} {v['queries']:3d} queries  {v['total_ms']:>10.1f} ms"
               + (f"  {v['slow']} slow" if v["slow"] else ""))
     for name, v in (s.get("by_surface") or {}).items():
-        print(f"  surface {name:29s} {v['queries']:3d} queries  {v['runs']:6d} runs  "
+        print(f"  surface {name:29s} {v['queries']:3d} queries  {domains.runs_text(v['runs'], 6)} runs  "
               f"{v['weighted_ms']:>12.1f} ms weighted")
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")

@@ -2438,6 +2438,15 @@ class Surfaces(unittest.TestCase):
         said = "\n".join(sim.surface_lines({**opt, "option": "fastest"}))
         self.assertIn("serial: the package's own DuckDB", said)
 
+    def test_a_surface_run_less_than_once_a_day_keeps_its_runs(self):
+        # workload_from_logs writes runs a day: 0.4286 is three runs a week.
+        rows = [{**row("d1", ["x"], ["total"], 5000, 0.4286), "surface": "dashboard"},
+                {**row("d2", ["y"], ["total"], 6000, 0.5), "surface": "dashboard"}]
+        opt, _ = sim.score(rows, [], SLOWOBJ, "x")
+        [dash] = opt["surfaces"]
+        self.assertEqual((dash["runs"], dash["p95_before_ms"], dash["slow_share_before"]), (0.9286, 6000, 1.0))
+        self.assertIn(" 0.93 runs/day", "\n".join(sim.surface_lines({**opt, "option": "x"})))
+
     def test_a_duckdb_model_serializes_and_a_warehouse_does_not(self):
         self.assertTrue(sim.serial_dialects({"duckdb"}))
         self.assertFalse(sim.serial_dialects({"duckdb", "bigquery"}))
