@@ -406,17 +406,24 @@ def harness_verb(part: str) -> str | None:
 
 
 def decision_line(f: pathlib.Path) -> int | None:
-    """The line of the last deciding harness command in a transcript (`R
+    return decision_point(f)[0]
+
+
+def decision_point(f: pathlib.Path) -> tuple[int | None, Any]:
+    """`decision_line`, with the time its line carries (None without one).
+
+    The line of the last deciding harness command in a transcript (`R
     decide`, `eval.py optimize`), else of the last `R end`; None when it has
     neither. A read after it informed no decision this agent made: the run
     was decided, then it read (copying a recording, say). The audit counts a
     read only up to that line. The running command itself is in the
     transcript already, so at `R decide` every read before it counts."""
     last_decide = last_end = None
+    at: dict[int, Any] = {}
     try:
         lines = f.open(errors="replace")
     except OSError:
-        return None
+        return None, None
     with lines:
         for n, line in enumerate(lines, 1):
             if "tool_use" not in line:
@@ -436,7 +443,12 @@ def decision_line(f: pathlib.Path) -> int | None:
                     last_decide = n
                 elif verbs & set(ENDING_VERBS):
                     last_end = n
-    return last_decide or last_end
+                else:
+                    continue
+                m = TS.search(line[:4000]) or TS.search(line)
+                at[n] = parse_time(m[1]) if m else None
+    n = last_decide or last_end
+    return n, at.get(n) if n else None
 
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
@@ -446,7 +458,10 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
     those; otherwise every transcript file given. With `before_decision`, a
     read counts only up to its transcript's `decision_line`: the conductor's
-    own reads made before it decided."""
+    own reads made before it decided. Several transcripts of one conductor
+    (a run resumed in a new session) share one cutoff: a read counts up to the
+    latest decision in any of them, by time, so a read after one session's
+    decision still counts when a later session decided again."""
     conductor = None
     if marks is not None:
         files = conductor_files(files, marks)
@@ -455,18 +470,23 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
     given = (set_dir / "cases.jsonl").absolute()
     set_cases = (given, given.resolve()) if unsealed(set_dir) else ()
     hits: list[dict] = []
+    points = {f: decision_point(f) for f in files} if before_decision else {}
+    timed = [(t, f) for f, (_, t) in points.items() if t]
+    latest, last_file = max(timed, key=lambda x: x[0]) if timed else (None, None)
     for f in files:
         if f.suffix != ".jsonl" or "tool-results" in f.parts:
             continue  # a saved tool result is what a call returned, not a call
-        cut = decision_line(f) if before_decision else None
+        cut = points.get(f, (None, None))[0]
         with f.open(errors="replace") as lines:
             for n, line in enumerate(lines, 1):
-                if cut is not None and n > cut:
+                if cut is not None and n > cut and (latest is None or f == last_file):
                     break
                 if "tool_use" not in line:
                     continue
                 m = TS.search(line[:4000]) or TS.search(line)
                 t = parse_time(m[1]) if m else None
+                if cut is not None and n > cut and (t is None or t > latest):
+                    continue  # after every decision: it informed none
                 if t and ((since and t < since) or (until and t > until)):
                     continue
                 try:

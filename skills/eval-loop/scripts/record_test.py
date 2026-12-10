@@ -2020,8 +2020,9 @@ class LatencyTest(Base):
                 mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: conns):
             self.assertIn("proxy to a host (warehouse)", self.refused("measure", "--confirm", "w_c1"))
             conns[0]["type"] = "duckdb"
-            self.assertEqual(self.R("measure", "--confirm", "w_c1")[0] in (0, 1), True)
-        self.assertTrue([c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]])
+            # Past the proxy check: w_c1 has no baseline here, so nothing would be compared.
+            self.assertIn("its confirm would compare nothing", self.refused("measure", "--confirm", "w_c1"))
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]])
 
     def test_a_dry_run_that_could_not_check_is_recorded_with_the_prediction(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -2154,6 +2155,14 @@ class LatencyTest(Base):
         roles = {r["run_id"]: r["role"] for r in self.rows("opt_measurement__")}
         self.assertEqual(roles[base[base.index("--label") + 1]], "baseline")
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+        # With a rewritten workload, the untouched package replays the set's own text.
+        wl = self.tmp / "rewritten.jsonl"
+        wl.write_text("{}\n")
+        self.R("measure", "--confirm", f"{wf}_c1", "--baseline-package", TARGET, "--workload", str(wl),
+               "--rewritten", "w0")
+        base, conf = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-2:]
+        self.assertEqual((base[base.index("--queries") + 1], conf[conf.index("--queries") + 1]),
+                         (str(self.set / "workload.jsonl"), str(wl)))
 
     def test_a_candidate_published_as_its_own_package_is_replayed_there(self):
         # The candidate is a test package beside the untouched one: the
@@ -2455,6 +2464,11 @@ class StepStatusTest(Base):
         self.R("caveat", "--text", "")
         self.assertEqual(self.rows(f"opt_workflow__{wf}_caveat2")[0]["caveat"], "")
         self.assertIn("caveat cleared", self.err)
+        # The tenth caveat is the one read, not the ninth.
+        for i in range(8):
+            self.R("caveat", "--text", f"edit {i + 3}")
+        [row] = record.read_rows(self.out, "workflow", workflow_run_id=wf)
+        self.assertEqual(row["caveat"], "edit 10")
 
 
 class ResumeTest(Base):
@@ -2639,6 +2653,22 @@ class RecoverTest(Base):
         calls = len(self.fake.calls)
         self.R("check", "--recover")
         self.assertEqual([c for c in self.fake.calls[calls:] if c[:2] == ["EVAL", "run"]], [])
+
+    def test_answers_recovered_on_another_model_are_refused_by_measure_too(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        b = f"q-{self.state()['workflow']}-1b"
+        self.fake.verdicts[b] = {**self.fake.default, "q3": None}
+        self.fake.reasons[b] = {"q3": "answerer_truncated"}
+        self.fake.run_meta[b] = {"packageSha": "s1"}
+        fake = self.fake
+
+        def call(words, env_file, capture=False):
+            if "--rebuild" in words:
+                fake.run_meta[b] = {"packageSha": "s2"}  # the model changed under the run
+            return fake(words, env_file, capture)
+        record.call = call
+        self.R("measure")
+        self.assertIn("answered on another", self.refused("measure"))
 
     def test_more_than_half_voided_is_refused(self):
         self.voided_baseline(qids=QIDS[:6], reason="contaminated")

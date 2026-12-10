@@ -2046,14 +2046,21 @@ def table_of(f: pathlib.Path) -> str | None:
     return stem if stem in SCHEMA and f.suffix in (".jsonl", ".json") else None
 
 
+def name_order(f: pathlib.Path) -> list:
+    """A file's place in name order, with each run of digits compared as a
+    number: a batch's tenth rewrite (`_caveat10`, `_w10`) comes after its
+    ninth, where plain text order put it before."""
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(f))]
+
+
 def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     """One table's rows in a folder of rows, one per key (the last read
     wins: files are read in name order, and a later batch or store file holds
     the later row), kept where every `where` column equals its value."""
     keys = SCHEMA[table][0]
     out: dict[tuple, dict] = {}
-    files = sorted(f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
-                   and table_of(f) == table and not f.name.startswith("."))
+    files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
+                    and table_of(f) == table and not f.name.startswith(".")), key=name_order)
     for f in files:
         if f.suffix == ".csv":
             with f.open(newline="") as fh:
@@ -2466,7 +2473,9 @@ def key_audit_gate(a, st: State) -> list[dict]:
               + (", ".join(f.name for f in own if "tool-results" not in f.parts) or "none yet"), file=sys.stderr)
         # Only reads made before a decision count: a read after the run was
         # decided (copying a recording, say) informed nothing it decided.
-        hits = key_audit.audit(a.set_dir, own, since, scoped=True, before_decision=True)
+        # An agent session's transcript is cut at its last decision; an
+        # optimize call's is read whole, since optimize decides, never the call.
+        hits = key_audit.audit(a.set_dir, own, since, scoped=True, before_decision=agents is None)
     except key_audit.NotFound as exc:
         raise AuditUnavailable(
             f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
@@ -3496,6 +3505,12 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         call([*eval_run(a, label), "--rebuild", "--recover",
               "--skip-golden-check", "--no-coverage", "--parallel", "5",
               "--max-turns", str(meta.get("maxTurns") or 30)], a.env_file)
+        # As R check --recover: answers given on another model make the run mixed.
+        after = json.loads((run / "run.json").read_text())
+        if (after.get("packageSha") or meta.get("packageSha")) != meta.get("packageSha"):
+            raise Refused(f"{label} was measured on one model and its voided answers were answered on another "
+                          f"(packageSha {meta.get('packageSha')} then {after.get('packageSha')}).",
+                          "R check --abandon, serve the model to measure, and measure again")
 
 
 def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
@@ -3761,8 +3776,11 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
             # now, right before the candidate: the two run side by side on
-            # the same data, which an old baseline cannot.
-            base = side_by_side_baseline(a, st, label, workload, extra)
+            # the same data, which an old baseline cannot. A rewritten
+            # workload holds the candidate's new query text, which the
+            # untouched package cannot run: it replays the set's own.
+            base = side_by_side_baseline(a, st, label, a.set_dir / "workload.jsonl"
+                                         if getattr(a, "rewritten", None) else workload, extra)
             if base is None:
                 return 1
             write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
@@ -3770,6 +3788,12 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 "paired_with": label}])
     elif role != "baseline":
         base = st.get("baseline_replay")
+    if role == "confirm" and not base:
+        # With no baseline the replay compares nothing, and an empty
+        # comparison would read as confirmed.
+        raise Refused(f"{cid} has no baseline replay known here, so its confirm would compare nothing.",
+                      "confirm a candidate this out folder opened, or replay the untouched package beside it "
+                      "with --baseline-package <package>")
     # A candidate published as its own package (or a version not made
     # latest) is replayed there. These come after `extra`, because
     # query_replay keeps the last --package it is given.

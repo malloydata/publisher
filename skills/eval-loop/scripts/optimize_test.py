@@ -265,6 +265,25 @@ class OptimizeTest(OptimizeBase):
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
 
+    def test_an_optimize_calls_transcript_is_audited_whole(self):
+        # A conductor call that runs a deciding verb, then reads a key: optimize
+        # decides, never the call, so its read still counts.
+        def agent(words):
+            req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+            if req.get("task") != "candidate":
+                return self.agent(words)
+            calls = [{"type": "tool_use", "id": "toolu_d", "name": "Bash", "input": {"command": "R decide"}},
+                     {"type": "tool_use", "id": "toolu_h", "name": "Read",
+                      "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}]
+            pathlib.Path(words[words.index("--transcript") + 1]).write_text("".join(
+                json.dumps({"type": "assistant", "message": {"content": [c]}}) + "\n" for c in calls))
+            pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps({"action": "stop"}))
+            return 0
+        record.run_agent = agent
+        self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+
     def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
         def gaps(a):
             raise record.Refused("the set audit found gaps.", "fix each gap")
