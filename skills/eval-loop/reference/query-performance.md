@@ -115,7 +115,9 @@ text, givens and model, so it has the same name in tomorrow's file and two
 days' replays compare query by query. A host's logs are the usual source:
 `scripts/workload_from_logs.py` writes the file from a Publisher log at debug
 level (the request body holds the query text; the access record never does),
-or from any JSONL of executed queries, such as a host's request logs. A query
+from a Publisher's logs store (`--publisher <url>`: named queries and views
+only, since the store keeps no query text, each timed by the server), or
+from any JSONL of executed queries, such as a host's request logs. A query
 that names givens without their values is left out, not guessed, and a
 refused or failed one is left out and counted. `count` is runs a day: the
 window's runs over its days, from the rows' timestamps or `--days`, and with

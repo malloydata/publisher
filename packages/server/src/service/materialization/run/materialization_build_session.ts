@@ -1092,8 +1092,8 @@ async function buildOnFederatedSession(
 
    // Qualified with the destination catalog: an unqualified name would land
    // in the session's throwaway in-memory catalog and vanish with it.
-   // quoteManifestTablePath, NOT quoteTablePath, to match how the serve side
-   // renders the path (an already-quoted name passes through). A mismatch
+   // quoteManifestTablePath, as the serve side renders the path (an
+   // already-quoted name is parsed and re-quoted). A mismatch
    // surfaces only at run time, past the live fallback, and 400s every query.
    const target = quoteManifestTablePath(
       storageTablePath(

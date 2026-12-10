@@ -2312,7 +2312,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   // reads the latest successful materialization — it is eventually
                   // consistent, not synchronous with the build response. Poll so
                   // the assertion is deterministic rather than racing the rebind.
-                  // A bound table is a `built` item of the package's
+                  // A bound table is a `bound` item of the package's
                   // materialization summary, on the connection it was built on.
                   type Binding = {
                      name: string;

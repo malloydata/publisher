@@ -122,6 +122,9 @@ export type ErrorReason =
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
    | "CONNECTION_REPLACING"
+   // 503: a DuckDB stream returned no rows for duckdb.streamStallTimeoutMs, so
+   // its statement was interrupted; retry it, and raise the bound if it repeats.
+   | "DUCKDB_STREAM_STALLED"
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
@@ -593,9 +596,7 @@ export interface HttpErrorAnswer {
  * response, and its log line, to the route handler. `onLogged` is called when
  * the mapping logged the error itself, so a route logs only what it did not.
  *
- * The answer is the {@link ERROR_TABLE} row for the error's {@link errorKind},
- * after one check no kind expresses: a refused filesystem access anywhere on
- * the `cause` chain.
+ * The answer is the {@link ERROR_TABLE} row for the error's {@link errorKind}.
  */
 export function internalErrorToHttpError(
    error: Error,
@@ -617,23 +618,11 @@ function mappedHttpError(
       onLogged?.();
    };
    if (log) countDuckDBRefusal(error);
-   const access = filesystemAccessFailure(error);
-   if (access) {
-      // Must precede the table: a PackageNotFoundError wrapping an EACCES
-      // would otherwise answer 404 and hide which path is unreadable.
-      logInternal("Filesystem access refused", error, "warn");
-      return httpError(
-         500,
-         `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
-            `Give the user the server runs as access to it.`,
-      );
-   }
    const row = errorMapping(error);
    const logged = resolve(row.log, error);
    if (logged) logInternal(logged.summary, error, logged.level);
    const status = resolve(row.status, error);
-   const message =
-      row.message === undefined ? error.message : resolve(row.message, error);
+   const message = answeredMessage(error);
    const headers = row.headers?.(error);
    const fields = errorDetailFields(error);
    // A compile failure's body is its problems alone, with no reason.
@@ -642,6 +631,55 @@ function mappedHttpError(
       : httpError(status, message, errorReason(error));
    Object.assign(answer.json, fields);
    return headers ? { ...answer, headers } : answer;
+}
+
+/**
+ * The message `error`'s table row answers with: the row's own, or the
+ * error's text when the row has none. Every transport answers with it.
+ */
+export function answeredMessage(error: Error): string {
+   const row = errorMapping(error);
+   return row.message === undefined
+      ? error.message
+      : resolve(row.message, error);
+}
+
+/**
+ * The text an internal failure answers with on a transport that has no
+ * status to carry (MCP), as the HTTP mapping answers it: the table row's
+ * message, with what it withholds logged under `<summary> during <operation>`.
+ * A thrown non-Error answers the generic message.
+ */
+export function internalFailureText(
+   error: unknown,
+   operation: string,
+   { log = true }: { log?: boolean } = {},
+): string {
+   const failure = error instanceof Error ? error : new Error(String(error));
+   const row = error instanceof Error ? errorMapping(error) : UNHANDLED;
+   const logged = resolve(row.log, failure);
+   if (logged && log) {
+      logInternalFailure(
+         `${logged.summary} during ${operation}`,
+         failure,
+         logged.level,
+      );
+   }
+   return error instanceof Error
+      ? answeredMessage(error)
+      : GENERIC_INTERNAL_MESSAGE;
+}
+
+/**
+ * What a refused filesystem access answers: which access, and what to fix.
+ * The path names the server's own layout, which the operator needs.
+ */
+function filesystemAccessMessage(error: Error): string {
+   const access = filesystemAccessFailure(error)!;
+   return (
+      `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
+      `Give the user the server runs as access to it.`
+   );
 }
 
 /**
@@ -1051,6 +1089,20 @@ export class ModelNotFoundError extends Error {
    constructor(message: string) {
       super(message);
    }
+}
+
+/**
+ * The refusal of a model nobody may query: no such file, a notebook, or a
+ * file off the package's surface. One wording for all of them, so a 404
+ * cannot tell a hidden file from a missing one.
+ */
+export function modelNotQueryableMessage(modelPath: string): string {
+   return `No queryable model "${modelPath}".`;
+}
+
+/** A {@link ModelNotFoundError} worded as {@link modelNotQueryableMessage}. */
+export function modelNotQueryable(modelPath: string): ModelNotFoundError {
+   return new ModelNotFoundError(modelNotQueryableMessage(modelPath));
 }
 
 /**
@@ -1912,6 +1964,25 @@ export class FrozenConfigError extends Error {
 }
 
 /**
+ * A write (or raw SQL) refused because it targets the built-in `logs`
+ * environment, which only the server writes. 403, like a frozen config's
+ * refusal, but its own kind: the config is not what refused it.
+ */
+export class BuiltinEnvironmentError extends Error {
+   get kind(): "builtin_environment" {
+      return "builtin_environment";
+   }
+
+   constructor(environmentName: string, action: string) {
+      super(
+         `The '${environmentName}' environment is built into Publisher and cannot be changed: ${action} is refused. ` +
+            `Its store is written only by the server; read it through the '${environmentName}' package.`,
+      );
+      this.name = "BuiltinEnvironmentError";
+   }
+}
+
+/**
  * A materialization write refused because simulated materialization is on
  * (`materialize.simulate`): 409 `SIMULATION_ACTIVE`. A simulating server is an
  * authoring server and makes no materialization write on any path, so the
@@ -2586,6 +2657,28 @@ export class DuckDBInstanceReplacingError extends ServiceUnavailableError {
 }
 
 /**
+ * A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its
+ * statement was interrupted (duckdb_statement_gate.ts): DuckDB 1.5.5 can spin
+ * forever in a streaming fetch. The connection is fine and serves the next
+ * statement, so a 503 to retry; a build reads it as retryable.
+ */
+export class DuckDBStreamStalledError extends ServiceUnavailableError {
+   override get kind(): "duckdb_stream_stalled" {
+      return "duckdb_stream_stalled";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(stalledMs: number, options?: ErrorOptions) {
+      super(
+         `A DuckDB stream returned no rows for ${Math.round(stalledMs / 1000)} s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.`,
+         options,
+      );
+      this.name = "DuckDBStreamStalledError";
+   }
+}
+
+/**
  * What a package load settles with when the database, or a DuckDB instance
  * being replaced, refused one of its reads: a 503 to retry or restart, never
  * a compile error, since the package itself may be fine.
@@ -2765,12 +2858,15 @@ const SESSION_CAP = new RegExp(
 
 /**
  * What a schema read puts in front of the driver's message: Postgres's table
- * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
- * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ * read (`Error fetching schema for <path>: `), a `.sql()` source's read
+ * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
+ * Stripped before the markers are matched at the start, in the order
+ * `isTransientDatabaseMessage` strips them.
  */
 const SCHEMA_READ_PREFIXES = [
    /^Error fetching schema for [^:]*: /,
    /^Invalid SQL, /,
+   /^Error: /,
 ];
 
 /** The driver's own message inside a schema read's error. */
@@ -2941,6 +3037,7 @@ type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
    | "duckdb_instance_replacing"
+   | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
    | PackageAdmissionKind;
@@ -3008,6 +3105,7 @@ interface ErrorByKind {
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   builtin_environment: BuiltinEnvironmentError;
    simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
@@ -3029,6 +3127,7 @@ interface ErrorByKind {
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
+   duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
@@ -3041,13 +3140,20 @@ interface ErrorByKind {
    malloy: MalloyError;
    /** A request body body-parser refused (an http-errors error with `expose`). */
    body_parser: Error;
+   /**
+    * A refused filesystem access (EACCES, EPERM, EROFS) anywhere on the
+    * `cause` chain. It wins over the error's own kind: a PackageNotFoundError
+    * wrapping an EACCES would otherwise answer 404 and hide which path is
+    * unreadable.
+    */
+   filesystem_access: Error;
    /** Anything else, including a thrown non-Error. */
    unknown: unknown;
 }
 
 /** A stable name for what an error is, shared by every transport that answers it. */
 export type ErrorKind = keyof ErrorByKind;
-type ForeignKind = "malloy" | "body_parser" | "unknown";
+type ForeignKind = "malloy" | "body_parser" | "filesystem_access" | "unknown";
 type ClassKind = Exclude<ErrorKind, ForeignKind>;
 
 /**
@@ -3121,6 +3227,7 @@ const ERROR_CLASSES: {
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   builtin_environment: BuiltinEnvironmentError,
    simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
@@ -3142,6 +3249,7 @@ const ERROR_CLASSES: {
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
+   duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
@@ -3159,6 +3267,7 @@ export const ERROR_CLASSES_FOR_TESTS: Readonly<
 /** What `error` is, for the error table. */
 export function errorKind(error: unknown): ErrorKind {
    if (error instanceof Error) {
+      if (filesystemAccessFailure(error)) return "filesystem_access";
       const kind = (error as { kind?: unknown }).kind;
       if (
          typeof kind === "string" &&
@@ -3457,6 +3566,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   builtin_environment: {
+      status: 403,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
+            "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment.",
+         ],
+      },
+   },
    simulation_active: {
       status: 409,
       reason: "SIMULATION_ACTIVE",
@@ -3906,6 +4025,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "resource",
    },
+   duckdb_stream_stalled: {
+      status: 503,
+      reason: "DUCKDB_STREAM_STALLED",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry the same query: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+            "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off.",
+         ],
+      },
+   },
    // The same state and the same client action as an instance being replaced: retry.
    ducklake_catalog_unavailable: {
       status: 503,
@@ -3954,6 +4085,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // internal failure; the OpenAPI spec documents 501 on those routes.
    body_parser: {
       status: (error) => bodyParserClientStatus(error)!,
+      mcp: { advice: "internal" },
+   },
+   filesystem_access: {
+      status: 500,
+      message: filesystemAccessMessage,
+      log: { summary: "Filesystem access refused", level: "warn" },
       mcp: { advice: "internal" },
    },
    // No specific answer: a generalized 500, its detail only logged.

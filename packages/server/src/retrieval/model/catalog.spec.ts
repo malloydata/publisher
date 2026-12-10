@@ -101,6 +101,33 @@ export { lines, lines_ext, lines_ext2 }
       );
    });
 
+   it("finds a renamed import by its alias, with only the exported source's fields", async () => {
+      // index.malloy's `orders` is lines.malloy's `internal_orders`;
+      // lines.malloy's own `orders` is not exported.
+      const { catalog: curated } = await compileFcjFixture(
+         {
+            "lines.malloy": `
+source: orders is duckdb.sql("select 2 as secret_id")
+source: internal_orders is duckdb.sql("select 1 as id")
+`,
+            "index.malloy": `
+import { orders is internal_orders } from "lines.malloy"
+export { orders }
+`,
+         },
+         {},
+         undefined,
+         ["index.malloy"],
+      );
+      const served = [...curated.sources.values()];
+      expect(served.map((s) => s.name)).toEqual(["orders"]);
+      const fields = [...curated.nodes.values()]
+         .filter((n) => n.kind !== "source" && n.source === "orders")
+         .map((n) => n.name);
+      expect(fields).toContain("id");
+      expect(fields).not.toContain("secret_id");
+   });
+
    it("records an extension and keeps the field it hides out of it", () => {
       const pub = catalog.sources.get("orders_public@shop.malloy")!;
       expect(pub.extendsKey).toBe("orders@shop.malloy");

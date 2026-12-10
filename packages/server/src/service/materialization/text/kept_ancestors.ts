@@ -24,13 +24,13 @@
  * Pure.
  */
 
+import { parseSourceID } from "../../source_id";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {
-   splitSourceID,
    type KeptAlias,
    type KeptAncestor,
    type KeptRange,
@@ -91,7 +91,7 @@ function plainRenamesOf(
 
 /** The name a sourceID was declared with (`name@url`). */
 function declaredName(sourceID: string): string | undefined {
-   return splitSourceID(sourceID)?.name;
+   return parseSourceID(sourceID)?.name;
 }
 
 /**
@@ -364,7 +364,7 @@ export function confirmedAncestors(
       ) {
          break;
       }
-      const declared = splitSourceID(ancestor.sourceID);
+      const declared = parseSourceID(ancestor.sourceID);
       const bindsAncestor = (name: string) => {
          const b = fileScope(childText, childURL, fileText)?.bindings.get(name);
          return (

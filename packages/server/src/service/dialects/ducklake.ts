@@ -105,6 +105,9 @@ export const DUCKLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDuckLake,
       tables: listTablesForDuckLake,
+      // A bare schema is listed under the catalog, the connection's name.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    destination: Object.freeze({
       attach: (
@@ -203,7 +206,7 @@ function validateDuckLakeShape(
       }
    }
    // destinationSchema becomes part of every stored table's path, quoted as an
-   // identifier by quoteTablePath; a plain identifier keeps that one grammar.
+   // identifier by quoteManifestTablePath; a plain identifier keeps that one grammar.
    const destinationSchema = connection.ducklakeConnection.destinationSchema;
    if (destinationSchema !== undefined && destinationSchema !== null) {
       if (

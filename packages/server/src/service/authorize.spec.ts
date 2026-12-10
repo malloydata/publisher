@@ -54,6 +54,19 @@ describe("referencedGivenNames", () => {
       ]);
       expect(referencedGivenNames('"$A $B $C"')).toEqual([]);
    });
+
+   it("reads a gate body's givens from its grammar terms, never a `$` inside a backticked field name", () => {
+      expect(referencedGivenNames("`cost $C` = $ROLE")).toEqual(["ROLE"]);
+      expect(referencedGivenNames("`$x`.id = $ROLE")).toEqual(["ROLE"]);
+      expect(
+         referencedGivenNames("'admin' in $ROLES and org_id in $ORGS"),
+      ).toEqual(["ROLES", "ORGS"]);
+      expect(referencedGivenNames("false")).toEqual([]);
+   });
+
+   it("strips backticked names when the text is outside the grammar too", () => {
+      expect(referencedGivenNames("`cost $C` != $ROLE")).toEqual(["ROLE"]);
+   });
 });
 
 describe("parseAuthorizeAnnotation", () => {

@@ -22,6 +22,7 @@ import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compi
 import type { FinishedBuildPlan } from "./materialization/plan/build_plan";
 import { deriveSelfInstructions } from "./materialization/run/run_instructions";
 import { rollupNoteFindings } from "./rollup_note";
+import { RENAMED_TABLE_RECLAIM } from "./materialization/domain/table_name";
 
 const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
@@ -132,8 +133,10 @@ describe("a rollup's name= places its table", () => {
       expect(message).toContain(
          'has namespace="analytics", which is retired: write name="analytics.by_category" in its place.',
       );
+      expect(message).toContain(RENAMED_TABLE_RECLAIM);
+      // Not only the constant: the guidance itself reaches the message.
       expect(message).toContain(
-         "the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves",
+         "or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule)",
       );
    });
 

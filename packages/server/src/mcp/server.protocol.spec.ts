@@ -14,6 +14,7 @@ import {
 import { INSTALL_RULE } from "./tools/skill_reply";
 import packageJson from "../../package.json";
 import { mcpServicesFor } from "../test_helpers/mcp_services";
+import { EnvironmentNotFoundError } from "../errors";
 
 /**
  * End-to-end coverage of the unified MCP server over the real MCP protocol,
@@ -53,7 +54,9 @@ describe("MCP server over the MCP protocol (in-memory)", () => {
                   }),
                };
             }
-            throw new Error(`Environment not found: ${name}`);
+            throw new EnvironmentNotFoundError(
+               `Environment not found: ${name}`,
+            );
          },
       };
 
