@@ -3938,7 +3938,12 @@ class RedactTest(Base):
         texts = [r["text"] for r in record.read_rows(self.out, "message", qid="q1")]
         self.assertTrue(texts)
         self.assertEqual(set(texts), {""})
-        for f in self.out.glob(f"{record.PREFIX}message__*bf*.csv"):
+        # The backfill's own batch, `<run id>_bf1`, named exactly: a run id is
+        # random, so a looser pattern can match a run's first batch too.
+        batches = [self.out / f"{record.table_name('message', f'{d.name}_bf1')}.csv"
+                   for d in (self.work / "runs").iterdir()]
+        self.assertTrue(batches)
+        for f in batches:
             self.assertNotIn("SECRET", f.read_text())
 
 
