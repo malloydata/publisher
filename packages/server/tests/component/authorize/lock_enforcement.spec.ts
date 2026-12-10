@@ -826,6 +826,36 @@ query: on_locked is base_locked -> { aggregate: c }
          ).resolves.toBeUndefined();
       });
 
+      // At file scope the text replaces the saved file, so a query it redeclares
+      // is checked as written, not as the saved model declares it.
+      it("checks a query the compiled file redeclares as written, not as saved", async () => {
+         await writeModel(
+            "rt_redeclared_query.malloy",
+            `${LOCKED_BASE}
+query: q is base_locked -> { aggregate: c }
+`,
+         );
+         const refused = { DENY: ["y"] };
+         const model = await loadModel("rt_redeclared_query.malloy");
+         await expect(
+            model.assertAuthorizedForText(
+               `${LOCKED_BASE}
+query: q is joiner -> { aggregate: c }
+run: q
+`,
+               refused,
+               { wholeFile: true },
+            ),
+         ).resolves.toBeUndefined();
+         // Text that does not declare q (as when an import brings it in)
+         // still resolves it from the saved model.
+         await expect(
+            model.assertAuthorizedForText(`${LOCKED_BASE}\nrun: q\n`, refused, {
+               wholeFile: true,
+            }),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+      });
+
       // The same join renamed was never refused, since the scan matches names:
       // the join's name must not decide whether a caller is answered.
       it("answers the join's name and a rename of it the same", async () => {

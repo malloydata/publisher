@@ -22,7 +22,10 @@ import type { GivenValue } from "@malloydata/malloy";
 import { hasCallerAuthorizeAnnotation } from "../authorize";
 import type { CallerRegion } from "../caller_joins";
 import type { GraftScope } from "../gate_classification";
-import { extractRunTargetSourceName } from "../query_text";
+import {
+   buildDerivationBaseMap,
+   extractRunTargetSourceName,
+} from "../query_text";
 
 /** The checks an {@link OracleGuard} sequences; `QueryGovernor` supplies them. */
 export interface OracleChecks {
@@ -168,8 +171,14 @@ export class OracleGuard {
       const target = extractRunTargetSourceName(text);
       await this.checks.assertAuthorized(target, givens);
       // A declared query's source, decided as `/query` decides it, so the
-      // scan below exempts the same joins on both routes.
-      const entry = this.sourceOfRunTarget(target);
+      // scan below exempts the same joins on both routes. A file that
+      // redeclares the target replaces the saved declaration, so the saved
+      // one is not read for it; the derivation walk below checks the text's.
+      const redeclared =
+         options?.wholeFile &&
+         target !== undefined &&
+         buildDerivationBaseMap(text).has(target);
+      const entry = redeclared ? target : this.sourceOfRunTarget(target);
       if (entry !== target) await this.checks.assertAuthorized(entry, givens);
       // Text carrying an annotation is left to the forgery rejecter, whose
       // refusal is the specific one.
