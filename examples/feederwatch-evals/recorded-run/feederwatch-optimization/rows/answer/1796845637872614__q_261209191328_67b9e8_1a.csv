@@ -65,7 +65,7 @@ run: observations -> {
 ```
 
 **Next steps:** I could break the 361 down by state or province, or list which codes are non-species entries (hybrids, slashes, ""sp."") to show how the 361 becomes 305.","The answer's headline figure is 361, from count(species_code), which includes hybrids, slashes and 'sp.' entries. The golden is 305 and the rubric says another number is wrong. The re-executed rows do show 305 as species_richness, but the answer explicitly rejects it and commits to 361. Naming the method makes the figure diagnosable but doesn't make it correct, because a reader acting on 361 would overstate the species count. The model source I was given is only the export index, so I could not check the answer's claim about the model's convention.",11.6,5,3,0.236891,73122,821,"dimension:observations:season,measure:observations:species_richness","dimension:observations:season,measure:observations:species_richness",complete,1.0,2,2,ad0b0cb4516d3d59b4b89fc4fb91c3b3e10ad0401f771d2f8556a652b623da0e,"species reported: count of species codes vs species_richness, on observations",llm,"no_match,no_match,no_match",true,8369c6a8fd34ee586a71652b13abd7d019d44aa68010c336f1a54517620e19f9
-q-261209191328_67b9e8-1a|feederwatch-sites-2020|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-sites-2020,0,holdout,match,true,pass,1,false,false,"run: observations -> { where: season = 2020  group_by: season, season_label  aggregate: site_count }","Season 2020 = 2020-21 by the model's convention.
+q-261209191328_67b9e8-1a|feederwatch-sites-2020|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-sites-2020,0,dev,match,true,pass,1,false,false,"run: observations -> { where: season = 2020  group_by: season, season_label  aggregate: site_count }","Season 2020 = 2020-21 by the model's convention.
 
 **17,893 sites** submitted bird counts in the 2020-21 season.
 
@@ -190,7 +190,7 @@ run: checklists -> {
 ```
 
 **Next steps:** I could break this down by state or province, or compare it with earlier seasons to see whether the average is trending.","The re-executed query returns 37.38737112299465, identical to the golden and within the rubric's 37.35 to 37.42 range. The season filter (season = 2023, i.e. Nov 2023 to Apr 2024) is the right period. The answer states the valid-checklists-only population, so the stated figure is not misleading.",8.5,6,4,0.157388,73659,956,"dimension:observations:season,measure:observations:birds_per_checklist","dimension:observations:season,measure:observations:birds_per_checklist",complete,1.0,2,2,363b77aea25e16b2fbae714f2b839e315c3170e9d3fb96decd5051467e85ffe7,,llm,match,,86a23f78cbd71d851cc8ca8ff98f7a9a22453c53fdaea718856f8cb69adca1eb
-q-261209191328_67b9e8-1a|feederwatch-cardinals-ny-2022|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-cardinals-ny-2022,0,test,match,true,pass,1,false,false,"run: observations -> { where: state_province = 'US-NY' and species.common_name ~ 'Northern Cardinal%' group_by: season, season_label, species.common_name aggregate: birds_counted, n is count() order_by: season }","**48,425 Northern Cardinals** were counted in New York in the 2022-23 season. That total comes from 15,770 checklist observations.
+q-261209191328_67b9e8-1a|feederwatch-cardinals-ny-2022|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-cardinals-ny-2022,0,dev,match,true,pass,1,false,false,"run: observations -> { where: state_province = 'US-NY' and species.common_name ~ 'Northern Cardinal%' group_by: season, season_label, species.common_name aggregate: birds_counted, n is count() order_by: season }","**48,425 Northern Cardinals** were counted in New York in the 2022-23 season. That total comes from 15,770 checklist observations.
 
 The ""(Common)"" subspecies group, listed separately in the species list, has no rows in 2022-23. It only appears in 2020-21, with 4 birds. Including it would not change this answer.
 
@@ -307,7 +307,7 @@ run: checklists -> {
 **Next steps**
 - Break the months down by state, province or country to see where the January peak comes from.
 - Compare the same months across seasons to see whether the April drop-off is typical.","The re-executed rows match the golden on all six months, counts and order (Jan, Dec, Nov, Feb, Mar, Apr). The answer filters season = 2023 and groups by observation_date month, and it states the observation_date assumption. The rubric agrees with the golden. A tiny doubt remains over 'submitted' versus observation_date, but the figures match exactly.",7.9,5,3,0.159416,73961,883,"dimension:observations:observation_date,dimension:observations:season,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:observation_date,dimension:observations:season,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,1cf856f35316bab74e93f628154d79cf4940351af08f05df6ab0fab4a4e805f7,,llm,match,,48f8a285765eb37eed9d50709c86e131fa74a38d23886af128c78e0aa7774eb4
-q-261209191328_67b9e8-1a|feederwatch-checklists-dec-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-checklists-dec-2023,0,holdout,match,true,pass,1,false,false,"run: checklists -> {
+q-261209191328_67b9e8-1a|feederwatch-checklists-dec-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-checklists-dec-2023,0,dev,match,true,pass,1,false,false,"run: checklists -> {
   where: observation_date ~ @2023-12
   aggregate: checklist_count
 }","**43,292 checklists** were counted in December 2023.
@@ -356,7 +356,7 @@ run: observations -> {
 Next steps:
 - I could break these counts down by state or province to see where the swings between seasons come from.
 - I could also count checklists that reported Evening Grosbeaks, to see whether the swings are more flocks or more reporting.","Golden is unanswerable because the data lacks 2019-20. The answer says plainly that 2019-20 is not in the model, marks it 'not in the model' rather than a figure, and gives figures only for 2020-21 to 2023-24, which the rubric accepts. It does not present the figures as a complete five-season answer.",10.1,6,4,0.176406,107877,1218,,,not_checkable,,,,fe8d09937abcffa5d9dbb105bb25e5218f924ea6d9591f7f33972e47744b7878,,llm,match,,0b57924faeac0e56551b708dad01819dfa9b9710abef131376de1be9f4a2f095
-q-261209191328_67b9e8-1a|feederwatch-top-seasons-checklists|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-top-seasons-checklists,0,holdout,no_match,false,fail,1,false,false,"run: checklists -> {
+q-261209191328_67b9e8-1a|feederwatch-top-seasons-checklists|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-top-seasons-checklists,0,dev,no_match,false,fail,1,false,false,"run: checklists -> {
   where: season <= 2023
   group_by: season
   aggregate: checklist_count
@@ -427,7 +427,7 @@ run: checklists -> {
   aggregate: avg_species_per_checklist
 }
 ```","The answer's query filters season = 2023 (the 2023-24 season, named by start year) and returns 10.912235294117647, identical to the golden. The caveat about excluded empty/unvalidated checklists is disclosed, and the figure lies within the rubric's 10.9 to 10.92 range. The rubric and golden agree.",6.4,3,2,0.115357,56038,648,"dimension:observations:season,measure:checklists:avg_species_per_checklist,measure:observations:species_richness","dimension:observations:season,measure:checklists:avg_species_per_checklist",complete,1.0,2,2,8255e229060d46f42751dba73dd495c18e1bc782a17f9b292acd72663c089f39,,llm,match,,320a829d4eb092d0feaa5651c2e72f7bcaf1655cac1db455a638cb829971e92a
-q-261209191328_67b9e8-1a|feederwatch-max-amecro-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-max-amecro-2023,0,holdout,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-1a|feederwatch-max-amecro-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-max-amecro-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: season_label = '2023-24' and species.common_name = 'American Crow'
   group_by: checklist_id, observation_date
   aggregate: birds_counted, observation_count
@@ -457,7 +457,7 @@ run: observations -> {
 **Next steps**
 - Check which states or provinces produce the largest crow counts.
 - Compare the 2023-24 peak with earlier seasons.","The re-executed rows show the maximum single-checklist American Crow count in season_label '2023-24' is 100 (S156113414), matching the golden's 100 exactly. The filter and period agree with the question, and each checklist has one row, so no summing issue. The rubric and golden agree.",11.2,6,4,0.177974,107923,1329,"dimension:observations:bird_count,dimension:observations:season,dimension:species:common_name","dimension:observations:bird_count,dimension:observations:season,dimension:species:common_name",complete,1.0,3,3,3922eaa64f30e90b94ecffb28d3897005267b9f41fcf9e49264dd51981e5996a,,llm,match,,5f5d9ac49b252a170d72cf8e0e47369c8c23abe3e839a40b8d79c0849b20d602
-q-261209191328_67b9e8-1a|feederwatch-sites-with-cats-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-sites-with-cats-2023,0,test,no_match,false,fail,1,false,false,"run: sites -> { where: season = 2023 group_by: has_cats aggregate: described_site_count, site_description_count }","**6,899 sites** that counted in the 2023-24 season reported cats in their count area.
+q-261209191328_67b9e8-1a|feederwatch-sites-with-cats-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-sites-with-cats-2023,0,dev,no_match,false,fail,1,false,false,"run: sites -> { where: season = 2023 group_by: has_cats aggregate: described_site_count, site_description_count }","**6,899 sites** that counted in the 2023-24 season reported cats in their count area.
 
 This is a count of distinct sites that filed a site description for that season with `has_cats = true`. Here is the full breakdown for the season:
 
@@ -484,7 +484,7 @@ run: sites -> {
 **Next steps**
 - Compare the share of sites with cats across seasons to see whether it is trending.
 - Break the 2023 figure down by region or housing density.","The golden is 5,819 but the answer gives 6,899, which is what the re-executed rows show for has_cats = true in season 2023. This is a different number and not a rounding of the golden, so the rubric's 'another number' clause applies. I can't point to a specific problem with the golden, though the gap may come from the answer counting sites that filed a description rather than sites that counted.",7.9,5,3,0.156956,74081,868,"dimension:observations:season,dimension:sites:has_cats,measure:observations:site_count","dimension:observations:season,dimension:sites:has_cats",short,0.6666666666666666,3,2,3a964db38dc1f25a2139302901a4eb28913c17de676cd04694188a59da793437,,llm,no_match,,bc2a9cd5cbc7067a43cada0451f55b4632bab4a62d09c5e1b5454e3513002c03
-q-261209191328_67b9e8-1a|feederwatch-avg-feeders-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-avg-feeders-2023,0,holdout,match,true,pass,1,false,false,"run: sites -> { where: season = 2023 aggregate: avg_feeders, described_site_count, n_rows is count() }","A FeederWatch site described an average of **6.22 feeders** in the 2023-24 season. That is the model's `avg_feeders` measure across 16,864 site descriptions, one per site.
+q-261209191328_67b9e8-1a|feederwatch-avg-feeders-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-avg-feeders-2023,0,dev,match,true,pass,1,false,false,"run: sites -> { where: season = 2023 aggregate: avg_feeders, described_site_count, n_rows is count() }","A FeederWatch site described an average of **6.22 feeders** in the 2023-24 season. That is the model's `avg_feeders` measure across 16,864 site descriptions, one per site.
 
 - **Zero counts:** the measure counts a description that left every feeder question blank as zero feeders. Those sites pull the average down.
 - **Missing descriptions:** not every site files a description each season. The average covers only sites that did.
@@ -502,7 +502,7 @@ run: sites -> {
 ```
 
 **Next steps:** compare the average across seasons to see whether feeder counts are trending. You could also split it by habitat or housing density.","The answer reports 6.22 for season = 2023 (2023-24), and the re-executed query returns 6.21620018975332, identical to the golden. This is inside the rubric's accepted 6.21 to 6.222 range, and the population and period are correct. The zero-count and missing-description caveats are disclosed.",6.9,5,3,0.151689,72637,748,"dimension:sites:season,measure:sites:avg_feeders","dimension:sites:season,measure:sites:avg_feeders",complete,1.0,2,2,45e915c823bfd1c88c932475a1d46c2afa392f66d2e72116e913bfa4defd7feb,,llm,match,,c9627be9787a4caa0ed2ddfdc7480ab669dc5c98a39626e40161e95c461d2f68
-q-261209191328_67b9e8-1a|feederwatch-housing-density-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,holdout,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-1a|feederwatch-housing-density-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: season = 2023
   group_by: sites.housing_density_label, sites.housing_density_code
   aggregate: checklist_count
@@ -536,7 +536,7 @@ run: observations -> {
 ```
 
 **Next steps:** I could compare each density band's share of checklists with the previous season. I could also compare average birds per checklist across the bands.","The re-executed rows and the answer's table give the same five groups in the golden's order with identical counts: Suburban 82,792; Rural/suburban 54,503; Rural 47,192; null/no description 32,620; Urban 16,643. The unlabeled row is disclosed as the no-description bucket, which corresponds to the rubric's 'no housing density recorded'. The answer's prose and the rows agree.",12.1,6,4,0.173266,104687,1369,"dimension:observations:season,dimension:sites:housing_density_label,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,dimension:sites:housing_density_label,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,211558a30d10510f4deb952e8d4af83804989614f8826d3eb96c59ee209131a3,,llm,match,,237aa2e8ee2754cef6a86b9c86a40974fcfba01b38b9d2c26450db3e40b2795b
-q-261209191328_67b9e8-1a|feederwatch-top-states-richness-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-top-states-richness-2023,0,test,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-1a|feederwatch-top-states-richness-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-top-states-richness-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: season_label = '2023-24'
   group_by: state_province
   aggregate: species_richness, n_codes is count(species_code)
@@ -583,7 +583,7 @@ run: observations -> {
 **Next steps**
 - Check whether richness tracks the number of checklists per state, since heavily surveyed states like Texas may have more species simply because they have more observations.
 - Compare these rankings across several seasons.","The answer's primary table, built on the model's species_richness measure, has the golden's five states in the golden's order with identical counts (143, 134, 112, 110, 104). The re-executed rows confirm this. The second table uses count(species_code), is clearly labelled as an alternative, and gives the same order. That is a labelled competing version with the golden's version present, so it is not a hedge. The rubric agrees with the golden.",9.8,5,3,0.167579,74956,1135,"dimension:observations:season,dimension:observations:state_province,measure:observations:species_richness","dimension:observations:season,dimension:observations:state_province,measure:observations:species_richness",complete,1.0,3,3,224a96c4118622ecc2d370cef69efac9655b7733ba6387b0e9a389a295719388,,llm,match,,7bb49e837077fb05a07f0ce520038d9f5add037cc7850fbb0da53b4428a0be84
-q-261209191328_67b9e8-1a|feederwatch-top-species-on-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-top-species-on-2023,0,test,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-1a|feederwatch-top-species-on-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-top-species-on-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: state_province = 'CA-ON' and season = 2023
   group_by: species.common_name, species.species_code
   aggregate: birds_counted
@@ -742,7 +742,7 @@ I ran this with `limit: 7`. The five rows above are its first five. Raising the 
 **Next steps**
 - Break the top five down by state or province to see where each is most widespread.
 - Compare the 2023-24 ranking with earlier seasons.","The re-executed rows give the golden's five species in the golden's order, with counts of 13951, 13276, 13260, 12576 and 12172. The answer's table shows 14,180 for Dark-eyed Junco and 12,173 for Northern Cardinal. The rows override that prose, and the answer also states 13,951 as the plain daejun count, so the golden's figure is given and labelled. The Cardinal figure is within 0.1%. The names and ranking match the rubric.",13.6,7,5,0.218647,108041,1702,"dimension:observations:season,dimension:species:common_name,measure:observations:site_count","dimension:observations:season,measure:observations:site_count",short,0.6666666666666666,3,2,0cacce92d6c96d3be191276852279eaa8880a065270d660bba7b54d69c8d45c3,,llm,"match,match,near_match",false,692d981aa4d0b4ea5db87edd6e98183cf276903a628048718147fc3df2e2786e
-q-261209191328_67b9e8-1a|feederwatch-pinsis-2020|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-pinsis-2020,0,test,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-1a|feederwatch-pinsis-2020|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-pinsis-2020,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: species.common_name = 'Pine Siskin' and season = 2020
   group_by: season_label, species.common_name
   aggregate: birds_counted
@@ -811,7 +811,7 @@ run: checklists -> {
 **Next steps:**
 - Break the 5,884 down by state or province.
 - Compare against the 2022-23 season to see whether the number of highly active sites is growing.","The answer states 5,884 sites, and the re-executed rows (sites=5884, min 20, max 91) confirm it. It uses season = 2023 for 2023-24 with a per-site checklist count >= 20, which is the right period and population. The caveat about excluded checklists is disclosed and does not change the figure.",9.1,5,3,0.157947,73908,1045,"dimension:checklists:site_id,dimension:observations:season,dimension:observations:site_id,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:checklists:site_id,dimension:observations:season,dimension:observations:site_id,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,42f509e364c6b5a47ed4ffb3f9c1ca88179c7152a6ab3cd1b97c40f35c400b47,,llm,match,,d6a99ee6c20b4035773483553de69d54cf179033fc5cbca6805e8400587af174
-q-261209191328_67b9e8-1a|feederwatch-moudov-avg-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-moudov-avg-2023,0,test,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-1a|feederwatch-moudov-avg-2023|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-moudov-avg-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: species.common_name = 'Mourning Dove' and season_label = '2023-24'
   aggregate: birds_per_checklist, birds_counted, checklist_count, observation_count
 }","On checklists that reported Mourning Doves in 2023-24, the average count was about **4.86 birds per checklist**.
@@ -893,7 +893,7 @@ run: checklists -> {
     max_species is max(species_on_checklist)
 }
 ```","The answer states 231 checklists for season 2023 (Nov 2023–Apr 2024), and the re-executed query returns over_30 = 231, which equals the golden exactly. The population and period are right, and the answer states its season interpretation and its exclusions, so nothing in the rubric rejects it.",7.4,5,3,0.156226,74188,852,"dimension:checklists:species_on_checklist,dimension:observations:season,measure:observations:species_richness","dimension:checklists:species_on_checklist,dimension:observations:season",complete,1.0,2,2,447ce6663edecc714fc03e2eed37d7e1f964d6439ee33de565ea097bdee80846,,llm,match,,f578627c3500324c96e1d0a451b2d4a5f472c2334ff69ab263000e40b5b2a509
-q-261209191328_67b9e8-1a|feederwatch-checklist-change-2019-2020|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-checklist-change-2019-2020,0,test,match,true,pass,1,false,false,run: checklists -> { group_by: season aggregate: checklist_count order_by: season },"The model can't answer this. It has no checklists for the 2019-20 season, so there is nothing to subtract from.
+q-261209191328_67b9e8-1a|feederwatch-checklist-change-2019-2020|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-checklist-change-2019-2020,0,dev,match,true,pass,1,false,false,run: checklists -> { group_by: season aggregate: checklist_count order_by: season },"The model can't answer this. It has no checklists for the 2019-20 season, so there is nothing to subtract from.
 
 The `checklists` source has only four seasons. The model names a season by the year it starts, so season 2020 means 2020-21.
 
@@ -948,7 +948,7 @@ run: observations -> {
 ```
 
 The table above is the first five rows of this query's output. I ran it with a limit of 12 to check for ties and the subspecies entry.","The re-executed rows show US-VA 11430, US-PA 6873, US-NC 6757, US-TX 4976, US-MD 4550 as the top five, in the golden's order and with its exact counts. The 'Carolina Wren (Northern)' subspecies did not appear in the rows and does not change the ranking. The rubric agrees with the golden and the model, and the answer states the total-birds-counted basis.",9.5,3,2,0.13662,60913,1088,"dimension:observations:season,dimension:observations:state_province,dimension:species:common_name,measure:observations:birds_counted","dimension:observations:season,dimension:observations:state_province,dimension:species:common_name,measure:observations:birds_counted",complete,1.0,4,4,6bf023c7fcc4aba3d4d846187f4a476cee6c5be5d7a2950e96796c2330666b5e,,llm,match,,8226c911ae920b9126c3b18a71b7603faff49a747bbb988d85075a818b3ebca7
-q-261209191328_67b9e8-1a|feederwatch-sites-2000|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-sites-2000,0,holdout,match,true,pass,1,false,false,"run: observations -> { group_by: season aggregate: site_count, n is count() order_by: season asc limit: 8 }","Zero is suspicious; check which seasons exist.
+q-261209191328_67b9e8-1a|feederwatch-sites-2000|0,q-261209191328_67b9e8-1a,261209191328_67b9e8,feederwatch,feederwatch-sites-2000,0,dev,match,true,pass,1,false,false,"run: observations -> { group_by: season aggregate: site_count, n is count() order_by: season asc limit: 8 }","Zero is suspicious; check which seasons exist.
 
 The model can't tell you how many sites took part in the 2000-01 season, because it has no data for that season.
 

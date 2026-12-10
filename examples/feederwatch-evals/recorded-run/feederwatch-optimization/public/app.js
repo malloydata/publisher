@@ -37,7 +37,8 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
-  aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords } from './words.js'
+  aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords,
+  searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, notKeptSentence, BEFORE_LINE } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -71,6 +72,9 @@ const Q = {
   trafficQueries: all('timings', 'traffic_by_query'),
   needEntities: all('needs', 'by_entity'),
   mostAsked: all('questions', 'most_asked'),
+  setAudit: all('set_audits', 'latest'),
+  searchModes: all('tool_calls', 'by_mode'),
+  runModes: (id) => one('tool_calls', 'by_mode', 'workflow_run_id', id),
   // One run, a part at a time: one query joining every table of a run at once took half a minute on a large run.
   run: (id) => [one('workflows', 'run_row', 'workflow_run_id', id), one('measurements', 'in_run', 'workflow_run_id', id), one('checks', 'in_run', 'workflow_run_id', id), one('check_splits', 'in_run', 'workflow_run_id', id),
     one('log_samples', 'in_run', 'workflow_run_id', id), one('flips', 'in_run', 'workflow_run_id', id)],
@@ -486,21 +490,20 @@ function pairChart(body, cands, pairRows, replays) {
   const alone = unpairedReplays(replays, cands)
   if (!list.length) put(body, state(waiting ? `${plural(waiting, 'candidate')} tried, and no replay with its tables yet. A pair appears once a candidate’s tables are built and replayed beside the published model.` : NO_REPLAY))
   else {
-    const top = (k) => Math.max(1, ...list.flatMap((p) => [p.before[k], p.after[k]]).filter((v) => v != null))
-    const max = { p50: top('p50'), p95: top('p95') }
-    const bar1 = (v, m, cls) => h('span', { class: `pbar pbar--${cls}`, 'aria-hidden': 'true' }, h('i', { style: { width: `${v == null ? 0 : Math.max(1, (v / m) * 100)}%` } }))
-    const row = (p, name, k) => h('a', { class: 'lpair__row', href: store.linkTo('candidate', p.id), 'aria-label': `${name}: before ${secs(p.before[k])}, after ${secs(p.after[k])}` },
-      h('span', { class: 'lpair__name', text: name }), h('span', { class: 'lpair__bars' }, bar1(p.before[k], max[k], 'before'), bar1(p.after[k], max[k], 'after')),
-      h('span', { class: 'lpair__nums', text: `${secs(p.before[k]) ?? 'not recorded'} → ${secs(p.after[k]) ?? 'not recorded'}` }))
-    put(body, h('p', { class: 'trend-key' }, h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--soft' }), h('strong', { text: 'Before' }), ': the published model, replayed on the same server'),
-      h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--accent' }), h('strong', { text: 'After' }), ': with the candidate’s tables'),
-      h('span', { class: 'trend-key__item', text: 'Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer. Click a pair to open its candidate.' })),
-    h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
-      h('p', { class: 'lpair__head' }, h('span', { class: 'lpair__at', text: when(p.at) }), link('candidate', p.id, p.title), ' ', tone(p.label, p.kept ? 'good' : 'bad')),
-      p.reason ? h('p', { class: 'lpair__why', text: cap(p.reason) }) : null,
-      p.sameServer ? null : h('p', { class: 'missing', text: baselineLine('earlier') }),
-      row(p, 'Typical query', 'p50'), row(p, 'Slowest 5%', 'p95')))),
-    waiting ? h('p', { class: 'missing', text: `${plural(waiting, 'more candidate')} ${waiting === 1 ? 'has' : 'have'} no replay with its tables yet.` }) : null)
+    // A small table per candidate: the same model before and after its tables, on one server. No bars: a bar
+    // scaled within its own row reads longer for a smaller number in another row.
+    const table = (p) => plainTable([['Typical query', 'p50'], ['Slowest 5%', 'p95']].map(([name, k]) => ({ name, k, p })), [
+      { label: '', cell: (r) => r.name }, { label: 'Before', cell: (r) => secs(r.p.before[r.k]) ?? 'not recorded', num: true },
+      { label: 'After', cell: (r) => secs(r.p.after[r.k]) ?? 'not recorded', num: true }, { label: 'Faster by', cell: (r) => fasterBy(r.p.before[r.k], r.p.after[r.k]) ?? '' }])
+    const laterKept = (p) => list.find((x) => x.kept && new Date(x.at) > new Date(p.at))?.title || null
+    put(body, h('p', { class: 'trend-key', text: 'Before: the published model, replayed on the same server just before. After: with the candidate’s tables. Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer.' }),
+      h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
+        h('p', { class: 'lpair__head' }, h('span', { class: 'lpair__at', text: when(p.at) }), link('candidate', p.id, p.title), ' ', tone(p.label, p.kept ? 'good' : 'bad')),
+        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p)) || cap(p.label) }),
+        p.sameServer ? null : h('p', { class: 'missing', text: baselineLine('earlier') }),
+        table(p)))),
+      list.length > 1 ? h('p', { class: 'missing', text: BEFORE_LINE }) : null,
+      waiting ? h('p', { class: 'missing', text: `${plural(waiting, 'more candidate')} ${waiting === 1 ? 'has' : 'have'} no replay with its tables yet.` }) : null)
   }
   if (alone.length) put(body, h('p', { class: 'missing' }, 'Measured on its own, not beside a candidate: ', alone.map((m, i) => [i ? '; ' : '', link('measurement', m.run_id, measurementName(m.run_id)), `, typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}`]),
     '. It ran in a server session of its own, so it is compared with nothing here: the same model can run faster or slower in another session.'))
@@ -519,7 +522,11 @@ const kickerTo = (body, page) => {
   if (first && first.nodeType === 3) first.replaceWith(link(page, null, first.textContent))
 }
 // The three lines each section starts with: what it is measured on, where it is now, and what was kept.
-const loopFacts = (on, now, kept) => h('div', { class: 'loop-facts' }, facts([['Measured on', on || 'Nothing yet.'], ['Now', now || 'Not measured yet.'], ['Kept', kept || 'No candidate kept yet.']]))
+const loopFacts = (on, now, kept, search = null) => h('div', { class: 'loop-facts' }, facts([['Measured on', on || 'Nothing yet.'], ['Search', search], ['Now', now || 'Not measured yet.'], ['Kept', kept || 'No candidate kept yet.']]))
+// What quality is measured on: the newest set audit's label, which says what the set's size can support; else the counts.
+const measuredOn = (qs, audits) => arr(audits)[0]?.label || measuredOnQuality(setCounts(qs))
+// The search line, without its "Search: " lead, for a facts row.
+const searchFact = (modes) => searchModeLine(arr(modes), runName)?.replace(/^Search: /, '').replace(/^./, (c) => c.toUpperCase()) || null
 // What needs a person, for one loop or both: each line says what to do and opens the page to do it on.
 function needsPerson(kicker, loops) {
   return block({
@@ -539,14 +546,14 @@ function needsPerson(kicker, loops) {
 function overview() {
   return [targetPicker(), builtAfter(), blocks(
     block({
-      kicker: 'Quality', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.questions, Q.search, Q.candidates, Q.allEdits],
+      kicker: 'Quality', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.questions, Q.search, Q.candidates, Q.allEdits, Q.setAudit, Q.searchModes],
       what: 'How often the agent answers the package’s questions right. Each point is one measurement of the model people use. Answers right is the share the judge marked right. Search found is the share of what the answers needed that the search tool returned. A candidate is one change the loop tried on the model; each is a marked line, labelled with whether it was kept. Hover a point or a line for what it is, and click it to open it.',
-      draw: ([qs, rows, cands, edits], body) => {
+      draw: ([qs, rows, cands, edits, audits, modes], body) => {
         kickerTo(body, 'quality')
         const kept = newestKept(cands, 'quality')
         const edit = editOf(edits, kept)
         const p = scoredPoints(rows).at(-1)
-        put(body, loopFacts(measuredOnQuality(setCounts(qs)), overviewQualityLine(keptAfter(cands, 'quality', p?.started_at)) || qualityNow(p), keptQualityWords(edit, undoneOf(edits, edit))))
+        put(body, loopFacts(measuredOn(qs, audits), overviewQualityLine(keptAfter(cands, 'quality', p?.started_at)) || qualityNow(p), keptQualityWords(edit, undoneOf(edits, edit)), searchFact(modes)))
         qualityTrend(body, rows, cands, edits)
         const last = trendPoints(rows, cands).at(-1)
         put(body, last && last.passed < last.scored ? more2('quality', `${whyNotTitle(last.scored)}: each question it missed, and who owns the fix`) : null,
@@ -599,13 +606,18 @@ function qualityPage() {
   return [pageHead('Quality', 'How often the agent answers this package’s questions right, and what was changed to make that happen more often.'), glossaryLink(), howLink(LIFE_OF_A_QUESTION, 'How it works: the life of a question'),
     blocks(
       block({
-        kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents],
-        what: 'The questions every quality measurement answers, where they came from, and their keys. Only selected questions are measured. A question can be scored once its key is verified.',
-        headline: ([qs]) => (qs.length ? setLine(setCounts(qs)) : 'This package has no questions yet.'),
-        draw: ([qs, events], body) => {
+        kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents, Q.setAudit, Q.searchModes],
+        what: 'The questions every quality measurement answers, where they came from, and their keys. Only selected questions are measured. A question can be scored once its key is verified. The set audit checks, before each quality run, that the groups fit the set’s size and that every pattern a holdout question has also has working questions.',
+        headline: ([qs, , audits]) => (qs.length ? (arr(audits)[0]?.label || setLine(setCounts(qs))) : 'This package has no questions yet.'),
+        draw: ([qs, events, audits, modes], body) => {
           if (!qs.length) return put(body, state('No question is stored for this package. A sample-logs run adds the questions people asked.'))
           const c = setCounts(qs)
-          put(body, fromWhere(qs),
+          const au = auditWords(arr(audits)[0])
+          put(body, searchModeLine(arr(modes), runName) ? h('p', { class: 'lead2__say', text: searchModeLine(arr(modes), runName) }) : null,
+            au ? h('p', { class: au.gaps.length ? 'missing' : 'lead2__say', text: au.result }) : h('p', { class: 'missing', text: 'No set audit is stored yet: R begin runs one before the next quality run.' }),
+            au?.gaps.length ? h('ul', { class: 'story' }, au.gaps.map((g) => h('li', { text: `${g.what}. Fix: ${g.fix}.` }))) : null,
+            au?.skip ? h('p', { class: 'missing', text: au.skip }) : null,
+            fromWhere(qs),
             plainTable(c.splits, [{ label: 'Split', cell: (x) => SPLIT_NAME[x.split] }, { label: 'Questions', cell: (x) => x.n, num: true }, { label: 'Can be scored', cell: (x) => x.scorable, num: true }, { label: 'What it is for', cell: (x) => SPLIT_FOR[x.split] }]),
             c.live - c.scorable ? h('p', { class: 'lead2__say' }, `${plural(c.live - c.scorable, 'question')} cannot be scored: ${Object.entries(c.why).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ')}. `,
               showIn(QUESTIONS, 'unusable', 'Show them'), '.') : null,
@@ -638,12 +650,13 @@ function qualityPage() {
         },
       }),
       block({
-        kicker: 'Why not all of them', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates],
+        kicker: 'Why not all of them', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates, Q.setAudit],
         what: 'For the newest measurement, each question it did not get right: its split, what went wrong (the judge’s reason), who owns the fix, and whether the loop can act on it. Holdout and test questions are never targeted, by design.',
         headline: ([rows, cands]) => { const p = trendPoints(rows, cands).at(-1); return !p ? NO_QUALITY : p.passed < p.scored ? `${whyNotTitle(p.scored)}: ${plural(p.scored - p.passed, 'question')} not right.` : `${p.passed} of ${p.scored}: every question right.` },
-        draw: ([rows, cands], body) => {
+        draw: ([rows, cands, audits], body) => {
           const p = trendPoints(rows, cands).at(-1)
           if (!p || p.passed >= p.scored) return
+          const noWorking = auditWords(arr(audits)[0])?.noWorking || {}
           const k = body.closest('.block')?.querySelector('.kicker')?.firstChild
           if (k && k.nodeType === 3) k.textContent = whyNotTitle(p.scored)
           const slot = h('div', {})
@@ -652,7 +665,8 @@ function qualityPage() {
             const rowsOf = arr(ms).map((a) => ({ a, w: missWords(a, arr(is).filter((x) => x.qid === a.qid)) }))
             if (!rowsOf.length) return put(slot, missing('The questions it missed were not stored with it.'))
             put(slot, plainTable(rowsOf, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || r.a.qid) }, { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
-              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Who owns the fix', cell: (r) => r.w.owner }, { label: 'Can the loop act on it?', cell: (r) => r.w.act }]))
+              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
+              { label: 'Can the loop act on it?', cell: (r) => (r.w.split !== 'dev' && noWorkingWords(noWorking[r.a.qid]) ? [r.w.act, ' ', link('quality', null, noWorkingWords(noWorking[r.a.qid]))] : r.w.act) }]))
           }, () => put(slot, missing('The questions it missed could not be read.')))
         },
       }),
@@ -1119,12 +1133,15 @@ function runPage(s) {
     head({ crumbs: () => [['runs', null, 'Runs']], title: () => runName(id) }),
     blocks(
       block({
-        kicker: SEARCH_KICKER, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id)],
+        kicker: SEARCH_KICKER, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id), Q.runModes(id)],
         what: `${SEARCH_WHAT} The numbers are from this run’s last scored try of a model people use, else its last try (a candidate’s draft, say). Every try of the run is under the toggle.`,
         headline: ([rows]) => { const p = runSearchPoint(rows); return p ? [b(searchHead(p))] : null },
-        draw: ([rows], body) => {
+        draw: ([rows, modes], body) => {
           const p = runSearchPoint(rows)
-          if (!p) return hide(body)
+          const warn = lexicalWarning(arr(modes))
+          if (!p && !warn) return hide(body)
+          put(body, warn ? h('p', { class: 'missing', text: warn }) : null)
+          if (!p) return
           put(body, searchFrom(p), searchFigure(p))
           if (rows.length > 1) {
             put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },

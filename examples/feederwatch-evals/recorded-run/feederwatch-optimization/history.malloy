@@ -1,6 +1,6 @@
 // Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.
-// Do not edit: write it again. Batches read: workflow 1, step 1, measurement 1, answer 1, answer_override 1, judge_check 1, timing 1, timing_call 1, tool_call 1, search_target 1, search_hit 1, retrieval_need 1, host_build 1, host_build_unit 1, message 1, issue 1, flip 1, check 1, check_run 1, check_split 1, candidate 1, candidate_run 1, candidate_target 1, candidate_event 1, decision 1, decision_question 1, model_edit 1, log_sample 1, option 1, option_query 1, domain_result 1, build 1, source_size 1, price_card 1, set_version 1, set_member 1, case 1, golden 1, review 1, case_ask 1, set_meta 1, target 1.
-// Tables read: 45864474c58ad011.
+// Do not edit: write it again. Batches read: workflow 1, step 1, measurement 1, answer 1, answer_override 1, judge_check 1, timing 1, timing_call 1, tool_call 1, search_target 1, search_hit 1, retrieval_need 1, host_build 1, host_build_unit 1, message 1, issue 1, flip 1, check 1, check_run 1, check_split 1, candidate 1, candidate_run 1, candidate_target 1, candidate_event 1, decision 1, decision_question 1, model_edit 1, log_sample 1, option 1, option_query 1, domain_result 1, build 1, source_size 1, price_card 1, set_version 1, set_member 1, set_audit 1, case 1, golden 1, review 1, case_ask 1, set_meta 1, target 1.
+// Tables read: 4efba5eff6abb61c.
 
 // The eval set. Only modelers can read this package: `goldens` holds every
 // answer key, and pull_set.py reads it to build a run's set. No column here
@@ -718,6 +718,46 @@ source: set_versions is duckdb.sql("""
   }
 }
 
+// The set audit R begin ran before each quality run (set_audit.py): the
+// tier and group sizes, its label, its gaps with their fixes, and the reason
+// a person gave to run anyway. Splits and pattern names, never a key.
+source: set_audits is duckdb.sql("""
+    select * exclude ("__part") from (
+    select "key"::varchar as "key",
+      "workflow_run_id"::varchar as "workflow_run_id",
+      "target"::varchar as "target",
+      try_cast("at" as timestamp) as "at",
+      try_cast("questions" as integer) as "questions",
+      try_cast("dev" as integer) as "dev",
+      try_cast("holdout" as integer) as "holdout",
+      try_cast("test" as integer) as "test",
+      "tier"::varchar as "tier",
+      try_cast("ok" as boolean) as "ok",
+      "skip_reason"::varchar as "skip_reason",
+      "label"::varchar as "label",
+      "gaps_json"::varchar as "gaps_json",
+      "checks_json"::varchar as "checks_json",
+      "patterns_json"::varchar as "patterns_json",
+      "no_working_json"::varchar as "no_working_json",
+      "retrieval_configured"::varchar as "retrieval_configured",
+      "retrieval_previous"::varchar as "retrieval_previous", "__part"
+    from (
+        select null::varchar as "key", null::varchar as "workflow_run_id", null::varchar as "target", null::varchar as "at", null::varchar as "questions", null::varchar as "dev", null::varchar as "holdout", null::varchar as "test", null::varchar as "tier", null::varchar as "ok", null::varchar as "skip_reason", null::varchar as "label", null::varchar as "gaps_json", null::varchar as "checks_json", null::varchar as "patterns_json", null::varchar as "no_working_json", null::varchar as "retrieval_configured", null::varchar as "retrieval_previous", null::bigint as "__part" where false
+        union all by name
+        select * exclude ("filename"), try_cast(regexp_extract("filename", '([0-9]+)__[^/]*$', 1) as bigint) as "__part" from read_csv('rows/set_audit/*.csv', all_varchar = true, union_by_name = true, filename = true)
+    )
+    qualify row_number() over (partition by "workflow_run_id" order by try_cast("at" as timestamp) desc nulls last, "__part" desc) = 1
+    )
+  """) extend {
+  primary_key: `key`
+  view: latest is {
+    select: workflow_run_id, `at`, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
+      checks_json, patterns_json, no_working_json, retrieval_configured, retrieval_previous
+    order_by: `at` desc
+    limit: 50
+  }
+}
+
 source: set_members is duckdb.sql("""
     select * exclude ("__part") from (
     select "key"::varchar as "key",
@@ -1264,7 +1304,7 @@ source: answers is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -1617,7 +1657,7 @@ source: retrieval_points is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -2002,7 +2042,7 @@ source: timings is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -2203,6 +2243,17 @@ source: tool_calls is duckdb.sql("""
     select: seq, tool, `mode`, arguments, error, retrieval_mode, entities_returned, unmeasured
     order_by: seq
     limit: 500
+  }
+  // How each run's ranked searches were ranked: by meaning (semantic) or by
+  // words (lexical). A listing ranks nothing, so it has no mode and is left
+  // out. A run whose searches fell back to lexical is not comparable with a
+  // fully semantic one.
+  view: by_mode is {
+    where: tool = 'get_context' and `mode` = 'ranked'
+    group_by: workflow_run_id, run_id, search_mode is coalesce(nullif(retrieval_mode, ''), 'unreported')
+    aggregate: searches is count()
+    order_by: run_id
+    limit: 5000
   }
 }
 
@@ -2803,7 +2854,7 @@ source: forecast_measured is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -3117,7 +3168,7 @@ source: forecast_measured is duckdb.sql("""
             (list(nullif(reason, '') order by seq desc) filter (where not command))[1] as stop_reason
           from (select * from h_steps) group by workflow_run_id),
     c as (select candidate_id, workflow_run_id, target, kind, n::varchar as n,
-            nullif(title, '') as title, 'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '') as full_title
+            nullif(title, '') as title, (case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || (row_number() over (partition by target, kind order by candidate_id))::varchar || coalesce(': ' || nullif(title, ''), '') as full_title
           from (select * from h_candidate)),
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
@@ -3641,7 +3692,7 @@ source: measurements is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -4067,7 +4118,7 @@ source: checks is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -4852,7 +4903,7 @@ source: candidate_status is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -5166,7 +5217,7 @@ source: candidate_status is duckdb.sql("""
             (list(nullif(reason, '') order by seq desc) filter (where not command))[1] as stop_reason
           from (select * from h_steps) group by workflow_run_id),
     c as (select candidate_id, workflow_run_id, target, kind, n::varchar as n,
-            nullif(title, '') as title, 'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '') as full_title
+            nullif(title, '') as title, (case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || (row_number() over (partition by target, kind order by candidate_id))::varchar || coalesce(': ' || nullif(title, ''), '') as full_title
           from (select * from h_candidate)),
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
@@ -6061,7 +6112,7 @@ source: options is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -6375,7 +6426,7 @@ source: options is duckdb.sql("""
             (list(nullif(reason, '') order by seq desc) filter (where not command))[1] as stop_reason
           from (select * from h_steps) group by workflow_run_id),
     c as (select candidate_id, workflow_run_id, target, kind, n::varchar as n,
-            nullif(title, '') as title, 'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '') as full_title
+            nullif(title, '') as title, (case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || (row_number() over (partition by target, kind order by candidate_id))::varchar || coalesce(': ' || nullif(title, ''), '') as full_title
           from (select * from h_candidate)),
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
@@ -6767,7 +6818,7 @@ source: option_rows is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -7081,7 +7132,7 @@ source: option_rows is duckdb.sql("""
             (list(nullif(reason, '') order by seq desc) filter (where not command))[1] as stop_reason
           from (select * from h_steps) group by workflow_run_id),
     c as (select candidate_id, workflow_run_id, target, kind, n::varchar as n,
-            nullif(title, '') as title, 'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '') as full_title
+            nullif(title, '') as title, (case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || (row_number() over (partition by target, kind order by candidate_id))::varchar || coalesce(': ' || nullif(title, ''), '') as full_title
           from (select * from h_candidate)),
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
@@ -7980,7 +8031,7 @@ source: names is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -8065,7 +8116,7 @@ source: names is duckdb.sql("""
     union all
     select 'question', qid, question, null, null, null, target from (select * from h_case)
     union all
-    select 'candidate', candidate_id, 'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), ''), workflow_run_id, kind, null, target from (select * from h_candidate)) n
+    select 'candidate', candidate_id, (case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || (row_number() over (partition by target, kind order by candidate_id))::varchar || coalesce(': ' || nullif(title, ''), ''), workflow_run_id, kind, null, target from (select * from h_candidate)) n
     )
   """) extend {
   primary_key: name_key
@@ -8544,7 +8595,7 @@ source: timeline is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -9595,7 +9646,7 @@ source: attention is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
@@ -9844,7 +9895,7 @@ source: attention is duckdb.sql("""
             (list(nullif(reason, '') order by seq desc) filter (where not command))[1] as stop_reason
           from (select * from h_steps) group by workflow_run_id),
     c as (select candidate_id, workflow_run_id, target, kind, n::varchar as n,
-            nullif(title, '') as title, 'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '') as full_title
+            nullif(title, '') as title, (case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || (row_number() over (partition by target, kind order by candidate_id))::varchar || coalesce(': ' || nullif(title, ''), '') as full_title
           from (select * from h_candidate)),
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
@@ -10133,7 +10184,7 @@ source: run_facts is duckdb.sql("""
     h_measurement_labelled as materialized (
     select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), case 'measure_' || m.kind when 'measure_quality' then 'Measure quality' when 'improve_quality' then 'Improve quality' when 'measure_latency' then 'Measure latency' when 'improve_latency' then 'Improve latency' when 'report' then 'Report' when 'review_set' then 'Review the set' else 'measure_' || m.kind end as kind_label,
       case coalesce(nullif(m.selection, ''), 'all') when 'all' then 'every question in the set' when 'focus' then 'the targets of a candidate, and a guard of questions that passed the baseline' when 'rerun' then 'the questions the keep rule asked to rerun' else coalesce(nullif(m.selection, ''), 'all') end as selection_label,
-      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
+      case nullif(m.selection_reason, '') when 'small_set' then 'the set has fewer than 30 questions' when 'few_targets' then 'the candidate names fewer than 3 targets' when 'no_holdout_stable_pass' then 'no holdout question passed both runs of the baseline check' when 'no_holdout' then 'No holdout: this set has one group, so every question is answered' when 'base_kept_on_all' then 'the candidate it builds on was measured on every question' else nullif(m.selection_reason, '') end as selection_reason_label,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
