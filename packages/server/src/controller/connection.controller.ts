@@ -914,6 +914,35 @@ export class ConnectionController {
    }
 
    /**
+    * How {@link listTables} writes a table's `resource` for `schemaName`: the
+    * connection's Malloy dialect, and how many identifiers the path holds
+    * (the schema's, the table, and a catalog the listing puts in front).
+    * `depth` is undefined where the listing is not this server's (a proxied
+    * connection relays its remote's).
+    */
+   public async listedTablePathShape(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      packageName?: string,
+   ): Promise<{ dialectName: string; depth: number | undefined }> {
+      const { dialectName } = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      return { dialectName, depth: listedPathDepth(connection, schemaName) };
+   }
+
+   /**
     * The Malloy connection a route runs against. Failures are classified here,
     * before any route's own catch, because resolving a connection can already
     * reach the database (a Postgres SSH tunnel opens on first lookup).
@@ -2341,4 +2370,20 @@ export function lookupFailureDriverMessage(
       return source.slice(sqlserverPrefix.length).replace(/^\d+: /, "");
    }
    return undefined;
+}
+
+/**
+ * The number of identifiers in a table's `resource` as the connection's
+ * listing builds it: `<schema>.<table>`, with a catalog in front where its
+ * introspector says so. Undefined for a connection whose tables another
+ * server lists (the `publisher` type), or an unregistered type.
+ */
+export function listedPathDepth(
+   connection: ApiConnection,
+   schemaName: string,
+): number | undefined {
+   const introspector = connectionDialectOf(connection.type)?.introspector;
+   if (!introspector || introspector.forwardsTableReads) return undefined;
+   const catalog = introspector.listedPathHasCatalog?.(connection, schemaName);
+   return schemaName.split(".").length + (catalog ? 2 : 1);
 }

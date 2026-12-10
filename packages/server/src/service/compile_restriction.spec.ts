@@ -28,7 +28,7 @@ import fsSync from "fs";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { CompileRefusedError } from "../errors";
+import { BadRequestError, CompileRefusedError } from "../errors";
 import { onlyParseFailures, renderTagRefusal } from "./compile_restriction";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -545,10 +545,6 @@ source: published is duckdb.sql("select 1 as id") extend {
                grp("  # image {"),
                "does not parse",
             ],
-            "an annotation past the length bound": [
-               grp(`  # label="${"a".repeat(9000)}"`),
-               "exceeds",
-            ],
          };
          for (const [name, [source, message]] of Object.entries(unsafe)) {
             it(`refuses ${name}`, async () => {
@@ -557,6 +553,14 @@ source: published is duckdb.sql("select 1 as id") extend {
                expect(error.message).toContain(message);
             });
          }
+         it("refuses an annotation past the length bound before the render-tag check reads it", async () => {
+            const error = await docRefusalFor(
+               grp(`  # label="${"a".repeat(9000)}"`),
+               "append",
+            );
+            expect(error).toBeInstanceOf(BadRequestError);
+            expect(error.message).toContain("8192 characters");
+         });
       });
 
       describe("a fragment with more annotations than any document carries", () => {
@@ -571,7 +575,8 @@ source: published is duckdb.sql("select 1 as id") extend {
             const { error, ms } = await timed(
                `${"# a\n".repeat(250_000)}${run}`,
             );
-            expect(error.message).toContain("more annotations");
+            // The request's annotation total refuses it before this check reads it.
+            expect(error.message).toContain("add up to more than 65536");
             expect(ms).toBeLessThan(1500);
          });
 
@@ -583,7 +588,8 @@ source: published is duckdb.sql("select 1 as id") extend {
          it("refuses many long annotations, which cost parse time rather than count", async () => {
             const nested = `# ${"a{".repeat(2_700)}${"}".repeat(2_700)}\n`;
             const { error, ms } = await timed(`${nested.repeat(125)}${run}`);
-            expect(error.message).toContain("more annotations");
+            // The request's nesting bound refuses it before this check reads it.
+            expect(error.message).toContain("16 deep");
             expect(ms).toBeLessThan(1500);
          });
 

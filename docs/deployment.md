@@ -63,6 +63,24 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 - **`draining`** — graceful shutdown in progress: the server is waiting for in-flight requests to
   finish before closing. Controlled by `PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS` and
   `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` (see [configuration.md](configuration.md)).
+  The last thing shutdown closes before the logger is `publisher.db`, which checkpoints it: the next
+  process opens a store with no write-ahead log to replay. Only after a stop that logged `Publisher's own
+  database closed` is a root safe to copy as `publisher.db` alone; after any other stop (a
+  `store_close_timeout` or `store_close_failed`, a crash, a kill), copy `publisher.db.wal` with it, since
+  the log can hold committed writes the file does not. The close waits for a statement in flight, checkpoints, and
+  gives up after 10 seconds. It comes after the rest of shutdown, so budget the orchestrator's grace
+  period (`terminationGracePeriodSeconds`) at the drain, plus the graceful-close wait, plus 30 seconds:
+  up to 10 for the package-load workers to exit, up to 2 for access records still being written, up to
+  10 for the store, and the rest for closing the listeners and a margin before the kill. With an OTLP
+  collector configured (`OTEL_EXPORTER_OTLP_ENDPOINT`), add its export timeout, which the telemetry
+  shutdown waits for. It logs `Publisher's own database closed`,
+  or at `warn` `store_close_timeout` or `store_close_failed` and exits anyway. `store_close_failed`
+  names the error class as its `cause`: `StoreCloseIncompleteError` when the handle closed but its
+  checkpoint failed or could not run (after a fatal DuckDB error), so the log still holds commits the
+  file does not. A stop during startup waits for the store to finish opening, within the same 10 seconds,
+  and closes it. The next boot then
+  replays the log, logs `store_not_closed` at `warn`, and counts it in
+  `publisher_store_opens_total{previous_close="unclean"}`, as after a crash or a SIGKILL.
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
   loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
