@@ -706,9 +706,12 @@ source: orders is shop.table('analytics.orders') extend {
 
 and `#(test) recency.field="loaded_at" recency.warn="6h" recency.error="24h"` on the source itself.
 
-- **Fixtures.** `fixtures/<set>/<shape>.csv`, one file per shape. A set falls back to
-  `fixtures/default/` for any shape it does not list. A fixture that does not match its shape is a
-  finding (`fixture-*`). `#(test) generate=100` generates rows from the shape, for shape and
+- **Fixtures.** A fixture is a test-scope provider
+  ([inputs](inputs.md#2-providers-their-handles-and-who-may-set-them)), one file per handle,
+  `tests/fixtures/<set>/<connection>.<handle>.csv`, and it comes first in the resolution order in a
+  test run. For a dbt binding the handle is the `unique_id`, so the file is
+  `shop.model.jaffle_shop.orders.csv`: the connection is the part before the first dot. A fixture
+  that does not match its shape is a finding (`fixture-*`). `#(test) generate=100` generates rows from the shape, for shape and
   null-handling tests.
 - **Expected results.** Literal rows (`expect.rows=[{ … }]`), a golden file (`expect.file="<path>"`,
   written by `malloy-pub test --update` and reviewed in the pull request), or no rows (the bare flag
@@ -725,7 +728,7 @@ and `#(test) recency.field="loaded_at" recency.warn="6h" recency.error="24h"` on
   fixture rows injected as literal CTEs (dbt's mechanism), for the expressions DuckDB cannot stand
   in for.
 - **Package layout.** The loader serves every `.malloy` file in a package, and the duckdb sandbox
-  reads every CSV, so `*.test.malloy` files and `fixtures/` need the exclusion S1 gives `dbt/`. Otherwise test
+  reads every CSV, so `*.test.malloy` files and `tests/fixtures/` need the exclusion S1 gives `dbt/`. Otherwise test
   queries and fixture rows show up in discovery.
 
 ### Against dbt's testing today
