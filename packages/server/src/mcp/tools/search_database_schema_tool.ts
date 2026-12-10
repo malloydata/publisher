@@ -202,7 +202,10 @@ export function pasteableTablePath(
          dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment &&
          // MySQL takes a digit-led name bare, but not as a path's first
          // segment, where `2024e10` reads as a number.
-         (index > 0 || !/^[0-9]/.test(segment));
+         (index > 0 || !/^[0-9]/.test(segment)) &&
+         // BigQuery takes a dash bare only in a path's first segment (a
+         // project); `proj.ds.my-table` must quote the table.
+         (index === 0 || !segment.includes("-"));
       const segments = identifierSegments(resource, schemaName, shape.depth);
       if (!segments) return undefined;
       const path = segments.every(bare)

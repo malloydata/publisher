@@ -728,6 +728,19 @@ describe("a table path is pasted as its dialect reads it", () => {
             depth: 2,
          }),
       ).toBe("`2024_db`.`orders`");
+      // BigQuery: a dash after the first segment is not bare on BigQuery.
+      expect(
+         pasteableTablePath("proj.ds.my-table", "proj.ds", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
+      ).toBe("`proj`.`ds`.`my-table`");
+      expect(
+         pasteableTablePath("proj-1.ds.my-table", "proj-1.ds", {
+            dialectName: "standardsql",
+            depth: 3,
+         }),
+      ).toBe("`proj-1`.`ds`.`my-table`");
       expect(
          pasteableTablePath("main.awkward name", "main", {
             dialectName: "duckdb",
