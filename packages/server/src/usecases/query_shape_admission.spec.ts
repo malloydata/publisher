@@ -3,11 +3,12 @@
 
 /**
  * A malformed query (ad-hoc text beside a `sourceName`) is refused for its
- * shape only once the request is admitted: a file off the package's surface,
- * or a source the caller's givens deny, answers exactly as a well-formed
- * request to it would, on REST and MCP alike, and is not counted on the
- * query histogram. Otherwise the shape's 400 would tell a caller which hidden
- * file names exist.
+ * shape only once the surface check and `#(authorize)` admit the request:
+ * a file off the package's surface, or a source whose `#(authorize)` denies
+ * the caller, answers exactly as a well-formed request to it would, on REST
+ * and MCP alike, and is not counted on the query histogram. Otherwise the
+ * shape's 400 would tell a caller which hidden file names exist. A row-level
+ * `#(access_filter)` is decided after the shape, as before.
  */
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { internalErrorToHttpError } from "../errors";
@@ -165,7 +166,7 @@ describe("a malformed query is refused for its shape only once admitted", () => 
       }
    });
 
-   it("REST: a source the givens deny answers its gate's refusal, not the shape's 400", async () => {
+   it("REST: a source whose #(authorize) denies the caller answers its gate's refusal, not the shape's 400", async () => {
       const spies = quiet();
       try {
          let denied: Awaited<ReturnType<typeof rest>> | undefined;
@@ -179,7 +180,7 @@ describe("a malformed query is refused for its shape only once admitted", () => 
       }
    });
 
-   it("MCP: a source the givens deny answers its gate's refusal, not InvalidParams", async () => {
+   it("MCP: a source whose #(authorize) denies the caller answers its gate's refusal, not InvalidParams", async () => {
       const spies = quiet();
       try {
          let denied: unknown;

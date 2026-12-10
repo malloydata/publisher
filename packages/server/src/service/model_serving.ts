@@ -488,8 +488,11 @@ interface QueryContext {
    readonly request: QueryRequest;
    /**
     * What the request runs, by the one rule (query_target.ts). Read only
-    * once the request is admitted: a malformed request to a file or source
-    * the caller may not query answers that refusal, never the shape's 400.
+    * once the surface check and `#(authorize)` admit the request: a
+    * malformed request to a file off the surface, or to a source whose
+    * `#(authorize)` denies the caller, answers that refusal, never the
+    * shape's 400. A row-level gate (`#(access_filter)`) is decided later, in
+    * `govern`, after the shape.
     */
    readonly target: QueryTarget;
    readonly privileges: QueryPrivileges;
@@ -578,9 +581,10 @@ function queryMetricAttributes(
 /**
  * What `request` runs ({@link queryTargetOf}), or its 400, counted once on
  * the query histogram as `rejected` under the model's labels. Called by the
- * pipeline once the request is admitted, so a malformed request to a file
- * or source the caller may not query answers that refusal, and is not
- * counted.
+ * pipeline once the surface check and `#(authorize)` admit the request, so
+ * a malformed request to a file off the surface, or to a source whose
+ * `#(authorize)` denies the caller, answers that refusal and is not counted.
+ * A row-level gate (`#(access_filter)`) is decided after it, in `govern`.
  */
 function countedQueryTarget(
    request: Pick<QueryRequest, "query" | "sourceName" | "queryName">,
