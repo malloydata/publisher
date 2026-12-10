@@ -19,6 +19,7 @@ import {
    FRESHNESS_KEYS,
    freshnessValueProblem,
 } from "./materialization/domain/freshness";
+import { RENAMED_TABLE_RECLAIM } from "./materialization/domain/table_name";
 import {
    payloadOf,
    routeOf,
@@ -26,7 +27,7 @@ import {
    type DocumentLocation,
    type LogMessage,
 } from "@malloydata/malloy";
-import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
+import { parseAnnotation, quoteString, Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
 
 export { routeGroup, writesPath };
@@ -1255,8 +1256,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
       // the exact `name=` for the rollup's grain.
       retiredKeys: {
-         namespace:
-            'write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it',
+         namespace: `write name="<namespace>.by_<grain>" in its place; ${RENAMED_TABLE_RECLAIM}`,
       },
       declarationPerNote: true,
    },
@@ -1688,12 +1688,15 @@ const PERSIST_PUBLISHER_KEYS: ReadonlySet<string> = new Set(
    [...PERSIST_KEYS].filter((k) => k !== "persist" && k !== "storage"),
 );
 
-/** One MOTLY value as an author writes it: a quoted string, a bare number, `@true`. */
+/**
+ * One MOTLY value as an author writes it, reading back as the same type: a
+ * quoted string, a bare number, `@true`, a date as `@<ISO instant>`.
+ */
 function motlyScalar(value: unknown): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "boolean") return value ? "@true" : "@false";
-   if (value instanceof Date) return JSON.stringify(value.toISOString());
-   return JSON.stringify(String(value));
+   if (value instanceof Date) return `@${value.toISOString()}`;
+   return quoteString(String(value));
 }
 
 /**

@@ -46,6 +46,7 @@ import {
 } from "../service/query_metadata";
 import type { VersionRef } from "../service/identity";
 import { resolveQueryModel, runModelQuery } from "../service/run_model_query";
+import { assertAnnotationsWithinLimits } from "../service/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
 export interface QueryCommand {
@@ -293,6 +294,11 @@ export class QueryUseCase {
          // arrived (MCP types them; REST does not): a non-string here is
          // the caller's mistake, refused as a 400 inside the record.
          assertOptionalStrings(command);
+         assertAnnotationsWithinLimits(
+            [command.query, command.sourceName, command.queryName].filter(
+               (text): text is string => typeof text === "string",
+            ),
+         );
 
          let requestMetadata: QueryMetadata | undefined;
          let queryClass: QueryClass | undefined;

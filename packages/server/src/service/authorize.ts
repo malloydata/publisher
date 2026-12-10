@@ -199,6 +199,7 @@ type MakeMalloyParser = (
    },
 ) => {
    tokenStream: {
+      fill(): void;
       getTokens(): LexedToken[];
       tokenSource?: {
          vocabulary?: {
@@ -243,7 +244,7 @@ export function setMalloyParserLoaderForTest(
 }
 
 /** Malloy's lexer and parser as the translator builds them, with our listeners, so errors are counted and caller text never reaches stderr. */
-function malloyParserFactory(): MakeMalloyParser | undefined {
+export function malloyParserFactory(): MakeMalloyParser | undefined {
    if (makeMalloyParser === undefined) makeMalloyParser = parserLoader();
    return makeMalloyParser ?? undefined;
 }

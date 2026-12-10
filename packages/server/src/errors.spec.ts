@@ -1057,6 +1057,9 @@ describe("databaseBusyMarker", () => {
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
          `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+         // An error's string form, as a driver that keeps only the text gives it.
+         "Error: Too many connections",
+         "Error fetching schema for etl.persons: Error: out of shared memory",
       ]) {
          expect(databaseBusyMarker(message)).toBeDefined();
       }
@@ -1089,6 +1092,7 @@ describe("databaseRefusedRead", () => {
          "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
          "Error fetching schema for etl.persons: (EMAXCONNSESSION) max clients reached",
          "Connection terminated unexpectedly",
+         "Error: sorry, too many clients already",
       ]) {
          expect(databaseRefusedRead(message)).toBe(true);
       }
