@@ -373,6 +373,13 @@ connects and reports `mode: disabled`, and no reloads fire, which is the expecte
 production posture.
 
 A hidden page (a background tab, or a frame inside one) closes its stream and opens a new one when it is shown again, because a browser allows only six connections to one server across all its tabs. A change saved while the page was hidden does not reload it when it returns; reload it by hand.
+So if you save a model while a page is in a background tab, that page still shows the earlier
+numbers when you come back to it, until you reload it.
+
+The runtime works out which package files a page loaded from the browser's list of the requests
+the page made. Chrome keeps only 250 entries in that list by default, so after many queries, a
+package file the page fetched later may not reload the page when it changes; its `<script>` and
+`<link>` files always do. The list also leaves out what a frame inside the page loaded.
 
 One consequence for headless verification: because the runtime holds that stream open, a served
 page never reaches network idle, so a Playwright or Puppeteer check that waits for `networkidle`
