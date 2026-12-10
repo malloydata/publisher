@@ -679,10 +679,7 @@ async function collectGeneratedMaterialize(
    // thing again, with neither.
    const typedMetadata = sourceIDsNoting(
       authorDef,
-      modelAnnotationFindings(authorDef).filter(
-         (f) =>
-            f.code === QUERY_METADATA_INVALID_CODE && f.route === "materialize",
-      ),
+      typedQueryMetadataFindings(authorDef),
    );
    addCompanionOutcome(
       parts,
@@ -1144,10 +1141,29 @@ async function collectGeneratedPersistedViews(
          materializer: args.materializer,
          getRuntime: args.getRuntime,
       });
+   // A typed `query_metadata` value on a view's note is the near-miss
+   // scan's line (typedQueryMetadataFindings), never a second one here.
+   const typedAt = locationsOf(typedQueryMetadataFindings(authorDef));
+   const viewNotes = (r: PersistedViewRefusal) => {
+      const def = Object.values(authorDef.contents ?? {}).find(
+         (d) => (d as { sourceID?: unknown }).sourceID === r.sourceID,
+      ) as { fields?: { name?: unknown; as?: unknown }[] } | undefined;
+      const view = def?.fields?.find((f) => (f.as ?? f.name) === r.viewName);
+      return view ? notesOf(view) : [];
+   };
    addCompanionOutcome(
       parts,
       [
-         ...refused.map((r) => persistedViewRefusalFinding(r, args.modelPath)),
+         ...refused
+            .filter(
+               (r) =>
+                  !(
+                     "malformed" in r.outcome &&
+                     typedQueryMetadataRefusal({ code: r.outcome.malformed }) &&
+                     notesHold(viewNotes(r), typedAt)
+                  ),
+            )
+            .map((r) => persistedViewRefusalFinding(r, args.modelPath)),
          ...refusedQueries.map((r) =>
             persistedQueryRefusalFinding(r, args.modelPath),
          ),
@@ -1339,12 +1355,25 @@ function collectPersistQueryFindings(
    } catch {
       return;
    }
+   // A typed `query_metadata` value on a query's note is the near-miss
+   // scan's line (typedQueryMetadataFindings), never a second one here.
+   const typedAt = locationsOf(
+      typedQueryMetadataFindings(modelDefOf(args.malloyModel)),
+   );
    for (const query of queries) {
       for (const finding of persistQueryKeyFindings(query, args.modelPath)) {
          addAnnotationFinding(parts, finding);
       }
       const invalid = persistQueryInvalidFindings(query, args.modelPath);
-      for (const finding of invalid) addAnnotationFinding(parts, finding);
+      for (const finding of invalid) {
+         if (
+            typedQueryMetadataRefusal(finding) &&
+            notesHold(query.notes, typedAt)
+         ) {
+            continue;
+         }
+         addAnnotationFinding(parts, finding);
+      }
    }
 }
 
@@ -2186,28 +2215,66 @@ function sourceIDsNoting(
    authorDef: ModelDef,
    findings: readonly { at?: DocumentLocation }[],
 ): Set<string> {
-   const at = findings.flatMap((f) => (f.at ? [f.at] : []));
+   const at = locationsOf(findings);
    const ids = new Set<string>();
    if (at.length === 0) return ids;
    for (const def of Object.values(authorDef.contents ?? {})) {
       const sourceID = (def as { sourceID?: unknown }).sourceID;
       if (typeof sourceID !== "string") continue;
-      const notes = ownLevelNotes(
-         (def as { annotations?: Parameters<typeof ownLevelNotes>[0] })
-            .annotations,
-      );
-      const holds = notes.some((note) =>
-         at.some(
-            (a) =>
-               note.at !== undefined &&
-               a.url === note.at.url &&
-               a.range.start.line >= note.at.range.start.line &&
-               a.range.start.line <= note.at.range.end.line,
-         ),
-      );
-      if (holds) ids.add(sourceID);
+      if (notesHold(notesOf(def), at)) ids.add(sourceID);
    }
    return ids;
+}
+
+/** The locations `findings` carry. */
+function locationsOf(
+   findings: readonly { at?: DocumentLocation }[],
+): DocumentLocation[] {
+   return findings.flatMap((f) => (f.at ? [f.at] : []));
+}
+
+/** An object's own notes (`annotations`), as a model definition carries them. */
+function notesOf(def: unknown): ReturnType<typeof ownLevelNotes> {
+   return ownLevelNotes(
+      (def as { annotations?: Parameters<typeof ownLevelNotes>[0] })
+         .annotations,
+   );
+}
+
+/** Whether one of `notes` spans one of the locations `at`. */
+function notesHold(
+   notes: readonly { at?: DocumentLocation }[],
+   at: readonly DocumentLocation[],
+): boolean {
+   return notes.some((note) =>
+      at.some(
+         (a) =>
+            note.at !== undefined &&
+            a.url === note.at.url &&
+            a.range.start.line >= note.at.range.start.line &&
+            a.range.start.line <= note.at.range.end.line,
+      ),
+   );
+}
+
+/**
+ * The near-miss scan's typed `query_metadata` findings on `#(materialize)`
+ * (old_key_forms.ts), each at its line with its rewrite: where one is, the
+ * plan's own refusal of the same value says the same thing again, with
+ * neither, so it is left out and the load fails with one line.
+ */
+function typedQueryMetadataFindings(
+   authorDef: ModelDef,
+): readonly { at?: DocumentLocation }[] {
+   return modelAnnotationFindings(authorDef).filter(
+      (f) =>
+         f.code === QUERY_METADATA_INVALID_CODE && f.route === "materialize",
+   );
+}
+
+/** Whether `finding` is a plan refusal the near-miss scan already reports. */
+function typedQueryMetadataRefusal(finding: { code?: string }): boolean {
+   return finding.code === QUERY_METADATA_INVALID_CODE;
 }
 
 /**

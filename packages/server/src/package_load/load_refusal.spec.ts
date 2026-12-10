@@ -252,6 +252,41 @@ source: by_category is orders -> { group_by: category }
       );
    }, 60000);
 
+   it("places a typed #(materialize) query_metadata value on a view and on a named query at its line, as one line", async () => {
+      await usePool();
+      for (const [label, text, line] of [
+         [
+            "view",
+            `import "raw.malloy"
+
+source: s is orders extend {
+  #(materialize) query_metadata.cost_center=42
+  view: by_category is { group_by: category }
+}
+`,
+            4,
+         ],
+         [
+            "query",
+            `import "raw.malloy"
+
+#(materialize) query_metadata.cost_center=42
+query: by_category is orders -> { group_by: category }
+`,
+            3,
+         ],
+      ] as const) {
+         const refused = (await refusalOf(
+            { "raw.malloy": RAW, "m.malloy": text },
+            `typed-${label}`,
+         )) as { message: string };
+         expect([label, refused.message]).toEqual([
+            label,
+            `m.malloy line ${line}: \`query_metadata.cost_center\` must be a plain name with a string value; write \`query_metadata.cost_center="42"\`. [query-metadata-invalid]`,
+         ]);
+      }
+   }, 60000);
+
    it("places a notebook's finding at its line in the file, and keeps author SQL first", async () => {
       await usePool();
       const notebook = (await refusalOf(
