@@ -446,7 +446,7 @@ function validateConnectionShape(
 
    // `managed` serves a DuckLake catalog of its own tables. On another type,
    // raw SQL would be gated as managed while builds treated it as unmanaged.
-   if (connection.managed === true && connection.type !== "ducklake") {
+   if (connection.managed === true && connection.type !== DUCKLAKE.type) {
       throw new Error(
          `Connection '${connection.name}' sets managed: true, which only a DuckLake connection takes; ` +
             `it is type '${connection.type}'. Remove managed, or set it to false.`,
