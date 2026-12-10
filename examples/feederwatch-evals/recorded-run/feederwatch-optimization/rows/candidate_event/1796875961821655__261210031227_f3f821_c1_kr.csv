@@ -1,2 +1,0 @@
-key,candidate_id,workflow_run_id,target,at,event,metric,before,after,basis,reason,pr_number,pr_url,version,dry_run
-261210031227_f3f821_c1|key_read,261210031227_f3f821_c1,261210031227_f3f821,feederwatch,2026-12-10T04:12:24+00:00,key_read,,,,,"conductor read a run's events.jsonl (agent-a7356c3b789968516.jsonl line 63, call Bash toolu_011N5tfvwwYzJa5AxrhZz1EH)",,,,

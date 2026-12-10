@@ -1,9 +1,0 @@
-key,run_id,workflow_run_id,target,qid,attempt,seq,target_index,target_type,search_text,example_values,entities_returned,required_returned,attribution
-q-261209072412_6222e8-c1r1b2|feederwatch-richness-tx-all|0|1|1,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-richness-tx-all,0,1,1,dimension,species,,5,0,server
-q-261209072412_6222e8-c1r1b2|feederwatch-richness-tx-all|0|1|2,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-richness-tx-all,0,1,2,dimension,state or region Texas,,5,0,server
-q-261209072412_6222e8-c1r1b2|feederwatch-richness-tx-all|0|1|3,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-richness-tx-all,0,1,3,dimension,season,,5,0,server
-q-261209072412_6222e8-c1r1b2|feederwatch-states-count-2023|0|1|1,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-states-count-2023,0,1,1,dimension,state or province code,,5,0,server
-q-261209072412_6222e8-c1r1b2|feederwatch-states-count-2023|0|1|2,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-states-count-2023,0,1,2,dimension,season or year of observation,,5,1,server
-q-261209072412_6222e8-c1r1b2|feederwatch-widespread-species-2023|0|1|1,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-widespread-species-2023,0,1,1,measure,number of distinct sites,,2,1,server
-q-261209072412_6222e8-c1r1b2|feederwatch-widespread-species-2023|0|1|2,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-widespread-species-2023,0,1,2,dimension,species name,,5,0,server
-q-261209072412_6222e8-c1r1b2|feederwatch-widespread-species-2023|0|1|3,q-261209072412_6222e8-c1r1b2,261209072412_6222e8,feederwatch,feederwatch-widespread-species-2023,0,1,3,dimension,season,,5,1,server

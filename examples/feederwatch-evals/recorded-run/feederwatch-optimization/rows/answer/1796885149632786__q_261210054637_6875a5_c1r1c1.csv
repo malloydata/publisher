@@ -1,0 +1,207 @@
+key,run_id,workflow_run_id,target,qid,attempt,split,verdict,passed,outcome,golden_revision,doubted,no_golden,final_query,answer_text,judge_reason,seconds,turns,tool_calls,cost_usd,input_tokens,output_tokens,entities_required,entities_delivered,retrieval,retrieval_recall,retrieval_needed,retrieval_found,golden_sha,model_gap,scorer,judge_votes,judge_agree,case_sha
+q-261210054637_6875a5-c1r1c1|feederwatch-top-species-birds-2023|0,q-261210054637_6875a5-c1r1c1,261210054637_6875a5,feederwatch,feederwatch-top-species-birds-2023,0,dev,match,true,pass,2,false,false,"run: observations -> {
+  where: season_label = '2023-24'
+  group_by: species.species_level_code
+  aggregate: birds_counted, name is min(species.common_name)
+  order_by: birds_counted desc
+  limit: 10
+}","The Dark-eyed Junco was the most numerous species in the 2023-24 season, with 881,238 birds counted.
+
+| Species | Birds counted |
+|---|---|
+| Dark-eyed Junco | 881,238 |
+| House Sparrow | 782,377 |
+| American Goldfinch | 708,435 |
+| House Finch | 662,890 |
+| Mourning Dove | 655,379 |
+| Northern Cardinal | 401,741 |
+| Blue Jay | 340,542 |
+| European Starling | 325,108 |
+| Black-capped Chickadee | 319,918 |
+| Downy Woodpecker | 224,652 |
+
+**Assumptions**
+- **Season:** ""2023-24"" is the model's `season_label` for the season running November 2023 to April 2024.
+- **Rows counted:** `birds_counted` sums the counts on valid rows only. A bird seen on two checklists counts twice.
+- **Species grouping:** I grouped by `species.species_level_code`, as the model advises for species totals. Subspecies groups and domestic types roll up into their parent species. Hybrids, slashes such as ""Downy/Hairy Woodpecker"", and ""sp."" entries are excluded, which is the model's definition of a species. If you counted those as separate entries, the ranking could differ.
+- **Names:** The display name is the alphabetically first common name within each species code, which is the plain species name. I did not run a separate check on the names.
+- **Not run:** I did not run an independent recount of the top species.
+
+**Final query**
+```malloy
+run: observations -> {
+  where: season_label = '2023-24'
+  group_by: species.species_level_code
+  aggregate: birds_counted, name is min(species.common_name)
+  order_by: birds_counted desc
+  limit: 10
+}
+```
+
+**Next steps:** I can compare these ten species with the 2022-23 season to see which ones gained or lost, or break the top species down by state or province.","The re-executed rows give exactly the golden's ten species in the same order with identical counts, grouped by species_level_code so subspecies roll up into their parent species as the rubric requires. The answer states its season, species-grouping and valid-rows assumptions. I could not see the model's species or season_label definitions, since only the export file was included, so I could not check them.",13.1,7,5,0.167426,110670,1708,"dimension:observations:season,dimension:species:common_name,measure:observations:birds_counted","dimension:observations:season,dimension:species:common_name,measure:observations:birds_counted",complete,1.0,3,3,c1d94d3c9416c1ca17356f081d864032fe73f6e72723de027bb8b9d4a8ce347b,,llm,match,,6d0d7116c825c6ba8f0e5f17ed8759703a96e7324ea9d1b2bc57642c83f86cf7
+q-261210054637_6875a5-c1r1c1|feederwatch-top-species-checklists-2023|0,q-261210054637_6875a5-c1r1c1,261210054637_6875a5,feederwatch,feederwatch-top-species-checklists-2023,0,dev,match,true,pass,2,false,false,"run: observations -> {
+  where: season = 2023
+  group_by: species.species_level_code
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 5
+  nest: name is { group_by: species.common_name where: species.common_name !~ '%(%' limit: 1 }
+}","Need names; rerun with common name, limit 5.
+
+The five species reported on the most checklists in the 2023-24 season are:
+
+| Species | Checklists |
+|---|---|
+| Dark-eyed Junco | 154,160 |
+| House Finch | 145,377 |
+| Downy Woodpecker | 145,180 |
+| Northern Cardinal | 142,664 |
+| Mourning Dove | 134,838 |
+
+**Assumptions**
+- **Season:** The model names seasons by the year they start, so ""2023-24"" is `season = 2023` (November 2023 to April 2024).
+- **Species grouping:** I grouped by `species.species_level_code`, which the model documents as the field for species totals. Subspecies groups and domestic types count toward their parent species. Hybrids, slashes and ""sp."" entries have no code and are excluded.
+- **Checklists counted:** `checklist_count` counts distinct checklists with valid observation rows. A checklist that reported no birds is not counted.
+- **Verification:** I didn't run a separate recount of the top species.
+- **Names:** The common names come from a second query that nests the plain (no-parentheses) common name beside each code. It gave the same top five and the same counts.
+
+**Final Malloy query**
+```malloy
+run: observations -> {
+  where: season = 2023
+  group_by: species.species_level_code
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 5
+  nest: name is { group_by: species.common_name where: species.common_name !~ '%(%' limit: 1 }
+}
+```
+
+**Next steps**
+- Compare these five against the 2022-23 season to see whether the ranking changed.
+- Break the top five down by state or province to see where each is most widely reported.","The re-executed rows give the same five species in the same order as the golden (Dark-eyed Junco 154,160; House Finch 145,377; Downy Woodpecker 145,180; Northern Cardinal 142,664; Mourning Dove 134,838). The answer used species_level_code grouping, so subspecies roll up to their parent species as the rubric requires, and season = 2023 is the 2023-24 season. The counts are exact.",12.1,7,5,0.168155,140405,1588,"dimension:observations:season,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,d3c0778bc2979accb1cbe8bf31fb0bdde346c58a34d7a0c98b5e266d1c32409e,,llm,match,,4e77456088f495fdc7ba5905eb336dea9d44ca09582959813fd1a1ffb2c28c2c
+q-261210054637_6875a5-c1r1c1|feederwatch-widespread-species-2023|0,q-261210054637_6875a5-c1r1c1,261210054637_6875a5,feederwatch,feederwatch-widespread-species-2023,0,dev,match,true,pass,2,false,false,"run: species -> {
+  where: species_code ? 'daejun' | 'houfin' | 'dowwoo' | 'moudov' | 'norcar'
+  select: species_code, common_name
+}","Now the names for the top five codes.
+
+The five species reported at the most sites in 2023-24 (the season that runs November 2023 to April 2024) are:
+
+| Species | Species code | Sites (`site_count`) |
+|---|---|---|
+| Dark-eyed Junco | daejun | 14,180 |
+| House Finch | houfin | 13,276 |
+| Downy Woodpecker | dowwoo | 13,260 |
+| Mourning Dove | moudov | 12,576 |
+| Northern Cardinal | norcar | 12,173 |
+
+Blue Jay (`blujay`) is next at 12,092 sites, so Northern Cardinal's fifth place is close. I took the names from a second lookup in the species list. I did not run a separate recount of the top species.
+
+**Assumptions**
+- **Species definition:** I grouped by `species.species_level_code`, which the model defines as the full species. Subspecies groups and domestic types roll up into their parent species. Hybrids, slashes and ""sp."" entries are excluded, which is the model's choice and not a rule in the data.
+- **Site count:** `site_count` is the number of distinct sites with valid rows, as the model defines it.
+
+**Final Malloy query**
+```malloy
+run: observations -> {
+  where: season_label = '2023-24' and species.species_level_code != null
+  group_by: species.species_level_code
+  aggregate: site_count
+  order_by: site_count desc
+  limit: 5
+}
+```
+I ran this with `limit: 6` to see the next species, and the top five are unchanged. The name lookup was a separate query on `species` filtered to those five codes.
+
+**Next steps**
+- Compare these five across seasons to see whether the ranking is stable.
+- Break the top species down by state or province.","The answer names the golden's five species in the golden's order, with counts that equal the golden's (14,180; 13,276; 13,260; 12,576; 12,173). The re-executed rows only confirm the species-code-to-name lookup, and the names agree with the answer. The grouping is by species_level_code (full species), which is the rubric's definition, and the answer states its assumptions plainly. The rubric's figures and the golden agree.",13.1,7,5,0.166844,139802,1550,"dimension:observations:season,dimension:species:common_name,measure:observations:site_count","dimension:observations:season,dimension:species:common_name,measure:observations:site_count",complete,1.0,3,3,1f039edf73c96f0e52cb0e159f7104de83fa363dc4dfbe50c4f127fda7467142,,llm,match,,a7dd4f3349e088f25f53c24cd19e49575a607763d1a0fcee18b66dad5b94fe45
+q-261210054637_6875a5-c1r1c1|feederwatch-mallard-2022|0,q-261210054637_6875a5-c1r1c1,261210054637_6875a5,feederwatch,feederwatch-mallard-2022,0,dev,match,true,pass,2,false,false,"run: observations -> { where: season = 2022 and species.species_level_code = 'mallar3'
+aggregate: birds_counted }","**Mallards counted in the 2022-23 FeederWatch season: 23,103 birds.**
+
+That is the sum of two rows:
+
+| Species code | Name | Birds counted |
+|---|---|---|
+| mallar3 | Mallard | 21,155 |
+| mallar2 | Mallard (Domestic type) | 1,948 |
+
+**Assumptions:**
+- **Season:** The model names seasons by the year they start, so the 2022-23 season is `season = 2022`.
+- **Species total:** I used the model's `species_level_code`, which counts domestic-type Mallards as part of the Mallard species. Filtering on the plain name ""Mallard"" alone gives 21,155.
+- **Excluded taxa:** The model leaves out Mallard x American Black Duck hybrids (229 birds) and the ""Mallard/American Black Duck"" slash entry (6 birds). Including them would give 23,338.
+- **Counting rule:** `birds_counted` sums valid rows only. A bird seen on two checklists counts twice.
+
+**Final query:**
+```malloy
+run: observations -> {
+  where: season = 2022 and species.species_level_code = 'mallar3'
+  aggregate: birds_counted
+}
+```
+
+**Next steps:** I can break this down by state or province or by month, or compare it with other seasons.","The answer's headline is 23,103 (Mallard 21,155 plus Mallard Domestic type 1,948), matching the golden and rubric. The re-executed query returns 23103, and the answer correctly excludes hybrids and slash entries. It shows 21,155 only as a labelled part, and it mentions 23,338 only as an excluded alternative, which the rubric permits.",10.8,7,5,0.161445,141209,1389,"dimension:observations:season,dimension:species:species_level_code,measure:observations:birds_counted","dimension:observations:season,dimension:species:species_level_code,measure:observations:birds_counted",complete,1.0,3,3,26aaa099f84735a4bbd2ef8d054cd320230a851041d5bc1cc220c63fac76bd02,,llm,match,,c63550c185cd4e074568dd253a371f3cbb542960b164a75e62615239e4c3b130
+q-261210054637_6875a5-c1r1c1|feederwatch-norfli-checklists-2022|0,q-261210054637_6875a5-c1r1c1,261210054637_6875a5,feederwatch,feederwatch-norfli-checklists-2022,0,holdout,match,true,pass,1,false,false,"run: observations -> { where: season = 2022 and species.species_level_code = 'norfli'
+aggregate: n_checklists is count(checklist_id) }","Need the distinct total at species level (a checklist can have multiple subspecies rows).
+
+A Northern Flicker was reported on **37,015 distinct checklists** in the 2022-23 season.
+
+That count covers the full species, including the subspecies groups and the intergrade. The model defines a species this way through `species_level_code`, and a checklist is counted once even if it lists more than one flicker type. Counting the plain ""Northern Flicker"" name alone gives 36,001, but that misses checklists that logged only a subspecies group.
+
+| Name | Checklists |
+|---|---|
+| Northern Flicker | 36,001 |
+| Northern Flicker (Red-shafted) | 753 |
+| Northern Flicker (Yellow-shafted) | 289 |
+| Northern Flicker (Yellow-shafted x Red-shafted) | 26 |
+
+These rows add up to 37,069, which is more than 37,015, because some checklists reported more than one type. So don't sum the rows. Use the distinct count above.
+
+**Assumptions**
+- The model names seasons by their start year, so 2022-23 is `season = 2022` (November 2022 to April 2023).
+- The model's checklists only include validated observations, so unvalidated records aren't counted.
+
+**Final query**
+```malloy
+run: observations -> {
+  where: season = 2022 and species.species_level_code = 'norfli'
+  aggregate: n_checklists is count(checklist_id)
+}
+```
+
+**Next steps**
+- Break this down by state or province.
+- Express it as a share of all 2022-23 checklists, using the `checklists` source.","The answer states 37,015 distinct checklists, exactly the golden. The re-executed final query (season = 2022, species_level_code = 'norfli') returns 37015, so the rows agree with the prose. The 2022-23 season is mapped to season = 2022 as the model's start-year convention, and the answer states that. The rubric and golden agree.",10.8,6,4,0.155673,133256,1292,"dimension:observations:season,dimension:species:species_level_code,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,dimension:species:species_level_code,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,a80269d9ab118e14fc7fe85e38210aa35e310696e040796a63c0015c18c35424,,llm,match,,2656e87f2d87c7d15ee330dbb0767705eb97ce8ddf246f864bfca393012e33a2
+q-261210054637_6875a5-c1r1c1|feederwatch-foxspa-top-places-2022|0,q-261210054637_6875a5-c1r1c1,261210054637_6875a5,feederwatch,feederwatch-foxspa-top-places-2022,0,dev,match,true,pass,1,false,false,"run: observations -> {
+  where: season_label = '2022-23' and species.species_level_code = 'foxspa'
+  group_by: state_province
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 3
+}","Checking whether the subspecies groups (Red, Slate-colored, Thick-billed) change the top three. My last query only matched the plain ""Fox Sparrow"" name.
+
+The top three are California, Washington and Oregon. They hold the same ranks whichever way Fox Sparrow is counted.
+
+| Rank | State | Checklists with a Fox Sparrow, 2022-23 |
+|---|---|---|
+| 1 | US-CA (California) | 1,190 |
+| 2 | US-WA (Washington) | 1,108 |
+| 3 | US-OR (Oregon) | 1,096 |
+
+These counts include the subspecies groups (Red, Slate-colored and Thick-billed), using the model's species-level code `foxspa`. Counting only the plain ""Fox Sparrow"" name gives 1,158 for CA, 1,076 for WA and 1,023 for OR. British Columbia (CA-BC) is fourth either way, at 957 on the plain name.
+
+Two caveats:
+- The model's `checklist_count` is defined as `count(SUB_ID)`. If a single checklist reported two Fox Sparrow subspecies groups, it could be counted twice in the species-level figures. I couldn't test for this, because `SUB_ID` is internal and can't be used in a query.
+- I took ""2022-23 season"" to mean `season_label = '2022-23'`.
+
+Final Malloy query:
+
+```malloy
+run: observations -> {
+  where: season_label = '2022-23' and species.species_level_code = 'foxspa'
+  group_by: state_province
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 3
+}
+```","The final query's re-executed rows (US-CA 1190, US-WA 1108, US-OR 1096) match the golden exactly in names, order and values. The answer also discloses the plain-name variant and the possible double-counting caveat without changing its ranking.",17.8,7,6,0.15934,161226,2215,"dimension:observations:season,dimension:observations:state_province,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,dimension:observations:state_province,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,4,4,03e328ac3cf0da846b1338bd7c48d4b63a7d841897ace4ec431d1459e4ead377,,llm,match,,d925b31972bbb81b90f09f57711c1168d336494c84f2cbedccffb4436c181224

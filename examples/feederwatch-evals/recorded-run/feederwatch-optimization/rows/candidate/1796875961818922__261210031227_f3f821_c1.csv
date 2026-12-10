@@ -1,2 +1,0 @@
-key,candidate_id,workflow_run_id,target,kind,base_version,n,option_id,simulation_id,base_candidate_id,title,summary,gates,why
-261210031227_f3f821_c1,261210031227_f3f821_c1,261210031227_f3f821,feederwatch,quality,,1,,,,A species total means the full species: docs point to species_level_code,"species.malloy docs: common_name and species_code name a subspecies group, domestic type or intergrade as its own row; a total for one species filters or groups on species_level_code",,
