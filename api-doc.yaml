@@ -4119,8 +4119,13 @@ paths:
           - `event: mode` (`data: enabled|disabled`) reporting whether watch
             mode is currently active for the environment. When `disabled`, no
             `changed` events will follow until watch mode is started.
-          - `event: changed` (`data: changed`) each time a watched file in the
-            package changes.
+          - `event: changed` each time a watched file in the package changes.
+            Its data is JSON naming the changed files by their path inside the
+            package, `/`-separated, as in `{"paths":["public/app.js"]}`. The
+            publisher.js runtime reloads a page only for a model file,
+            `publisher.json`, a file outside `public/`, or a file the page
+            loaded. An older server sends `data: changed`, with no paths, and
+            a client should reload on it.
           - periodic `: heartbeat` comments to keep idle proxies from closing
             the connection.
 
