@@ -238,7 +238,9 @@ empty one, a container needing quotes, or a leaf ending as Publisher's own names
 (`__p<8 hex>`) fails the publish and the load (`rollup-invalid`), and so do measures at
 one grain naming different leaves. Two rollups that compile alike but name different leaves
 are two tables. Changing the leaf renames the table, which is rebuilt once under the new
-name, and the old table is dropped once that run commits and is served.
+name, and an auto-run reclaims the old table under
+[the rename rule](materialization.md#the-rename-rule): never after a host-instructed run, nor
+while another run names it.
 
 **`namespace=` is retired.** `namespace="analytics"`, the older spelling of the container
 alone, fails the publish and the load as `rollup-retired-key`, in any case and beside any other
@@ -247,8 +249,8 @@ key, `name=` included. The message names the `name=` to write: `name="analytics.
 table's name: `namespace=` built it under Publisher's readable name
 (`analytics.<package>__<file>__<base>_by_<grain>__p<hash>`), whose parts are joined by `__`,
 which a leaf may not hold. So switching keeps the container and renames the table: it is
-rebuilt once under the new name, and the old table is dropped once that run commits and is
-served, as for any changed leaf.
+rebuilt once under the new name, and the old table is reclaimed under the rename rule, as for
+any changed leaf.
 
 **BigQuery requires it.** An unqualified `CREATE` is rejected outright there
 (`must be qualified with a dataset`), so a rollup with no container, its own or its
