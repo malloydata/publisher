@@ -1,0 +1,5 @@
+{
+  "name": "feederwatch-latency-run",
+  "version": "0.0.1",
+  "description": "A recorded latency run of the eval loop on the FeederWatch dashboard: measure, simulate, one candidate built and confirmed."
+}
