@@ -28,13 +28,6 @@ export interface StaleCompileError {
    failedAt: string;
    /** The `#(extract)` declaration findings the reload failed on, if any. */
    extractFindings?: readonly ExtractDeclarationFinding[];
-   /**
-    * Every cause is a file a refused extract's target keeps from compiling
-    * (`Package.getRefusedExtractReaders`): those files answer their compile
-    * error, and every other file serves its current model, none from before
-    * a failed reload.
-    */
-   onlyUnservedFiles?: true;
 }
 
 /**

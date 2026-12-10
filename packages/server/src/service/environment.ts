@@ -6871,7 +6871,7 @@ export class Environment {
             packageName,
             entry
                ? { ...entry, message: `${entry.message}\n${message}` }
-               : { ...unserved, message, onlyUnservedFiles: true },
+               : { ...unserved, message },
          );
       }
       return stale;

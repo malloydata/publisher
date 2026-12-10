@@ -86,8 +86,6 @@ export interface ExtractEnvironment {
    extractPlan(name: string): Promise<readonly PlannedExtract[]>;
    /** The finding code of each extract of package `name` that `/status` reports refused. */
    refusedCodes(name: string): Promise<string[]>;
-   /** Reload package `name` from its files, as `?reload=true` does. */
-   reload(name: string): Promise<void>;
    /** The environment's `/status` `loadErrors` entries. */
    loadErrors(): ReturnType<typeof packageLoadProblems>;
    /** A standalone run of package `name`, settled: what it built and failed. */
@@ -279,9 +277,6 @@ export async function openExtractEnvironment(options: {
          return (pkg.extractStatusesNow() ?? [])
             .filter((s) => s.state === "refused")
             .map((s) => s.finding?.code ?? "(no finding)");
-      },
-      reload: async (name) => {
-         await env!.getPackage(parsePackageName(name), true);
       },
       loadErrors: () => packageLoadProblems("e1", env!),
       build: (name) => runToSettled(service, repo, "e1", name),
