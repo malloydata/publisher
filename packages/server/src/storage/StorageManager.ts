@@ -166,7 +166,16 @@ export class StorageManager {
       } = {},
    ) {}
 
-   async initialize(reinit: boolean = false): Promise<void> {
+   /** The initialization in progress or done, for close() to wait on. */
+   private initializing: Promise<void> | null = null;
+
+   initialize(reinit: boolean = false): Promise<void> {
+      const initializing = this.open(reinit);
+      this.initializing = initializing;
+      return initializing;
+   }
+
+   private async open(reinit: boolean): Promise<void> {
       if (reinit) {
          // At info because --init discards whatever the API changed; the
          // per-table and per-path detail stays at debug.
@@ -365,6 +374,13 @@ export class StorageManager {
    private closing = false;
 
    async close(): Promise<void> {
+      this.closing = true;
+      // A close during startup (SIGTERM while the store opens) waits for the
+      // open, so it closes the handle the open made rather than finding none.
+      // A failed open already closed its own handle.
+      await this.initializing?.catch(() => undefined);
+      // Again: an open that finished while this waited started its sweep,
+      // which marks the store open.
       this.closing = true;
       this.stopLeaseSweep?.();
       this.stopLeaseSweep = null;

@@ -19,7 +19,10 @@ import path from "path";
 import { DuckDBInstanceUnrecoverableError } from "../../errors";
 import { isStoreUnrecoverable, resetLivenessForTests } from "../../liveness";
 import { logger } from "../../logger";
-import { DuckDBConnection } from "./DuckDBConnection";
+import {
+   DuckDBConnection,
+   StoreCloseIncompleteError,
+} from "./DuckDBConnection";
 
 describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
    let dbDir: string;
@@ -102,6 +105,51 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
          };
          await conn.close();
          expect(walAtNativeClose).toBe(0);
+      });
+
+      it("close() rejects when its checkpoint fails, after closing the handle anyway", async () => {
+         await conn.run("CREATE TABLE written AS SELECT 42 AS answer");
+         const native = (
+            conn as unknown as {
+               connection: { run(sql: string): Promise<unknown> };
+            }
+         ).connection;
+         const run = native.run.bind(native);
+         native.run = (sql: string) =>
+            sql === "CHECKPOINT"
+               ? Promise.reject(new Error("checkpoint failed"))
+               : run(sql);
+
+         const closing = conn.close();
+
+         await expect(closing).rejects.toBeInstanceOf(
+            StoreCloseIncompleteError,
+         );
+         await expect(closing).rejects.toThrow("the checkpoint failed");
+         // The handle is gone either way: a second close has nothing left to do.
+         expect(
+            (conn as unknown as { connection: unknown }).connection,
+         ).toBeNull();
+         await expect(conn.close()).resolves.toBeUndefined();
+      });
+
+      it("close() rejects for a store a fatal error retired and nothing reopened", async () => {
+         // replaceIfInvalidated's state when its reopen failed: the dead
+         // instance closed without a checkpoint, a reopen still pending.
+         const internals = conn as unknown as {
+            connection: { closeSync(): void } | null;
+            instance: { closeSync(): void } | null;
+            reopenPending: boolean;
+         };
+         internals.connection?.closeSync();
+         internals.instance?.closeSync();
+         internals.connection = null;
+         internals.instance = null;
+         internals.reopenPending = true;
+
+         await expect(conn.close()).rejects.toThrow(
+            "a fatal error retired the store and it was never reopened",
+         );
       });
 
       it("close() waits for the statement in flight, which still answers", async () => {

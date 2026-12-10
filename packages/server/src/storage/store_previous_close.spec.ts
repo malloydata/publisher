@@ -99,6 +99,23 @@ describe("opening publisher.db reports how the previous process left it", () => 
       ).toBe(0);
    });
 
+   it("a close that arrives while the store opens waits for the open, and closes what it opened", async () => {
+      // A SIGTERM during startup: close() used to find no handle yet, report a
+      // clean close, and leave the opening handle and its log behind.
+      manager = new StorageManager({
+         type: "duckdb",
+         duckdb: { path: dbPath },
+      });
+      const opening = manager.initialize();
+      const closing = manager.close();
+
+      await opening;
+      await closing;
+
+      expect(() => manager?.getDuckDbConnection()).toThrow();
+      expect(existsSync(`${dbPath}.wal`)).toBe(false);
+   });
+
    it("counts a store left unclosed, says so, and still replays what the log held", async () => {
       await leaveUnclosed(dbPath);
       expect(existsSync(`${dbPath}.wal`)).toBe(true);

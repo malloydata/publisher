@@ -87,6 +87,18 @@ export interface TransactionQueries {
  * It wraps `@duckdb/node-api` (the same DuckDB engine Malloy pulls in), so the
  * repo carries a single DuckDB engine rather than a second, redundant driver.
  */
+/**
+ * The handle closed, but the file may not hold every commit: the log
+ * (`.wal`) beside it still does, and the next open replays it. Shutdown
+ * reports it as `store_close_failed` with this class as the cause.
+ */
+export class StoreCloseIncompleteError extends Error {
+   constructor(reason: string, cause?: unknown) {
+      super(`publisher.db closed without a checkpoint: ${reason}`, { cause });
+      this.name = "StoreCloseIncompleteError";
+   }
+}
+
 export class DuckDBConnection {
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
@@ -157,6 +169,10 @@ export class DuckDBConnection {
     */
    async close(): Promise<void> {
       return this.mutex.runExclusive(async () => {
+         // Why the file may not hold every commit once the handle is gone: a
+         // checkpoint that failed, or a handle no checkpoint could run on.
+         // Reported after the native cleanup, which runs either way.
+         let incomplete: StoreCloseIncompleteError | undefined;
          try {
             if (this.connection) {
                // The native close is synchronous and checkpoints the file,
@@ -165,17 +181,33 @@ export class DuckDBConnection {
                // thread; the native close then has nothing left to apply. A
                // handle a fatal error left runs no statement, and a checkpoint
                // that fails leaves the work to the native close, as before.
-               if (
-                  this.dbPath !== ":memory:" &&
-                  this.invalidatedBy === null &&
-                  !this.unrecoverable
-               ) {
-                  await this.connection
-                     .run("CHECKPOINT")
-                     .catch(() => undefined);
+               if (this.dbPath !== ":memory:") {
+                  if (this.invalidatedBy === null && !this.unrecoverable) {
+                     await this.connection
+                        .run("CHECKPOINT")
+                        .catch((error: unknown) => {
+                           incomplete = new StoreCloseIncompleteError(
+                              "the checkpoint failed",
+                              error,
+                           );
+                        });
+                  } else {
+                     incomplete = new StoreCloseIncompleteError(
+                        "a fatal error left a handle no checkpoint can run on",
+                     );
+                  }
                }
                this.connection.closeSync();
                this.connection = null;
+            } else if (
+               this.dbPath !== ":memory:" &&
+               (this.reopenPending || this.unrecoverable)
+            ) {
+               // Retired after a fatal error and never reopened: whatever the
+               // log holds was never checkpointed into the file.
+               incomplete = new StoreCloseIncompleteError(
+                  "a fatal error retired the store and it was never reopened",
+               );
             }
             if (this.instance) {
                this.instance.closeSync();
@@ -192,6 +224,7 @@ export class DuckDBConnection {
             const message = err instanceof Error ? err.message : String(err);
             throw new Error(`Failed to close DuckDB connection: ${message}`);
          }
+         if (incomplete) throw incomplete;
       });
    }
 

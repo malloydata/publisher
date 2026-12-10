@@ -371,6 +371,44 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(record).toBeLessThan(calls.indexOf("close"));
    });
 
+   it("writes a pending access record before it closes the store", async () => {
+      const { withAccessRecord } = await import("./service/access_record");
+      let settle: (outcome: {
+         storageReadUnavailable: "log_emptied";
+      }) => void = () => undefined;
+      await withAccessRecord(
+         { environment: "env", package: "pkg", adHoc: true },
+         undefined,
+         async (audit) => {
+            audit.storageRead = new Promise((resolve) => (settle = resolve));
+         },
+      );
+      // The read settles after the pool shuts down: only a shutdown that waits
+      // for the record before closing the store writes it first.
+      (logger.info as unknown as ReturnType<typeof spyOn>).mockImplementation(((
+         msg: string,
+      ) => {
+         calls.push(`info:${msg}`);
+         if (msg === "Package-load worker pool shut down") {
+            setTimeout(
+               () => settle({ storageReadUnavailable: "log_emptied" }),
+               20,
+            );
+         }
+         return logger;
+      }) as never);
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+
+      const record = calls.indexOf("info:Access record");
+      expect(record).toBeGreaterThanOrEqual(0);
+      expect(record).toBeLessThan(calls.indexOf("store"));
+   });
+
    it("closes the store after the pool and the access records, before the logger", async () => {
       const health = await freshHealth();
       await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
