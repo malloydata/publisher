@@ -1167,6 +1167,36 @@ source: x is pg.table('public.t') -> { select: id, name } extend {
       expect(dv.compileText).toContain("credible.table('va')");
    });
 
+   it("refuses a stored table that calls a view target at its head as one over the target, and nothing that only queries it", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+source: s is pg.table('public.t') extend {
+  #(extract) into="credible.vt"
+  view: v is { group_by: name }
+}
+#(materialize)
+query: mq is s -> v
+#@ persist
+query: pq is s -> v
+#(materialize) name="ms_t"
+source: ms is s -> v
+query: plain is s -> v
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const message = (name: string) =>
+         `${name} stores a table over s -> v, which reads the extract into credible.vt: an extract's refresh would not rebuild it. Query s -> v itself, which is answered from the extract, or store over the extract query's own source`;
+      expect(
+         (scan.readerStored ?? []).map((f) => [f.sourceName, f.message]),
+      ).toEqual([
+         ["mq", message("mq")],
+         ["pq", message("pq")],
+         ["ms", message("ms")],
+      ]);
+   });
+
    it("wording (extract_reader_stored says live): refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

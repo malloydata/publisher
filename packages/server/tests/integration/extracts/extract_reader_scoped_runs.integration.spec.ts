@@ -117,4 +117,49 @@ source: reader is mv_inside_q extend {
          ]);
       }
    });
+
+   it("refuses a stored query that calls a view target at its head as one over the target, and warns a refused query under its own code", async () => {
+      expect(
+         await x.addPackage("vt_call", {
+            "m.malloy": `${HEAD}source: s is pg.table('public.orders') extend {
+  #(extract) into="credible.vt_call_v"
+  view: v is { group_by: name }
+}
+#(materialize) name="vt_mq"
+query: mq is s -> v
+`,
+         }),
+      ).toBe(undefined);
+      const message = overReader("mq", "s -> v", "credible.vt_call_v");
+      expect(await x.refusals("vt_call")).toEqual({
+         refused: [["mq__query", "extract_reader_stored", "query", message]],
+         warnings: [
+            [
+               "mq",
+               "materialize-query-not-built",
+               "extract_reader_stored",
+               `m.malloy:7: [materialize-query-not-built] ${message}`,
+            ],
+         ],
+      });
+      // Refused after planning (its container is missing): the query's own
+      // code and name, never persist-not-built on its build source.
+      expect(
+         await x.addPackage("q_container", {
+            "m.malloy": `${HEAD}#(materialize) name="nosuch.mq_t"
+query: mq is pg.table('public.orders') -> { group_by: name }
+`,
+         }),
+      ).toBe(undefined);
+      const { refused, warnings } = await x.refusals("q_container");
+      expect(refused.map((r) => r.slice(0, 3))).toEqual([
+         ["mq__query", "container_not_found", "query"],
+      ]);
+      expect(warnings.map((w) => w.slice(0, 3))).toEqual([
+         ["mq", "materialize-query-not-built", "container_not_found"],
+      ]);
+      expect(warnings[0][3]).toStartWith(
+         '#(materialize) on query "mq" is not built, so the query is answered live',
+      );
+   });
 });

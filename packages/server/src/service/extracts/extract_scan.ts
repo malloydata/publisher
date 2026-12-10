@@ -3345,6 +3345,26 @@ function declarationsOf(
                   scope.get(nameOf(tokens[i - 2]))?.def === sourceDef;
                if (head && ownExtract) continue;
                if (head && sees) {
+                  // A stored table that calls the view target at its head
+                  // reads the extract's copy, as one over its reader does:
+                  // an extract's refresh would not rebuild it.
+                  if (
+                     def.kind !== "view" &&
+                     storesATable(file.file, def) &&
+                     !readerStored.some(
+                        (r) =>
+                           r.modelPath === file.file.modelPath &&
+                           r.sourceName === def.name,
+                     )
+                  ) {
+                     const reader = `${d.sourceName} -> ${view}`;
+                     readerStored.push({
+                        modelPath: file.file.modelPath,
+                        sourceName: def.name,
+                        line: (def.node.start?.line ?? 1) - 1,
+                        message: `${def.name} stores a table over ${reader}, which reads the extract into ${d.connection}.${d.target}: an extract's refresh would not rebuild it. Query ${reader} itself, which is answered from the extract, or store over the extract query's own source`,
+                     });
+                  }
                   const edits = headRewrites.get(file.file.modelPath) ?? [];
                   edits.push({
                      start: file.file.at(tokens[i - 2].start),
