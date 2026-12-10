@@ -226,9 +226,14 @@ describe.serial("compile errors on a curated package", () => {
          const answers: { rest: RestAnswer; mcp: McpAnswer }[] = [];
          for (const name of ["vault", "stores", "nosuchsrc"]) {
             const query = shape(name);
+            // A refusal may name the caller's own word; only that may differ.
+            const own = (answer: unknown) =>
+               JSON.parse(
+                  JSON.stringify(answer).split(`'${name}'`).join("'NAME'"),
+               );
             answers.push({
-               rest: await viaRest(GATED, query),
-               mcp: await viaMcp(GATED, query),
+               rest: own(await viaRest(GATED, query)),
+               mcp: own(await viaMcp(GATED, query)),
             });
          }
          const [vault, stores, missing] = answers;

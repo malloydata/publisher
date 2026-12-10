@@ -37,6 +37,7 @@ import {
    INDEX_MODEL_NAME,
    NOTEBOOK_FILE_SUFFIX,
 } from "../constants";
+import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import {
    BadRequestError,
    ExtractRefinementRefusedError,
@@ -1944,14 +1945,7 @@ export class Model {
             return "deferred";
          }
          // The refusal names the caller's own words.
-         if (sourceName) {
-            throw this.notQueryable(
-               `No queryable source "${sourceName}".`,
-               this.declaresSource(sourceName),
-               "source",
-               sourceName,
-            );
-         }
+         if (sourceName) throw this.unpublishedSourceRefusal(sourceName);
          throw this.notQueryable(
             `No queryable query "${queryName}".`,
             (this.queries ?? []).some((q) => q.name === queryName),
@@ -1965,34 +1959,128 @@ export class Model {
          const admission = this.sourceAdmission(sourceName);
          if (admission === "curated") return "cleared";
          if (admission === "report") return "deferred";
-         throw this.notQueryable(
-            `No queryable source "${sourceName}".`,
-            this.declaresSource(sourceName),
-            "source",
-            sourceName,
-         );
+         throw this.unpublishedSourceRefusal(sourceName);
       }
 
-      // Ad-hoc text: deny a model-declared, non-curated target that does not
-      // derive from a curated one. Every `run:` is read, since Malloy compiles
-      // (and reports errors for) every statement. Anything else defers.
-      for (const target of query ? extractRunTargetSourceNames(query) : []) {
-         if (
-            !this.isCuratedSource(target) &&
-            !this.derivesFromCurated(target, query, derivationContext) &&
-            this.declaresSource(target)
-         ) {
-            // Not the name: in a gated model this must not reveal which hidden
-            // names are real.
-            throw this.notQueryable(
+      // Ad-hoc text: deny a run target that is off the surface, or that names
+      // nothing at all. Every `run:` is read, since Malloy compiles (and
+      // reports errors for) every statement. Anything else defers.
+      const refused = query
+         ? this.unpublishedRunTarget(query, derivationContext)
+         : undefined;
+      if (refused) {
+         if (refused.kind === "query") {
+            // Explained in an ungated model; otherwise worded as a missing name.
+            const explained = this.notQueryable(
                "Query target is not queryable.",
                true,
-               "source",
-               target,
+               "query",
+               refused.name,
             );
+            if (explained instanceof OffSurfaceError) throw explained;
          }
+         throw this.unpublishedSourceRefusal(
+            refused.name,
+            "Query target is not queryable.",
+         );
       }
       return "deferred";
+   }
+
+   /**
+    * The first `run:` target of ad-hoc `query` that the boundary refuses before
+    * compiling, or undefined when every target is admitted or left to the
+    * compiled check:
+    *
+    * - a source this model declares that is not curated and does not derive
+    *   from a curated one (`kind: "source"`);
+    * - a name this model declares as neither a source nor a query, and the
+    *   text does not declare either: it names nothing, so the compile would
+    *   fail and be refused with the same 404 (`kind: "missing"`);
+    * - a query this model declares, not exported, over a source the boundary
+    *   refuses: the compiled check would refuse it too (`kind: "query"`).
+    *
+    * Refusing a missing name here, with a hidden one, is what keeps the two
+    * answers identical: after this point the pre-compile lock scan can answer
+    * a text that mentions a locked name with its own sentence, which a hidden
+    * name would then get and a missing one would not.
+    */
+   private unpublishedRunTarget(
+      query: string,
+      derivationContext?: string,
+   ): { name: string; kind: "source" | "missing" | "query" } | undefined {
+      const callerDeclared = buildDerivationBaseMap(
+         derivationContext ? `${derivationContext}\n${query}` : query,
+      );
+      const admitted = (name: string) =>
+         this.isCuratedSource(name) ||
+         this.derivesFromCurated(name, query, derivationContext);
+      for (const target of extractRunTargetSourceNames(query)) {
+         if (admitted(target)) continue;
+         if (this.declaresSource(target)) {
+            return { name: target, kind: "source" };
+         }
+         if (callerDeclared.has(target)) continue;
+         // `run: duckdb.table(…)` / `.sql(…)`: a connection, not a name; the
+         // compiled check refuses it.
+         if (connectionCallAfter(query, target)) continue;
+         const modelQuery = this.queries?.find((q) => q.name === target);
+         if (modelQuery) {
+            const base = modelQuery.sourceName;
+            if (this.isCuratedQuery(target) || !base || admitted(base)) {
+               continue;
+            }
+            return { name: target, kind: "query" };
+         }
+         return { name: target, kind: "missing" };
+      }
+      return undefined;
+   }
+
+   /**
+    * The boundary's 404 for a source the caller named that is not published
+    * here: a hidden source and a name that does not exist read the same, and
+    * list only what the surface already shows. An ungated model explains a
+    * hidden source instead (see {@link notQueryable}), worded from `explained`.
+    */
+   private unpublishedSourceRefusal(
+      name: string,
+      explained = `No queryable source "${name}".`,
+   ): NotQueryableError {
+      const error = this.notQueryable(
+         explained,
+         this.declaresSource(name),
+         "source",
+         name,
+      );
+      if (error instanceof OffSurfaceError) return error;
+      const published = this.publishedSourceNames();
+      const list =
+         published.length > 0
+            ? `Published sources: ${published.join(", ")}. Fix: query one of those.`
+            : "This model publishes no sources.";
+      return new NotQueryableError(
+         `No published source named '${name}' in ${this.modelPath}. ${list}`,
+      );
+   }
+
+   /**
+    * The sources a caller may query by name through this file, as the model
+    * read lists them: curated, and not locked outright with
+    * `#(authorize) false`, which discovery withholds.
+    */
+   private publishedSourceNames(): string[] {
+      // Every source this file sees, held to the package's surface by
+      // isCuratedSource: a report exports nothing of its own.
+      return (this.getSources(true) ?? [])
+         .filter(
+            (s): s is ApiSource & { name: string } =>
+               !!s.name &&
+               this.isCuratedSource(s.name) &&
+               !isUnconditionalDenyAuthorize(s),
+         )
+         .map((s) => s.name)
+         .sort((a, b) => a.localeCompare(b));
    }
 
    /**
@@ -4453,4 +4541,10 @@ function withoutGeneratedEntries(
       ...info,
       entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
    };
+}
+
+/** Whether `name` in `query` opens a connection call, `name.table(` or `name.sql(`. */
+function connectionCallAfter(query: string, name: string): boolean {
+   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+   return new RegExp(`\\b${escaped}\\s*\\.\\s*(table|sql)\\s*\\(`).test(query);
 }
