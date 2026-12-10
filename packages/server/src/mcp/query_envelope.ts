@@ -16,7 +16,11 @@ const rowLimitHits = lazyCounter(
  * The agent-facing shape for a query result. Field names (leading underscores,
  * `renderLogErrors` casing) match Credible's `execute_query` on purpose, so an
  * agent and a shared skill see one shape locally and in production. As in
- * Credible, truncation fields appear only when truncation happened.
+ * Credible, truncation fields appear only when truncation happened. What goes in
+ * `_meta` is Publisher's own: by default only the columns, since this server's MCP
+ * clients are agents and nothing here draws from it. Credible builds its own full
+ * `_meta` from the REST query result for its chat renderers (its
+ * mcp/app/tools/execute_query_tool.py), so this default does not reach them.
  *
  * Three things can shorten a result: the query row cap pushed into the SQL
  * (silent, hence `_limit_hit`), the hard maxRows/maxBytes ceiling (a loud 413),

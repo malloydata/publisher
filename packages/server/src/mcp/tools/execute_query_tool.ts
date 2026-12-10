@@ -124,7 +124,7 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-JSON, Credible's execute_query shape plus servedFrom and path:
+JSON, Credible's execute_query names plus servedFrom and path:
 - rows: flat objects keyed by column name.
 - _meta: columns (name, type), connection_name, query_timezone; full schema and annotations need includeMetadata.
 - _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
