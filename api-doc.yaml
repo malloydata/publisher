@@ -7662,7 +7662,10 @@ components:
             recompiles its models: a reload, or a bind of new tables. The same code with no `subject` and `reason`
             `parser_unavailable`: Malloy's parser could not be loaded, so a
             stored table reached through a refinement is not read and its
-            queries are answered live (one per package; `warn`).
+            queries are answered live (one per package; `warn`). A reload
+            does not clear this one: the failure is kept for the life of
+            the process, so it clears only when the server restarts on a
+            Malloy release whose parser loads.
             `model-recompile-failed`: a model file that compiled before
             did not compile when the package bound new tables, although
             neither its text nor that of any file it imports changed

@@ -1915,7 +1915,7 @@ decline code as its `reason`, until it reloads.
 A rollup's table is read as a table: governance does not check the build query that made it, which
 the run never executes. That query applies every `where:` the rollup's base inherits, so the plan
 checks them instead, once, in the compile of the base's own file, as live checks them on every query.
-A rollup whose base fails that check is not built (`rollup-not-built`, reason `access_filter`), so a
+A rollup whose base fails that check is not built (`rollup-not-built`, reason `inherited_where_unproven`), so a
 rollup never answers a query live refuses. A rollup read any other way, and any query source a query
 compiles inline, is checked in full as before.
 
