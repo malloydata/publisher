@@ -44,7 +44,7 @@ source: plain is base -> { group_by: id }
             null,
          );
          const byName = Object.fromEntries(
-            Object.values(outcome.plan.sources).map((s) => [
+            Object.values(outcome.plan!.sources).map((s) => [
                s.name,
                s.authorName,
             ]),
@@ -55,7 +55,9 @@ source: plain is base -> { group_by: id }
             plain: undefined,
          });
          expect(
-            Object.values(outcome.plan.sources).find((s) => s.name === "plain"),
+            Object.values(outcome.plan!.sources).find(
+               (s) => s.name === "plain",
+            ),
          ).not.toHaveProperty("authorName");
       });
    }
