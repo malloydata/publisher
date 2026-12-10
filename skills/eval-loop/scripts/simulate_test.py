@@ -666,10 +666,21 @@ class Simulation(unittest.TestCase):
         opt, _ = sim.score(ROWS, ts, OBJ, "candidate")
         self.assertEqual(opt["coverage_basis"], "predicted")
 
-    def test_a_persisted_view_answers_as_a_stored_table(self):
-        t = {"name": "v", "kind": "materialized", "source": "order_items", "grain": [], "measures": []}
-        sim.served_coverage([t], [self.served("by_category", "view")])
-        self.assertEqual(t["answers"], ["by_category"])
+    def test_a_persisted_view_answers_as_a_stored_result_not_a_copy(self):
+        copy = {"name": "c", "kind": "materialized", "source": "order_items", "grain": [], "measures": []}
+        view = {"name": "v", "kind": "answer", "form": "view", "source": "order_items",
+                "answers": ["by_category", "returned"]}
+        sim.served_coverage([copy, view], [self.served("by_category", "view"),
+                                           self.served("returned", "live")])
+        self.assertEqual(copy["answers"], [])
+        self.assertEqual((view["answers"], view["coverage_basis"]), (["by_category"], "exact"))
+
+    def test_a_query_refused_under_simulation_is_not_covered(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "served_refusals": ["by_category"]}
+        ok, why = sim.covers(t, ROWS[0])
+        self.assertFalse(ok)
+        self.assertTrue(why.startswith("REFUSED"), why)
 
     def test_every_number_says_how_it_is_known(self):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
@@ -1014,6 +1025,23 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         # A server that reports no grain: matched on kind and source, and said.
         bare = [{**other[0], "served_by": {"kind": "rollup"}}]
         self.assertEqual(sim.check(s, bare, option="A")["grain_unchecked"], ["rollup of obs by season"])
+
+    def test_a_stored_view_or_query_the_replay_reports_by_its_own_kind_is_checked(self):
+        # The path report says `view` or `query`; the plan says `answer`. A
+        # dry-run named query is planned under its own name, not its source.
+        s = {"objective": {"table_read_ms": 50},
+             "options": [{"option": "A", "tables": [
+                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.top",
+                  "answers": ["q1"]},
+                 {"kind": "answer", "form": "query", "source": "busy_days", "name": "stored query busy_days",
+                  "answers": ["q2"]}]}],
+             "predictions": [{"option": "A", "qid": q, "source": "obs", "covered": True,
+                              "answered_by": "answer", "predicted_ms": 50} for q in ("q1", "q2")]}
+        rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "view"}},
+                {"qid": "q2", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "query"}}]
+        got = sim.check(s, rows, option="A")
+        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (2, [], []))
+        self.assertEqual(got["tables_not_in_replay"], [])
 
     def test_an_option_that_plans_no_table_is_refused(self):
         s = self.sim()

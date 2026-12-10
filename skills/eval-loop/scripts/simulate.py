@@ -991,6 +991,10 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     measure is stored, and every measure can be added up (`NOT_MERGEABLE`
     otherwise, read from the model by measure_kinds). A materialized source
     answers any query on it."""
+    if row.get("qid") in (table.get("served_refusals") or []):
+        # A replay under simulated materialization saw the router refuse it,
+        # which it does whether the table is built or not (served_refusals).
+        return False, "REFUSED: refused on this source under simulated materialization"
     if table.get("answers") is not None:
         # A table a model change adds answers the queries the change rewrote
         # to read it, which the person names: the grain rule cannot see them.
@@ -1749,22 +1753,35 @@ def block_tables(tables: list[dict[str, Any]],
     return kept
 
 
+# The path report's kinds for a persisted view or named query: the plan's
+# `answer` (a stored result).
+STORED_RESULT_KINDS = ("view", "query")
+
+
 def served_coverage(tables: list[dict[str, Any]], served: list[dict[str, Any]]) -> list[str]:
     """Which queries each table answers, read off a replay of the candidate
     under simulated materialization: the path report's table, matched to a
     candidate by kind and source. A table so matched answers exactly those
     queries (`coverage_basis: exact`). Two candidates of one kind on one
     source cannot be told apart this way, so they keep the grain rule; the
-    names of those are returned."""
+    names of those are returned. A stored view or named query (`answer`)
+    answers only a call of it by name (stored_view_answers): it keeps those
+    of its calls the replay saw a stored result answer."""
     hits: dict[tuple[str, str], list[str]] = {}
+    stored: set[str] = set()
     for r in served:
         sb = r.get("served_by") or {}
         if sb.get("kind") in ("live", None):
             continue
+        if sb["kind"] in STORED_RESULT_KINDS:
+            stored.add(r["qid"])
+            continue
         src = (r.get("shape") or {}).get("sourceName") or r.get("source")
-        # A persisted view or named query is a stored table to the plan.
-        kind = "materialized" if sb["kind"] in ("view", "query") else sb["kind"]
-        hits.setdefault((kind, str(src)), []).append(r["qid"])
+        hits.setdefault((sb["kind"], str(src)), []).append(r["qid"])
+    for t in tables:
+        if t.get("kind") == "answer" and t.get("answers") is not None:
+            t["answers"] = [q for q in t["answers"] if q in stored]
+            t["coverage_basis"] = "exact"
     by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for t in tables:
         if t.get("kind") in ("rollup", "materialized"):
@@ -2914,10 +2931,21 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     def grain(x: dict[str, Any]) -> tuple[str, ...] | None:
         g = x.get("grain")
         return tuple(sorted(g)) if g else None
-    in_replay = ({(rules.kind(r), src(r), grain(r.get("served_by") or {})) for r in replay_rows
-                  if rules.kind(r) not in (rules.LIVE, None)}
-                 | {(k.get("kind"), src(r), grain(k)) for r in replay_rows for k in r.get("skipped") or []
-                    if k.get("kind")})
+    # The path report names a stored view or named query `view` or `query`;
+    # the plan calls both `answer`, keyed by the source it was planned on
+    # (for a dry-run named query, the query's own name), so a replay row one
+    # answered is read under both its own source and that one.
+    answer_src = {q: t.get("source") for t in opt.get("tables") or [] if t.get("kind") == "answer"
+                  for q in t.get("answers") or []}
+
+    def seen_as(k: str | None, r: dict[str, Any], g: tuple[str, ...] | None) -> set[tuple]:
+        if k not in STORED_RESULT_KINDS:
+            return {(k, src(r), g)}
+        return {("answer", src(r), None), ("answer", answer_src.get(r.get("qid"), src(r)), None)}
+    in_replay = (set().union(*[seen_as(rules.kind(r), r, grain(r.get("served_by") or {})) for r in replay_rows
+                               if rules.kind(r) not in (rules.LIVE, None)])
+                 | set().union(*[seen_as(k.get("kind"), r, grain(k)) for r in replay_rows
+                                 for k in r.get("skipped") or [] if k.get("kind")]))
     planned = {(t.get("kind"), t.get("source"), grain(t) if t.get("kind") == "rollup" else None)
                for t in opt.get("tables") or []}
     if not planned:
@@ -2945,6 +2973,8 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             continue
         m = measured[p["qid"]]
         got = (rules.kind(m), src(m), grain(m.get("served_by") or {}))
+        if got[0] in STORED_RESULT_KINDS:
+            got = ("answer", answer_src.get(p["qid"], src(m)), None)
         if (p.get("answered_by") not in (None, rules.LIVE)
                 and not any(r_[:2] == (p["answered_by"], p.get("source")) for r_ in in_replay)) or (
                 got[0] not in (rules.LIVE, None) and not any(same(p_, got) for p_ in planned)):
