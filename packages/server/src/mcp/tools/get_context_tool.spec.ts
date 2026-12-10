@@ -805,6 +805,35 @@ describe("get_context discovery tiers", () => {
       expect(payload.warnings.join(" ")).toContain("STALE");
    });
 
+   it("a package with files a refused extract's target keeps from compiling says those files are not served, never that it is stale", async () => {
+      const handler = captureHandler({
+         getEnvironment: async () =>
+            envWith(
+               async () => mockPackage,
+               new Map([
+                  [
+                     "ecommerce",
+                     {
+                        message: "bad.malloy is not served: …",
+                        failedAt: "2026-08-13T00:00:00.000Z",
+                        onlyUnservedFiles: true as const,
+                     },
+                  ],
+               ]),
+            ),
+      });
+      const payload = parse(
+         await handler({
+            search_targets: [{ target_type: "source" }],
+            scopes: [{ environment: "malloy-samples", package: "ecommerce" }],
+         }),
+      );
+      const warnings = payload.warnings.join(" ");
+      expect(warnings).toContain("NOT SERVED");
+      expect(warnings).toContain("Every other name here is current");
+      expect(warnings).not.toContain("STALE");
+   });
+
    it("tier 3: an empty listing says it is a curation gap, not an empty database", async () => {
       // A package that loaded but exposes nothing and a package with no data
       // produce the same results: []. The note is what tells an agent the

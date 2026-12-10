@@ -120,15 +120,75 @@ describe.skipIf(!URL)(
                ),
             ).toEqual([{ id: 2 }]);
             expect((await x.build(prefix)).status).toBe("MANIFEST_FILE_READY");
+            const good = await x.run(
+               prefix,
+               "good.malloy",
+               "run: good_x -> { select: name }",
+            );
             expect(
-               await rows(
-                  x,
-                  prefix,
-                  "good.malloy",
-                  "run: good_x -> { select: name }",
-               ),
-            ).toEqual([{ name: "a" }]);
+               "answer" in good && good.answer
+                  ? [good.answer.rows, good.answer.servedFrom]
+                  : good,
+            ).toEqual([[{ name: "a" }], "extract"]);
          });
       }
+   },
+);
+
+describe.skipIf(!URL)(
+   "the files a missing origin table kept from serving serve once it answers and the package reloads",
+   () => {
+      let x: ExtractEnvironment;
+
+      beforeAll(async () => {
+         x = await openExtractEnvironment({
+            postgresUrl: URL!,
+            postgresOrigin: true,
+         });
+      });
+
+      afterAll(async () => {
+         await x?.close();
+      });
+
+      it("compiles them again on a reload, and builds the extract", async () => {
+         expect(
+            await x.addPackage("later", {
+               "bad.malloy": `#(extract) into="credible.later_bad"
+source: later_x is pg.table('public.later_t') -> { select: id, name }
+`,
+               "user.malloy": `import "bad.malloy"
+source: u is later_x extend { measure: c is count() }
+`,
+            }),
+         ).toBe(undefined);
+         expect(
+            (
+               await x.httpError(
+                  "later",
+                  "user.malloy",
+                  "run: u -> { aggregate: c }",
+               )
+            )?.status,
+         ).toBe(424);
+
+         // The origin answers. A reload compiles them again (the load's
+         // plan has no entry for an extract it could not describe, so no
+         // run builds it before one), and a run then builds the extract.
+         await x.origin(
+            "CREATE TABLE public.later_t (id integer, name text)",
+            "INSERT INTO public.later_t VALUES (1, 'a'), (2, 'b')",
+         );
+         await x.reload("later");
+         expect(
+            x.loadErrors().find((e) => e.package === "later"),
+         ).toBeUndefined();
+         expect((await x.build("later")).status).toBe("MANIFEST_FILE_READY");
+
+         expect(
+            await rows(x, "later", "user.malloy", "run: u -> { aggregate: c }"),
+         ).toEqual([{ c: 2 }]);
+         expect(await x.refusedCodes("later")).toEqual([]);
+      });
    },
 );

@@ -118,7 +118,9 @@ async function staleNoteFor(
          false,
       );
       const stale = environment.getStaleCompileErrors().get(packageName);
-      if (stale) {
+      if (stale?.onlyUnservedFiles) {
+         staleNote = `Some files of this package are NOT SERVED: they read an extract's target whose query does not compile against its origin, so a query on them answers their compile error until the origin answers and the package reloads. Every other name here is current. get_status names those files and the error.`;
+      } else if (stale) {
          staleNote = `This package is STALE: its most recent reload failed to compile at ${stale.failedAt}, so these names, and any query you run against them, come from the model compiled BEFORE that save, not from the files on disk. Fix the model and call reload_package; get_status has the compile error.`;
       }
    } catch (error) {
