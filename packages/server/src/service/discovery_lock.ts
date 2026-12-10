@@ -22,66 +22,26 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import type { components } from "../api";
-import { parseAuthorizeGrammarBody } from "./authorize_grammar";
-import { AUTHORIZE_ROUTE } from "./authorize_routes";
-
-type ApiSource = components["schemas"]["Source"];
-
-/** Whether one secure-given lock term admits the caller's value. */
-function termAdmits(literal: string, value: GivenValue | undefined): boolean {
-   if (value === undefined || value === null) return false;
-   if (Array.isArray(value)) return value.some((v) => String(v) === literal);
-   return String(value) === literal;
-}
+import type { Model } from "./model";
 
 /**
- * The names of the sources among `sources` whose `#(authorize)` lock cannot
- * admit a caller holding `givens`, judged on secure givens only. Empty when
+ * The names among `sourceNames` whose `#(authorize)` lock cannot admit a
+ * caller holding `givens`, judged on secure givens only and decided by the
+ * query route's own evaluator (`QueryGovernor.lockOutcome`). Empty when
  * `givens` is absent.
  */
-export function lockedForCaller(
-   sources: readonly ApiSource[] | undefined,
+export async function lockedForCaller(
+   model: Pick<Model, "lockOutcome">,
+   sourceNames: Iterable<string>,
    givens: Readonly<Record<string, GivenValue>> | undefined,
-): Set<string> {
+): Promise<Set<string>> {
    const locked = new Set<string>();
-   if (!givens || !sources) return locked;
-   for (const source of sources) {
-      if (!source.name) continue;
-      const secure = new Set<string>();
-      const declaredTypes = new Map<string, string>();
-      for (const g of source.givens ?? []) {
-         if (!g.name) continue;
-         if (g.secure === true) secure.add(g.name);
-         if (g.type) declaredTypes.set(g.name, g.type);
-      }
-      for (const expr of source.authorize ?? []) {
-         let terms;
-         try {
-            terms = parseAuthorizeGrammarBody(
-               source.name,
-               expr,
-               declaredTypes,
-               AUTHORIZE_ROUTE,
-            );
-         } catch {
-            // The load already judged this gate; discovery does not re-judge.
-            continue;
-         }
-         for (const term of terms) {
-            if (term.scope === "deny_all") {
-               locked.add(source.name);
-               break;
-            }
-            if (term.scope !== "source_level") continue;
-            if (!secure.has(term.given)) continue;
-            if (!termAdmits(term.literal, givens[term.given])) {
-               locked.add(source.name);
-               break;
-            }
-         }
-         if (locked.has(source.name)) break;
-      }
+   if (!givens) return locked;
+   for (const name of sourceNames) {
+      const outcome = await model.lockOutcome(name, givens, {
+         secureOnly: true,
+      });
+      if (outcome !== "admit") locked.add(name);
    }
    return locked;
 }

@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "../../source_id";
+
 /**
  * Which views an extract's compiled query reaches, read from the compiled
  * model rather than its text (docs/extracts.md, "An extract over a stored
@@ -156,7 +158,7 @@ export function viewReadsOf(
       if (!declared.some((d) => same(d.at, at))) into.push(at);
    };
    const walkNamed = (name: string) => {
-      const bare = name.split("@")[0];
+      const bare = parseSourceID(name)?.name ?? name;
       if (namesWalked.has(bare)) return;
       namesWalked.add(bare);
       const def = contents[bare];

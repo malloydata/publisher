@@ -10,8 +10,10 @@
 import {
    type GivenValue,
    isSourceDef,
+   Model as MalloyModel,
    type ModelDef,
    type NamedQueryDef,
+   type PreparedQuery,
 } from "@malloydata/malloy";
 import type { Annotations } from "@malloydata/malloy";
 import {
@@ -24,6 +26,7 @@ import { BadRequestError } from "../errors";
 import { marksSecure, routeGroup } from "./annotation_reader";
 import { isReservedRoute } from "./annotations";
 import { referencedGivenNames } from "./authorize";
+import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 import { MARKDOWN_ROUTE } from "./notebook";
 import type { Tag } from "@malloydata/malloy-tag";
 import { motlyTag, tagNumeric, tagText } from "./motly";
@@ -244,6 +247,31 @@ export function collectGivenRefs(value: unknown, into: Set<string>): void {
 }
 
 /**
+ * The givens a compiled query reads, in the order it reads them: each by the
+ * name its file binds it with (`PreparedQuery.givens`), or, for one the file
+ * does not surface (an imported source reads it, but the import does not bring
+ * it in), by its declared name. Those have no control; the lint names them.
+ */
+export function givensInReadOrder(prepared: PreparedQuery): string[] {
+   const surfaceName = new Map(
+      Array.from(prepared.givens, ([name, given]) => [given.id, name]),
+   );
+   // MALLOY-GAP: `PreparedQuery.givens` is in declaration order and leaves out
+   // a given the file does not surface; only the private usage ids keep the
+   // query's own order, and only the registry names the rest.
+   const registry = prepared._modelDef.givens ?? {};
+   const read = (queryGivenUsageIds(prepared) ?? []).flatMap((id) => {
+      const name = surfaceName.get(id) ?? registry[id]?.name;
+      return name === undefined ? [] : [name];
+   });
+   // Never fewer than Malloy's public answer, should the private list go.
+   return [
+      ...read,
+      ...[...surfaceName.values()].filter((n) => !read.includes(n)),
+   ];
+}
+
+/**
  * Which givens a query over a source, or a named query, needs in its request.
  * Both answer with names in first-seen order, or undefined for an unknown name.
  */
@@ -275,19 +303,20 @@ export function gateGivenSource(
  * Build the lookup a `suggest` is resolved against. A source's names are the
  * givens its own `where:` reads plus those its EFFECTIVE gates read; the
  * caller supplies the gates (see {@link gateGivenSource}) because inheritance
- * is resolved by `extractSourcesFromModelDef`. A named query adds its own
- * `givenUsage`. `surfaced` narrows every answer to names the entry can bind,
- * since any other yields an "unknown given" error.
+ * is resolved by `extractSourcesFromModelDef`. A named query adds Malloy's
+ * `PreparedQuery.givens`: everything it reads, joins included, by the names
+ * the entry binds. `surfaced` narrows every answer to names the entry can
+ * bind, since any other yields an "unknown given" error.
  */
 export function suggestGivenLookup(
    modelDef: ModelDef,
    gatesBySource: (source: string) => readonly string[] | undefined,
    surfaced?: ReadonlySet<string>,
 ): SuggestGivenLookup {
-   const registry = modelDef.givens ?? {};
+   const model = new MalloyModel(modelDef, [], []);
    const bySource = new Map<string, string[]>();
-   const byQuery = new Map<string, { own: string[]; source?: string }>();
-   for (const obj of Object.values(modelDef.contents)) {
+   const byQuery = new Map<string, { key: string; source?: string }>();
+   for (const [key, obj] of Object.entries(modelDef.contents)) {
       if (isSourceDef(obj)) {
          const name = obj.as || obj.name;
          const refs = new Set<string>();
@@ -299,9 +328,9 @@ export function suggestGivenLookup(
       } else if (obj.type === "query") {
          const query = obj as NamedQueryDef;
          byQuery.set(query.as || query.name, {
-            own: (query.givenUsage ?? [])
-               .map((usage) => registry[usage.id]?.name)
-               .filter((n): n is string => n !== undefined),
+            key,
+            // MALLOY-GAP: no public API names a query's run target (a future
+            // `PreparedQuery` accessor); the gates are keyed by its name.
             source:
                typeof query.structRef === "string"
                   ? query.structRef
@@ -322,7 +351,7 @@ export function suggestGivenLookup(
          const found = byQuery.get(name);
          if (!found) return undefined;
          return narrow([
-            ...found.own,
+            ...givensInReadOrder(model.getPreparedQueryByName(found.key)),
             ...(found.source ? (bySource.get(found.source) ?? []) : []),
          ]);
       },

@@ -184,19 +184,23 @@ export async function performGracefulShutdownAfterDrain(
    ]);
 
    try {
+      // No prune may run its DELETEs against the logs store while it closes.
+      // Lazy-imported to keep the logs service out of this module's graph.
+      const { stopRetention } = await import(
+         "./service/logs/builtin_environment"
+      );
+      stopRetention();
+   } catch (_error) {
+      /* do nothing: stopping a timer never fails a shutdown */
+   }
+
+   try {
       // No build-plan retry may fire against an environment while the process
       // exits. Lazy-imported to keep the environment out of this module's graph.
       const { Environment } = await import("./service/environment");
       Environment.cancelAllPlanRefreshes();
    } catch (_error) {
       /* do nothing: cancelling retries never fails a shutdown */
-   }
-
-   try {
-      await shutdownSDK();
-      logger.info("OpenTelemetry SDK shut down");
-   } catch (_error) {
-      /* do nothing */
    }
 
    try {
@@ -230,6 +234,16 @@ export async function performGracefulShutdownAfterDrain(
       await flushPendingAccessRecords();
    } catch (_error) {
       /* do nothing: a record that cannot be written never fails a shutdown */
+   }
+
+   try {
+      // After the access-record flush above: the SDK's shutdown exports the
+      // event records still queued, to the logs store and a collector, so a
+      // record written by that flush must reach it first.
+      await shutdownSDK();
+      logger.info("OpenTelemetry SDK shut down");
+   } catch (_error) {
+      /* do nothing */
    }
 
    // After everything that writes to it: a closed store is checkpointed, so

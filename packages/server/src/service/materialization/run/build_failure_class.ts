@@ -14,6 +14,7 @@
  * guess.
  */
 
+import { parseSourceID } from "../../source_id";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
@@ -26,6 +27,7 @@ import {
    ContainerNotFoundError,
    DefinitionChangedError,
    DestinationNotFoundError,
+   DuckDBStreamStalledError,
    MaterializationEligibilityError,
    ModelCompilationError,
    UnconfiguredConnectionError,
@@ -296,6 +298,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof DefinitionChangedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
+   // DuckDB stopped returning a stream's rows and the statement was interrupted.
+   if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
    // or the plan refuses.
    if (err instanceof SchemaIncompatibleError) return true;
@@ -384,18 +388,28 @@ export function classifySourceFailure(
  * file URL inside `packagePath` reads relative to it; a relative id as it
  * is; any other URL by its last path segment.
  */
+/** A sourceID's name; a package-relative id (`name@m.malloy`) has no URL scheme. */
+function sourceNameOf(sourceID: string): string {
+   const parsed = parseSourceID(sourceID);
+   if (parsed) return parsed.name;
+   const at = sourceID.indexOf("@");
+   return at < 0 ? sourceID : sourceID.slice(0, at);
+}
+
 function modelLabelOf(
    sourceID: string,
    packagePath: string | undefined,
 ): string | undefined {
-   const at = sourceID.indexOf("@");
-   if (at < 0) return undefined;
-   const model = sourceID.slice(at + 1);
-   if (!model) return undefined;
-   if (!model.includes("://")) return model;
+   const parsed = parseSourceID(sourceID);
+   if (!parsed) {
+      // A package-relative id (`name@m.malloy`): its file as it is.
+      const at = sourceID.indexOf("@");
+      return at < 0 ? undefined : sourceID.slice(at + 1) || undefined;
+   }
+   const model = parsed.url;
    if (packagePath !== undefined) {
       const relative = packageRelativeSourceID(packagePath, sourceID);
-      const file = relative.slice(relative.indexOf("@") + 1);
+      const file = relative.slice(parsed.name.length + 1);
       if (
          relative !== sourceID &&
          file &&
@@ -467,7 +481,7 @@ export function strictMissReason(
       );
    }
    const upstream = miss.sourceID
-      ? named(miss.sourceID.split("@")[0])
+      ? named(sourceNameOf(miss.sourceID))
       : "a persisted upstream it reads";
    const why = perValue
       ? `${upstream} has no table this build can read.${tail}`

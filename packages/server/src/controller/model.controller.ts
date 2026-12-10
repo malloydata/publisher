@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { components } from "../api";
-import { BuildPlanRefreshingError, ModelNotFoundError } from "../errors";
+import { BuildPlanRefreshingError, modelNotQueryable } from "../errors";
 import { logger } from "../logger";
 import type { PackageLookup } from "../service/environment_ports";
 import { withAnnotationFacts } from "../service/annotation_facts";
 import { lockedForCaller } from "../service/discovery_lock";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
+import type { Model } from "../service/model";
 import { loadedPackage } from "./loaded_package";
 
 type ApiModel = components["schemas"]["Model"];
@@ -37,11 +38,16 @@ export interface ModelReadOptions {
  * `sources` entries, the named `queries` over them, and their `sourceInfos`
  * (JSON strings, matched on their `name`).
  */
-function withoutLockedSources(
+async function withoutLockedSources(
+   model: Pick<Model, "lockOutcome">,
    compiled: ApiCompiledModel,
    givens: Record<string, GivenValue>,
-): ApiCompiledModel {
-   const locked = lockedForCaller(compiled.sources, givens);
+): Promise<ApiCompiledModel> {
+   const locked = await lockedForCaller(
+      model,
+      (compiled.sources ?? []).flatMap((s) => (s.name ? [s.name] : [])),
+      givens,
+   );
    if (locked.size === 0) return compiled;
    const nameOfInfo = (info: string): string | undefined => {
       try {
@@ -112,14 +118,11 @@ export class ModelController {
          options.versionId,
       );
       const model = p.getModel(modelPath);
-      if (!model) {
-         throw new ModelNotFoundError(`${modelPath} does not exist`);
+      // No such file, a notebook and a file off the surface answer the same
+      // 404 text as the query route, so the read cannot tell them apart.
+      if (!model || model.getType() === "notebook") {
+         throw modelNotQueryable(modelPath);
       }
-      if (model.getType() === "notebook") {
-         throw new ModelNotFoundError(`${modelPath} is a notebook`);
-      }
-      // A file nobody can query is not shown either: same rule, same 404
-      // text as the query route.
       if (!includeHiddenFilesAndSources) model.assertFileOnSurface();
       // The file text is read without the package lock (callers reachable
       // from `Model.getModel()` must not take it): a mid-swap read sees the
@@ -151,7 +154,7 @@ export class ModelController {
          servedPlanIfAvailable(p),
       );
       const shown = options.givens
-         ? withoutLockedSources(withFacts, options.givens)
+         ? await withoutLockedSources(model, withFacts, options.givens)
          : withFacts;
       return sourceText === undefined ? shown : { ...shown, sourceText };
    }
