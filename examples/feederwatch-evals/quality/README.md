@@ -5,10 +5,10 @@ SPDX-License-Identifier: MIT
 
 # feederwatch-quality
 
-75 questions over the `feederwatch` reference model, with verified answer keys, for the eval
+88 questions over the `feederwatch` reference model, with verified answer keys, for the eval
 loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
 and species, plus joins to the site descriptions, subspecies and the dates the data covers. They
-are in two groups: 50 working and 25 holdout.
+are in two groups: 63 working and 25 holdout.
 
 This directory is the **questions and their answer key, and nothing else**. What a run produces
 stays out of the repository (`../.gitignore`).
@@ -35,11 +35,11 @@ The keys hold only for the default fetch: the May 2024 release, seasons 2020-21 
 | (`examples/feederwatch-truth/`) | the raw tables the keys are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
 | `eval.toml` | where each step finds its servers |
 
-63 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
+73 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
 queries that reach the number by different routes, and promoted by `verify_goldens.py --promote`
 only where the two agreed.
 
-12 keys are `unanswerable`: seven need seasons before 2020-21, and five need bird families, which
+15 keys are `unanswerable`: nine need seasons before 2020-21, and six need bird families, which
 come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
 
 The first 40 questions are the authored file in `as-received/`. The other 35 were written on
@@ -48,27 +48,40 @@ The first 40 questions are the authored file in `as-received/`. The other 35 wer
 through the site join), `subspecies` (a subspecies counts as its species) and `date-range` (the
 dates the data covers). No question quotes or depends on the model's doc text.
 
+The last 13 were written on 2026-12-10 to fill the pairs of patterns that appeared together in a
+holdout question and in no working question. The set audit now checks pairs too (`pairs`), and
+`R check` names, after each run, the working questions that share a failing holdout question's
+patterns. The two pairs behind failing holdout questions were `place-count` + `threshold`
+(holdout `places-1000-2021`) and `rank` + `out-of-range` (holdout `top-seasons-checklists`). Four
+new working questions in new families fill those two holdout questions' four missing pairs: two
+count states and provinces over a threshold, one ranks seasons over a range the data does not
+hold, and one ranks the seasons it does hold. The other 9 new questions cover the remaining 14
+missing pairs. Each value key was derived twice on the truth package, the two agreed, and
+`verify_goldens.py --promote` verified it. These 13 join from the next run: the baseline of
+2026-12-10 answered the 75 before them.
+
 ## Groups and tags
 
 Each case has `patterns` (what it exercises, such as `rank`, `bird-sum` or `season`) and a
 `family` (the template it was written from). The set has two groups, split by family and balanced
 by pattern:
 
-- **50 working** (`dev`) questions. The improve loop reads only their failures.
+- **63 working** (`dev`) questions. The improve loop reads only their failures.
 - **25 holdout** questions. Their keys are in `held-out/`, and a kept edit must not break one that
   passed before. A holdout pass shows that an edit carries over to questions the loop never read.
 
-Every pattern has at least 4 questions, and every pattern a holdout question has also has at
-least 2 working questions. The two known traps are in both groups, in different families, so a
+Every pattern has at least 4 questions, every pattern a holdout question has also has at
+least 2 working questions, and every two patterns a holdout question has together also appear
+together in a working question. The two known traps are in both groups, in different families, so a
 fix learned on a working question can be seen to carry over:
 
 | Trap | Working | Holdout |
 |---|---|---|
-| `joined-season`: filtering on the site description's season drops the checklists from sites with no description | 3 | 2 |
-| `subspecies`: a subspecies or domestic type counts as its species, so filtering on the species' own name undercounts | 3 | 2 |
+| `joined-season`: filtering on the site description's season drops the checklists from sites with no description | 4 | 2 |
+| `subspecies`: a subspecies or domestic type counts as its species, so filtering on the species' own name undercounts | 4 | 2 |
 
-75 questions is a regression check, not a reliability claim: 75 of 75 right shows only at least
-96.1% at 95% confidence, and 25 of 25 on the holdout at least 88.7%
+88 questions is a regression check, not a reliability claim: 88 of 88 right shows only at least
+96.6% at 95% confidence, and 25 of 25 on the holdout at least 88.7%
 (`skills/eval-loop/reference/sizing-a-set.md`).
 
 `python3 skills/eval-loop/scripts/set_audit.py --set examples/feederwatch-evals/quality` checks the
@@ -95,7 +108,6 @@ answered.
   401,741. The ten species and their order do not change. Two queries on the truth package and one
   direct DuckDB query agree. The key's status is `repaired`: a person approves the change in its
   pull request.
-
 - `feederwatch-widespread-species-2023`, revision 2 (2026-12-10). The baseline of 2026-12-10
   passed it on one run and failed it on the other, and flip triage classed it `key_wrong`, on
   grain. The first key counted sites by species code, so subspecies groups such as Oregon Junco
