@@ -9,6 +9,7 @@
  */
 
 import { withSpan } from "../telemetry";
+import { isRuntimeGivenError } from "./governance/givens";
 import {
    EMPTY_BUILD_MANIFEST,
    MalloyError,
@@ -357,15 +358,10 @@ interface RunErrorContext {
  * is a 502/424; anything else is a 400.
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
-   // Duck-type on `.code`: MalloyCompileError is not a MalloyError and is not
-   // root-exported. `runtime-given-` is pinned to Malloy's error codes
-   // (given_binding.ts / runtime.ts); keep it in step with environment.ts, or
-   // these degrade to the generic 400 and /compile silently omits `sql`.
-   const givenCode = (err as { code?: string })?.code;
-   if (
-      typeof givenCode === "string" &&
-      givenCode.startsWith("runtime-given-")
-   ) {
+   // `runtime-given-` is pinned to Malloy's error codes (given_binding.ts /
+   // runtime.ts); keep it in step with environment.ts, or these degrade to
+   // the generic 400 and /compile silently omits `sql`.
+   if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
          environmentName: ctx.packageName,
          modelPath: ctx.modelPath,
@@ -428,25 +424,6 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // Driver text in a 4xx body names no storage path.
    throw new BadRequestError(
       redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
-   );
-}
-
-/**
- * Whether `err` is Malloy refusing to BIND a given: the runtime form carries
- * a `runtime-given-*` code on the error itself, while a prepare-time failure
- * arrives as a `MalloyError` whose `problems` carry a `compiler-given-*` one.
- * Duck-typed on `.code` for the same reason every other check here is —
- * neither error class is root-exported.
- */
-export function isGivenBindingFailure(err: unknown): boolean {
-   const isGivenCode = (code: unknown): boolean =>
-      typeof code === "string" &&
-      (code.startsWith("runtime-given-") || code.startsWith("compiler-given-"));
-   if (isGivenCode((err as { code?: unknown })?.code)) return true;
-   const problems = (err as { problems?: unknown })?.problems;
-   return (
-      Array.isArray(problems) &&
-      problems.some((p) => isGivenCode((p as { code?: unknown })?.code))
    );
 }
 

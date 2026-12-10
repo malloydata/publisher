@@ -140,8 +140,8 @@ import {
    type FilterDefinition,
 } from "./filter";
 import { type QueryRowLimitSource } from "./model_limits";
+import { isGivenBindingFailure } from "./governance/givens";
 import {
-   isGivenBindingFailure,
    mapRunError,
    prepareAndRun,
    preparedSQL,

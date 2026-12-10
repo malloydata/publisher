@@ -72,11 +72,8 @@ import {
    assertNoRestrictedConstructs,
    exceedsDocumentBudget,
 } from "./compile_restriction";
-import {
-   assertFilterGivensParse,
-   malloyGivenToApi,
-   type MalloyGiven,
-} from "./given";
+import { malloyGivenToApi, type MalloyGiven } from "./given";
+import { GivenBinder, isRuntimeGivenError } from "./governance/givens";
 import { VersionRef } from "./identity";
 import { Model, RENDER_TAG_CODE } from "./model";
 import { ModelPolicy } from "./model_policy";
@@ -1544,12 +1541,11 @@ async function compileVirtualFile(
          // A given value the compiled text's own filter types cannot read is
          // a 400, as on the query route; checked against the submitted text's
          // givens, since this is the only place /compile binds values.
-         assertFilterGivensParse(
+         GivenBinder.of(
             Array.from(model.givens.values()).map((g) =>
                malloyGivenToApi(g as MalloyGiven),
             ),
-            givens,
-         );
+         ).assertBound(givens);
          try {
             sql = await queryMaterializer.getSQL({ givens });
          } catch (error) {
@@ -1557,11 +1553,7 @@ async function compileVirtualFile(
             // error: a 400, not a silently omitted `sql`. The prefix is
             // pinned to Malloy's codes (as in model.ts); if renamed upstream
             // a bad given would fall through to the omit branch.
-            const givenCode = (error as { code?: string })?.code;
-            if (
-               typeof givenCode === "string" &&
-               givenCode.startsWith("runtime-given-")
-            ) {
+            if (isRuntimeGivenError(error)) {
                throw new BadRequestError(
                   error instanceof Error ? error.message : String(error),
                );

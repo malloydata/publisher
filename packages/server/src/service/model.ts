@@ -105,7 +105,8 @@ import {
    type InvalidFilterNote,
    parseFilterNotes,
 } from "./filter";
-import { assertFilterGivensParse, gateGivenSource } from "./given";
+import { gateGivenSource } from "./given";
+import { GivenBinder } from "./governance/givens";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -3578,7 +3579,7 @@ export class Model {
    public assertFilterGivens(
       givens: Record<string, GivenValue> | undefined,
    ): void {
-      assertFilterGivensParse(this.givens, givens);
+      GivenBinder.of(this.givens).assertBound(givens);
    }
 
    /**

@@ -173,7 +173,7 @@ export function readGivenControlSpec(
 }
 
 /** Whether a given declares no default: its parsed default and its rendered text are both absent. */
-function givenDeclaresNoDefault(given: MalloyGiven): boolean {
+export function givenDeclaresNoDefault(given: MalloyGiven): boolean {
    // MALLOY-GAP(unfiled): Given.required
    const loose = given as unknown as {
       default?: unknown;
