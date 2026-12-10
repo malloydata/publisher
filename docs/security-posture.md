@@ -268,8 +268,8 @@ Concretely:
     `/compile`, so a save that declares a real `#(authorize)` or `#(access_filter)` gate outside
     prose is refused with 400; gates live in the model file.
 - **Error bodies name the server's own paths, deliberately.** A filesystem access the server
-  cannot make (`EACCES`, `EPERM`, `EROFS`) answers 500 naming the errno, the operation and the
-  path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
+  cannot make (`EACCES`, `EPERM`, `EROFS`), or a write that runs out of space (`ENOSPC`, `EDQUOT`),
+  answers 500 naming the errno, the operation and the path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
   path in a `loadErrors` entry. Those are the server's own paths -- a mount the operator has to fix -- and
   the message is composed from the errno's fields, never copied from a driver or an SDK. Every
   other 5xx keeps the generic body, because its message can carry a warehouse host, caller SQL

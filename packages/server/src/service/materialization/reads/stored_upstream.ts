@@ -11,10 +11,24 @@
 import { createHash } from "crypto";
 
 /**
- * A set of source IDs as a walk may read it: membership only. A walk that
- * cannot take its size or iterate it gives the same answer over any set
- * holding none of the IDs it asked about, which `scope_facts.ts` relies on
- * to reuse one walk for many bound sets.
+ * A set of source IDs as a walk may read it: membership only.
+ *
+ * The invariant `scope_facts.ts` records on: every gate-read walk reads its
+ * stored and re-rooted sets only through `has()`, and is otherwise a pure
+ * function of the model. Such a walk asks the same questions, gets the same
+ * answers and returns the same reads over any pair of sets that holds the
+ * same of the IDs it asked about, so one recorded walk answers every such
+ * pair, bound or not. A walk that took a set's size, iterated it, or read
+ * state kept outside the model would break those recorded answers: keep this
+ * type as narrow as it is.
+ *
+ * The invariant is the requirement; the recording also looks for walks
+ * that break it and catches those whose difference shows while it records.
+ * It takes each source's first walk twice and drops a source whose two
+ * walks ask or read otherwise, and it keeps each source's walks as a tree
+ * of their questions, dropping a source whose walks ask different questions
+ * after the same answers. A dropped source records nothing, so read
+ * admission walks it live. Neither check proves a walk pure.
  */
 export type IdMembership = { has(id: string): boolean };
 

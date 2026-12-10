@@ -589,8 +589,12 @@ rewritten into an extract is refused, `rollup-not-built` with reason `extract_re
 `namespace="x"` is retired too, on `#(rollup)` and in a retired spelling's rewrite: write
 `name="x.by_<grain>"`, whose container places the table where `namespace=` did and whose leaf
 starts its name (`x.by_<grain>__p<hash>`). No leaf keeps the readable name `namespace=` gave the
-table, which joins its parts with `__`, so the table is renamed: it is rebuilt once under the new
-name, and the old one is dropped once the new one serves. A `#(rollup)` with no
+table, which joins its parts with `__`, so the table is renamed and rebuilt once under the new
+name, and the auto-run that rebuilds it, or a later one, reclaims the old one under
+[the rename rule](materialization.md#the-rename-rule): a host-instructed run never does, and none
+does while a run still in progress or a run of another serving line names the old table, or while a
+source the package serves may be at its name, or while another of the rule's guards holds. A
+`#(rollup)` with no
 `name=` takes its base's `name=` container. A query the rollup answers reports
 `servedBy.kind: "rollup"`.
 [preaggregation.md](preaggregation.md#rollup-materialization-v2) has the full list of rules.
