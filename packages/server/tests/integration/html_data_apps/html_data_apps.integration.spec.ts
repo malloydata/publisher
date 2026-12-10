@@ -486,7 +486,8 @@ describe("In-package HTML data apps (E2E)", () => {
       const reader = res.body!.getReader();
       const { value } = await reader.read();
       const chunk = new TextDecoder().decode(value);
-      expect(chunk).toContain("event: hello");
+      // The id is the package's change count: none sent here yet.
+      expect(chunk).toContain("event: hello\nid: 0\ndata: connected\n\n");
       expect(chunk).toContain("event: mode");
 
       await reader.cancel();

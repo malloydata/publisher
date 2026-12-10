@@ -17,7 +17,9 @@ import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import {
    coalescedReloads,
    ignoredByWatch,
+   liveReloadEventData,
    WatchModeController,
+   type WatchedChange,
    watchedPackageOf,
 } from "./watch-mode.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
@@ -202,6 +204,7 @@ describe("live reload of what a package's workflows serve", () => {
       const watched = [SET, "wf/instructions.md"];
       const reloaded: string[] = [];
       const announced: string[] = [];
+      const changes: WatchedChange[] = [];
       const waiting = new Map<string, () => void>();
       /** Resolves once the controller has announced `file`, which it does after any recompile the file calls for. */
       const announcedFile = (file: string) =>
@@ -230,6 +233,9 @@ describe("live reload of what a package's workflows serve", () => {
             getEnvironment: async () => environment,
          }),
       );
+      controller.events.on("env/pkg", (change: WatchedChange) => {
+         changes.push(change);
+      });
       controller.events.on(
          "env/pkg",
          ({ path: file, kind }: { path: string; kind: string }) => {
@@ -257,7 +263,7 @@ describe("live reload of what a package's workflows serve", () => {
          resaves += (await writeUntil(file, content, () => done)) - 1;
          await announcedNow;
       };
-      return { reloaded, announced, announcedFile, save };
+      return { reloaded, announced, changes, announcedFile, save };
    }
 
    let probes = 0;
@@ -372,6 +378,30 @@ describe("live reload of what a package's workflows serve", () => {
       await save(sentinel, "source: s is duckdb.sql('select 1')");
       await save(inSet, "print(1)");
       expectSaves({ reloaded, announced }, [sentinel, inSet]);
+   }, 10_000);
+
+   it("names each change by its path in the package, which the live-reload event carries", async () => {
+      const { changes, save } = await watchPackage();
+      fs.mkdirSync(path.join(envDir, "pkg", "public"), { recursive: true });
+      await watcherSettled();
+      await save(
+         path.join(envDir, "pkg", "public", "tour-progress.json"),
+         "{}",
+      );
+      const sentinel = await sentinelSaved(save);
+      const saved = changes.filter((c) => c.kind !== "unlink");
+      expect([...new Set(saved.map((c) => c.packagePath))]).toEqual([
+         "public/tour-progress.json",
+         "scripts/sentinel.malloy",
+      ]);
+      expect(saved.at(-1)!.path).toBe(sentinel);
+      expect(liveReloadEventData(saved[0]!)).toBe(
+         '{"paths":["public/tour-progress.json"]}',
+      );
+      // The count the live-reload stream sends as each event's id: one per
+      // change sent for this package, and none for another.
+      expect(controller!.changeCount("env/pkg")).toBe(changes.length);
+      expect(controller!.changeCount("env/other")).toBe(0);
    }, 10_000);
 
    it("recompiles the package for its own publisher.json, which declares the workflows, and for one that appears at a set's root, which refuses them", async () => {

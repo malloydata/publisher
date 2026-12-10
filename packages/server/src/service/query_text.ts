@@ -69,14 +69,44 @@ export function extractRunTargetSourceName(query?: string): string | undefined {
  * any statement (`source`, `query`, …) as a run target.
  */
 export function extractRunTargetSourceNames(query?: string): string[] {
+   return extractRunTargets(query).map((target) => target.name);
+}
+
+/** A run target, as {@link extractRunTargets} reads it. */
+export interface RunTarget {
+   /** The name the target opens with. */
+   name: string;
+   /**
+    * Whether the name opens a connection call, `name.table(` or `name.sql(`,
+    * so it names a connection rather than a source.
+    */
+   connectionCall: boolean;
+}
+
+/**
+ * {@link extractRunTargetSourceNames}, with whether each target opens a
+ * connection call. The call is read from the tokens right after the name, on
+ * the text with comments and strings blanked, so a comment or a string that
+ * spells `name.table(` elsewhere cannot make a name read as a connection.
+ */
+export function extractRunTargets(query?: string): RunTarget[] {
    if (!query) return [];
    const tokens = tokenize(stripMalloyCommentsAndLiterals(query));
-   const targets: string[] = [];
+   const targets: RunTarget[] = [];
    for (let k = 0; k + 1 < tokens.count; k++) {
       if (!isWord(tokens, k, "run") || !textIs(tokens, k + 1, ":")) continue;
       let j = k + 2;
       while (textIs(tokens, j, "(") && tokens.kind[j] === PUNCT) j++;
-      if (isName(tokens, j)) targets.push(textOf(tokens, j));
+      if (isName(tokens, j)) {
+         targets.push({
+            name: textOf(tokens, j),
+            connectionCall:
+               isPunct(tokens, j + 1, ".") &&
+               (isWord(tokens, j + 2, "table") ||
+                  isWord(tokens, j + 2, "sql")) &&
+               isPunct(tokens, j + 3, "("),
+         });
+      }
    }
    if (targets.length > 0) return targets;
    for (let k = 0; k + 2 < tokens.count; k++) {
@@ -87,7 +117,7 @@ export function extractRunTargetSourceNames(query?: string): string[] {
          tokens.start[k + 2] === tokens.start[k + 1] + 1 &&
          opensLine(tokens, k)
       ) {
-         return [textOf(tokens, k)];
+         return [{ name: textOf(tokens, k), connectionCall: false }];
       }
    }
    return [];
