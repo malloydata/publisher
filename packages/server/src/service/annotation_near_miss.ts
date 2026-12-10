@@ -50,6 +50,7 @@ import type {
    StructDef,
 } from "@malloydata/malloy";
 import {
+   Annotations,
    expressionIsAggregate,
    expressionIsAnalytic,
    isSourceDef,
@@ -98,7 +99,7 @@ import {
    QUERY_METADATA_INVALID_CODE,
    queryMetadataValueProblem,
 } from "./materialization/domain/query_metadata_group";
-import { parseBounded, routeGroup } from "./motly";
+import { parseRouteTag, routeGroup } from "./motly";
 import { readColumnNote } from "./column_note";
 import { DBMETA_CONNECTION_NOTE_URL, dbmetaNoteFindings } from "./dbmeta_note";
 import {
@@ -754,6 +755,12 @@ function oldKeyFormFindingsByNote(
    });
 }
 
+/** Where a note scanned without a location is read: nowhere. */
+const NO_LOCATION: DocumentLocation = {
+   url: "",
+   range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+};
+
 /** The routes whose notes write a `query_metadata` group a reader reads. */
 const QUERY_METADATA_ROUTES: ReadonlySet<string> = new Set([
    "@",
@@ -799,7 +806,23 @@ function typedQueryMetadataFindings(
          payloadOfNote(n.text).replace(/\|##?\s*$/, ""),
       );
       if (!payloads.some((p) => p.includes("query_metadata"))) continue;
-      const { tag } = parseBounded(payloads.map((p) => `# ${p}`));
+      // Merged as the route's reader merges them (`parseRouteTag`), which
+      // reads each note's location: a note scanned without one is read at
+      // none.
+      let tag;
+      try {
+         tag = parseRouteTag(
+            new Annotations({
+               notes: own.map((n) => ({
+                  text: n.text,
+                  at: n.at ?? NO_LOCATION,
+               })),
+            } as unknown as ConstructorParameters<typeof Annotations>[0]),
+            route,
+         ).tag;
+      } catch {
+         continue;
+      }
       for (const property of invalidQueryMetadataProperties(
          routeGroup(tag, "query_metadata"),
       )) {
