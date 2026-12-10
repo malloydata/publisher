@@ -510,6 +510,30 @@ export function oldKeyForms(note: {
    }
 }
 
+/**
+ * The note, of `payloads` in order, that last writes
+ * `query_metadata.<property>` (as MOTLY reads each one: the dotted, spaced
+ * and block forms alike), with the typed-value form it writes there, if any
+ * (its line within that note, and the value to write). Undefined when no
+ * note writes it.
+ */
+export function lastQueryMetadataWrite(
+   payloads: readonly string[],
+   property: string,
+): { index: number; form?: OldKeyForm } | undefined {
+   for (let index = payloads.length - 1; index >= 0; index--) {
+      const read = readNote(payloads[index]);
+      const writes = read?.assignments.filter(
+         (a) => a.path[0] === "query_metadata" && a.path[1] === property,
+      );
+      if (!writes?.length) continue;
+      const last = writes[writes.length - 1];
+      const form = invalidQueryMetadata(last);
+      return { index, ...(form ? { form } : {}) };
+   }
+   return undefined;
+}
+
 /** One old form as a load failure's message. */
 export function oldKeyFormMessage(form: OldKeyForm): string {
    return `\`${form.written}\` is an old key form, which no longer loads`;

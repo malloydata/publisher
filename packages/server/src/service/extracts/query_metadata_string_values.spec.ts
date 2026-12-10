@@ -185,11 +185,86 @@ describe("a query_metadata value that is not a string", () => {
          ).toEqual([
             'm.malloy line 3: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="true"`. [query-metadata-invalid]',
          ]);
+         // Read as MOTLY reads it, never as text.
+         const TEAM = (line: number, value = '"42"') =>
+            `m.malloy line ${line}: \`query_metadata.team\` must be a plain name with a string value; write \`query_metadata.team=${value}\`. [query-metadata-invalid]`;
+         for (const [notes, lines] of [
+            // The same typed value twice: still in effect.
+            [
+               '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.team=42',
+               [TEAM(2)],
+            ],
+            // A string that holds the text of an assignment sets nothing.
+            [
+               '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.note=" query_metadata.team=1"',
+               [TEAM(2)],
+            ],
+            // Deleted, then set again typed: MOTLY keeps the deletion (the
+            // deleted-key-reset warning says so), so no reader reads it.
+            [
+               '#(materialize) name="ds.x" query_metadata.team=42 -query_metadata.team query_metadata.team=@true',
+               [],
+            ],
+            // The spaced form, then a string.
+            [
+               '#(materialize) name="ds.x" query_metadata.team = 42\n#(materialize) query_metadata.team="ok"',
+               [],
+            ],
+            // The block form, then a string, in one note and in a later one.
+            [
+               '#(materialize) name="ds.x" query_metadata { team=42 } query_metadata.team="ok"',
+               [],
+            ],
+            [
+               '#(materialize) name="ds.x" query_metadata.team=42\n#(materialize) query_metadata { team="ok" }',
+               [],
+            ],
+            // The block form typed, in effect, placed at its line.
+            [
+               '#(materialize) name="ds.x" query_metadata { team=42 }',
+               [TEAM(2)],
+            ],
+         ] as const) {
+            expect([notes, await gateLines(notes)]).toEqual([
+               notes,
+               [...lines],
+            ]);
+         }
+         // `##` and `#@ persist` alike.
+         const modelLines = async (text: string) => {
+            const pkg = await packages.create({ "m.malloy": text });
+            const plan = await compilePackageBuildPlan(pkg);
+            return plan.modelGateLines?.nearMiss ?? [];
+         };
+         for (const [text, lines] of [
+            [
+               '## query_metadata.team=42 query_metadata.team=42\nsource: o is duckdb.sql("SELECT 1 AS a")\n',
+               [TEAM(1)],
+            ],
+            [
+               '## query_metadata.team=42 query_metadata.note=" query_metadata.team=1"\nsource: o is duckdb.sql("SELECT 1 AS a")\n',
+               [TEAM(1)],
+            ],
+            [
+               '## query_metadata.team = 42\n## query_metadata.team="ok"\nsource: o is duckdb.sql("SELECT 1 AS a")\n',
+               [],
+            ],
+            [
+               '##! experimental.persistence\n#@ persist query_metadata.team=42 query_metadata.team=42\nsource: o is duckdb.sql("SELECT 1 AS a") -> { select: a }\n',
+               [TEAM(2)],
+            ],
+            [
+               '##! experimental.persistence\n#@ persist query_metadata { team=42 }\n#@ query_metadata.team="ok"\nsource: o is duckdb.sql("SELECT 1 AS a") -> { select: a }\n',
+               [],
+            ],
+         ] as const) {
+            expect([text, await modelLines(text)]).toEqual([text, [...lines]]);
+         }
       } finally {
          restore();
          await packages.cleanup();
       }
-   });
+   }, 60_000);
 
    it("still reads a quoted or bare-word value as the string it is", async () => {
       expect(
@@ -234,6 +309,55 @@ describe("a query_metadata value that is not a string", () => {
          ]);
       }
    });
+
+   it("places a typed #(extract) value at the note that writes the value in effect, read as MOTLY reads it", async () => {
+      const team = (line: number, value: string) => [
+         "query-metadata-invalid",
+         line,
+         `#(extract) on orders: \`query_metadata.team\` must be a plain name with a string value; write \`query_metadata.team=${value}\``,
+      ];
+      for (const [notes, findings] of [
+         // Set again typed in a later note: the later one.
+         [
+            '#(extract) into="credible.orders" query_metadata.team=42\n#(extract) query_metadata.team=@true',
+            [team(1, '"true"')],
+         ],
+         // The same typed value twice.
+         [
+            '#(extract) into="credible.orders" query_metadata.team=42 query_metadata.team=42',
+            [team(0, '"42"')],
+         ],
+         // A string holding an assignment's text sets nothing.
+         [
+            '#(extract) into="credible.orders" query_metadata.team=42 query_metadata.note=" query_metadata.team=1"',
+            [team(0, '"42"')],
+         ],
+         // Deleted, then set again typed: MOTLY keeps the deletion.
+         [
+            '#(extract) into="credible.orders" query_metadata.team=42 -query_metadata.team query_metadata.team=@true',
+            [],
+         ],
+         // Spaced and block forms, set again to a string: nothing.
+         [
+            '#(extract) into="credible.orders" query_metadata.team = 42\n#(extract) query_metadata.team="ok"',
+            [],
+         ],
+         [
+            '#(extract) into="credible.orders" query_metadata { team=42 } query_metadata.team="ok"',
+            [],
+         ],
+         [
+            '#(extract) into="credible.orders" query_metadata.team=42\n#(extract) query_metadata { team="ok" }',
+            [],
+         ],
+      ] as const) {
+         const s = await scan(notes);
+         expect([
+            notes,
+            s.findings.map((f) => [f.code, f.line, f.message]),
+         ]).toEqual([notes, findings.map((f) => [...f])]);
+      }
+   }, 60_000);
 
    it("refuses a storage= declaration rewritten to an extract the same way", async () => {
       for (const note of [

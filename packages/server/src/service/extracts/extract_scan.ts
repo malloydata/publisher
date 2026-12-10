@@ -61,7 +61,7 @@ import {
    writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
-import { oldKeyForms } from "../old_key_forms";
+import { lastQueryMetadataWrite } from "../old_key_forms";
 import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
@@ -1143,10 +1143,12 @@ function windowOfNotes(
 }
 
 /**
- * The typed `query_metadata.<property>` value in effect on `def`'s
- * `#(extract)` notes, the one `message` (the declaration's finding) names:
- * the last that sets it, as the near-miss scan reads it (old_key_forms.ts),
- * with its 0-based line in the file and the value to write in its place.
+ * Where the typed `query_metadata.<property>` value in effect on `def`'s
+ * `#(extract)` notes, the one `message` (the declaration's finding) names,
+ * is written: the note that last writes it, as MOTLY reads each one
+ * (old_key_forms.ts), with its 0-based line in the file and the value to
+ * write in its place. Undefined, so the finding keeps the declaration's
+ * placement, when no note's own parse says.
  */
 function typedQueryMetadataForm(
    def: Pick<Definition, "blockNotes" | "notes">,
@@ -1154,22 +1156,18 @@ function typedQueryMetadataForm(
 ): { line: number; rewrite: string } | undefined {
    const property = /`query_metadata\.([^`]+)`/.exec(message)?.[1];
    if (property === undefined) return undefined;
-   const names = (written: string) =>
-      written.startsWith(`query_metadata.${property}=`) ||
-      written.startsWith(`query_metadata.${property}.`);
-   let found: { line: number; rewrite: string } | undefined;
-   for (const note of [...def.blockNotes, ...def.notes]) {
-      if (routeOfNote(note.text.trimStart()) !== EXTRACT_ROUTE) continue;
-      for (const form of oldKeyForms({
-         route: EXTRACT_ROUTE,
-         payload: payloadOfNote(note.text),
-      })) {
-         if (form.code === QUERY_METADATA_INVALID_CODE && names(form.written)) {
-            found = { line: note.line + form.line, rewrite: form.rewrite };
-         }
-      }
-   }
-   return found;
+   const notes = [...def.blockNotes, ...def.notes].filter(
+      (note) => routeOfNote(note.text.trimStart()) === EXTRACT_ROUTE,
+   );
+   const written = lastQueryMetadataWrite(
+      notes.map((note) => payloadOfNote(note.text)),
+      property,
+   );
+   if (!written?.form) return undefined;
+   return {
+      line: notes[written.index].line + written.form.line,
+      rewrite: written.form.rewrite,
+   };
 }
 
 /** The `#(extract)` tag on a definition's notes, as Malloy merges the route. */
