@@ -9944,7 +9944,7 @@ components:
       properties:
         query:
           type: string
-          description:
+          description: >-
             Query string to execute on the model. If the query parameter is
             set, `sourceName` and `queryName` must be empty: ad-hoc text names
             its own source and view, and a request carrying either beside it
@@ -14330,7 +14330,7 @@ components:
             produced.
         physicalTableName:
           type: string
-          description:
+          description: >-
             Logical, fully-qualified (but unquoted) table name to create — an
             optional dialect container path plus the table name, e.g.
             `mydataset.engaged_events_<sourceEntityId>_v0`. The publisher dialect-quotes
