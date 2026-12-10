@@ -98,10 +98,12 @@ For each `{connection, handle}` a load resolves, the first match wins:
 
 A package's own provider comes before the environment because it is the author's explicit choice
 inside the package. The environment binds what no package provides, which is how a dev environment
-swaps a production table for a sample. Environment bindings are for handles no package provides.
-An environment binding of a handle the package provides is a load warning, not an error: it is
-visible configuration drift, and the package's readers keep reading what the package wrote. The
-warning is also listed on the package's inputs.
+swaps a production table for a sample. Environment bindings are for handles no package provides:
+an environment binding on a handle the package provides is a load error,
+`load-virtual-source-bound-twice`, naming the handle and both suppliers. If the binding is added
+after the package loaded, the package keeps serving its current model, and its next reload or
+publish fails and shows as stale in `/status` `loadErrors`, as every failed reload does. The fix is
+to remove the environment binding or drop the package's provider.
 
 **Cross-package references are not supported; they are on ice.** No step resolves a handle to
 another package's provider. So publishing one package can never redirect another package's readers:
@@ -142,12 +144,14 @@ the same question and shares the codes. Each finding carries `detail.provider`:
 | Code | When |
 | --- | --- |
 | `load-virtual-source-unbound` | no step resolves the handle |
+| `load-virtual-source-bound-twice` | the package provides the handle and the environment binds it too ([§3](#3-one-resolution-order)); the finding names the handle and both suppliers |
 | `load-table-missing` | the input names a relation that does not exist (`detail.virtualName`) |
 | `load-table-unreadable`, `load-connection-unavailable` | the relation, or its connection, cannot be read at load |
 | `load-type-field-missing` | a field the type declares is absent from the relation |
 | `load-type-field-mismatch` | the field is present with another type, or with a precision `number` would lose (a bigint, a decimal beyond 2^53), until Malloy carries integer types |
 
-A failed input refuses the sources that read its handle, and the rest of the package serves. A dbt
+A failed input refuses the sources that read its handle, and the rest of the package serves. The
+exception is `load-virtual-source-bound-twice`, a configuration conflict, which fails the load. A dbt
 input reports these codes with `detail.provider: "dbt"`. Provider codes (`dbt-*`, `ingest-*`,
 `extract-*`) cover only a provider's own declaration and build failures. A fixture has two checks:
 `fixture-*` reports a fixture file checked against its type on its own, when it is captured or
@@ -203,10 +207,12 @@ Each plan that uses this rule waits on the same Malloy work:
 
 Decided:
 
-1. **A package's own provider comes before the environment** (steps 2 and 3). An environment
-   binding of a handle the package provides is a load warning, not an error: visible configuration
-   drift, while the package's readers keep reading what the package wrote. Environment bindings are
-   for handles no package provides.
+1. **A package's own provider comes before the environment** (steps 2 and 3), and the two never
+   supply one handle: an environment binding on a handle the package provides is a load error,
+   `load-virtual-source-bound-twice`, naming the handle and both suppliers. If the binding is added
+   after the package loaded, the package keeps serving its current model, and its next reload or
+   publish fails and shows as stale in `/status` `loadErrors`, as every failed reload does. The fix is
+   to remove the environment binding or drop the package's provider.
 2. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
    column hints, so the table is created in the declared types from the first run, and a field
    declared `string` lands as a string. Two guards: the sync sets dlt's schema contract to
@@ -224,7 +230,5 @@ Decided:
    of wrong answer. The cost: when Malloy is fixed, switching back is a column-type change, so the
    table needs a rebuild or a migration; until then a join to an integer id needs a cast.
 
-Open:
-
-5. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
-   for the annotation pass.
+No design item is open. Pending elsewhere: freshness and schedule keys on providers, and which
+checks subscribe to "new data arrived", wait for the annotation pass.
