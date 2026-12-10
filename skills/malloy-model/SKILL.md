@@ -225,7 +225,7 @@ A given is **declared bare** but **referenced with a `$` sigil** in expressions 
 | A value every query must supply (the primary key is only unique within it, or the table is too big to scan whole) | a given with **no default**, e.g. `given: EVENT_DATE :: date` and `where: event_date = $EVENT_DATE`. A query that omits it fails with "Given 'EVENT_DATE' has no value and no default".                           | `#(filter) ... required`                              |
 | A row filter the system applies, not the caller                                                                   | `#(access_filter) org_id in $ORG_IDS`, with `ORG_IDS` set by a trusted tier (see the trust caveat below)                                                                                                          | `#(filter) ... implicit`                              |
 
-- **Across files, a given travels by name.** A file that imports another reaches a given only by importing it: a whole-file `import "x.malloy"` brings every given `x.malloy` declares, and a selective `import { src } from "x.malloy"` brings only what it names. The source still compiles either way, because Malloy carries the declaration underneath, but a caller can set only a given the entry model has in scope. In a package curated with `index.malloy`, that means `index.malloy` imports the declaring file whole or names the given in its selective import. Imports don't chain: a given the declaring file itself imports from elsewhere has to reach `index.malloy` too.
+- **Across files, a given travels by name.** A file that imports another reaches a given only by importing it: a whole-file `import "x.malloy"` brings every given `x.malloy` declares, and a selective `import { src } from "x.malloy"` brings only what it names. The source still compiles either way, because Malloy carries the declaration underneath, but a caller can set only a given the entry model has in scope. So `index.malloy` imports the declaring file whole or names the given. Imports chain only through an export, for givens or sources: `export { species }` in `index.malloy` needs `import "species.malloy"` there (or a file that exports `species`), or fails with `Cannot export 'species': no such definition above this statement`.
 
 Givens are also the substrate for access control - see "Access Control: `#(authorize)` and `#(access_filter)`" below.
 
@@ -349,10 +349,4 @@ Step complete. Output: base source files (`.malloy`, one per table) and joined s
 
 ## De-identified surfaces (Safe Harbor)
 
-A surface a policy calls de-identified (HIPAA Safe Harbor, 45 CFR 164.514(b)) reads its patient and its dates through sources that declare the reductions once, never through hand-made copies on each surface:
-
-- every date directly related to a person reduced to its year (`year(BIRTHDATE)`);
-- age capped: `pick 90 when <age> > 89 else <age>`;
-- geography reduced to the state and a three-digit ZIP, reporting the small-population three-digit areas as `'000'` by joining a list of them kept as data, not prose.
-
-Classify each derivation (`#(classification) "phi.quasi_identifier"` for a year or a three-digit ZIP), keep identifiers internal on the de-identified source, and give the surface a `#(carries)` that omits the identifier class, so a join that brings one back refuses the load. `examples/clinical-records/deidentify.malloy` is the worked version.
+A surface a policy calls de-identified (dates to years, ages capped at 90, three-digit ZIPs, and the classes and `#(carries)` that hold it there): `reference/de-identified-surfaces.md`.

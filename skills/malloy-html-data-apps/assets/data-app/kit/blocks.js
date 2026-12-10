@@ -6,7 +6,7 @@
 // loading, empty and error to itself, and draws again in place when the state changes. Every chart in one does
 // something when clicked: it filters the app, opens an entity's page, or zooms the period.
 
-import { h, prose, asText, query, reason, answered, modelDocs, servedTables, builtTables, host } from './core.js'
+import { h, prose, asText, query, reason, answeredFor, modelDocs, servedTables, builtTables, host } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as F from './format.js'
@@ -30,13 +30,25 @@ export function nextEpoch() {
   epoch++
   io.disconnect()
 }
+/** Whether a failed query was refused by the model's access rules rather than broken. */
+const refused = (err) => err?.status === 403 || (err?.response?.problems || []).some((p) => p?.code === 'field-not-accessible')
+
+// Blocks load as they near the screen, unless every block is wanted now (?check=1 reads them all).
+let eager = false
 export function observe(root) {
-  root.querySelectorAll('.block').forEach((c) => c.__load && !c.__loaded && io.observe(c))
+  root.querySelectorAll('.block').forEach((c) => c.__load && !c.__loaded && (eager ? c.__load() : io.observe(c)))
 }
-/** body[data-ready="true"] once every block on the page has drawn or failed and nothing marked data-pending waits. */
+/** Load every block on the page now, and every block a later page draws, rather than as each scrolls into view. */
+export function loadAll(root) {
+  eager = true
+  io.disconnect()
+  observe(root)
+}
+/** body[data-ready="true"] once every block on the page has drawn, failed or been refused, and nothing marked
+ *  data-pending waits. */
 export function markReady() {
   const blocks = [...document.querySelectorAll('#main .block')]
-  const settled = blocks.every((c) => (c.dataset.loaded || c.querySelector('.state--error')) && !c.classList.contains('is-updating'))
+  const settled = blocks.every((c) => (c.dataset.loaded || c.querySelector('.state--error, .state--locked')) && !c.classList.contains('is-updating'))
   if (settled && !document.querySelector('#main [data-pending]')) document.body.dataset.ready = 'true'
 }
 
@@ -134,6 +146,12 @@ export function block(spec) {
     function fail(err) {
       body.style.minHeight = ''
       setTitle(null)
+      // A refusal by the model's access rules is not a failure: the viewer may not see this block (a 403 from a gate,
+      // or a field the source keeps private). Said calmly, in Publisher's words, and kept apart from a block that broke.
+      if (refused(err)) {
+        body.replaceChildren(h('div', { class: 'state state--locked', role: 'note' }, h('strong', { text: 'Not available to you' }), h('span', { text: reason(err) })))
+        return
+      }
       body.replaceChildren(h('div', { class: 'state state--error', text: `Could not load: ${reason(err)}` }))
       console.error(`[${s.kicker}]`, err)
     }
@@ -201,7 +219,7 @@ function howMade(spec, qs, results, said = '') {
   })
   // Where the answer came from: the table Publisher says answered each query (its path report), described from the
   // package's build plan: a rollup with its grain and measures, a stored copy, or the raw data just now.
-  const seen = qs.map((q) => answered.get(q)).filter(Boolean)
+  const seen = qs.map((q) => answeredFor(q)).filter(Boolean)
   const where = h('p', { class: 'back__where' })
   const fresh = S.dated() ? `The data runs to ${P.longDate(S.known.span.last)}.` : ''
   const kinds = seen.map((a) => a.path?.servedBy?.kind || (a.servedFrom ? 'materialized' : 'live'))
@@ -241,7 +259,7 @@ function howMade(spec, qs, results, said = '') {
     deep.append(...qs.map((q, i) => {
       const rows = flatRows(results[i] || [])
       const cols = rows.length ? Object.keys(rows[0]) : []
-      const a = answered.get(q)
+      const a = answeredFor(q)
       const sb = a?.path?.servedBy
       const skipped = (a?.path?.considered || []).filter((c) => c.outcome !== 'used').map((c) => `${c.kind} skipped: ${c.reason}${c.detail ? ` (${c.detail})` : ''}`)
       return h('div', { class: 'back__query' },

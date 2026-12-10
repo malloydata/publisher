@@ -420,6 +420,26 @@ run: daily -> { select: total }
       ).toThrow(/`\(failed\)` is meaningless on a refused build/);
    });
 
+   // A run that succeeds records no reason, so `cites:` on it would match
+   // nothing and the step would pass whatever the run said.
+   it("rejects cites: on a build that is not refused", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a\n\ncites: nope\n`,
+            "t",
+         ),
+      ).toThrow(/`cites:` reads a refusal/);
+      const refused = parseMarkdownForTest(
+         `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a\n\ncites: nope\n`,
+         "t",
+      );
+      expect(refused.steps[0]).toMatchObject({
+         kind: "orchestratedBuild",
+         refused: true,
+         cites: "nope",
+      });
+   });
+
    // The two headers almost share a prefix, and they do opposite things: one
    // asserts a collection in the plan and runs nothing, the other runs a build and
    // demands it fail. Pinned because the parse order is what keeps them apart.

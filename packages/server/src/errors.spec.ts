@@ -24,6 +24,7 @@ import {
    databaseAccessFailure,
    isConnectionFailure,
    isCredentialRejection,
+   snowflakeObjectMissing,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
@@ -38,6 +39,7 @@ import {
    ServiceUnavailableError,
    SkillNotFoundError,
 } from "./errors";
+import { snowflakeServerError } from "./test_helpers/fake_snowflake";
 
 describe("internalErrorToHttpError", () => {
    it("maps ConnectionAuthError to 424 with a fixed message and no driver text", () => {
@@ -1008,6 +1010,115 @@ describe("statementRejection", () => {
    });
 });
 
+describe("snowflakeObjectMissing", () => {
+   // Built by the Snowflake SDK's own constructor, from the code, sqlState and
+   // wording a role without USAGE on a schema gets back from DESCRIBE TABLE.
+   const missingSchema = () =>
+      snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+      );
+
+   it("answers 404 TABLE_NOT_FOUND, naming the object but not the role", () => {
+      const classified = snowflakeObjectMissing(missingSchema());
+      expect(classified).toBeInstanceOf(TableNotFoundError);
+      expect(internalErrorToHttpError(classified!)).toEqual({
+         status: 404,
+         json: {
+            code: 404,
+            message:
+               "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+            reason: "TABLE_NOT_FOUND",
+         },
+      });
+   });
+
+   it("never passes on Snowflake's own text, which can name the role", () => {
+      const error = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized. Your primary role ANALYST_RO must have USAGE on it.",
+      );
+      const message = snowflakeObjectMissing(error)?.message;
+      expect(message).toBe(
+         "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+      );
+      expect(message).not.toContain("ANALYST_RO");
+   });
+
+   it("follows the cause chain a wrapper puts it behind", () => {
+      const wrapped = new Error("Failed to get tables", {
+         cause: missingSchema(),
+      });
+      expect(snowflakeObjectMissing(wrapped)).toBeInstanceOf(
+         TableNotFoundError,
+      );
+   });
+
+   it("leaves the connection's own database or schema to the 5xx that pages", () => {
+      const missingDatabase = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nDatabase 'SALES_DB' does not exist or not authorized.",
+      );
+      const bareSchema = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'FINANCE' does not exist or not authorized.",
+      );
+      // Compared without case: an unquoted name in the config resolves upper.
+      const home = { database: "sales_db", schema: "finance" };
+      expect(snowflakeObjectMissing(missingDatabase, home)).toBeUndefined();
+      expect(snowflakeObjectMissing(missingSchema(), home)).toBeUndefined();
+      expect(snowflakeObjectMissing(bareSchema, home)).toBeUndefined();
+   });
+
+   it("keeps a dot inside a quoted schema name as part of the name", () => {
+      const quoted = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.\"FINANCE.EU\"' does not exist or not authorized.",
+      );
+      expect(
+         snowflakeObjectMissing(quoted, {
+            database: "SALES_DB",
+            schema: '"FINANCE.EU"',
+         }),
+      ).toBeUndefined();
+      expect(
+         snowflakeObjectMissing(quoted, { database: "SALES_DB", schema: "EU" }),
+      ).toBeInstanceOf(TableNotFoundError);
+   });
+
+   it("still answers 404 for a schema other than the connection's own", () => {
+      for (const home of [
+         undefined,
+         { database: "SALES_DB", schema: "MARKETING" },
+         { database: "OTHER_DB", schema: "FINANCE" },
+         // A connection that names no schema reads Snowflake's implicit
+         // PUBLIC, which is not treated as home.
+         { database: "SALES_DB" },
+         { database: null, schema: null },
+      ]) {
+         expect(snowflakeObjectMissing(missingSchema(), home)).toBeInstanceOf(
+            TableNotFoundError,
+         );
+      }
+   });
+
+   it("leaves Snowflake's other compilation errors alone", () => {
+      // 001003 is a syntax error: the same type and family, but nothing is
+      // missing.
+      const syntax = snowflakeServerError(
+         "001003",
+         "42000",
+         "SQL compilation error:\nsyntax error line 1 at position 7 unexpected 'FORM'.",
+      );
+      expect(snowflakeObjectMissing(syntax)).toBeUndefined();
+   });
+});
+
 describe("databaseBusyMarker", () => {
    it("names a database that had no room for a read, in each form a driver reports it", () => {
       for (const message of [
@@ -1057,6 +1168,9 @@ describe("databaseBusyMarker", () => {
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
          `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+         // An error's string form, as a driver that keeps only the text gives it.
+         "Error: Too many connections",
+         "Error fetching schema for etl.persons: Error: out of shared memory",
       ]) {
          expect(databaseBusyMarker(message)).toBeDefined();
       }
@@ -1089,6 +1203,7 @@ describe("databaseRefusedRead", () => {
          "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
          "Error fetching schema for etl.persons: (EMAXCONNSESSION) max clients reached",
          "Connection terminated unexpectedly",
+         "Error: sorry, too many clients already",
       ]) {
          expect(databaseRefusedRead(message)).toBe(true);
       }

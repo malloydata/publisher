@@ -356,7 +356,7 @@ describe("RollupVariantServe (a table altered outside its build)", () => {
             .filter(
                (call) =>
                   (call.args as unknown as [string])[0] ===
-                  "A #(rollup) rollup variant did not compile",
+                  "A #(rollup) rollup variant did not compile; the query is answered live",
             );
          expect(compileWarnings.length).toBe(1);
       } finally {
