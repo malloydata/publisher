@@ -647,10 +647,14 @@ from the first run; a field the type declares `string` lands as a string. Ingest
 Hinting only where dlt's own type is wider was rejected: the table's types would then depend on the
 first batch.
 
-**Ingest and integer ids: open.** The load refuses a field declared `number` over a
-bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
-Applied to ingest, a sync's integer ids are declared `string` until Malloy carries integer types,
-as `order_id` is above. The alternative exempts ingest from that rule until then.
+**Ingest and integer ids** (decided). The load refuses a field declared `number` over a bigint,
+which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
+Until Malloy carries integers exactly, an integer id from an ingest that may exceed 2^53 is
+declared `string`, as `order_id` is above, and with the column hints it lands as a string. A
+string loses nothing for an id, which is compared and joined, never added, and a silently wrong id
+is the worst kind of wrong answer. The cost: switching back once Malloy is fixed is a column-type
+change, so the table needs a rebuild or a migration, and until then a join to an integer id needs
+a cast.
 
 ### The binding checks
 

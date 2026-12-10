@@ -218,10 +218,13 @@ Decided:
    resolution step and no spelling exists for one. A contracts package shared across packages waits
    with them.
 
+4. **Integer ids from an ingest are declared `string`** until Malloy carries integers exactly, when
+   they may exceed 2^53. With the column hints above, they land as strings. A string loses nothing
+   for an id, which is compared and joined, never added, and a silently wrong id is the worst kind
+   of wrong answer. The cost: when Malloy is fixed, switching back is a column-type change, so the
+   table needs a rebuild or a migration; until then a join to an integer id needs a cast.
+
 Open:
 
-4. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
-   `string` until Malloy carries integer types, or the load refuses it. The alternative exempts
-   ingest until then.
 5. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
    for the annotation pass.
