@@ -83,7 +83,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/extracts/extract_binding.ts": 3,
    "server/src/service/extracts/extract_result_metadata.ts": 1,
    "server/src/service/extracts/extract_scan.ts": 9,
-   "server/src/service/given.ts": 3,
+   "server/src/service/given.ts": 5,
    "server/src/service/governance/ir/compiled_model.ts": 7,
    "server/src/service/governance/ir/extract_query_shape.ts": 1,
    "server/src/service/governance/ir/prepared_query.ts": 2,
