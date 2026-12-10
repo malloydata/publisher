@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  triesBand, qualityOverTime, pointLabel, repairMarks, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints } from './words.js'
+  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -787,11 +787,12 @@ test('every page leads with its result, and the rest is summary cards or folds u
     assert.ok(b.slice(first, first + 40).includes(lead), `${page} leads with ${lead}`)
     assert.ok(b.indexOf('detail(') > first, `${page} folds the rest under More detail`)
   }
-  // Quality and Latency: the chart over time first, then the newest result, then a card per detail page.
-  for (const [page, kind, lead, cards] of [['qualityPage', 'quality', 'qualityLeadBlock', 'qualityCards'], ['latencyPage', 'latency', 'latencyResultBlock', 'latencyCards']]) {
+  // Quality and Latency: the chart over time, with its list of improve runs, then a card per detail page. One run's
+  // before and after lives on that run's candidate page, never here, so the page does not pick a run for the reader.
+  for (const [page, kind, cards] of [['qualityPage', 'quality', 'qualityCards'], ['latencyPage', 'latency', 'latencyCards']]) {
     const b = body(page)
     const first = b.indexOf('blocks(')
-    assert.ok(b.slice(first).startsWith(`blocks(overTimeBlock('${kind}'), ${lead}()`), `${page} leads with its chart over time, then ${lead}`)
+    assert.ok(b.slice(first).startsWith(`blocks(overTimeBlock('${kind}'))`), `${page} leads with its chart over time alone`)
     assert.ok(b.includes(`summaryCards(${cards}())`), `${page} shows its detail as cards`)
     assert.ok(!b.includes('detail('), `${page} has no endless More detail scroll`)
   }
@@ -1011,4 +1012,19 @@ test('the Overview compares the first measurement with the latest, and reads as 
 test('a set of tables is never "set of tabless"', () => {
   assert.equal(plural(21, 'set of tables', 'sets of tables'), '21 sets of tables')
   assert.equal(plural(1, 'set of tables', 'sets of tables'), '1 set of tables')
+})
+
+test('a repair is marked at its own run, and never on the first point, which every score already used', () => {
+  const pts = [{ at: '2026-12-10T05:46:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T07:00:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T15:29:00Z', workflow_run_id: 'r2' }, { at: '2026-12-10T16:00:00Z', workflow_run_id: 'r2' }]
+  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r2', n: 2 }, { what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r1', n: 1 }, { what: 'key_revised', on_day: '2026-12-09', n: 1 }])
+  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '2 keys repaired']])
+})
+
+test('a rate axis starts near the lowest score, so 84% to 98% is not a flat line', () => {
+  assert.equal(rateFloor([0.84, 0.98]), 0.7)
+  assert.equal(rateFloor([0.05, 0.5]), 0)
+  assert.deepEqual(rateTicks(0.7), [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1])
+  assert.deepEqual(rateTicks(0), [0, 0.25, 0.5, 0.75, 1])
+  assert.deepEqual([0, 1, 2].map((i) => xAnchor(i, 3)), ['start', 'middle', 'end'])
+  assert.equal(xAnchor(0, 1), 'middle')
 })

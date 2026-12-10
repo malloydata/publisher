@@ -1566,6 +1566,32 @@ export function repairMarks(events) {
   }
   return [...by.values()].map((m) => ({ ...m, text: `${plural(m.n, 'key')} repaired` }))
 }
+/**
+ * Where each repair mark goes on a quality chart: the first point of the workflow run the repair was made in, else
+ * the first point on or after its day. A mark on the chart's first point is dropped: every point was scored under
+ * that key, so it explains no change.
+ */
+export function placeRepairs(points, marks) {
+  const byRun = (m) => (m.workflow_run_id ? points.findIndex((p) => p.workflow_run_id === m.workflow_run_id) : -1)
+  const byDay = marksOn(points.map((p) => p.at), marks)
+  return marks.map((m, k) => ({ ...m, index: byRun(m) >= 0 ? byRun(m) : byDay[k]?.index ?? -1 }))
+    .filter((m) => m.index > 0).map(({ at, after, ...m }) => m)
+}
+/**
+ * The bottom of a rate chart's axis: a tenth below the lowest value, rounded down to a tenth, and never below 0. A
+ * score between 84% and 98% would be a flat line on a 0 to 100% axis. The axis says where it starts, so the cut is
+ * visible.
+ */
+export const rateFloor = (vals) => Math.max(0, Math.floor((Math.min(...vals) - 0.1) * 10) / 10)
+/** Rate ticks from the floor to 100%: steps of 5% when the axis spans at most 30%, else 10%, else 25%. */
+export function rateTicks(lo) {
+  const span = 1 - lo + 1e-9, step = span <= 0.3 + 2e-9 ? 0.05 : span <= 0.6 + 2e-9 ? 0.1 : 0.25
+  const out = []
+  for (let v = 1; v >= lo - 1e-9; v = Math.round((v - step) * 100) / 100) out.unshift(Math.max(v, 0))
+  return out
+}
+/** An x label's anchor: the first reads rightward and the last leftward, so neither is cut at the chart's edge. */
+export const xAnchor = (i, n) => (n > 1 && i === 0 ? 'start' : n > 1 && i === n - 1 ? 'end' : 'middle')
 /** A short mark label: the first few words of a title, never more than `max` characters. */
 export function shortLabel(text, max = 28) {
   const t = String(text ?? '').replace(/\s+/g, ' ').trim()

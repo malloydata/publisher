@@ -41,7 +41,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, noHoldoutLine, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  qualityOverTime, latencyOverTime, repairMarks, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints } from './words.js'
+  qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -147,7 +147,9 @@ const Q = {
 const names = { run: new Map(), measurement: new Map(), question: new Map(), candidate: new Map() }
 let named = false
 function useNames(rows) {
-  if (named || !Array.isArray(rows)) return
+  // Only a names answer fills the maps: one that is not (a block whose results came back in another shape) must not
+  // mark them filled, or every id on the page stays raw.
+  if (named || !Array.isArray(rows) || !rows.length || !rows.every((r) => r && 'what' in r && 'id' in r)) return
   named = true
   for (const r of rows) {
     if (r.what === 'run') names.run.set(r.id, { workflow_run_id: r.id, title: r.label, started_at: r.at, target: r.target })
@@ -591,20 +593,6 @@ const changeWords = (edits, c) => { const e = editOf(edits, c); return e ? keptW
 const newestOf = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
 /** The pair a page leads with: the newest kept one, else the newest. */
 const leadPair = (cands, pairs) => { const { list } = latencyPairs(cands, pairs); return list.filter((p) => p.kept).at(-1) || list.at(-1) || null }
-function qualityLeadBlock() {
-  return block({
-    kicker: LEAD, span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidates, Q.search, Q.allEdits],
-    what: 'Answers right before and after the newest kept candidate. Each model answered every question twice. Working questions guide each candidate. Holdout questions check that nothing else broke.',
-    headline: ([cands, , edits]) => { const c = newestKept(cands, 'quality') || newestOf(cands, 'quality'); return c ? qualitySentence(c, changeWords(edits, c)) : 'No candidate has been tried yet.' },
-    draw: ([cands, points], body) => {
-      const c = newestKept(cands, 'quality') || newestOf(cands, 'quality')
-      if (!c) return put(body, state(NO_QUALITY))
-      const slot = h('div')
-      put(body, slot, h('p', { class: 'lead2__say' }, link('candidate', c.candidate_id, 'Open this candidate'), '.'))
-      qualityFigure(slot, c, points)
-    },
-  })
-}
 // One number of the Overview, first → latest, with its trend beside it linking to the page with the full chart.
 function sparkStat(name, text, values, page, opts = {}) {
   return text ? h('p', { class: 'sparks__item' }, h('span', { class: 'sparks__name', text: name }), h('strong', { class: 'sparks__value', text }), values.length > 1 ? sparkline(values, page, opts) : null, link(page, null, 'See the chart')) : null
@@ -795,14 +783,14 @@ function overTimeChart(points, { lines, marks = [], axis = 'rate', open, label }
   const W = 760, H = 250, L = 58, R = 18, T = 34, B = 46
   const log = axis === 'time'
   const pos = vals.filter((v) => v > 0)
-  const lo = log ? Math.log10(Math.min(...pos) / 1.6) : 0, hi = log ? Math.log10(Math.max(...pos) * 1.6) : 1
+  const lo = log ? Math.log10(Math.min(...pos) / 1.6) : rateFloor(vals), hi = log ? Math.log10(Math.max(...pos) * 1.6) : 1
   const y = (v) => T + (H - T - B) * (1 - ((log ? Math.log10(Math.max(v, 1e-9)) : v) - lo) / (hi - lo || 1))
   const x = (i) => (points.length === 1 ? (L + W - R) / 2 : L + (i * (W - L - R)) / (points.length - 1))
-  const ticks = log ? [1, 10, 100, 1000, 10000, 100000, 1000000].filter((v) => Math.log10(v) >= lo && Math.log10(v) <= hi) : [0, 0.25, 0.5, 0.75, 1]
+  const ticks = log ? [1, 10, 100, 1000, 10000, 100000, 1000000].filter((v) => Math.log10(v) >= lo && Math.log10(v) <= hi) : rateTicks(lo)
   const tickText = (v) => (log ? (v < 1000 ? `${v} ms` : `${v / 1000} s`) : pct(v))
   const fmt = (v) => (log ? secs(v) : pct(v))
   const grid = ticks.map((v) => svg('g', { class: 'ot__grid' }, svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v) }), svg('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, tickText(v))))
-  const xLabels = points.map((p, i) => svg('g', { class: 'ot__x' }, svg('text', { x: x(i), y: H - B + 18, 'text-anchor': 'middle' }, day(p.at).replace(/, \d{4}$/, '')), svg('text', { x: x(i), y: H - B + 33, 'text-anchor': 'middle', class: 'ot__x2' }, label ? label(p) : '')))
+  const xLabels = points.map((p, i) => svg('g', { class: 'ot__x' }, svg('text', { x: x(i), y: H - B + 18, 'text-anchor': xAnchor(i, points.length) }, day(p.at).replace(/, \d{4}$/, '')), svg('text', { x: x(i), y: H - B + 33, 'text-anchor': xAnchor(i, points.length), class: 'ot__x2' }, label ? label(p) : '')))
   // A mark is a dashed line at its point with its label above; marks at one point stack.
   const seen = new Map()
   const markEls = marks.map((m) => {
@@ -843,7 +831,7 @@ function qualityChart(points, cands, events) {
   const kept = arr(cands).filter((c) => c.kind === 'quality' && isKept(c))
   const at = (c) => points.findIndex((p) => p.candidate_id === c.candidate_id)
   const edits = kept.map((c) => ({ c, i: at(c) })).filter((x) => x.i >= 0).map(({ c, i }) => ({ index: i, text: shortLabel(c.title || candidateName(c.candidate_id)), kind: 'change', page: ['candidate', c.candidate_id] }))
-  const repairs = marksOn(points.map((p) => p.at), repairMarks(events)).map((m) => ({ ...m, page: m.workflow_run_id ? ['run', m.workflow_run_id] : null }))
+  const repairs = placeRepairs(points, repairMarks(events)).map((m) => ({ ...m, page: m.workflow_run_id ? ['run', m.workflow_run_id] : null }))
   const split = points.some((p) => p.dev || p.holdout)
   return overTimeChart(points, { axis: 'rate', marks: [...edits, ...repairs], label: pointLabel, open: (p) => (p.run_id ? ['measurement', p.run_id] : ['run', p.workflow_run_id]),
     lines: split ? [{ name: 'Working questions', cls: 'a', meaning: 'the ones each candidate is chosen on', get: (p) => p.dev }, { name: 'Holdout questions', cls: 'b', meaning: 'never read, so they catch an edit that breaks something else', get: (p) => p.holdout }]
@@ -951,25 +939,6 @@ function slowPart(c, r, opts, into) {
   }, () => {})
 }
 /** The latency result, for the Latency page (the newest kept candidate) or one candidate's page. */
-function latencyResultBlock(id = null) {
-  return block({
-    kicker: id ? LEAD : 'The newest stored tables', span: 12, period: false, allowEmpty: true, reserve: 320, queries: () => [id ? Q.candidate(id) : Q.candidates, Q.allPairs, Q.tabled, Q.timingTags, Q.options],
-    what: 'Before is the baseline replay; after is the confirm replay with the stored tables, on the same server. A query counts as answered by a stored table when its confirm replay’s calls name the table that answered.',
-    headline: ([cands, pairs, tabled, tags]) => { const c = id ? arr(cands)[0] : leadLatency(cands); return resultLine(resultOf(c, pairs, tabled, tags)?.total) || (c ? 'No replay with its tables yet.' : 'No stored tables have been measured yet.') },
-    draw: ([cands, pairs, tabled, tags, opts], body) => {
-      const c = id ? arr(cands)[0] : leadLatency(cands)
-      const r = resultOf(c, pairs, tabled, tags)
-      if (!r) return put(body, state(c ? 'No replay with its tables yet.' : NO_REPLAY))
-      const t = r.total
-      put(body, baChart([{ name: t.of === 'tiles' ? 'The dashboard’s tiles, added up' : 'Every workload query, each run once, added up', before: t.before, after: t.after, beforeText: secs(t.before), afterText: secs(t.after) }], { max: t.before }),
-        resultParts(r))
-      const slow = h('div')
-      put(body, slow, id ? null : h('p', { class: 'lead2__say' }, link('candidate', c.candidate_id, 'Open this candidate'), '.'))
-      slowPart(c, r, opts, slow)
-    },
-  })
-}
-
 // ---- Quality: measuring and improving ----
 const QUALITY_TIMELINE = 'Every measurement and candidate'
 function qualityCards() {
@@ -981,7 +950,7 @@ function qualityCards() {
   ]
 }
 function qualityPage() {
-  return [pageHead('Quality', 'How often the agent answers right.'), blocks(overTimeBlock('quality'), qualityLeadBlock()),
+  return [pageHead('Quality', 'How often the agent answers right.'), blocks(overTimeBlock('quality')),
     h('h2', { class: 'cards__head', text: 'More detail' }), summaryCards(qualityCards()), blocks(needsPerson('Needs a person', ['quality', 'both'])),
     glossaryLink(), howLink(LIFE_OF_A_QUESTION, 'How it works: the life of a question')]
 }
@@ -1128,7 +1097,7 @@ function latencyCards() {
   ]
 }
 function latencyPage() {
-  return [pageHead('Latency', 'How fast the queries people run come back.'), blocks(overTimeBlock('latency'), latencyResultBlock()),
+  return [pageHead('Latency', 'How fast the queries people run come back.'), blocks(overTimeBlock('latency')),
     h('h2', { class: 'cards__head', text: 'More detail' }), summaryCards(latencyCards()), blocks(needsPerson('Needs a person', ['latency', 'both'])),
     glossaryLink(), howLink(LIFE_OF_A_TABLE, 'How it works: the life of a stored table')]
 }
