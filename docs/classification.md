@@ -105,7 +105,8 @@ field differently:
 - A passthrough refuses, under `#(carries)`. A plain copy (a reference, optionally cast) cannot
   de-identify anything, so a copy that declares a class below its input's refuses the package load.
   Remove the declaration so the copy keeps its input's class, or derive a new field with a
-  function that does the de-identifying.
+  function that does the de-identifying. An [extract](extracts.md)'s copy of such a field lists
+  both classes in its one `#(classification)` note, so a `#(carries)` over the copy refuses it too.
 
 A declared class is a statement of what the field is, and Publisher checks declarations, not
 truth: nothing reads the values. A field declared `none` whose values are SSNs loads. Proving the

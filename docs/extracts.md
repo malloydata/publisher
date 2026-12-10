@@ -207,8 +207,12 @@ The copy is read back with the outputs live gives: in the target's order, each w
 render tags, `#(doc)`, `#(classification)` and any app's own route. Each output carries exactly one
 `#(classification)`, the class live gives it by lineage: its own when it declares one, else the one
 it inherits from the field it copies, else that of the fields it reads, so `aggregate: total is
-birds` carries `birds`'s class. A `#(carries)` on the target, or on a source over it, holds the copy
-as it holds live. A note that directs a build or a
+birds` carries `birds`'s class. An output that is a plain copy of a field (`group_by: st`, with or
+without a cast) and declares a class below the field's carries both in that one note, because live
+still counts the class it copies: `st` declared `"public"` over a `"geo"` field is read back as
+`#(classification) ["geo", "public"]`. A computed output (`country is substr(st, 1, 2)`) carries
+only the class it declares. A `#(carries)` on the target, or on a source over it, holds the copy
+as it holds live, so a `#(carries) ["public"]` over that copy is a leak, as it is over live. A note that directs a build or a
 gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
 (`run: s -> v`, `run: q`, either refined) also answers with the drill metadata live gives it, so a
 client's "rows behind this value" are live's: each output's `#(malloy)` metadata (an aggregate's
