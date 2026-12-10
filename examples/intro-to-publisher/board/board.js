@@ -244,7 +244,7 @@ async function pollStatus() {
     return
   }
   const mine = (status.loadErrors || []).find((e) => e.environment === ctx.environment && (e.package === ctx.package || !e.package))
-  note.textContent = `Publisher ${status.version || ''}, checked ${new Date().toLocaleTimeString()}.`
+  note.textContent = `Publisher ${status.version || ''}`
   if (!mine) { banner.hidden = true; return }
   banner.hidden = false
   banner.querySelector('h2').textContent = mine.stale

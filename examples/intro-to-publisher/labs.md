@@ -38,9 +38,9 @@ the `jswir/feederwatch-example` branch; once merged, leave out `--branch jswir/f
 example`. `--depth 1` downloads only the latest version of the files, not the repository's
 history, which is much faster.
 
-You need [Node.js 24](https://nodejs.org) (a version manager such as nvm is fine),
-[Claude Code](https://claude.com/claude-code) and the
-[DuckDB command-line tool](https://duckdb.org/docs/installation).
+You need [Claude Code](https://claude.com/claude-code). The agent checks for Node.js 24 and the
+[DuckDB command-line tool](https://duckdb.org/docs/installation) and offers to install what is
+missing.
 
 Claude Code asks two things when it starts:
 
@@ -128,10 +128,10 @@ Open it in the Console under the `feederwatch-reference` package. It is a finish
 key: your definitions may differ, and that is fine. The agent can also do any part of a step for
 you on your own model, and say what it did.
 
-## Step 2: "Build me a data app on this data."
+## Step 2: "Build me a data app on the FeederWatch bird data."
 
 **Goal:** you are clicking your own app: an overview, then a state, then a species. Building a
-real model and a real app takes the agent a while (a test run took about half an hour); it tells
+real model and a real app takes the agent a while (usually 10 to 15 minutes); it tells
 you when the model is done and when the app is. The app's first load reads 11 million rows and
 can take a minute; later loads are faster, and step 7 makes them fast.
 
@@ -184,8 +184,10 @@ measure or view. This step needs the Malloy tools: if they are missing, reconnec
 raw sources and building blocks. Analysts see only their own state. Only coordinators see site
 details.
 
-- The agent proposes the rules, pointing at what your app shows, such as where participants
-  live. **You decide**, with the question tool, including who the people are.
+- The agent proposes the usual setup, pointing at what your app shows, such as where
+  participants live: analysts see only their state, coordinators see everything, nobody sees
+  exact home locations. **You decide** with one question, or choose "Let me choose" to set each
+  part.
 - It writes the rules and shows the lines with one sentence each.
 - It shows the block: it asks for something hidden and tells you, in one sentence, that
   Publisher refused it. The Console's package page lists only what is published.

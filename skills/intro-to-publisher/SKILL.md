@@ -31,7 +31,7 @@ A facilitator says the same lines in the room, so use these words when you offer
 | Step | The line | Skills | Board task |
 |---|---|---|---|
 | 1 | "Run the intro to Publisher." | malloy-getting-started | `setup` |
-| 2 | "Build me a data app on this data." | malloy-modeling (and what it routes to), malloy-queries, malloy-html-data-apps, malloy-reports | `build-app` |
+| 2 | "Build me a data app on the FeederWatch bird data." | malloy-modeling (and what it routes to), malloy-queries, malloy-html-data-apps, malloy-reports | `build-app` |
 | 3 | "How was this built?" | malloy-modeling | `how-built` |
 | 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
@@ -97,11 +97,14 @@ and each lab's summary, into the board's `summary` too (see "Update the board").
   table. Once Publisher's logs package ships, the board can link to it instead. When a save fails
   to compile, the board's banner shows it; explain it in one sentence only when it happens.
 - **Checking a page yourself.** When a step asks you to load a page and check it, such as the
-  data app's `?check=1` banner in step 2, use the host's browser tool if it has one (in Claude
-  Code, Claude in Chrome), in a new tab. Without one, run the headless check in
-  malloy-html-data-apps' `reference/verification-harness.md`: Playwright, or Chrome over the
-  DevTools protocol when Playwright is not installed. Install nothing without asking. Never ask
-  the person to install a browser extension for the tour.
+  data app's `?check=1` banner in step 2, run the headless check in malloy-html-data-apps'
+  `reference/verification-harness.md`: Playwright if it is installed, otherwise the person's
+  installed Chrome in headless mode over the DevTools protocol.
+  Never open a browser window the person sees for a check, and never use a browser tool that
+  opens one. Give each check at most 60 seconds, then say what it found. Before a check, write
+  the board's `summary` so the person sees what is happening. Without a headless browser, skip
+  the check and ask the person to look at the page. Never ask the person to install anything for
+  a check.
 - **Talk about their data, never about the tour.** Never speak of the tour as a thing that wants
   or ships something. Talk about the person's data, their package and Publisher. If you need a
   file, name it; if you need a decision, ask the person.
@@ -151,9 +154,11 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Ports first.** Run `lsof -nP -iTCP:4000 -iTCP:4040 -sTCP:LISTEN`. If either is held, name the
   process and its folder (`lsof -a -p <pid> -d cwd`), say what it is, and stop. Never stop another
   process. Do not move to other ports: the repo's `.mcp.json` points at 4040.
-- **Node 24.** Check `node --version` and `duckdb --version`. If Node is older, find a Node 24
-  a version manager already has (`ls ~/.nvm/versions/node`, `mise where node@24`) and put its
-  `bin` first on PATH in the commands you run. Install nothing without asking.
+- **Node 24 and DuckDB.** Check `node --version` and `duckdb --version`. If Node is older, find a
+  Node 24 a version manager already has (`ls ~/.nvm/versions/node`, `mise where node@24`) and put
+  its `bin` first on PATH in the commands you run. If one is missing, offer to install it with the
+  question tool, showing the command (for example `nvm install 24`, or `brew install duckdb` on
+  macOS), and run it on a yes. Never ask the person to change their own shell.
 - **Personal skills.** Check the host's personal (user-level) skills folder. A personal skill
   with the same name as one this repository ships (any `malloy-*`, `eval-*` or
   `intro-to-publisher`) replaces the repository's, and an old copy can name tools this server does
@@ -171,7 +176,12 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Pages.** Write the first `tour-progress.json`, showing the Console's package page, then open
   the board yourself: `open <url>` on macOS, otherwise print its address from `labs.md`.
 - **Reconnect.** Ask the person to run `/mcp`, select `malloy`, and choose Reconnect (not
-  Authenticate). Wait until `list_packages` answers.
+  Authenticate). Wait until `list_packages` answers. If they say `malloy` is not in the list,
+  the project's MCP servers were declined or are turned off for this folder, or the session
+  started somewhere else. Give the one fix: run
+  `claude mcp add --transport http malloy http://localhost:4040/mcp` from this folder, then
+  `/mcp` and Reconnect. If the session started in another folder, say to start `claude` again
+  here.
 
 ## Step 3: how it was built
 
@@ -203,7 +213,13 @@ full address, so the person can tell it from the board.
   and ask with the question tool whether to harden any into the model. Record what stays an
   assumption in `modeling-notes.md`, and a view or measure you added under its Added section.
 
-## Step 5: who sees what, the links
+## Step 5: who sees what
+
+Ask one question with the question tool: "Use the usual setup? Analysts see only their state,
+coordinators see everything, and nobody sees exact home locations." (recommended) or "Let me
+choose". Ask about the people, rows and fields one by one only after "Let me choose". When the app
+opens as different people, name its persona picker and where it is (top right, "Viewing as"),
+in the board's caption and in your message.
 
 When you report what each person may see, link the model page of every source you name
 (`…/index.malloy?source=<source>`) and the app as each person (the app's persona picker sets it
