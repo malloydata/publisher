@@ -2815,7 +2815,9 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     for o in opts:
         if o["option"] == "closest":
             o["closest"] = True
-        if o["option"] == "fastest" and archive.get("pareto") is not None:
+        # The fastest set may be another option's too (`also`): the archive
+        # is its search's, whichever name the option shows.
+        if is_option(o, "fastest") and archive.get("pareto") is not None:
             o["pareto"] = archive["pareto"]
             o["sets_scored"] = archive.get("sets_scored")
     for name, how in failed:
@@ -3448,7 +3450,7 @@ def report(sim: dict[str, Any]) -> str:
                      f"{o['objective']} {x['objective_before']} -> {x['objective_after']}{band}, "
                      f"{x['covered']} queries answered by a table{gb}{usd}"
                      + (f"  ({x['why_not']})" if x["why_not"] else ""))
-    best = next((x for x in sim["options"] if x["option"] == "fastest" and x["feasible"]), None)
+    best = next((x for x in sim["options"] if is_option(x, "fastest") and x["feasible"]), None)
     if latency:
         if best and best.get("tables"):
             lines += ["", "fastest stores or builds: " + "; ".join(
@@ -3457,14 +3459,14 @@ def report(sim: dict[str, Any]) -> str:
         elif any(x.get("tables") for x in sim["options"]):
             lines += ["", "fastest is the model as it is: no table here is forecast to make a query faster by "
                           "more than the noise band within the limits. Each option above says why."]
-        lines += per_query(sim, "fastest")
+        lines += per_query(sim, best["option"] if best else "fastest")
     lines += surface_lines(best)
     lines += pareto_lines(sim.get("pareto"), latency)
     if best:
         lines += annotation_lines(best)
         methods: dict[str, int] = {}
         for pr in sim["predictions"]:
-            if pr["option"] == "fastest" and pr["covered"]:
+            if pr["option"] == best["option"] and pr["covered"]:
                 methods[pr["method"]] = methods.get(pr["method"], 0) + 1
         if methods:
             lines += ["", "how the fastest option's table reads were forecast:"]
@@ -3570,6 +3572,12 @@ def dry_run_lines(d: dict[str, Any] | None) -> list[str]:
                    f"{c['max_ratio']:g})")
     out += [f"dry run failed: {f}" for f in d.get("failed") or []][:10]
     return out
+
+
+def is_option(o: dict[str, Any], name: str) -> bool:
+    """Whether option `o` is `name`: its own name, or one of the names it
+    also goes by when two searches picked the same tables (`also`)."""
+    return o.get("option") == name or name in (o.get("also") or [])
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:

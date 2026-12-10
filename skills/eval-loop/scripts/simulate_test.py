@@ -2501,6 +2501,23 @@ class Pareto(unittest.TestCase):
         said = "\n".join(sim.pareto_lines(front, True))
         self.assertIn("Pareto front of the fastest search", said)
 
+    def test_the_front_is_kept_when_the_fastest_set_is_also_the_cheapest(self):
+        # Under targets the cheapest is listed first, and a fastest search
+        # that picks the same tables becomes one of its other names.
+        rows = [row("a", ["x"], ["total"], 3000, 10)]
+        ta = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5}
+
+        def choose(rows_, tables, o, goal, archive=None):
+            if archive is not None:
+                archive.update(pareto=[{"tables": ["rollup of order_items by x"]}], sets_scored=4)
+            return [ta], "picked"
+        obj = {**SLOWOBJ, "objective": "targets", "targets": sim.domains.settings(lambda k: None)}
+        with unittest.mock.patch.object(sim, "choose", choose):
+            opts, _ = sim.options(rows, [ta], obj, candidate=False)
+        [lead] = [o for o in opts if o["option"] == "cheapest"]
+        self.assertIn("fastest", lead["also"])
+        self.assertEqual((lead["pareto"], lead["sets_scored"]), ([{"tables": ["rollup of order_items by x"]}], 4))
+
     def test_pareto_front_drops_a_point_another_beats_on_all_three(self):
         pts = [{"key": (1,), "tables": 1, "build": 10}, {"key": (2,), "tables": 1, "build": 20},
                {"key": (0,), "tables": 3, "build": 5}]
