@@ -1,0 +1,30 @@
+[
+ {
+  "season": 2020,
+  "birds_counted": 10804099,
+  "checklist_count": 253167,
+  "species_richness": 357,
+  "site_count": 17893
+ },
+ {
+  "season": 2021,
+  "birds_counted": 9802457,
+  "checklist_count": 234659,
+  "species_richness": 351,
+  "site_count": 16319
+ },
+ {
+  "season": 2022,
+  "birds_counted": 9974339,
+  "checklist_count": 249604,
+  "species_richness": 339,
+  "site_count": 18273
+ },
+ {
+  "season": 2023,
+  "birds_counted": 8739298,
+  "checklist_count": 233750,
+  "species_richness": 305,
+  "site_count": 17185
+ }
+]

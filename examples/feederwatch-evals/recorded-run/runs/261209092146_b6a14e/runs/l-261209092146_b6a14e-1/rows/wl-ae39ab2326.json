@@ -1,0 +1,52 @@
+[
+ {
+  "common_name": "House Sparrow",
+  "birds_counted": 76426,
+  "checklist_count": 8765
+ },
+ {
+  "common_name": "Mourning Dove",
+  "birds_counted": 73575,
+  "checklist_count": 13172
+ },
+ {
+  "common_name": "American Goldfinch",
+  "birds_counted": 70421,
+  "checklist_count": 10741
+ },
+ {
+  "common_name": "Dark-eyed Junco",
+  "birds_counted": 69729,
+  "checklist_count": 13379
+ },
+ {
+  "common_name": "House Finch",
+  "birds_counted": 45858,
+  "checklist_count": 10469
+ },
+ {
+  "common_name": "Blue Jay",
+  "birds_counted": 42897,
+  "checklist_count": 13536
+ },
+ {
+  "common_name": "European Starling",
+  "birds_counted": 38628,
+  "checklist_count": 5918
+ },
+ {
+  "common_name": "Black-capped Chickadee",
+  "birds_counted": 36423,
+  "checklist_count": 14563
+ },
+ {
+  "common_name": "Northern Cardinal",
+  "birds_counted": 36304,
+  "checklist_count": 13724
+ },
+ {
+  "common_name": "Tufted Titmouse",
+  "birds_counted": 24733,
+  "checklist_count": 12007
+ }
+]

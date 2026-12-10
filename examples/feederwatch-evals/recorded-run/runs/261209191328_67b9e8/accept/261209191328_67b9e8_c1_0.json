@@ -1,0 +1,279 @@
+{
+ "baseline": "q-261209191328_67b9e8-1a",
+ "baselines": [
+  "q-261209191328_67b9e8-1a",
+  "q-261209191328_67b9e8-1b"
+ ],
+ "candidates": [
+  "q-261209191328_67b9e8-2a-f",
+  "q-261209191328_67b9e8-2b-f"
+ ],
+ "aa": null,
+ "unstable": [
+  "feederwatch-widespread-species-2023"
+ ],
+ "openTargets": [],
+ "namedTargets": true,
+ "noise": [],
+ "regressions": [],
+ "unstableOnBoth": [],
+ "targetsFixed": [
+  "feederwatch-urban-richness-2023",
+  "feederwatch-richness-fl-2023"
+ ],
+ "testCasesLeftOut": 7,
+ "replay": null,
+ "targets": [
+  "feederwatch-urban-richness-2023",
+  "feederwatch-richness-fl-2023",
+  "feederwatch-widespread-species-2023"
+ ],
+ "notDevTargets": [],
+ "setAside": [],
+ "setAsideTargets": [],
+ "doubtedGoldens": [
+  "feederwatch-widespread-species-2023"
+ ],
+ "heldForRepair": [],
+ "heldTargets": [],
+ "doubtedButMatched": {},
+ "evidence": {
+  "baselineFailures": 5,
+  "baselineAttempts": 6,
+  "candidateFailures": 2,
+  "candidateAttempts": 6,
+  "rise": 0.5
+ },
+ "rerun": {
+  "baseline": [
+   "feederwatch-urban-richness-2023",
+   "feederwatch-richness-fl-2023",
+   "feederwatch-widespread-species-2023",
+   "feederwatch-top-species-birds-2023"
+  ],
+  "candidate": [
+   "feederwatch-urban-richness-2023",
+   "feederwatch-richness-fl-2023",
+   "feederwatch-widespread-species-2023"
+  ]
+ },
+ "rerunTries": {
+  "baseline": {
+   "feederwatch-urban-richness-2023": 1,
+   "feederwatch-richness-fl-2023": 1,
+   "feederwatch-widespread-species-2023": 1,
+   "feederwatch-top-species-birds-2023": 1
+  },
+  "candidate": {
+   "feederwatch-urban-richness-2023": 1,
+   "feederwatch-richness-fl-2023": 1,
+   "feederwatch-widespread-species-2023": 1
+  }
+ },
+ "score": {
+  "baselineFailures": 5,
+  "baselineAttempts": 18,
+  "candidateFailures": 4,
+  "candidateAttempts": 18,
+  "rise": 0.055556,
+  "gained": [
+   "feederwatch-richness-fl-2023",
+   "feederwatch-urban-richness-2023"
+  ],
+  "lost": [
+   "feederwatch-top-species-birds-2023",
+   "feederwatch-widespread-species-2023"
+  ],
+  "net": 0
+ },
+ "explain": {
+  "movement": [
+   "feederwatch-top-species-birds-2023",
+   "feederwatch-widespread-species-2023"
+  ]
+ },
+ "rules": {
+  "twice": {
+   "ok": true,
+   "detail": "2 candidate run(s)"
+  },
+  "targets tried": {
+   "ok": null,
+   "detail": "more runs needed: each target needs 3 tries on each side; targets passed 1 of 6 before and 4 of 6 with it"
+  },
+  "regressions": {
+   "ok": null,
+   "detail": "more runs needed: failed with the candidate, which cannot yet tell a regression from a question unstable on both models; rerun: feederwatch-top-species-birds-2023"
+  },
+  "score rises": {
+   "ok": null,
+   "detail": "more runs needed first; dev questions passed 13 of 18 tries before and 14 of 18 with it; gained 2, lost 2, net +0"
+  },
+  "holdout held": {
+   "ok": true,
+   "detail": "no holdout question that passed every try before failed with it"
+  },
+  "both splits": {
+   "ok": true,
+   "detail": "answered dev, holdout"
+  },
+  "one change": {
+   "ok": true,
+   "detail": "only the model moved"
+  }
+ },
+ "decision": "rejected",
+ "questions": [
+  {
+   "qid": "feederwatch-urban-richness-2023",
+   "split": "dev",
+   "role": "target",
+   "moved": "gained",
+   "baseFailures": 2,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-richness-fl-2023",
+   "split": "dev",
+   "role": "target",
+   "moved": "gained",
+   "baseFailures": 2,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-widespread-species-2023",
+   "split": "dev",
+   "role": "target",
+   "moved": "lost",
+   "baseFailures": 1,
+   "baseAttempts": 2,
+   "candidateFailures": 2,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-avg-feeders-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-avg-species-per-checklist-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-birds-2022",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-checklists-dec-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-housing-density-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-max-amecro-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-richness-tx-all",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-sites-2000",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-sites-2020",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-top-families-birds-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-top-species-birds-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "lost",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 2,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-us-share-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  }
+ ],
+ "accepted": false
+}

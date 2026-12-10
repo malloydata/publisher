@@ -1,0 +1,1066 @@
+{
+  "mode": "sample",
+  "run": "q-261210015512_ab8149-1b",
+  "datasetSha": "0bd18a5ae4fef8e721af330d9ee19fc2c6310f6539878a9b1c2bb7d15829c7e6",
+  "judgeModel": "sonnet",
+  "repeat": 3,
+  "sampled": 75,
+  "judgeErrors": 0,
+  "sure": 73,
+  "sureChanged": 0,
+  "changed": 2,
+  "unstable": 2,
+  "costUsd": 14.9185,
+  "rows": [
+    {
+      "qid": "feederwatch-urban-richness-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sites-20plus-2023",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-widespread-species-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-richness-fl-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-rocpig-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-max-pinsis-2020",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-biggest-count-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-families-checklists-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-provinces-every-season",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-evegro-peak-month-2020",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-provinces-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sites-2020",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-avg-species-per-checklist-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-yerwar-by-season",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-richest-families-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-birds-by-month-2024",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-max-amecro-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-species-on-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-avg-feeders-2023",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-undescribed-avg-birds-2021",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-first-date-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-varthr-places-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-states-count-2023",
+      "recorded": "no_match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "no_match",
+        "no_match",
+        "no_match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-urban-birds-share-2020",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-by-month-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklist-change-2019-2020",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-undescribed-checklists-2021",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-birds-nov-2022",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-richness-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-species-tx-2021",
+      "recorded": "match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-states-richness-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-species-checklists-2023",
+      "recorded": "match",
+      "confidence": 7,
+      "sure": false,
+      "got": [
+        "near_match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": true,
+      "stable": false
+    },
+    {
+      "qid": "feederwatch-seasons-covered",
+      "recorded": "match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-mallard-2022",
+      "recorded": "no_match",
+      "confidence": 7,
+      "sure": false,
+      "got": [
+        "no_match",
+        "near_match",
+        "near_match"
+      ],
+      "errors": 0,
+      "changed": true,
+      "stable": false
+    },
+    {
+      "qid": "feederwatch-barred-owl-checklists-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-evegro-by-season",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-30plus-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-daejun-places-2021",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sparrow-family-species-2021",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sites-with-cats-2023",
+      "recorded": "no_match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "no_match",
+        "no_match",
+        "no_match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-us-share-2023",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sites-by-season",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-states-checklists-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-seasons-checklists",
+      "recorded": "no_match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "no_match",
+        "no_match",
+        "no_match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-cardinals-ny-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-all",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-cats-share-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-richness-tx-all",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-month-avg-birds-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-families-birds-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-richness-on-2021",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sites-with-squirrels-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-places-1000-2021",
+      "recorded": "no_match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "no_match",
+        "no_match",
+        "no_match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-species-10k-checklists-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-housing-density-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-by-season",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-dec-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-blujay-pct-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-carwre-states-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-moudov-avg-2023",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-pinsis-2020",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-paibun-all",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-birds-2022",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-date-range",
+      "recorded": "match",
+      "confidence": 10,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-undescribed-places-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-top-species-birds-2023",
+      "recorded": "match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-norfli-checklists-2022",
+      "recorded": "match",
+      "confidence": 8,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-sites-2000",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-checklists-100birds-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-max-birds-checklist-2021",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-max-species-checklist-2022",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-blackbird-family-share-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-last-date-2020",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    },
+    {
+      "qid": "feederwatch-birds-per-checklist-2023",
+      "recorded": "match",
+      "confidence": 9,
+      "sure": true,
+      "got": [
+        "match",
+        "match",
+        "match"
+      ],
+      "errors": 0,
+      "changed": false,
+      "stable": true
+    }
+  ]
+}

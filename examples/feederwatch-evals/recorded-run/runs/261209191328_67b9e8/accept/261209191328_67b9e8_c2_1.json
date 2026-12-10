@@ -1,0 +1,454 @@
+{
+ "baseline": "q-261209191328_67b9e8-1a",
+ "baselines": [
+  "q-261209191328_67b9e8-1a",
+  "q-261209191328_67b9e8-1b",
+  "q-261209191328_67b9e8-c2r1b1",
+  "q-261209191328_67b9e8-c2r1b2",
+  "q-261209191328_67b9e8-c2r1b3"
+ ],
+ "candidates": [
+  "q-261209191328_67b9e8-3a",
+  "q-261209191328_67b9e8-3b",
+  "q-261209191328_67b9e8-c2r1c1",
+  "q-261209191328_67b9e8-c2r1c2",
+  "q-261209191328_67b9e8-c2r1c3"
+ ],
+ "aa": null,
+ "unstable": [
+  "feederwatch-richness-2023",
+  "feederwatch-widespread-species-2023"
+ ],
+ "openTargets": [],
+ "namedTargets": true,
+ "noise": [],
+ "regressions": [],
+ "unstableOnBoth": [],
+ "targetsFixed": [
+  "feederwatch-urban-richness-2023",
+  "feederwatch-richness-2023"
+ ],
+ "testCasesLeftOut": 7,
+ "replay": null,
+ "targets": [
+  "feederwatch-urban-richness-2023",
+  "feederwatch-richness-2023"
+ ],
+ "notDevTargets": [],
+ "setAside": [],
+ "setAsideTargets": [],
+ "doubtedGoldens": [],
+ "heldForRepair": [],
+ "heldTargets": [],
+ "doubtedButMatched": {
+  "feederwatch-top-species-checklists-2023": [
+   "q-261209191328_67b9e8-3a",
+   "q-261209191328_67b9e8-c2r1c1",
+   "q-261209191328_67b9e8-c2r1c2",
+   "q-261209191328_67b9e8-c2r1c3"
+  ]
+ },
+ "evidence": {
+  "baselineFailures": 9,
+  "baselineAttempts": 10,
+  "candidateFailures": 0,
+  "candidateAttempts": 10,
+  "rise": 0.9
+ },
+ "rerun": {
+  "baseline": [],
+  "candidate": [
+   "feederwatch-housing-density-2023",
+   "feederwatch-top-species-checklists-2023"
+  ]
+ },
+ "rerunTries": {
+  "baseline": {},
+  "candidate": {
+   "feederwatch-housing-density-2023": 1,
+   "feederwatch-top-species-checklists-2023": 1
+  }
+ },
+ "score": {
+  "baselineFailures": 12,
+  "baselineAttempts": 61,
+  "candidateFailures": 1,
+  "candidateAttempts": 61,
+  "rise": 0.180328,
+  "gained": [
+   "feederwatch-richness-2023",
+   "feederwatch-richness-fl-2023",
+   "feederwatch-urban-richness-2023",
+   "feederwatch-widespread-species-2023"
+  ],
+  "lost": [
+   "feederwatch-top-species-checklists-2023"
+  ],
+  "net": 3
+ },
+ "explain": {},
+ "rules": {
+  "twice": {
+   "ok": true,
+   "detail": "5 candidate run(s)"
+  },
+  "targets tried": {
+   "ok": true,
+   "detail": "targets passed 1 of 10 before and 10 of 10 with it; solved: feederwatch-urban-richness-2023, feederwatch-richness-2023"
+  },
+  "regressions": {
+   "ok": null,
+   "detail": "more runs needed: failed with the candidate, which cannot yet tell a regression from a question unstable on both models; rerun: feederwatch-housing-density-2023, feederwatch-top-species-checklists-2023"
+  },
+  "score rises": {
+   "ok": null,
+   "detail": "more runs needed first; dev questions passed 49 of 61 tries before and 60 of 61 with it; gained 4, lost 1, net +3"
+  },
+  "holdout held": {
+   "ok": true,
+   "detail": "no holdout question that passed every try before failed with it"
+  },
+  "both splits": {
+   "ok": true,
+   "detail": "answered dev, holdout"
+  },
+  "one change": {
+   "ok": true,
+   "detail": "only the model moved"
+  }
+ },
+ "decision": "more_runs",
+ "questions": [
+  {
+   "qid": "feederwatch-urban-richness-2023",
+   "split": "dev",
+   "role": "target",
+   "moved": "gained",
+   "baseFailures": 5,
+   "baseAttempts": 5,
+   "candidateFailures": 0,
+   "candidateAttempts": 5
+  },
+  {
+   "qid": "feederwatch-richness-2023",
+   "split": "dev",
+   "role": "target",
+   "moved": "gained",
+   "baseFailures": 4,
+   "baseAttempts": 5,
+   "candidateFailures": 0,
+   "candidateAttempts": 5
+  },
+  {
+   "qid": "feederwatch-avg-feeders-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-avg-species-per-checklist-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-barred-owl-checklists-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-birds-2022",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-birds-by-month-2024",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-birds-per-checklist-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-blujay-pct-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-carwre-states-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-checklists-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-checklists-30plus-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-checklists-all",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-checklists-by-month-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-checklists-dec-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-evegro-by-season",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-housing-density-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 5,
+   "candidateFailures": 1,
+   "candidateAttempts": 5
+  },
+  {
+   "qid": "feederwatch-max-amecro-2023",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-paibun-all",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-richest-families-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-richness-fl-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "gained",
+   "baseFailures": 2,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-richness-tx-all",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-sites-2000",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-sites-2020",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-sites-20plus-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-states-count-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-top-families-birds-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-top-seasons-checklists",
+   "split": "holdout",
+   "role": "other",
+   "moved": "",
+   "baseFailures": 2,
+   "baseAttempts": 2,
+   "candidateFailures": 1,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-top-species-birds-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-top-species-checklists-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "lost",
+   "baseFailures": 0,
+   "baseAttempts": 5,
+   "candidateFailures": 1,
+   "candidateAttempts": 5
+  },
+  {
+   "qid": "feederwatch-top-states-checklists-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-us-share-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "same",
+   "baseFailures": 0,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  },
+  {
+   "qid": "feederwatch-widespread-species-2023",
+   "split": "dev",
+   "role": "other",
+   "moved": "gained",
+   "baseFailures": 1,
+   "baseAttempts": 2,
+   "candidateFailures": 0,
+   "candidateAttempts": 2
+  }
+ ],
+ "accepted": false
+}

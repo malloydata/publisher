@@ -394,9 +394,12 @@ above. The voided run stays in the record, shown as void.
 - **The truth model and the data.** They need about 100 MB of Parquet, which is never
   committed (`../../feederwatch/scripts/fetch.sh`).
 - **Per-question transcripts and server roots** in the run folders. `runs/<workflow id>/` keeps
-  each run's own record: `run.json`, `summary.json`, `events.jsonl`, the diagnoses, latency
-  results and rows, notes, key audits, acceptance files, and the loop's final state
+  each workflow run's own record, one folder per run named in this README, the 75-question
+  baseline `261210015512_ab8149` included. Before 2026-12-10 this line said so while only the
+  newest run's folder was in git; `../.gitignore` now lets `recorded-run/runs/` in. Each keeps
+  `run.json`, `summary.json`, `events.jsonl`, the diagnoses, latency results and rows, notes, key audits, acceptance files, and the loop's final state
   (`R-state.json`). Home paths are written as `~`. The `artifacts/` folders (one transcript per
   question, about 4 MB a run) and the server roots (134 MB) are left out.
 
-The package is about 9.5 MB and `runs/` about 8 MB, mostly search results per answer (`rows/search_hit`).
+The package is about 13 MB and `runs/` about 11 MB, mostly search results per answer
+(`rows/search_hit`) and each answer's events.

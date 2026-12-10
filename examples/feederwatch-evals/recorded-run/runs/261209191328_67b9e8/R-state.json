@@ -1,0 +1,192 @@
+{
+ "workflow": "261209191328_67b9e8",
+ "target": "feederwatch",
+ "base_version": "",
+ "seq": 19,
+ "last_task": "improve-quality",
+ "started_at": "2026-12-09T19:13:28+00:00",
+ "checks": {
+  "1": {
+   "role": "baseline",
+   "cand": null,
+   "verdict": "VALID",
+   "a": [
+    "q-261209191328_67b9e8-1a"
+   ],
+   "b": [
+    "q-261209191328_67b9e8-1b"
+   ],
+   "sliced": false
+  },
+  "2": {
+   "role": "candidate",
+   "cand": 1,
+   "verdict": "VALID",
+   "a": [
+    "q-261209191328_67b9e8-2a-f"
+   ],
+   "b": [
+    "q-261209191328_67b9e8-2b-f"
+   ],
+   "sliced": false
+  },
+  "3": {
+   "role": "candidate",
+   "cand": 2,
+   "verdict": "VALID",
+   "a": [
+    "q-261209191328_67b9e8-3a"
+   ],
+   "b": [
+    "q-261209191328_67b9e8-3b"
+   ],
+   "sliced": false
+  }
+ },
+ "candidates": {
+  "1": {
+   "id": "261209191328_67b9e8_c1",
+   "kind": "quality",
+   "last": "rejected",
+   "targets": [
+    "feederwatch-urban-richness-2023",
+    "feederwatch-richness-fl-2023",
+    "feederwatch-widespread-species-2023"
+   ],
+   "option": "",
+   "baseline": "q-261209191328_67b9e8-1a",
+   "base_labels": [
+    "q-261209191328_67b9e8-1a",
+    "q-261209191328_67b9e8-1b"
+   ],
+   "baseline_check": 1,
+   "base_candidate": "",
+   "check": 2,
+   "selection": "focus"
+  },
+  "2": {
+   "id": "261209191328_67b9e8_c2",
+   "kind": "quality",
+   "last": "kept",
+   "targets": [
+    "feederwatch-urban-richness-2023",
+    "feederwatch-richness-2023"
+   ],
+   "option": "",
+   "baseline": "q-261209191328_67b9e8-1a",
+   "base_labels": [
+    "q-261209191328_67b9e8-1a",
+    "q-261209191328_67b9e8-1b"
+   ],
+   "baseline_check": 1,
+   "base_candidate": "",
+   "check": 3,
+   "selection": "all",
+   "rounds": 2,
+   "plan": {
+    "round": 2,
+    "baseline": [],
+    "candidate": [
+     "feederwatch-housing-density-2023",
+     "feederwatch-top-species-checklists-2023"
+    ],
+    "done": {
+     "baseline": 0,
+     "candidate": 3
+    }
+   },
+   "reruns": {
+    "baseline": [
+     "q-261209191328_67b9e8-c2r1b1",
+     "q-261209191328_67b9e8-c2r1b2",
+     "q-261209191328_67b9e8-c2r1b3"
+    ],
+    "candidate": [
+     "q-261209191328_67b9e8-c2r1c1",
+     "q-261209191328_67b9e8-c2r1c2",
+     "q-261209191328_67b9e8-c2r1c3",
+     "q-261209191328_67b9e8-c2r2c1",
+     "q-261209191328_67b9e8-c2r2c2",
+     "q-261209191328_67b9e8-c2r2c3"
+    ]
+   }
+  }
+ },
+ "check_n": 3,
+ "replay_n": 0,
+ "option_n": 0,
+ "known": {
+  "261209065848_68f517_c1": {
+   "baseline": "q-261209065848_68f517-1a",
+   "target": "feederwatch",
+   "last": "key_read",
+   "kind": "quality"
+  },
+  "261209072412_6222e8_c1": {
+   "baseline": "q-261209072412_6222e8-1a",
+   "target": "feederwatch",
+   "last": "rejected",
+   "kind": "quality"
+  },
+  "261209092236_adcc6e_c1": {
+   "baseline": "l-261209092146_b6a14e-1",
+   "target": "feederwatch",
+   "last": "predicted",
+   "kind": "latency"
+  },
+  "261209190903_915bf2_c1": {
+   "baseline": "l-261209092146_b6a14e-1",
+   "target": "feederwatch",
+   "last": "confirmed",
+   "kind": "latency"
+  }
+ },
+ "step": null,
+ "audit_marks": [
+  {
+   "mark": "ka-c0df2858e8db",
+   "at": "2026-12-09T19:13:28+00:00"
+  }
+ ],
+ "pending": null,
+ "last_quality_run": "q-261209191328_67b9e8-c2r2c3",
+ "sets_seen": [
+  "34bea41dbc4053c868b3e21d74cee7c2f348c8e76f42887acea5a1719da2eb01"
+ ],
+ "baseline_check": 3,
+ "origin": {
+  "check": 1,
+  "a": [
+   "q-261209191328_67b9e8-1a"
+  ],
+  "b": [
+   "q-261209191328_67b9e8-1b"
+  ]
+ },
+ "focus_used": true,
+ "key_audit_skipped": null,
+ "base_labels": [
+  "q-261209191328_67b9e8-3a",
+  "q-261209191328_67b9e8-3b",
+  "q-261209191328_67b9e8-c2r1c1",
+  "q-261209191328_67b9e8-c2r1c2",
+  "q-261209191328_67b9e8-c2r1c3",
+  "q-261209191328_67b9e8-c2r2c1",
+  "q-261209191328_67b9e8-c2r2c2",
+  "q-261209191328_67b9e8-c2r2c3"
+ ],
+ "base_candidate": "261209191328_67b9e8_c2",
+ "workflow_row": {
+  "workflow_run_id": "261209191328_67b9e8",
+  "target": "feederwatch",
+  "origin": "local",
+  "started_at": "2026-12-09T19:13:28+00:00",
+  "base_version": null,
+  "request": null,
+  "agents_version": null,
+  "harness_commit": "ca96ac392b1a724cb4c82f98ce236990ec1a36db",
+  "harness_dirty": "false",
+  "caveat": "The flaw this run fixes was planted on purpose, for a demo. Before the run, the species_richness doc was rewritten to claim that \"how many species\" means distinct species codes, which also counts subspecies, hybrids and \"sp.\" entries. That made answers overcount. The loop found the flaw, and the kept edit puts back the model's own line. The numbers before the edit measure the planted model, not the real one."
+ },
+ "caveat_n": 1
+}

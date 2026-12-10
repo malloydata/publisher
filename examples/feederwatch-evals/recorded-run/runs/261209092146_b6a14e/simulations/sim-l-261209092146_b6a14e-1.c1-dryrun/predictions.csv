@@ -1,0 +1,37 @@
+option,qid,source,count,bytes,before_ms,predicted_ms,covered,table,why_not,bytes_basis,ran_on,fails
+baseline,wl-06dec30990,observations,1.0,,234.0,234.0,no,,,unknown,warehouse,no
+baseline,wl-11d62c36a5,sites,12.0,,11.0,11.0,no,,,unknown,warehouse,no
+baseline,wl-16c673b685,checklists,12.0,,2116.0,2116.0,no,,,unknown,warehouse,no
+baseline,wl-1d75580227,observations,1.0,,157.0,157.0,no,,,unknown,warehouse,no
+baseline,wl-35774a7f59,sites,12.0,,17.0,17.0,no,,,unknown,warehouse,no
+baseline,wl-3f77252557,observations,3.0,,80.0,80.0,no,,,unknown,warehouse,no
+baseline,wl-4fcf5fd454,observations,2.0,,90.0,90.0,no,,,unknown,warehouse,no
+baseline,wl-5e352077ec,observations,1.0,,113.0,113.0,no,,,unknown,warehouse,no
+baseline,wl-5fcf0b9847,observations,12.0,,853.0,853.0,no,,,unknown,warehouse,no
+baseline,wl-7063b9eba5,checklists,12.0,,352.0,352.0,no,,,unknown,warehouse,no
+baseline,wl-76a5e93baa,observations,12.0,,219.0,219.0,no,,,unknown,warehouse,no
+baseline,wl-9787148271,observations,2.0,,87.0,87.0,no,,,unknown,warehouse,no
+baseline,wl-9f2d3aca95,observations,12.0,,156.0,156.0,no,,,unknown,warehouse,no
+baseline,wl-ae39ab2326,observations,3.0,,87.0,87.0,no,,,unknown,warehouse,no
+baseline,wl-ba5c34c8d0,checklists,1.0,,657.0,657.0,no,,,unknown,warehouse,no
+baseline,wl-dddc2d6d2c,observations,1.0,,77.0,77.0,no,,,unknown,warehouse,no
+baseline,wl-e9088d0d0b,observations,4.0,,73.0,73.0,no,,,unknown,warehouse,no
+baseline,wl-eef96ae2a1,sites,1.0,,12.0,12.0,no,,,unknown,warehouse,no
+candidate,wl-06dec30990,observations,1.0,,234.0,234.0,no,,GRAIN_TOO_COARSE: the grain lacks country,unknown,warehouse,no
+candidate,wl-11d62c36a5,sites,12.0,,11.0,11.0,no,,NOT_MERGEABLE: avg_feeders is an average,unknown,warehouse,no
+candidate,wl-16c673b685,checklists,12.0,,2116.0,40.0,yes,checklists,,unknown,warehouse,no
+candidate,wl-1d75580227,observations,1.0,,157.0,157.0,no,,MISSING_FIELD: the table does not store birds_counted,unknown,warehouse,no
+candidate,wl-35774a7f59,sites,12.0,,17.0,17.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs loc_id in the grain,unknown,warehouse,no
+candidate,wl-3f77252557,observations,3.0,,80.0,80.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,unknown,warehouse,no
+candidate,wl-4fcf5fd454,observations,2.0,,90.0,90.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,unknown,warehouse,no
+candidate,wl-5e352077ec,observations,1.0,,113.0,113.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,unknown,warehouse,no
+candidate,wl-5fcf0b9847,observations,12.0,,853.0,853.0,no,,"DISTINCT_NOT_IN_GRAIN: a distinct count needs LOC_ID, SUB_ID in the grain",unknown,warehouse,no
+candidate,wl-7063b9eba5,checklists,12.0,,352.0,40.0,yes,checklists,,unknown,warehouse,no
+candidate,wl-76a5e93baa,observations,12.0,632192,219.0,40.0,yes,observations__rollup__season_species_species_level_code_state___1d789bf8,,table size,warehouse,no
+candidate,wl-9787148271,observations,2.0,,87.0,87.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,unknown,warehouse,no
+candidate,wl-9f2d3aca95,observations,12.0,,156.0,156.0,no,,"JOINED_FIELD: the query returns species.common_name under its own path, which a rollup serves only renamed (`group_by: name is species.common_name`)",unknown,warehouse,no
+candidate,wl-ae39ab2326,observations,3.0,,87.0,87.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,unknown,warehouse,no
+candidate,wl-ba5c34c8d0,checklists,1.0,,657.0,40.0,yes,checklists,,unknown,warehouse,no
+candidate,wl-dddc2d6d2c,observations,1.0,,77.0,77.0,no,,GRAIN_TOO_COARSE: the grain lacks species.common_name,unknown,warehouse,no
+candidate,wl-e9088d0d0b,observations,4.0,,73.0,73.0,no,,DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID in the grain,unknown,warehouse,no
+candidate,wl-eef96ae2a1,sites,1.0,,12.0,12.0,no,,NOT_MERGEABLE: described_site_count is a distinct count (count(x)); avg_feeders is an average,unknown,warehouse,no
