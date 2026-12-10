@@ -70,7 +70,8 @@
     "destinationCacheValidation": null,
     "bulkDeallocationFlushThreshold": "64MB",
     "storageReadStats": true,
-    "tempDirectory": null
+    "tempDirectory": null,
+    "streamStallTimeoutMs": 600000
   },
   "ducklake": {
     "rowGroupSizeBytes": null,

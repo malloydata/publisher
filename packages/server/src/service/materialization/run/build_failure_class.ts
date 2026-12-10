@@ -26,6 +26,7 @@ import {
    ContainerNotFoundError,
    DefinitionChangedError,
    DestinationNotFoundError,
+   DuckDBStreamStalledError,
    MaterializationEligibilityError,
    ModelCompilationError,
    UnconfiguredConnectionError,
@@ -296,6 +297,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof DefinitionChangedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
+   // DuckDB stopped returning a stream's rows and the statement was interrupted.
+   if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
    // or the plan refuses.
    if (err instanceof SchemaIncompatibleError) return true;

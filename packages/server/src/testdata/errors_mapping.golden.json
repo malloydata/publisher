@@ -4733,6 +4733,43 @@
       ]
     }
   },
+  "DuckDBStreamStalledError": {
+    "class": "DuckDBStreamStalledError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+        "reason": "DUCKDB_STREAM_STALLED"
+      },
+      "headers": {
+        "Retry-After": "1"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+      "suggestions": [
+        "Retry the same query. It is fine as written: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one."
+      ],
+      "reason": "DUCKDB_STREAM_STALLED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "DuckLakeCatalogUnavailableError": {
     "class": "DuckLakeCatalogUnavailableError",
     "http": {

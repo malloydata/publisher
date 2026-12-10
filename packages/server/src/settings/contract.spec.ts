@@ -1759,6 +1759,29 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION"),
       },
    ],
+   "duckdb.streamStallTimeoutMs": [
+      { name: "unset is 10 minutes", expect: value(600_000) },
+      {
+         name: "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "10000" },
+         expect: value(10_000),
+      },
+      {
+         name: "--duckdb-stream-stall-timeout-ms",
+         argv: ["--duckdb-stream-stall-timeout-ms", "5000"],
+         expect: value(5000),
+      },
+      {
+         name: "0 turns it off",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "-1" },
+         expect: fails("PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS"),
+      },
+   ],
    "duckdb.bulkDeallocationFlushThreshold": [
       { name: "unset is 64MB", expect: value("64MB") },
       {

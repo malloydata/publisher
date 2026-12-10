@@ -151,6 +151,15 @@ export const storage = [
       aliases: { env: ["PUBLISHER_DUCKDB_TEMP_DIRECTORY"] },
    }),
    setting({
+      key: "duckdb.streamStallTimeoutMs",
+      type: integer({ min: 0 }),
+      default: 600_000,
+      defaultText: "`600000` (10 min)",
+      description:
+         "How long a DuckDB stream may wait for its next rows before its statement is interrupted and fails retryably; 0 turns it off.",
+      notes: "A watchdog on every streamed DuckDB read: a raw SQL query, an extract build staging a DuckDB origin, a materialization build's read. When one fetch of the stream's next rows returns nothing for this long, the statement is interrupted through DuckDB's own interrupt, it fails with a 503 `DUCKDB_STREAM_STALLED` that a caller retries (a build reports it `retryable`), and its connection serves the next statement. **Why:** DuckDB 1.5.5 can spin forever inside a streaming fetch, holding the connection so every later statement on it queues behind; measured at about 2 in 12,000 streams of 300,000 rows under a 1-CPU quota, and none at 4 CPUs. **What it cannot end:** DuckDB reads the interrupt only in its simple stream buffer. A stream it serves through its batched buffer (an order-preserving plan whose sources support a batch index, on an instance with more than one thread, such as an extract's staged read at the default `duckdb.threads` on a host with several CPUs) does not end on the interrupt, so a stall there still holds the connection until DuckDB fixes it upstream. At one thread, the default on a one-CPU host, every stream uses the simple buffer. **What it does not time:** the work before a stream's first rows (a sort, an aggregate, a join, a selective scan) runs when the statement starts, not in a fetch, so a heavy query is not measured here; a fetch waits only for the last step to refill the stream's buffer, which measured in milliseconds. Bounded by time because DuckDB exposes no progress for a streaming result. Read at each fetch; a non-negative integer.",
+   }),
+   setting({
       key: "ducklake.rowGroupSizeBytes",
       type: string(),
       description:
