@@ -38,9 +38,11 @@ function isOpen(session: MySQLSession): boolean {
  * never replaces it, so without this a caller arriving during the setup, or
  * any caller after it failed, is handed a session that never ran it, and a
  * session the server closed fails every later statement. Here every caller
- * waits on the one open-and-setup. A session is dropped when it emits `end` or
- * `error`, or is found closed or failed when a statement asks for it; the next
- * statement opens a new one. A failure to open or set up a session rejects
+ * waits on the one open-and-setup. Once its setup has finished, a session is
+ * detached when it emits `end` or `error` (left to mysql2, which fails a
+ * statement in flight on it), or detached and destroyed when it is found
+ * closed or failed as a statement asks for it; the next statement opens a
+ * new one. A failure to open or set up a session rejects
  * with an error naming the connection and `redact`'s reading of the driver's
  * message; the driver's error, redacted the same way, is its `cause`, so it
  * is classified as before.
@@ -58,12 +60,27 @@ export function guardMySQLSessionSetup(
    const holder = connection as unknown as MySQLSessionHolder;
    const open = holder.getClient.bind(connection);
    let pending: Promise<unknown> | undefined;
+   // Counts opens, so an open that settles after a newer one began never
+   // touches the newer one's session or its pending setup.
+   let generation = 0;
+   // Whether the current session's setup has finished. A session is never
+   // replaced while its setup runs: the driver reads its session field at
+   // each setup statement, so the rest of that setup would run on the new one.
+   let ready = false;
 
-   const drop = (session: MySQLSession) => {
+   /**
+    * Detach `session`, so the next statement opens a new one. Only a session
+    * with no statement in flight is destroyed: mysql2 fails a statement in
+    * flight on a session the server closed only while the session is not
+    * already closing, which `destroy()` would mark it.
+    */
+   const detach = (session: MySQLSession, destroy: boolean) => {
       if (holder.connection !== session) return;
       holder.connection = undefined;
       pending = undefined;
-      session.destroy();
+      generation++;
+      ready = false;
+      if (destroy) session.destroy();
    };
 
    const failure = (what: string, error: unknown): Error => {
@@ -78,33 +95,40 @@ export function guardMySQLSessionSetup(
       });
    };
 
-   const start = () =>
-      open().then(
+   const start = () => {
+      const opening = ++generation;
+      ready = false;
+      return open().then(
          (client) => {
             const session = holder.connection;
-            if (session) {
-               session.on("end", () => drop(session));
-               session.on("error", () => drop(session));
+            if (session && opening === generation) {
+               ready = true;
+               // A statement in flight fails on its own; only detach.
+               session.on("end", () => detach(session, false));
+               session.on("error", () => detach(session, false));
             }
             return client;
          },
          (error: unknown) => {
-            pending = undefined;
             const session = holder.connection;
-            if (session === undefined) {
+            if (session === undefined || opening !== generation) {
+               if (opening === generation) pending = undefined;
                throw failure("could not open a session", error);
             }
-            drop(session);
+            // Every caller waits on this setup, so nothing is in flight.
+            detach(session, true);
             throw failure(
                "could not set up its session, so the session was closed",
                error,
             );
          },
       );
+   };
 
    holder.getClient = () => {
       const session = holder.connection;
-      if (session && !isOpen(session)) drop(session);
+      // Found closed or failed between statements: nothing is in flight.
+      if (session && ready && !isOpen(session)) detach(session, true);
       return (pending ??= start());
    };
 }

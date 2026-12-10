@@ -142,4 +142,28 @@ describe.skipIf(!url)("MySQL session string escaping", () => {
       expect(after.m).not.toContain("NO_BACKSLASH_ESCAPES");
       expect(await count(`tenant = 'b\\\\c'`)).toBe(1);
    });
+
+   it("fails a statement in flight promptly when the server kills its session", async () => {
+      const connection =
+         await environment.malloyConfig.connections.lookupConnection("my");
+      const [{ id }] = (await connection.runSQL("SELECT CONNECTION_ID() AS id"))
+         .rows as { id: number }[];
+      const running = connection
+         .runSQL("SELECT SLEEP(5) AS s")
+         .then(() => "finished")
+         .catch((e: Error) => e.message);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const killed = Date.now();
+      await admin.runSQL(`KILL ${Number(id)}`);
+      expect(await running).not.toBe("finished");
+      expect(Date.now() - killed).toBeLessThan(1000);
+
+      const [row] = (
+         await connection.runSQL(
+            "SELECT CONNECTION_ID() AS id, @@SESSION.sql_mode AS m",
+         )
+      ).rows as { id: number; m: string }[];
+      expect(row.id).not.toBe(id);
+      expect(row.m).not.toContain("NO_BACKSLASH_ESCAPES");
+   });
 });

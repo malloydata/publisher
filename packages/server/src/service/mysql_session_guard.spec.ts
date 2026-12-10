@@ -59,6 +59,12 @@ class FakeSession extends EventEmitter {
          );
       }
       this.statements.push(sql);
+      if (sql.includes("SLEEP")) {
+         // Runs until the server closes the session.
+         await new Promise((_resolve, reject) => {
+            this.inFlight = reject;
+         });
+      }
       // A turn of the event loop, so a concurrent caller can interleave.
       await new Promise((resolve) => setTimeout(resolve, 1));
       if (this.failSetup && sql === MYSQL_SESSION_SETUP_SQL) {
@@ -66,8 +72,22 @@ class FakeSession extends EventEmitter {
       }
       return [[{ ok: 1 }], []];
    }
+   private inFlight?: (error: Error) => void;
+   /**
+    * The server closes the session, as mysql2 sees it: `end`, then the
+    * statement in flight fails, unless the session was already closing.
+    */
+   serverClose(): void {
+      this.emit("end");
+      if (this.connection._closing) return;
+      this.connection._fatalError = new Error("Connection lost");
+      this.inFlight?.(
+         new Error("Connection lost: The server closed the connection."),
+      );
+   }
    destroy(): void {
       this.destroyed = true;
+      this.connection._closing = true;
    }
    end(): void {}
 }
@@ -184,10 +204,12 @@ describe("a MySQL session's setup fails closed", () => {
          await connection.runSQL("SELECT 4");
 
          expect(sessions).toHaveLength(4);
+         // Only the session found failed at use is destroyed; one that
+         // reported its own close is detached and left to mysql2.
          expect(sessions.slice(0, 3).map((s) => s.destroyed)).toEqual([
+            false,
             true,
-            true,
-            true,
+            false,
          ]);
          sessions.forEach((session, k) => {
             const statements = session.statements;
@@ -221,6 +243,68 @@ describe("a MySQL session's setup fails closed", () => {
          refuseOpen = false;
          await connection.runSQL("SELECT 2");
          expect(sessions).toHaveLength(1);
+      } finally {
+         await environment.releaseConnections();
+      }
+   });
+
+   it("fails a statement in flight when the server closes its session, then opens a new one", async () => {
+      const { environment, connection } = await served();
+      try {
+         await connection.runSQL("SELECT 1");
+         const started = Date.now();
+         const running = connection
+            .runSQL("SELECT SLEEP(5)")
+            .then(() => "finished")
+            .catch((e: Error) => e.message);
+         await new Promise((resolve) => setTimeout(resolve, 5));
+         sessions[0].serverClose();
+         expect(await running).toContain("Connection lost");
+         expect(Date.now() - started).toBeLessThan(1000);
+
+         await connection.runSQL("SELECT 2");
+         expect(sessions).toHaveLength(2);
+         const statements = sessions[1].statements;
+         expect(statements.indexOf("SELECT 2")).toBeGreaterThan(
+            statements.indexOf(MYSQL_SESSION_SETUP_SQL),
+         );
+         expect(
+            statements.indexOf(MYSQL_SESSION_SETUP_SQL),
+         ).toBeGreaterThanOrEqual(0);
+      } finally {
+         await environment.releaseConnections();
+      }
+   });
+
+   it("keeps a session whose setup is running until that setup settles", async () => {
+      failNext = [true];
+      const { environment, connection } = await served();
+      try {
+         const run = (sql: string) =>
+            connection
+               .runSQL(sql)
+               .then(() => "finished")
+               .catch((e: Error) => e.message);
+         const first = run("SELECT 1");
+         // The session fails while its setup runs, and another statement
+         // arrives: it waits on that setup rather than replacing the session.
+         await new Promise((resolve) => setTimeout(resolve, 0));
+         sessions[0].connection._fatalError = new Error("Connection lost");
+         const second = run("SELECT 2");
+         expect(await first).toStartWith(
+            'MySQL connection "my" could not set up its session',
+         );
+         expect(await second).toBe(await first);
+         expect(sessions).toHaveLength(1);
+         expect(sessions[0].destroyed).toBe(true);
+
+         await connection.runSQL("SELECT 3");
+         expect(sessions).toHaveLength(2);
+         const statements = sessions[1].statements;
+         expect(
+            statements.filter((x) => x === MYSQL_SESSION_SETUP_SQL),
+         ).toHaveLength(1);
+         expect(statements.at(-1)).toBe("SELECT 3");
       } finally {
          await environment.releaseConnections();
       }
