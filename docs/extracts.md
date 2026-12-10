@@ -593,12 +593,13 @@ its place. On a view or a named query `storage=` already fails the load, as
   with the origin up). Only a source built on a name, whose shape the compiler alone can tell, is
   undecided. Its bound generation keeps serving, warned, only while its decision digest matches
   (below). With none, that extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`, and
-  the package keeps loading) while its columns can still be predicted; when its query cannot
-  compile against its origin, the load fails ([Findings](#findings)): an origin that cannot be reached is `extract-origin-unreachable`, and
+  the package keeps loading): an origin that cannot be reached is `extract-origin-unreachable`, and
   one that answers without what the file reads (a table it does not hold, a copy the file reads
   through `.table()` not built yet), or refuses the connection for its credentials or
   configuration, is `extract-origin-incompatible`, its message naming the read and the file's
-  compile errors, an author's own included. Unreachable is the
+  compile errors, an author's own included. That holds only while the extract's columns can still
+  be predicted: when its query cannot compile against its origin, the load fails instead
+  ([Findings](#findings)). Unreachable is the
   transient-failure verdict of the driver's error code (each attempt's, for an aggregate of
   them), or of its message when it has none: a refused or lost connection, a connect timeout, and
   a schema read whose driver said nothing; a refused login, an unknown database or host, and a
