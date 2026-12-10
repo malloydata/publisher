@@ -35,13 +35,25 @@ export const prose = (parts) =>
   !parts ? [] : typeof parts === 'string' ? [parts] : parts.map((p) => (p && typeof p === 'object' ? h('strong', { text: String(p.b ?? '') }) : String(p ?? '')))
 export const asText = (parts) => (Array.isArray(parts) ? parts.map((p) => (p && typeof p === 'object' ? p.b : p)).join('') : String(parts ?? ''))
 
+/** The control in `root` that stands where `was` stood before a redraw replaced it: the same data-focus key, else the
+ *  same tag and label. Null when there is none or it is disabled. A redraw that removes the focused button calls this
+ *  to give the focus back, so a keyboard user is not sent to the top of the page. */
+export function sameControl(root, was) {
+  const label = (n) => n.dataset?.focus ?? n.getAttribute('aria-label') ?? n.textContent.trim()
+  const want = label(was)
+  const hit = [...root.querySelectorAll(was.tagName)].find((n) => label(n) === want)
+  return hit && !hit.disabled ? hit : null
+}
+
 /** What a failed query says: the server's reason when it gave one. */
 export const reason = (err) => err?.response?.message ?? err?.message ?? String(err)
 
 // ---- What Publisher says about each answer ----
 // A query's response carries where it was answered from (a table built ahead of time, or the raw data just now), how
 // long it took, and the path report. The runtime hands it back through Publisher.query's `meta`.
-export const answered = new Map() // query text -> { servedFrom, ms, path }
+// Kept by the same key as the answer cache (the givens and the query text), so one caller's answer never describes
+// another's. Read it through answeredFor().
+const answered = new Map() // answerKey -> { servedFrom, ms, path }
 
 /** The model's own words: each source's and field's #(doc), fetched once, when a reader first turns a card over; null
  *  when the model could not be read, so a block never says the model is silent when it was not asked. */
@@ -53,14 +65,16 @@ export function modelDocs() {
         if (!m) return null
         const docs = new Map()
         const infos = (m?.sourceInfos || []).map((raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw))
-        const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => v.startsWith('#(doc)'))
+        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #".
+        const DOC = /^#\|?(?:[([{<]doc[)\]}>]|")(?:\s+|$)/
+        const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => DOC.test(v)).map((v) => v.replace(DOC, ''))
         // A doc can run over several #(doc) lines. A source that extends another lists the parent's lines first, and
         // nothing marks them: drop a leading run equal to another source's whole doc (or the same field's in another
         // source), then join what is left.
         const own = (ls, others) => {
           let cut = 0
           for (const o of others) if (o.length > cut && o.length < ls.length && o.every((x, i) => ls[i] === x)) cut = o.length
-          return ls.slice(cut).map((v) => v.replace(/^#\(doc\)\s*/, '')).join(' ').trim() || undefined
+          return ls.slice(cut).join(' ').trim() || undefined
         }
         const srcLines = infos.map((si) => lines(si.annotations))
         const fieldLines = new Map()
@@ -139,21 +153,28 @@ function pump() {
 }
 /** The givens every query sends: the config's `givens`, an object or a function returning one. A gated source reads
  *  them; the kit's own filters stay literals. Answers are cached per givens, so a page that changes them draws again
- *  rather than reusing another caller's rows. */
+ *  rather than reusing another caller's rows. A copy, taken once per query: the cache key and the request both read
+ *  it, so a page that changes its givens object while the query waits its turn cannot file one caller's rows under
+ *  another's key. */
 function givensNow() {
   const g = typeof config?.givens === 'function' ? config.givens() : config?.givens
-  return g && Object.keys(g).length ? g : null
+  return g && Object.keys(g).length ? JSON.parse(JSON.stringify(g)) : null
 }
+const answerKey = (q, givens = givensNow()) => (givens ? `${JSON.stringify(givens)}\n${q}` : q)
+/** What Publisher said about the answer to `q` under the givens now: { servedFrom, ms, path }, or undefined. */
+export const answeredFor = (q) => answered.get(answerKey(q))
 export function query(q) {
   const givens = givensNow()
-  const key = givens ? `${JSON.stringify(givens)}\n${q}` : q
+  const key = answerKey(q, givens)
   if (!cache.has(key)) {
     const p = new Promise((resolve, reject) => {
       const meta = {}
+      // Called inside then(), so a call that throws (no Publisher runtime on the page) rejects this query and frees
+      // its slot, rather than holding the slot and leaving every later query waiting.
       queue.push(() =>
-        Publisher.query(config.model, q, givens ? { meta, givens } : { meta }).then((rows) => {
+        Promise.resolve().then(() => Publisher.query(config.model, q, givens ? { meta, givens } : { meta })).then((rows) => {
           // A runtime older than `meta` leaves it empty: then nothing is known about where the answer came from.
-          if (Object.keys(meta).length) answered.set(q, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
+          if (Object.keys(meta).length) answered.set(key, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
           resolve(rows)
         }, reject),
       )
