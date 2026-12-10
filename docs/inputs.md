@@ -334,6 +334,10 @@ with `load-table-expired`. The freshness keys follow the annotation pass
 - **At query time:** a warehouse rejection ("column does not exist") makes Publisher re-check the
   handles the query read, rate-limited per handle. A finding from this re-check carries
   `phase: query`.
+- **On the clock:** at `dataAsOf + freshness.max` of each bound stored table or extract generation,
+  the binding expires ([§5](#5-serving-and-refusal), "Expiry is a contract break"). Every replica
+  computes the same instant from the same binding record, so expiry needs no report between
+  replicas and no retry on another replica.
 
 **A periodic check, standalone (proposed: the `…/checks` route does not exist on main).** A crontab
 that re-checks refused handles every 15 minutes, and gate collations every hour:
@@ -455,8 +459,18 @@ This replaces two behaviours of Publisher on main: a source whose upstream chang
 no longer answers live, and a stale rollup is no longer skipped while it satisfies its contract.
 
 **Before a provider's first build,** a reader answers that provider's awaiting code
-(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`), and past its
-freshness bound its expired code. Each answer's body carries `{handle, provider, …}` in one shape.
+(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`). Each answer's body
+carries `{handle, provider, …}` in one shape.
+
+**Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
+table and extract generation. At that instant it removes the binding: the handle goes to the
+refusal provider, and a query answers `409 SOURCE_REFUSED` with `load-table-expired`. The handle
+heals when a new build lands and passes the check. Every replica computes the instant from the same
+binding record, so no replica answers differently and nothing is retried on another replica.
+Staleness stays separate: past the window and within the bound, the table still serves, marked
+stale on the serve verdict, and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
+extract follows the same rule: in 0.24.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
+replica, are replaced by this refusal.
 
 **A source heals** when the check passes again: the runtime binds the handle back to its resolved
 target, the record says `healed`, and the source serves. No reload: the path is unchanged.
@@ -724,7 +738,7 @@ code upper-cased.
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
-| `load-table-expired` | error | the bound table is past its source's freshness bound | the source, with dependents |
+| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | the source, with dependents, until a new build lands and passes the check |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
@@ -733,10 +747,11 @@ code upper-cased.
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 
-Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`,
-`409 EXTRACT_EXPIRED` and `409 EXTRACT_REFUSED`, and a gate's own 403. An expired extract keeps
-answering `EXTRACT_EXPIRED`; `load-table-expired`, answered as `SOURCE_REFUSED`, is for a bound table
-past its source's freshness bound. Load answers: [§4](#4-the-binding-check). "Binding" already names
+Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
+and `409 EXTRACT_REFUSED`, and a gate's own 403. A bound stored table or extract generation past its
+freshness bound answers `SOURCE_REFUSED` with `load-table-expired` ([§5](#5-serving-and-refusal),
+"Expiry is a contract break"); in 0.24.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
+another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
 other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
 `extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
 fixture's own check. A dbt binding reports the `load-*` codes with `detail.provider: "dbt"`.

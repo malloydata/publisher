@@ -30,8 +30,13 @@ rebuild happen (trigger) and how a rebuild is done (mode).
 freshness constraints, and a source with a stored table serves from it under
 [inputs §5](inputs.md#5-serving-and-refusal)'s rule ([inputs §9](inputs.md#9-decided-and-open),
 items 8 and 13; [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) during a dbt run). A
-bound stored table past its bound is refused with `load-table-expired`; an extract keeps its own
-answer, `EXTRACT_EXPIRED` ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)).
+bound stored table or extract generation past its bound is a contract break: on the clock, at
+`dataAsOf + freshness.max`, Publisher removes the binding, and queries answer `409 SOURCE_REFUSED`
+with `load-table-expired` until a new build lands and passes the check. Every replica computes the
+same instant from the same binding record. For extracts this replaces `EXTRACT_EXPIRED` and its
+retry on another replica, in 0.24.0. Stale stays separate: past the window and within the bound,
+the table serves, marked stale ([inputs §5](inputs.md#5-serving-and-refusal), "Expiry is a contract
+break"; [Appendix A](inputs.md#appendix-a-codes-and-warnings)).
 
 What "the bound" is called, and which key sets it on each annotation, is not decided (Decision 1).
 
@@ -53,7 +58,8 @@ Read the cited sections for the rules. In brief:
   Standalone, nothing rebuilds a table the moment its window passes: a run does, started on demand
   or by the opt-in cron scheduler. Under a host, the host's manifest decides the freshness fields.
 - **Extracts** ([extracts](extracts.md#the-build-plan)). `freshness.window` is only a signal that a
-  refresh is due. `freshness.max` is the expiry (`EXTRACT_EXPIRED`), read from the tag only, with no
+  refresh is due. `freshness.max` is the expiry (`EXTRACT_EXPIRED` today, replaced in 0.24.0 by §2's
+  rule), read from the tag only, with no
   default. There is no fallback, since an extract is never live.
 - **dbt** ([dbt roadmap S6 and S7](dbt-roadmap.md#the-open-source-primitives)). A finished dbt run
   is the "new data arrived" event, and its dependents rebuild; the run-start signal is open.
