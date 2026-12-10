@@ -1,8 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "./logs/builtin_environment";
 import { components } from "../api";
-import { ConnectionNotFoundError, FrozenConfigError } from "../errors";
+import { ConnectionNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { mergeConnectionUpdate } from "./connection_public_view";
@@ -104,9 +105,11 @@ export class ConnectionService {
       const connection: ApiConnection = { ...payload, name: connectionName };
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a connection",
+      );
 
       logger.info(
          `Adding connection "${connectionName}" to environment "${environmentName}"`,
@@ -171,9 +174,11 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a connection",
+      );
 
       logger.info(
          `Updating connection "${connectionName}" in environment "${environmentName}"`,
@@ -239,9 +244,11 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a connection",
+      );
 
       logger.info(
          `Deleting connection "${connectionName}" from environment "${environmentName}"`,

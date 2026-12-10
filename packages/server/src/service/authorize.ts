@@ -47,6 +47,7 @@ import {
 } from "./annotation_reader";
 import { BadRequestError, ModelCompilationError } from "../errors";
 import { logger } from "../logger";
+import { grammarGivenNames } from "./authorize_grammar";
 import { quotedIdentifier } from "./malloy_text";
 import { type AnnotationNote } from "./annotations";
 import {
@@ -777,14 +778,21 @@ const GIVEN_REF_PATTERN = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const SINGLE_QUOTE_ESCAPE = /\\(['\\])/g;
 const DOUBLE_QUOTE_ESCAPE = /\\(["\\])/g;
 const STRING_LITERAL_PATTERN = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g;
+const BACKTICK_NAME_PATTERN = /`[^`]*`/g;
 
 /**
- * Given names an authorize expression references (`$NAME` tokens), deduped,
- * in first-seen order. Used by `Model.computeAuthorizeReferencedGivenNames`
- * to find which givens an entry's `exprs` reference.
+ * Given names an authorize expression references, deduped, in first-seen
+ * order: the grammar terms' givens ({@link grammarGivenNames}). Every gate a
+ * model serves passed the grammar at load, so the `$NAME` scan below runs
+ * only for text outside it; it strips string literals and backticked names
+ * first, so it does not invent a given either.
  */
 export function referencedGivenNames(expr: string): string[] {
-   const scanned = expr.replace(STRING_LITERAL_PATTERN, "''");
+   const fromGrammar = grammarGivenNames(expr);
+   if (fromGrammar) return fromGrammar;
+   const scanned = expr
+      .replace(STRING_LITERAL_PATTERN, "''")
+      .replace(BACKTICK_NAME_PATTERN, "``");
    const names: string[] = [];
    const seen = new Set<string>();
    for (const match of scanned.matchAll(GIVEN_REF_PATTERN)) {

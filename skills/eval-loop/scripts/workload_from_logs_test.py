@@ -1,11 +1,15 @@
 """workload_from_logs.py: Publisher's debug log and other query rows become a replay workload."""
+import contextlib
+import io
 import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import workload_from_logs as wl  # noqa: E402
+import logs_store_test as recorded  # noqa: E402
 
 # Lines as Publisher 0.18.1 writes them at debug level, colour codes included.
 URL = "POST /api/v0/environments/bench/packages/perfshop/models/perfshop.malloy/query"
@@ -64,7 +68,13 @@ class PublisherLog(unittest.TestCase):
         got, _ = self.go([line({"queryName": "by_category", "sourceName": "order_items"}),
                           line({"queryName": "top_carriers"})])
         self.assertEqual(sorted(w["query"] for w in got),
-                         ["run: order_items -> by_category", "run: top_carriers"])
+                         ["run: `order_items` -> `by_category`", "run: `top_carriers`"])
+
+    def test_a_rebuilt_name_is_quoted_as_one_identifier(self):
+        got, _ = self.go([line({"queryName": "by-category", "sourceName": "order-items"}),
+                          line({"queryName": "a`b"})])
+        self.assertEqual(sorted(w["query"] for w in got),
+                         ["run: `a\\`b`", "run: `order-items` -> `by-category`"])
 
     def test_failed_queries_other_packages_and_other_routes_are_left_out(self):
         other = "\x1b[32minfo\x1b[39m: GET /api/v0/environments/bench/packages/perfshop/status {}\n"
@@ -141,6 +151,28 @@ class PerDay(unittest.TestCase):
         self.assertIn("left out 1: the query failed (bad_request)", err)
 
 
+    def test_the_window_spans_the_left_out_rows_too(self):
+        # Two runs of a named view on one day among a month of ad-hoc traffic
+        # are two runs in thirty days, not two runs a day.
+        rows = [{**self.ROW, "at": "2026-11-15T10:00:00Z"}] * 2 + [
+            {**self.ROW, "query": "run: s -> x", "outcome": "denied_filter", "status": 403,
+             "at": at} for at in ("2026-11-01T10:00:00Z", "2026-12-01T10:00:00Z")]
+        code, got, err = self.run_main(rows)
+        self.assertEqual((code, got[0]["count"]), (0, round(2 / 30, 4)))
+        self.assertIn("2 runs over 30 days, from the timestamps", err)
+
+
+    def test_a_left_out_row_still_counts_its_environment(self):
+        # A kept row in one environment and a left-out row in another are two
+        # packages of one name, refused as any two environments are.
+        rows = [{**self.ROW, "environment": "e1", "at": "2026-11-01T10:00:00Z"},
+                {**self.ROW, "environment": "e2", "outcome": "bad_request", "status": 400,
+                 "at": "2026-11-02T10:00:00Z"}]
+        code, got, err = self.run_main(rows)
+        self.assertEqual((code, got), (2, []))
+        self.assertIn("Fix: add --environment e1", err)
+
+
 class Rows(unittest.TestCase):
     def test_rows_with_given_names_and_no_values_are_left_out_not_guessed(self):
         rows = [json.dumps(r) for r in (
@@ -159,6 +191,33 @@ class Rows(unittest.TestCase):
             {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b", "count": 2, "surface": "ai"})]
         got, _ = wl.workload(wl.from_rows(rows, "p"))
         self.assertEqual(sorted((g["surface"], g["count"]) for g in got), [("ai", 3), ("dashboard", 3)])
+
+
+class Store(unittest.TestCase):
+    """The same requests read from the debug log and from the logs store."""
+
+    def test_a_named_query_is_the_same_line_both_ways_and_ad_hoc_text_is_left_out(self):
+        log, log_skipped = wl.workload(wl.from_publisher_log(recorded.LIVE["log"], "storefront"))
+        with recorded.replay(self):
+            items = list(wl.from_store(recorded.BASE, "storefront"))
+        store, store_skipped = wl.workload(items)
+        named = [w for w in log if " -> {" not in w["query"]]
+        self.assertEqual(store, named)
+        self.assertEqual(len(store), 6)
+        self.assertEqual(store_skipped, {"ad-hoc query text is not in the logs store": 4,
+                                         "the query failed (bad_request)": 1})
+        self.assertEqual(log_skipped, {"the query failed": 1})
+        # The store times every row, a left-out one too, so the window needs no --days.
+        self.assertTrue(all(it["at"] for it in items))
+
+    def test_a_server_without_the_store_says_to_use_the_log(self):
+        err = io.StringIO()
+        with mock.patch("urllib.request.urlopen", recorded.not_found), \
+                contextlib.redirect_stderr(err):
+            code = wl.main(["--package", "storefront", "--publisher", recorded.BASE])
+        self.assertEqual(code, 2)
+        self.assertIn("Fix: read its log instead, with --publisher-log <its log at debug level>",
+                      err.getvalue())
 
 
 if __name__ == "__main__":
