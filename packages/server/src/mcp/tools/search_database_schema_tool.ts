@@ -208,11 +208,26 @@ export function pasteableTablePath(
          (index === 0 || !segment.includes("-"));
       const segments = identifierSegments(resource, schemaName, shape.depth);
       if (!segments) return undefined;
-      const path = segments.every(bare)
-         ? resource
-         : segments
-              .map((segment) => dialect.sqlQuoteIdentifier(segment))
-              .join(".");
+      if (segments.every(bare)) {
+         return dialect.sqlValidateTableName(resource).ok
+            ? resource
+            : undefined;
+      }
+      // Snowflake reads an unquoted name as upper case, and its listing
+      // reads the database it was given unquoted (`mydb` is `MYDB`). Quoted,
+      // a bare segment that is not upper case may name another object.
+      if (
+         shape.dialectName === "snowflake" &&
+         segments.some(
+            (segment, index) =>
+               bare(segment, index) && segment !== segment.toUpperCase(),
+         )
+      ) {
+         return undefined;
+      }
+      const path = segments
+         .map((segment) => dialect.sqlQuoteIdentifier(segment))
+         .join(".");
       return dialect.sqlValidateTableName(path).ok ? path : undefined;
    } catch {
       // An unknown dialect, or a segment the dialect cannot quote.

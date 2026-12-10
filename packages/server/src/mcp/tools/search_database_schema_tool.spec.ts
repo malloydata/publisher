@@ -773,6 +773,24 @@ describe("a table path is pasted as its dialect reads it", () => {
       ).toBe('"DB"."PUBLIC"."Order Items"');
    });
 
+   // Snowflake's listing reads a configured database unquoted, so `mydb` is
+   // MYDB, and quoting it as "mydb" would name another database.
+   it("gives none for a Snowflake path whose quoting would change a bare segment's case", () => {
+      expect(
+         pasteableTablePath("mydb.PUBLIC.Order Items", "PUBLIC", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBeUndefined();
+      // A path that needs no quoting is still written as listed.
+      expect(
+         pasteableTablePath("mydb.PUBLIC.ORDERS", "PUBLIC", {
+            dialectName: "snowflake",
+            depth: 3,
+         }),
+      ).toBe("mydb.PUBLIC.ORDERS");
+   });
+
    it("gives none for a path the dialect cannot take, even quoted", () => {
       for (const [bad, dialect] of [
          ["", "duckdb"],
