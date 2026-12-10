@@ -767,7 +767,7 @@ export function measuredOnLatency({ queries = 0, runs = 0, sources = 0 } = {}) {
   return `the ${plural(queries, 'query', 'queries')} people ran, ${runs === 1 ? 'once' : `${runs} times in all`}, on ${plural(sources, 'source')}`
 }
 /** The "Why not all of them" block's title: "Why not 40 of 40". */
-export const whyNotTitle = (out) => `Why not ${out} of ${out}`
+export const whyNotTitle = () => 'Why not all right'
 /**
  * One question a measurement did not get right, in words: what went wrong (the judge's first sentence), who owns the
  * fix, and whether the loop can act on it. `a` is an answers -> misses row; `issues` the diagnosis's rows for its qid
@@ -1206,3 +1206,59 @@ export function notKeptSentence(pairs, later = null) {
 }
 /** Why "Before" differs between two pairs of the same model: one line, shown under the pairs. */
 export const BEFORE_LINE = 'Before is measured again beside each candidate, on the same server. The same model ran faster in one session than in the other, so compare each pair only with itself.'
+
+// ---- The lead of each page: one before-and-after chart and one plain sentence ----
+/** A lead sentence is at most this many words. */
+export const LEAD_MAX_WORDS = 25
+export const wordCount = (t) => String(t ?? '').trim().split(/\s+/).filter(Boolean).length
+/** Two tries of one model: "37", or "33–35" when they differ. */
+export const triesRange = (a, b) => (b == null || a === b ? `${a}` : `${Math.min(a, b)}–${Math.max(a, b)}`)
+/** What a candidate's tries measured: "of 40", or "of 15 focus questions". */
+const outOf = (c) => `of ${c.out_of}${isTrue(c.screened_on_focus) ? ' focus questions' : ''}`
+/**
+ * A quality candidate's lead: what changed, and whether it helped. `what` is keptWhat's words for its diff ("a fix
+ * to one field's description"), or null. "A fix to one field's description took answers right from 33–35 to 37 of
+ * 40." Null with no candidate.
+ */
+export function qualitySentence(c, what = null) {
+  if (!c) return null
+  if (c.status === 'key_read') return 'Not counted: its run was voided, because an agent read a held-out answer key.'
+  if (c.base_a == null || c.cand_a == null || !c.out_of) return 'Not measured yet.'
+  const moved = `from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}`
+  if (KEPT_STATUSES.includes(c.status)) return `${cap1(what || 'This candidate')} took answers right ${moved}.`
+  if (c.status === 'rejected') return `Not kept: answers right went ${moved}.`
+  return `Not decided yet: answers right went ${moved}.`
+}
+/**
+ * A latency pair's lead (one latencyPairs entry): "Stored tables made queries faster: typical 0.10 s to 0.01 s,
+ * slowest 5% 1.85 s to 0.40 s." Null with no pair.
+ */
+export function latencySentence(p) {
+  if (!p) return null
+  const typical = `${secs(p.before.p50)} to ${secs(p.after.p50)}`
+  const slow = p.before.p95 != null && p.after.p95 != null ? `, slowest 5% ${secs(p.before.p95)} to ${secs(p.after.p95)}` : ''
+  if (p.kept) return `Stored tables made queries faster: typical ${typical}${slow}.`
+  const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : 'it is not decided yet'
+  return `Not kept because ${why}, though the typical query went from ${typical}.`
+}
+/**
+ * The Overview's lead, from the newest kept quality candidate and the newest kept latency pair: "Answers right went
+ * from 33–35 to 37 of 40, and the typical query from 0.10 s to 0.01 s."
+ */
+export function overviewSentence(c, p) {
+  const q = c && c.base_a != null && c.cand_a != null && c.out_of ? `answers right went from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}` : null
+  const l = p ? `the typical query ${q ? 'from' : 'went from'} ${secs(p.before.p50)} to ${secs(p.after.p50)}` : null
+  if (!q && !l) return 'No candidate has been kept yet.'
+  return `${cap1([q, l].filter(Boolean).join(', and '))}.`
+}
+/**
+ * The banner of a recording, from the days its runs started: "This is a recording of runs on Dec 9; nothing here
+ * runs live." Null for a live install, which passes no days.
+ */
+export function recordingLine(times) {
+  const days = [...new Set((times || []).filter(Boolean).map((t) => String(t).slice(0, 10)))].sort()
+  if (!days.length) return null
+  const short = (d) => { const x = new Date(`${d}T00:00:00Z`); return `${MONTHS[x.getUTCMonth()]} ${x.getUTCDate()}` }
+  const on = days.length === 1 ? `on ${short(days[0])}` : `from ${short(days[0])} to ${short(days.at(-1))}`
+  return `This is a recording of runs ${on}; nothing here runs live.`
+}

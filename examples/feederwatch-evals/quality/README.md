@@ -87,6 +87,15 @@ answered.
 - "Species" means full species: a subspecies group or domestic type counts as its parent; a
   hybrid, a slash or a "sp." entry does not.
 
+## Keys revised
+
+- `feederwatch-top-species-birds-2023`, revision 2 (2026-12-09). The first key counted species by
+  code, so subspecies groups such as Oregon Junco were left out of their parent. Counted as full
+  species, Dark-eyed Junco goes from 853,001 to 881,238, and Northern Cardinal from 401,732 to
+  401,741. The ten species and their order do not change. Two queries on the truth package and one
+  direct DuckDB query agree. The key's status is `repaired`: a person approves the change in its
+  pull request.
+
 ## A known gap in the reference model
 
 `On average, how many feeders did a FeederWatch site describe for the 2023-24 season?` A search

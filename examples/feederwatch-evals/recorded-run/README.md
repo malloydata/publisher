@@ -44,6 +44,8 @@ curl -s -X POST http://localhost:4000/api/v0/environments/recordings/packages \
 Then open
 `http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch`.
 
+The app shows this recording. Nothing in it runs again live, and every page says so at the top.
+
 Each page below is that address plus the part after `#`.
 
 | Label | What it is | Page |
