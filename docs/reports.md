@@ -91,8 +91,9 @@ share a scoped source or a set of givens: put the shared definitions in an untag
 There is no "shared include" state tied to a directory.
 
 **The package path is a report's identity, and nothing else is.** `regions/west.malloy` is the report
-`regions/west`: its Console route, its `GET …/reports/{path}` address, its `# drill` target, and the key
-its builder and drafts use. Two reports may share a basename in different directories, and neither
+`regions/west` in its Console route and its `# drill` target, which leave the extension off. The REST
+address and the builder keep it: `GET …/reports/regions/west.malloy`, and the builder keys the report's
+drafts by `regions/west.malloy`. Two reports may share a basename in different directories, and neither
 shadows the other. The listing shows the title, or the basename when there is no title, as a display
 label only.
 

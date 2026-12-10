@@ -60,6 +60,10 @@ import {
    preparedQueryView,
    probeFilterList,
 } from "./governance/ir/prepared_query";
+import {
+   AuthorizeGrammarError,
+   parseAuthorizeGrammarBody,
+} from "./authorize_grammar";
 
 /**
  * A caller-text pattern for an `authorize` annotation, and deliberately a
@@ -266,6 +270,45 @@ export function lastCallerGuardRefusalKind(): CallerGuardRefusalKind {
    return lastRefusalKind;
 }
 
+/**
+ * `text` lexed and parsed by Malloy's own parser: its tokens, each token's
+ * symbolic name, and whether the lexer or parser reported an error. The one
+ * place this file reads the parser's token stream. Undefined when the parser
+ * is not loaded or its token stream is not of the expected shape.
+ */
+function lexMalloy(text: string):
+   | {
+        tokens: LexedToken[];
+        nameOf: (type: number) => string | undefined;
+        errors: number;
+     }
+   | undefined {
+   const factory = malloyParserFactory();
+   if (!factory) return undefined;
+   const counter = (): ErrorCounter => ({
+      errors: 0,
+      syntaxError() {
+         this.errors++;
+      },
+   });
+   const lexerErrors = counter();
+   const parserErrors = counter();
+   // MALLOY-GAP: Malloy exports no lexer, so this reads the parser's token stream.
+   const { tokenStream, parser } = factory(text, {
+      lexerErrorListener: lexerErrors,
+      parserErrorListener: parserErrors,
+   });
+   parser.malloyDocument();
+   const vocabulary = tokenStream.tokenSource?.vocabulary;
+   const symbolic = vocabulary?.getSymbolicName;
+   if (typeof symbolic !== "function") return undefined;
+   return {
+      tokens: tokenStream.getTokens(),
+      nameOf: (type) => symbolic.call(vocabulary, type) ?? undefined,
+      errors: lexerErrors.errors + parserErrors.errors,
+   };
+}
+
 function proseRanges(text: string): [number, number][] | undefined {
    if (lastLexed.text !== text)
       lastLexed = { text, prose: lexProseRanges(text) };
@@ -293,26 +336,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       return undefined;
    }
    try {
-      const counter = (): ErrorCounter => ({
-         errors: 0,
-         syntaxError() {
-            this.errors++;
-         },
-      });
-      const lexerErrors = counter();
-      const parserErrors = counter();
-      const { tokenStream, parser } = factory(text, {
-         lexerErrorListener: lexerErrors,
-         parserErrorListener: parserErrors,
-      });
-      parser.malloyDocument();
-      const vocabulary = tokenStream.tokenSource?.vocabulary;
-      if (
-         lexerErrors.errors > 0 ||
-         parserErrors.errors > 0 ||
-         typeof vocabulary?.getSymbolicName !== "function"
-      )
-         return undefined;
+      const lexed = lexMalloy(text);
+      if (!lexed || lexed.errors > 0) return undefined;
       // ANTLR indexes code points; the regex runs over UTF-16 units.
       const utf16: number[] = [];
       for (let i = 0; i < text.length; ) {
@@ -329,8 +354,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       };
       const prose: [number, number][] = [];
       let block: { prose: boolean; next: number } | undefined;
-      for (const token of tokenStream.getTokens()) {
-         const name = vocabulary.getSymbolicName(token.type);
+      for (const token of lexed.tokens) {
+         const name = lexed.nameOf(token.type);
          const range = rangeOf(token);
          if (
             name === "BLOCK_ANNOTATION_TEXT" ||
@@ -369,6 +394,118 @@ function lexProseRanges(text: string): [number, number][] | undefined {
    } catch {
       return undefined;
    }
+}
+
+/**
+ * What the load's gate grammar check (`parseAuthorizeGrammarBody`) would say
+ * of each gate note in `text`, read from the text alone: one refusal message
+ * per note it refuses, worded as the load words it. Nothing is compiled, so
+ * it reads only what the text shows: the source a note sits on is the next
+ * `source:` it declares, and a given's type is known only when the text
+ * declares the given (otherwise the arity check is skipped, as at load).
+ * Empty when the text does not lex, or every gate it holds parses.
+ *
+ * For `/compile`, which refuses a gate note in caller text without compiling
+ * it ({@link assertNoCallerAuthorizeAnnotation}): the refusal can still say
+ * that the gate itself would not load.
+ */
+export function gateGrammarRefusalsInText(text: string): string[] {
+   const factory = malloyParserFactory();
+   if (!factory || !AUTHORIZE_ANNOTATION_ANYWHERE.test(text)) return [];
+   let tokens: LexedToken[];
+   let nameOf: (type: number) => string | undefined;
+   try {
+      const lexed = lexMalloy(text);
+      if (!lexed) return [];
+      ({ tokens, nameOf } = lexed);
+   } catch {
+      return [];
+   }
+   // ANTLR indexes code points; slices run over UTF-16 units.
+   const utf16: number[] = [];
+   for (let i = 0; i < text.length; ) {
+      utf16.push(i);
+      i += (text.codePointAt(i) as number) > 0xffff ? 2 : 1;
+   }
+   utf16.push(text.length);
+   const textOf = (from: LexedToken, to: LexedToken = from) =>
+      text.slice(utf16[from.startIndex] ?? 0, utf16[to.stopIndex + 1] ?? 0);
+   const NOTE = new Set([
+      "ANNOTATION",
+      "DOC_ANNOTATION",
+      "BLOCK_ANNOTATION_BEGIN",
+      "DOC_BLOCK_ANNOTATION_BEGIN",
+      "BLOCK_ANNOTATION_TEXT",
+      "BLOCK_ANNOTATION_END",
+   ]);
+   // The code after a note, never another note, a comment or white space.
+   const code = (i: number) => {
+      const name = nameOf(tokens[i].type) ?? "";
+      const t = textOf(tokens[i]).trim();
+      return (
+         !NOTE.has(name) && name !== "EOF" && t !== "" && !/^(\/\/|--)/.test(t)
+      );
+   };
+   // The lexer reads `source:` as one token; the name is the next code.
+   // `nameFrom[i]` is the name after the first `source:` at or past token i
+   // that has code after it, built in one backward pass so a lookup per note
+   // stays linear in the text however many notes it holds.
+   const nameFrom: (string | undefined)[] = new Array(tokens.length + 1);
+   let nextCode: string | undefined;
+   for (let j = tokens.length - 1; j >= 0; j--) {
+      nameFrom[j] = nameFrom[j + 1];
+      if (!code(j)) continue;
+      const t = textOf(tokens[j]);
+      if (/^source\s*:$/i.test(t) && nextCode !== undefined) {
+         nameFrom[j] = nextCode.replace(/^`|`$/g, "");
+      }
+      nextCode = t;
+   }
+   const sourceAfter = (i: number) => nameFrom[i + 1];
+   const givenTypes = new Map<string, string>();
+   for (const m of text.matchAll(
+      /^[ \t]*([A-Za-z_]\w*)[ \t]*::[ \t]*([A-Za-z_]\w*(?:\[\])?)/gmu,
+   )) {
+      givenTypes.set(m[1], m[2]);
+   }
+   const refusals: string[] = [];
+   for (let i = 0; i < tokens.length; i++) {
+      const name = nameOf(tokens[i].type);
+      let last = i;
+      if (
+         name === "BLOCK_ANNOTATION_BEGIN" ||
+         name === "DOC_BLOCK_ANNOTATION_BEGIN"
+      ) {
+         while (
+            last + 1 < tokens.length &&
+            nameOf(tokens[last].type) !== "BLOCK_ANNOTATION_END"
+         )
+            last++;
+      } else if (name !== "ANNOTATION" && name !== "DOC_ANNOTATION") {
+         continue;
+      }
+      let note: ParsedAuthorizeAnnotation | null;
+      try {
+         note = parseAuthorizeAnnotation(textOf(tokens[i], tokens[last]));
+      } catch {
+         note = null;
+      }
+      i = last;
+      const sourceName = note ? sourceAfter(last) : undefined;
+      if (!note || sourceName === undefined) continue;
+      try {
+         parseAuthorizeGrammarBody(
+            sourceName,
+            note.expr,
+            givenTypes,
+            note.route,
+         );
+      } catch (error) {
+         if (error instanceof AuthorizeGrammarError)
+            refusals.push(error.message);
+      }
+   }
+   return refusals;
 }
 
 /**
