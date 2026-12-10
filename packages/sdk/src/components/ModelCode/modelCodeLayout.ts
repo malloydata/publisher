@@ -26,7 +26,18 @@ export function resolveImportPath(
    if (/^[a-z][a-z0-9+.-]*:/i.test(importUrl)) return undefined;
    const base = modelPath.split("/").slice(0, -1);
    const parts = importUrl.startsWith("/") ? [] : [...base];
-   for (const part of importUrl.split("/")) {
+   for (let part of importUrl.split("/")) {
+      // Malloy opens an import as a file URL, which decodes a percent
+      // escape (`base%20model.malloy` is `base model.malloy`) and refuses an
+      // encoded "/" or a malformed escape.
+      let decoded: string;
+      try {
+         decoded = decodeURIComponent(part);
+      } catch {
+         return undefined;
+      }
+      if (decoded.includes("/")) return undefined;
+      part = decoded;
       if (part === "" || part === ".") continue;
       if (part === "..") {
          if (parts.length === 0) return undefined;

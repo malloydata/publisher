@@ -40,6 +40,23 @@ describe("resolveImportPath", () => {
       );
    });
 
+   it("decodes a percent escape, as Malloy does when it opens the file", () => {
+      expect(resolveImportPath("a/model.malloy", "base%20model.malloy")).toBe(
+         "a/base model.malloy",
+      );
+      expect(resolveImportPath("a/model.malloy", "%2e%2e/x.malloy")).toBe(
+         "x.malloy",
+      );
+   });
+
+   it("has no path for an escape Malloy cannot open", () => {
+      // An encoded "/" and a malformed escape both fail to open as a file.
+      expect(resolveImportPath("model.malloy", "a%2Fb.malloy")).toBeUndefined();
+      expect(
+         resolveImportPath("model.malloy", "bad%zz.malloy"),
+      ).toBeUndefined();
+   });
+
    it("has no path for one that leaves the package or names a scheme", () => {
       expect(resolveImportPath("model.malloy", "../up.malloy")).toBeUndefined();
       expect(
