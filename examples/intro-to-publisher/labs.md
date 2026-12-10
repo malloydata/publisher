@@ -232,16 +232,11 @@ What was recorded, and how, is in `examples/feederwatch-evals/recorded-run/READM
 **Goal:** see how Publisher measures whether an agent answers questions about a model correctly,
 and how a change is kept only when it helps.
 
-- An eval set of 40 questions with verified answers (`examples/feederwatch-evals/quality`) was
-  asked of the example model by an agent, twice, and each answer scored.
-- The loop diagnosed the misses, tried an edit to the model, and checked it again. An edit is kept
-  only when it gains more questions than it loses.
-- The agent walks you through the optimization app's Overview and Quality pages: the score, a
-  question that was missed and why, and the edit it tried and what happened to it.
-- It shows you the code: the flaw planted for the demo
-  (`examples/feederwatch-evals/recorded-run/edits/quality-planted-flaw.diff`) and the edit the
-  loop kept (`edits/quality-candidate-c2-kept.diff`), each a one-line change to a field's
-  description. A better description is what made the agent answer correctly.
+- An agent answered every question in the eval set (`examples/feederwatch-evals/quality`), each
+  with a verified answer, and each answer was scored.
+- The loop tried one change to the model and measured again. A change is kept only when it helps.
+- The agent walks you through it in three parts: the score before, the change it tried (with its
+  code, a small diff), and the score after. The app's Overview leads with the same numbers.
 
 Skills: eval-report. Look at: the optimization app, Quality.
 
@@ -253,8 +248,8 @@ Skills: eval-report. Look at: the optimization app, Quality.
   slow ones, and proposed tables to store; a second run checked the stored tables against live.
 - The agent walks you through the Latency page: which queries were slow, what it proposed to
   store, and what the check found.
-- It shows you the code that was kept (`edits/latency-candidate-c1-confirmed.diff`): two
-  annotations, `#(materialize)` on a source and `#(rollup)` on a measure, and one `import` line.
+- It shows you the code that was kept, a small diff: annotations that tell Publisher what to
+  store, such as `#(materialize)` on a source and `#(rollup)` on a measure.
   No query and no app changed: Publisher serves the same questions from the stored tables. It says plainly when something was refused or not kept, and
   why.
 
