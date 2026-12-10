@@ -2373,30 +2373,17 @@ export function lookupFailureDriverMessage(
 }
 
 /**
- * The number of identifiers in a table's `resource` as the dialect listings
- * build it: `<schema>.<table>`, with the connection's catalog in front on
- * Trino and Databricks when one is configured, and the connection's database
- * in front on Snowflake when the schema names none. Undefined for a proxied
- * connection, whose remote builds it.
+ * The number of identifiers in a table's `resource` as the connection's
+ * listing builds it: `<schema>.<table>`, with a catalog in front where its
+ * introspector says so. Undefined for a connection whose tables another
+ * server lists (the `publisher` type), or an unregistered type.
  */
 export function listedPathDepth(
    connection: ApiConnection,
    schemaName: string,
 ): number | undefined {
-   const schemaParts = schemaName.split(".").length;
-   switch (connection.type) {
-      case "publisher":
-         return undefined;
-      case "snowflake":
-         return schemaParts === 1 ? 3 : schemaParts + 1;
-      case "trino":
-         return schemaParts + (connection.trinoConnection?.catalog ? 2 : 1);
-      case "databricks":
-         return (
-            schemaParts +
-            (connection.databricksConnection?.defaultCatalog ? 2 : 1)
-         );
-      default:
-         return schemaParts + 1;
-   }
+   const introspector = connectionDialectOf(connection.type)?.introspector;
+   if (!introspector || introspector.forwardsTableReads) return undefined;
+   const catalog = introspector.listedPathHasCatalog?.(connection, schemaName);
+   return schemaName.split(".").length + (catalog ? 2 : 1);
 }
