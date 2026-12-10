@@ -651,9 +651,8 @@ them ([inputs](inputs.md#9-decided-and-open), item 2). There is no `#(column) ty
 Hinting only where dlt's own type is wider was rejected: the table's types would then depend on the
 first batch.
 
-**Ingest, integer ids and money** (decided). The load refuses a field declared `number` over a
-bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
-Until Malloy carries integers and decimals exactly, an integer id that may exceed 2^53, and a
+**Ingest, integer ids and money** (decided). A `number` cannot hold every bigint or decimal
+exactly. Since an ingest creates its table, it can do better. Until Malloy carries integers and decimals exactly, an integer id that may exceed 2^53, and a
 money amount that must stay exact, are declared `string`, as `order_id` and `amount` are above, and with the
 column hints they land as strings (this is for tables an ingest creates; a dbt relation's
 columns are dbt's). A string loses nothing for an id, which is compared and joined,
@@ -874,13 +873,15 @@ P4 follows. The Snowflake track follows P2b.
   token, and a freshness verdict never treats a replica read as proof that a table is current; the
   docs state the lag.
 
-**P4, drift with column pins.** **Open, and it blocks pins for some tables:** a dbt `BIGINT`
-column has no compatible pin until Malloy can declare a bigint in a `type:`
-([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)). A `number` pin is
-refused (`load-type-field-mismatch`, precision), a `string` pin does not match the relation, and a
-column left out of the shape drops out of the published surface. The options are (a) P4 pins no
-table with a `BIGINT` column the model reads until #3216 lands, or (b) the dbt model casts such a
-column to a string in a contracted column, which the shape then pins as `string`. `malloy-pub dbt import` already writes `bindings/`, one binding
+**P4, drift with column pins.** **A dbt `BIGINT` column** (decided): until Malloy can declare a
+bigint in a `type:` ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)),
+a `number` pin matches a `BIGINT` or other integer column. A source over that column already reads
+it as `number` today, so refusing the pair would refuse what is already served. Caveat: values
+above 2^53 can lose digits; that is true of every bigint read through Malloy, and the pin does not
+add it. For ids known to be that large, declare them `string` where the table is ingested
+([ingest, integer ids and money](#who-fills-a-shape)). When #3216 lands, the pin can say bigint and
+the match becomes exact. Every other mismatch is still refused as `load-type-field-mismatch`
+([inputs](inputs.md#9-decided-and-open), item 6). `malloy-pub dbt import` already writes `bindings/`, one binding
 source per selected model; P4 adds column pins to them, in Malloy types only (no `#(column) type=`
 until Malloy can declare number kinds and decimal precision in a `type:`), and `malloy-pub dbt check` becomes a full
 regenerate-and-diff drift gate, so schema drift stays a reviewable file diff, reported with the
