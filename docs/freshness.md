@@ -1,0 +1,214 @@
+# Freshness and scheduling
+
+> **Status: proposed skeleton; nothing here ships.** This page is the home of the annotation pass
+> on freshness and schedules that [inputs](inputs.md#9-decided-and-open), the
+> [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) and [extracts](extracts.md) defer to. It
+> records what is decided elsewhere, points at today's rules, and lists every open decision with
+> neutral options. It invents no design: anything not cited to a doc on main is marked proposed or
+> open, for the maintainers to settle.
+
+## 1. Scope
+
+Every annotation that carries a freshness or a schedule:
+
+| Annotation | Carries today | Where it is documented |
+| --- | --- | --- |
+| `#(materialize)` on a source, a view or a named query, and the v1 `#@ persist` | `freshness.window`, `freshness.fallback` | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
+| `#(rollup)` | `freshness.window`, `freshness.fallback` | [preaggregation](preaggregation.md#freshness) |
+| `#(extract)` | `freshness.window` (a signal that a refresh is due), `freshness.max` (the hard expiry) | [extracts](extracts.md#the-build-plan) |
+| `#(index)` | `freshness.window`, `freshness.fallback` in its index policy | [API overview](api-overview.md#key-endpoints) (`indexPolicy`) |
+| `publisher.json` `materialization` | `freshness.*` as the package layer; `schedule` (a cron) and `scope` | [materialization](materialization.md#the-persistence-policy-the-publish-gate) |
+| `#(ingest)` (proposed) | `freshness.window`, as the ingest design sketches it | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape) |
+| `#(dbt)` (proposed) | nothing yet; refresh follows dbt runs through S6 | [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) |
+
+For each, this pass settles the key names, what each key means to a reader (tolerance), what makes a
+rebuild happen (trigger) and how a rebuild is done (mode).
+
+## 2. Decided
+
+**Freshness is part of the binding contract.** A binding's contract is its type plus the source's
+freshness constraints. A source answers from its stored table within its bound: fresh within its
+window, marked stale past the window, and refused past the bound (`load-table-expired`). Nothing
+falls back to live while the upstream is broken. Sources:
+
+- [inputs §5](inputs.md#5-serving-and-refusal), "A source is refused only when no binding satisfies
+  its contract";
+- [inputs §9](inputs.md#9-decided-and-open), items 8, 13 and 14;
+- [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives): during a dbt run, a stored table past
+  its window is marked stale rather than answered live, and refused past its bound.
+
+What "the bound" is called, and which key sets it on each annotation, is not decided (Decision 1).
+
+## 3. Today
+
+Read the cited sections for the rules. In brief:
+
+- **A window and a fallback** ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
+  `freshness.window` is a whole number and one unit (`s`, `m`, `h`, `d`, `w`), aged from the start of
+  the run that built the table. `freshness.fallback` is `live` (the default) or `stale_ok`; `fail`
+  is retired. Each key resolves on its own, most specific first; one table served to several sources
+  takes the narrowest window, and `stale_ok` only when every source says so. One grammar is checked
+  at load on every mechanism.
+- **Schedule beside freshness** ([the publish gate](materialization.md#the-persistence-policy-the-publish-gate),
+  rules 2 to 4). A `schedule` cron is package-level, requires `scope: version`, is UTC, and is
+  mutually exclusive with a freshness policy.
+- **What refreshes a table** ([materialization](materialization.md#freshness-a-window-and-a-fallback),
+  "A standalone run rebuilds a table past its window"; [the standalone scheduler](materialization.md#the-standalone-scheduler)).
+  Standalone, nothing rebuilds a table the moment its window passes: a run does, started on demand
+  or by the opt-in cron scheduler. Under a host, the host's manifest decides the freshness fields.
+- **Extracts** ([extracts](extracts.md#the-build-plan)). `freshness.window` is only a signal that a
+  refresh is due. `freshness.max` is the expiry (`EXTRACT_EXPIRED`), read from the tag only, with no
+  default. There is no fallback, since an extract is never live.
+- **dbt** ([dbt roadmap S6 and S7](dbt-roadmap.md#the-open-source-primitives)). A finished dbt run
+  is the "new data arrived" event, and its dependents rebuild; the run-start signal is open.
+  `#(ingest) freshness.window` is the ingest design's author cadence, pending this pass
+  ([who fills a shape](dbt-roadmap.md#who-fills-a-shape)).
+
+**The host's half.** When a host drives builds, how it fires a refresh, retries and backs off is
+documented by the host, not here. This page covers what Publisher reads, plans, reports and serves.
+
+## 4. Proposed: refresh keys
+
+This section brings in a refresh draft the maintainers hold. Every key and rule in it is
+**proposed**, and each is open until the maintainers decide it. It separates three questions that
+today's keys blur:
+
+| Question | Keys |
+| --- | --- |
+| **Tolerance:** how stale may an answer be? | `freshness.window`, `freshness.fallback`, and `freshness.max` |
+| **Trigger:** when is a rebuild started? | `refresh.cron`, `refresh.on`, `refresh.check`, `refresh.paused` |
+| **Mode:** how is it rebuilt? | `refresh.mode` |
+
+### Keys (proposed)
+
+| Key | Proposed meaning |
+| --- | --- |
+| *(no trigger key)* | keep the table inside its `freshness.window`: the scheduler starts a rebuild early enough that it lands before the window passes |
+| `refresh.cron="0 6 * * *"` | rebuild at these times: 5-field, UTC, the grammar `schedule` has today. A package default, or per source |
+| `refresh.on="change"` | rebuild when an input reports new data, the [inputs §6](inputs.md#6-drift-and-recovery) "new data arrived" event |
+| `refresh.check="<sql>"` | a cheap query whose answer changes when the data does. When the table comes due, the check runs first, and an unchanged answer skips the rebuild and counts the table as verified fresh as of the check |
+| `refresh.paused=true` | no rebuilds; readers still get the freshness rules |
+| `refresh.mode="incremental"` | today's `refresh="incremental"`, with `watermark=`, `merge_key=` and `lookback=` as [today](materialization.md#incremental-refresh); `refresh="incremental"` kept as a synonym for a deprecation window |
+| `freshness.max` on a stored table | past it the answer is refused; optional, no default. Extracts read it [today](extracts.md#the-build-plan); [extracts](extracts.md#the-build-plan) already notes that stored tables may later declare their own |
+
+Triggers compose as a union: any of them may start a rebuild, and none changes what readers are
+promised. `freshness.window` still says when data is late, and the bound still says when to refuse.
+
+### Rules (proposed)
+
+The draft's rules, numbered as it numbers them. Three are left out of this list: rule 4 (a failing
+refresh backs off and never disarms) concerns the host's firing and backoff, which the host
+documents; rule 5 (a missed occurrence) is Decision 8; and rule 9 (one duration grammar) is
+already Publisher's [one grammar](materialization.md#freshness-a-window-and-a-fallback).
+
+1. **Intermediates inherit.** A table with no window of its own takes the tightest window of
+   everything that reads it, and status shows the resolved window.
+2. **A reader cannot be fresher than its input.** A `1h` table over a `24h` table is a load finding
+   with a fix: tighten the input, or loosen the reader. See Decision 7.
+3. **One table, several binders.** Windows fold to the narrowest, as today. Crons fold to the union:
+   every binder's occurrences fire. This would remove the stated reason for "`schedule` requires
+   `scope: version`". See Decision 9.
+6. **A rebuild replaces only what is due.** A cron or an event rebuilds the tables it names and what
+   depends on them, and reuses the rest.
+7. **A rebuilt table swaps in only if its tests pass.** When an error-severity `#(test)` fails on
+   the new build, the last good table keeps serving and status says why. Depends on the
+   [testing design](testing-design.md).
+8. **A build that cannot fit its window is a finding**, at build time, with the measured duration.
+10. **Standalone parity.** With the standalone scheduler on, the no-trigger default keeps tables
+    inside their windows, as a host does.
+11. **Status answers "why".** Per table: the resolved window and where it came from, its age, when
+    it is next due, the last trigger, and why a rebuild was skipped (`no_new_data`, `paused`,
+    `upstream_late`, `inside_window`, `test_failed`; names pending).
+
+## 5. Open decisions
+
+Each is open, for the maintainers. Options are listed without a recommendation.
+
+**Decision 1 (open, for the maintainers): one name for the window and the bound across annotations.**
+Today a stored table has a window and a fallback, and an extract has a window and a max; inputs
+speaks of a "window" and a "bound". Options:
+(a) `freshness.window` and `freshness.max` everywhere, `freshness.fallback` only where a live answer
+is possible (Decision 6);
+(b) keep each annotation's keys as today, and define "bound" per annotation in this page;
+(c) other names, chosen once and applied to every annotation in §1.
+
+**Decision 2 (open, for the maintainers): a dbt schedule key, or the host's refresh stream.**
+A `#(dbt)` provider's tables are rebuilt by dbt, wherever it runs. Options:
+(a) no Publisher key: dependents rebuild on S6's "new data arrived", and any cadence belongs to
+whoever runs dbt;
+(b) a Publisher key (`refresh.cron`, say) on the `#(dbt)` injection point that Publisher or the host
+reads;
+(c) leave it to each host's refresh stream, with nothing in the package.
+
+**Decision 3 (open, for the maintainers): ingest cadence.** The ingest (dlt) design proposes
+`#(ingest) freshness.window` as the author's cadence
+([dbt roadmap](dbt-roadmap.md#who-fills-a-shape)). Options:
+(a) `freshness.window` is both tolerance and cadence, as the ingest design proposes;
+(b) `freshness.window` is tolerance only, and cadence is a trigger key (`refresh.cron`) or the
+no-trigger default of §4;
+(c) an ingest-specific cadence key.
+
+**Decision 4 (open, for the maintainers): who computes the next fire time.**
+One host fires a refresh at `dataAsOf + window − min(build estimate, window / 2)`. Options:
+(a) Publisher computes the next due time and reports it (rule 11's "next due"), and a host may use
+it or not;
+(b) only the host computes it, and Publisher reports age and window only;
+(c) Publisher computes it for its standalone scheduler only (rule 10), and a host computes its own.
+
+**Decision 5 (open, for the maintainers): schedule beside freshness.**
+[The publish gate](materialization.md#the-persistence-policy-the-publish-gate), rule 3, makes
+`schedule` and `freshness` mutually exclusive. The refresh draft lets a cron sit beside a window.
+Options:
+(a) keep them mutually exclusive;
+(b) allow both: the cron is the trigger, and the window and bound are the tolerance;
+(c) allow both only with a bound (`freshness.max`), so a cron that stops firing is noticed.
+
+**Decision 6 (open, for the maintainers): does `freshness.fallback="live"` survive for stored
+tables?** [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) says a dependent past its
+window "answers per its own `freshness.fallback`", which can be live. [inputs §5](inputs.md#5-serving-and-refusal)
+and [S7](dbt-roadmap.md#the-open-source-primitives) say a stored table past its window is marked
+stale and refused past its bound, never answered live while its upstream is broken or mid-run.
+Options:
+(a) drop `live` for stored tables: past the window is stale, past the bound is refused;
+(b) keep `live` only where the upstream is healthy and no run is in progress;
+(c) keep it as today.
+S6's wording is aligned once this is decided; this PR does not edit it.
+
+**Decision 7 (open, for the maintainers): a reader fresher than its input** (rule 2). Today
+[materialization](materialization.md#freshness-a-window-and-a-fallback), "A table is never fresher
+than what it read", anchors such a table at its input's `dataAsOf` and rebuilds a carried input of
+unknown or expired age in the same run, with no finding. Options:
+(a) keep today's anchoring and rebuild, with no finding;
+(b) add rule 2's load finding, and keep the anchoring as the runtime rule;
+(c) replace the anchoring with the finding, refusing the pair until the author changes a window.
+
+**Decision 8 (open, for the maintainers): a missed occurrence.** The refresh draft's rule 5 says a
+cron fire that meets an in-flight run fires once when that run ends. Today the standalone scheduler
+[coalesces](materialization.md#the-standalone-scheduler) such a fire ("the in-flight build covers
+the occurrence"), and recovers exactly one occurrence missed across a restart. Options:
+(a) keep coalescing: the in-flight run covers it;
+(b) fire once when the in-flight run ends, as rule 5 says;
+(c) fire once when it ends only if the in-flight run started before the occurrence's data cut-off.
+
+**Decision 9 (open, for the maintainers): crons on one shared table** (rule 3). Options:
+(a) keep "`schedule` requires `scope: version`";
+(b) fold every binder's cron into a union and drop that rule;
+(c) allow one cron per table and refuse a second binder's.
+
+**Decision 10 (open, for the maintainers): is S6's `asOf` normative for hosts?**
+[S6](dbt-roadmap.md#the-open-source-primitives) takes `asOf` from `run_results.json`'s
+`generated_at`. One host keeps `dataAsOf` at the run's start, because a host that rounds data age
+down takes the earlier time. Options:
+(a) the run's start;
+(b) `generated_at`;
+(c) host-defined, with Publisher accepting either.
+
+**Decision 11 (open, for the maintainers): adopt the refresh keys.** Whether §4's `refresh.*` keys,
+`freshness.max` on stored tables, and rules 1 to 3, 6 to 8, 10 and 11 are adopted, in whole or in
+part, and under which names.
+
+## 6. Pending names
+
+Every name in §4 is pending: `refresh.cron`, `refresh.on`, `refresh.check`, `refresh.paused`,
+`refresh.mode`, `freshness.max` on stored tables, and the skip reasons `no_new_data`, `paused`,
+`upstream_late`, `inside_window` and `test_failed`.
