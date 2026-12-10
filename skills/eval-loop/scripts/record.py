@@ -7,8 +7,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
 
   R begin --task T --target X [--origin local|hosted] [--base-version V]
           [--request "..."] [--agents-version V] [--caveat "..."] [--new]
+          [--skip-set-audit "<why>"]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one).
+                    A new quality run audits the set first (set_audit.py)
+                    and refuses on a gap, unless --skip-set-audit gives a
+                    reason, which is stored.
                     Every begin prints a key-audit mark last: the audit
                     reads the transcript of the agent that got it back
   R caveat --text "..."
@@ -307,6 +311,7 @@ FOCUS_MIN_TARGETS = 3
 FALLBACK_LABEL = {"small_set": f"the set has fewer than {FOCUS_MIN_SET} questions",
                   "few_targets": f"the candidate names fewer than {FOCUS_MIN_TARGETS} targets",
                   "no_holdout_stable_pass": "no holdout question passed both runs of the baseline check",
+                  "no_holdout": "No holdout: this set has one group, so every question is answered",
                   "base_kept_on_all": "the candidate it builds on was measured on every question"}
 # The 95% Wilson score interval around a pass rate (concepts.md, "How sure a
 # pass rate is").
@@ -829,6 +834,20 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("set_sha", "varchar", V), ("qid", "varchar", V),
         ("workflow_run_id", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("state", "varchar", CASE_STATES), ("case_sha", "varchar", V), ("golden_sha", "varchar", V)]),
+    # The set audit `R begin` runs before a quality run (set_audit.py,
+    # reference/sizing-a-set.md): the tier and group sizes, whether it found
+    # gaps, the gaps with their fixes, and the reason when a person ran
+    # anyway. The JSON columns carry each check's status, the questions per
+    # pattern and group, and each held-out question's patterns that have no
+    # working question. Also the search mode the model server is set up for,
+    # and the previous run's, so a change of mode is seen.
+    "set_audit": (("workflow_run_id",), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
+        ("questions", "integer", V), ("dev", "integer", V), ("holdout", "integer", V), ("test", "integer", V),
+        ("tier", "varchar", ("regression", "growing", "reliability", "")), ("ok", "boolean", V),
+        ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
+        ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
+        ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
     # readers take the highest revision per key, and nothing is updated.
     "case": (("target", "qid"), [
@@ -906,7 +925,8 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
-               ("workflow", "caveat"): 2000}
+               ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
+               ("set_audit", "label"): 400}
 CUT = " […]"
 
 
@@ -1472,6 +1492,7 @@ def cmd_begin(a) -> int:
         return 0
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
+    audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind")}
@@ -1490,6 +1511,8 @@ def cmd_begin(a) -> int:
            "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None}
     write(a.out, "workflow", wf, [row])
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
+    if audit is not None:
+        write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
     st["step"] = {"seq": seq, "task": a.task}
     st.save()
@@ -1499,6 +1522,98 @@ def cmd_begin(a) -> int:
     storage_note(a)
     issue_mark(st)
     return 0
+
+
+QUALITY_TASK_KINDS = ("measure_quality", "improve_quality")
+
+
+def run_set_audit(a) -> dict | None:
+    """The set audit before a new quality run (set_audit.py): its row, or a
+    refusal naming every gap and its fix. A person may run anyway with
+    `--skip-set-audit "<why>"`; the reason is stored on the row, as the keep
+    rule stores an --explain. Also reads which search mode the model server
+    is set up for, and warns when it differs from the previous run's."""
+    import set_audit
+    try:
+        cases = set_audit.read_cases(a.set_dir)
+    except OSError:
+        return None
+    rows_dir = local_rows_dir(a)
+    target = a.target or set_target(a.set_dir)
+    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None)
+    mode, previous = configured_retrieval(a), previous_retrieval(rows_dir, target) if rows_dir else None
+    for line in set_audit.lines(r):
+        print(f"# set audit: {line}", file=sys.stderr)
+    if mode and previous and mode != previous:
+        print(f"# search mode: the model server is set up for {mode} search; the previous run searched "
+              f"{previous}. Scores from the two are not comparable.", file=sys.stderr)
+    skip = (getattr(a, "skip_set_audit", "") or "").strip()
+    if not r["ok"] and not skip:
+        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in r["gaps"]),
+                      f"fix each gap ({set_audit.GUIDE}), or run anyway with "
+                      f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
+    return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],
+            "skip_reason": clip("set_audit", "skip_reason", skip) if not r["ok"] else None,
+            "label": clip("set_audit", "label", r["label"]), "gaps_json": json.dumps(r["gaps"]),
+            "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
+            "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
+            "retrieval_configured": mode, "retrieval_previous": previous}
+
+
+def local_rows_dir(a) -> pathlib.Path | None:
+    """The local store's rows folder, when storage is local; else None."""
+    try:
+        s = storage(a)
+    except (Refused, SystemExit, Exception):
+        return None
+    d = s.get("dir") if s.get("kind") == "local" else None
+    return pathlib.Path(d) if d and pathlib.Path(d).is_dir() else None
+
+
+def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]] | None:
+    """The newest VALID baseline check's runs, as verdict maps (run a, then
+    run b), from stored rows: what the audit's parity check compares."""
+    checks = [c for c in read_rows(rows_dir, "check", target=target)
+              if c.get("role") == "baseline" and c.get("verdict") == "VALID"]
+    if not checks:
+        return None
+    c = max(checks, key=lambda r: r.get("at") or "")
+    runs = sorted(read_rows(rows_dir, "check_run", workflow_run_id=c["workflow_run_id"], check_n=c["check_n"]),
+                  key=lambda r: (r.get("side") or "", r.get("position") or ""))
+    out = []
+    for r in runs:
+        ans = read_rows(rows_dir, "answer", run_id=r["run_id"])
+        out.append({x["qid"]: {"verdict": x.get("verdict") or None, "passed": truthy(x.get("passed"))}
+                    for x in sorted(ans, key=lambda x: x.get("attempt") or "")})
+    return out or None
+
+
+# What the model server's embedding index says, as the search mode it gives.
+INDEX_MODE = {"ready": "semantic", "indexing": "semantic", "lexical": "lexical", "error": "error"}
+
+
+def configured_retrieval(a) -> str | None:
+    """The search mode the model server is set up for, from its embedding
+    index (serve.read_index): semantic, lexical or error. None when the
+    server is not reachable here, or is named by address."""
+    try:
+        import serve
+        cfg = config.load(a.set_dir)
+        if cfg.get("model", "publisher"):
+            return None
+        index = serve.read_index(int(cfg.get("model", "port")), cfg.get("model", "environment"),
+                                 cfg.get("model", "package"))
+    except Exception:
+        return None
+    return INDEX_MODE.get((index or {}).get("status") or "lexical")
+
+
+def previous_retrieval(rows_dir: pathlib.Path, target: str) -> str | None:
+    """The search mode of the target's newest quality measurement that
+    recorded one."""
+    ms = [m for m in read_rows(rows_dir, "measurement", target=target)
+          if m.get("kind") == "quality" and m.get("retrieval_mode")]
+    return max(ms, key=lambda m: m.get("started_at") or "")["retrieval_mode"] if ms else None
 
 
 def issue_mark(st: State) -> None:
@@ -2202,6 +2317,8 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
     stable = {q for q in set(va) & set(vb)
               if flip_table.outcome(va[q]) == "pass" and flip_table.outcome(vb[q]) == "pass"}
     split = case_splits(a.set_dir)
+    if "holdout" not in split.values():
+        return every("no_holdout")
     holdout = sorted(q for q in stable if split.get(q) == "holdout")
     if not holdout:
         return every("no_holdout_stable_pass")
@@ -5715,6 +5832,8 @@ def parser() -> argparse.ArgumentParser:
                    help="a caveat shown wherever the run or its candidates appear, such as that the flaw it "
                         "fixes was planted for a demo")
     b.add_argument("--new", action="store_true", help="always a new workflow run")
+    b.add_argument("--skip-set-audit", default="", metavar="WHY",
+                   help="run a quality run although the set audit found gaps; the reason is stored")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)

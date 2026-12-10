@@ -14,6 +14,12 @@ covers:
 3. latency measured, then an improve loop;
 4. the history app over all of it.
 
+**The set is now one group.** The runs used three groups: 26 dev, 7 holdout and 7 test
+questions. Forty questions are too few to hold any out, so every question is now a working
+(`dev`) question (`skills/eval-loop/reference/sizing-a-set.md`). Every recorded run was rescored
+from the answers and verdicts it stored; no question was asked again. What changed and what
+did not is in "The set is now one group", below.
+
 Publisher never loads this folder by default. It is a worked example, not part of the runnable
 set: the set in `../quality/` is still only questions and keys.
 
@@ -92,18 +98,21 @@ Two limits of a local log showed up here:
 
 ## 2. Quality: measured, then an improve loop
 
-The baseline check, two runs of all 40 questions, was VALID.
+The baseline check, two runs of all 40 questions, was VALID. Every question is now working:
 
-| | All | Dev | Holdout | Test |
-|---|---|---|---|---|
-| Baseline run a | 37/40 (80-97%) | 24/26 | 6/7 | 7/7 |
-| Baseline run b | 37/40 (80-97%) | 25/26 | 6/7 | 6/7 |
-| Candidate run a | 38/40 (83-99%) | 25/26 | 7/7 | 6/7 |
-| Candidate run b | 36/40 (77-96%) | 24/26 | 7/7 | 5/7 |
+| | Right |
+|---|---|
+| Baseline run a | 37/40 (80-97%) |
+| Baseline run b | 37/40 (80-97%) |
+| Candidate run a | 38/40 (83-99%) |
+| Candidate run b | 36/40 (77-96%) |
 
-Ranges are 95% Wilson intervals. Every range overlaps, so the runs show no difference.
+Ranges are 95% Wilson intervals. Every range overlaps, so the runs show no difference. Forty
+questions is a regression check, not a reliability claim: at best, 40 of 40 shows at least
+92.8% at 95% confidence.
 
-**The planted gap did not fail.** `feederwatch-avg-feeders-2023` is a holdout question. It
+**The planted gap did not fail.** `feederwatch-avg-feeders-2023` was a holdout question in these
+runs; it is a working question now, like every other. It
 passed every try. With semantic retrieval, a search for "average feeders per site" already
 returns `sites.avg_feeders` first, and the joined `observations` path second. A holdout question
 is never a target in any case: its key is the check that an edit generalizes.
@@ -138,14 +147,14 @@ distinct species codes, which also counts subspecies, hybrids and "sp." entries.
 for this model. The app shows the same warning on the run and on its candidates. The plant is
 `edits/quality-planted-flaw.diff`.
 
-- **Baseline** (planted model, every question, twice): 35/40 and 33/40. Dev 23/26 and 22/26.
+- **Baseline** (planted model, every question, twice): 35/40 and 33/40.
 - **Diagnose** grouped four failures on the species definition and blamed the model.
 - **Candidate 1** made the richness doc name itself the answer to "how many species". On its
   focus questions it gained 2 and lost 2, net 0, and the judge doubted a key it lost.
   Rejected.
 - **Candidate 2** put back the model's own line from before the plant
   (`edits/quality-candidate-c2-kept.diff`). Checked on every
-  question: 37/40 twice, dev 26/26 and 25/26, holdout 6/7. After two rounds of reruns, the
+  question: 37/40 twice. After two rounds of reruns, the
   target questions passed 10 of 10 tries, against 1 of 10 on the planted model. Dev went from
   49 of 61 tries to 62 of 64: gained 4, lost 1, net +3. The holdout held.
 - **Kept**, with a written reason. The one loss, `top-species-checklists-2023`, was a
@@ -276,6 +285,36 @@ ran on the working copy. It was rebuilt again after the confirmed latency run, a
 Every view the workflow lists then ran on this committed copy, loaded into a plain 0.22.1
 server as above, and all answered. The page itself was not opened in a browser for
 this recording.
+
+## The set is now one group
+
+The set was split on 2026-11-30 into 26 dev, 7 holdout and 7 test questions. Groups of 7 cannot
+measure anything, and they hid failures the improve loop could have learned from. So after these
+runs each question was tagged with the patterns it exercises and a family (the template it was
+written from), and every question became a working question. Under about 100 questions that is
+the recommended setup: the loop sees every failure, the keep rule decides on net gain over all
+40, and a person reviewing each kept edit in its pull request, the check against pasting an
+answer into a doc, and measuring each candidate on the whole set guard against overfitting.
+
+What the rescore changed and what it did not:
+
+- **Changed:** each stored answer's split, each check's pass rate per split, the set's members
+  and sizes, and a new revision of every question with its tags. The app's "What it is measured
+  on" reads "40 questions, one group" and shows the set audit.
+- **Not changed:** the answers, verdicts and judges' reasons, and every keep decision. Those
+  decisions used the old split, and their stored evidence still names it: the "Dev went from
+  49 of 61 tries" above and the decision rows count the 26 dev questions, and "holdout held"
+  checked the 7 holdout questions.
+
+The set audit (`skills/eval-loop/scripts/set_audit.py`) is the input for growing the set to
+about 75 questions. It found two gaps, each a pattern on only one question:
+
+- add a question on `max`;
+- add a question on `place-count`.
+
+The thin patterns after those are `bird-families` and `threshold` (2 questions each), and
+`by-month` and `by-season` (3 each). `season` (28), `checklist-count` (14), `bird-sum` and `rank`
+(13 each) are already well covered. A reliability claim needs about 300 questions.
 
 ## What it cost
 

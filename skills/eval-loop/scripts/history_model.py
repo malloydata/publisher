@@ -315,8 +315,14 @@ CANDIDATE_RUNS_ALL = """select * from ({candidate_run})"""
 # is flagged beside its effect. A flag only: the keep rule decides on answers.
 TOKEN_RISE = 0.25
 
-# What the app calls a candidate. The number is only a prefix: "Candidate 1: season doc".
-CANDIDATE_TITLE = "'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '')"
+# What the app calls a candidate: its kind and its place among the target's
+# candidates of that kind, in the order they were tried (a candidate id starts
+# with its run's start time), then its title: "Latency try 2: store checklists".
+# Numbered within the target, not the run, so two runs' first candidates
+# have different names.
+CANDIDATE_TITLE = ("(case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || "
+                   "(row_number() over (partition by target, kind order by candidate_id))::varchar || "
+                   "coalesce(': ' || nullif(title, ''), '')")
 
 # An event's place in a candidate's life: the latest one reached is its status.
 # A confirm replay's outcome (OUTCOMES) is not a step further: a later replay
@@ -1557,6 +1563,19 @@ source: set_versions is {db}.sql(\"\"\"{set_versions}\"\"\") extend {{
   }}
 }}
 
+// The set audit R begin ran before each quality run (set_audit.py): the
+// tier and group sizes, its label, its gaps with their fixes, and the reason
+// a person gave to run anyway. Splits and pattern names, never a key.
+source: set_audits is {db}.sql(\"\"\"{set_audit}\"\"\") extend {{
+  primary_key: `key`
+  view: latest is {{
+    select: workflow_run_id, `at`, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
+      checks_json, patterns_json, no_working_json, retrieval_configured, retrieval_previous
+    order_by: `at` desc
+    limit: 50
+  }}
+}}
+
 source: set_members is {db}.sql(\"\"\"{set_member}\"\"\") extend {{
   primary_key: `key`
   view: by_question is {{
@@ -1791,6 +1810,17 @@ source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
     select: seq, tool, `mode`, arguments, error, retrieval_mode, entities_returned, unmeasured
     order_by: seq
     limit: 500
+  }}
+  // How each run's ranked searches were ranked: by meaning (semantic) or by
+  // words (lexical). A listing ranks nothing, so it has no mode and is left
+  // out. A run whose searches fell back to lexical is not comparable with a
+  // fully semantic one.
+  view: by_mode is {{
+    where: tool = 'get_context' and `mode` = 'ranked'
+    group_by: workflow_run_id, run_id, search_mode is coalesce(nullif(retrieval_mode, ''), 'unreported')
+    aggregate: searches is count()
+    order_by: run_id
+    limit: 5000
   }}
 }}
 

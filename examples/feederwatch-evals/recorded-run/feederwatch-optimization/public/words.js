@@ -837,11 +837,14 @@ export function qualityRules(c) {
   return [
     c?.live ? `Questions: ${plural(c.live, 'question')}${c.scorable < c.live ? `, ${c.scorable} with a key that can be scored` : ''}. A key is the right answer, found by two queries that agree.` : null,
     uses.length ? `${cap1(uses.join('. '))}.` : null,
+    c?.live && !n('holdout') && !n('test') ? `${NO_HOLDOUT_WORDS} What guards against an edit that only fits these questions: a person reviews every kept candidate in its pull request, a check refuses a doc that pastes an answer in, and each candidate is measured on the whole set.` : null,
     'Every model is measured twice, so a lucky answer is not taken for a real change.',
     'Keep rule: a candidate is kept only when the questions it targets pass more often with it, and no question that always passed starts to fail.',
     `A rate is never shown over fewer than ${MIN_HEADLINE} questions.`,
   ].filter(Boolean)
 }
+/** What the app says where a holdout check would be, for a set with one group. */
+export const NO_HOLDOUT_WORDS = 'No holdout: this set has one group. Every question is a working question, and the holdout checks are skipped.'
 /** How often tables are rebuilt, in words: "once a day", "every hour", "3 times a day". */
 export function cadenceWords(perDay) {
   const n = Number(perDay)
@@ -1116,3 +1119,90 @@ export function freshnessWords(notes, builds) {
   return [windows.length ? `Each annotation says how old its table may get: ${windows.join(', ')}.` : 'No annotation set how old its table may get.',
     refresh.length ? `It is rebuilt ${refresh.join(', ')}.` : 'No schedule was recorded here: these tables were built when a build was run on demand, and stay as they are until the next build.']
 }
+
+// ---- How searches were ranked, the set audit, and the latency pairs in words ----
+/** What each search mode is called: by meaning (embeddings) or by words (lexical). */
+export const RANKED_BY = { semantic: 'by meaning (embeddings)', lexical: 'by words (lexical)', unreported: 'with no mode reported', error: 'with an error', indexing: 'while the index was still building' }
+/**
+ * The "Search:" line for every ranked quality search recorded: "Search: by meaning (embeddings), on all 646 searches."
+ * A search that reported no mode is counted apart; one by words (lexical) names its runs. `rows` are tool_calls ->
+ * by_mode rows ({ workflow_run_id, run_id, search_mode, searches }); `runName` names a workflow run.
+ */
+export function searchModeLine(rows, runName = (id) => id) {
+  const n = (pick) => (rows || []).filter(pick).reduce((s, r) => s + (Number(r.searches) || 0), 0)
+  const total = n(() => true)
+  if (!total) return null
+  const sem = n((r) => r.search_mode === 'semantic'), lex = n((r) => r.search_mode === 'lexical'), other = total - sem - lex
+  if (sem === total || lex === total) return `Search: ${RANKED_BY[sem ? 'semantic' : 'lexical']}, on all ${total} searches.`
+  const runs = [...new Set((rows || []).filter((r) => r.search_mode === 'lexical' && Number(r.searches)).map((r) => r.workflow_run_id))]
+  return `Search: ${RANKED_BY.semantic} on ${sem} of ${total} searches`
+    + (lex ? `; ${RANKED_BY.lexical} on ${lex}, in ${runs.length === 1 ? 'run' : 'runs'} ${runs.map(runName).join(', ')}` : '')
+    + (other ? `; ${other} reported no mode` : '') + '.'
+}
+/** A run page's warning when some of its searches fell back to lexical; null when none did. `rows`: its by_mode rows. */
+export function lexicalWarning(rows) {
+  const total = (rows || []).reduce((s, r) => s + (Number(r.searches) || 0), 0)
+  const lex = (rows || []).filter((r) => r.search_mode === 'lexical').reduce((s, r) => s + (Number(r.searches) || 0), 0)
+  if (!lex) return null
+  return `${lex} of ${total} searches in this run fell back to search by words (lexical). Its score is not comparable with a run whose every search was ranked by meaning.`
+}
+const parseJson = (t, fallback) => { try { return t ? JSON.parse(t) : fallback } catch { return fallback } }
+/**
+ * The newest set audit, in words: { label, result, gaps: [{ what, fix }], skip, noWorking: { qid: [pattern] } }.
+ * `a` is a set_audits -> latest row; null when no audit is stored.
+ */
+export function auditWords(a) {
+  if (!a) return null
+  const gaps = parseJson(a.gaps_json, [])
+  const ok = a.ok === true || a.ok === 'true'
+  const result = ok ? 'Set audit: no gaps. Every pattern a holdout question has also has working questions, and no family is in two groups.'
+    : `Set audit: ${plural(gaps.length, 'gap')}. Each says how to fix it.`
+  return { label: a.label || null, result, gaps, skip: !ok && a.skip_reason ? `The run went ahead anyway, with this reason: ${a.skip_reason}` : null, noWorking: parseJson(a.no_working_json, {}) }
+}
+/** A held-out miss whose patterns have no working question: what to do about it. Null when every pattern has one. */
+export function noWorkingWords(patterns) {
+  if (!patterns?.length) return null
+  return `No working question has ${patterns.length === 1 ? 'its pattern' : 'its patterns'} (${patterns.join(', ')}), so the loop could not learn it: add working questions on this pattern.`
+}
+/** A workload query as a short name: "species richness by state province, season = 2023". Falls back to its first line. */
+export function queryName(text) {
+  const t = String(text || '').replace(/\s+/g, ' ')
+  const list = (k) => { const m = new RegExp(`${k}:\\s*([^;}]+)`).exec(t); return m ? m[1].split(',').map((x) => x.trim().split(/\s+is\s+/)[0].split('.').pop().replace(/_/g, ' ')).filter(Boolean) : [] }
+  const aggs = list('aggregate'), groups = list('group_by'), where = /where:\s*([^;}]+)/.exec(t)?.[1]?.trim()
+  if (!aggs.length) return queryLine({ query_text: text })
+  return `${aggs.join(', ')}${groups.length ? ` by ${groups.join(', ')}` : ''}${where ? `, ${where}` : ''}`
+}
+/** "10 times faster", "1.6 times faster", "no faster", "2 times slower": after against before, in milliseconds. */
+export function fasterBy(beforeMs, afterMs) {
+  const b = Number(beforeMs), a = Number(afterMs)
+  if (!(b > 0) || !(a > 0)) return null
+  const r = b / a
+  const n = (x) => (x >= 10 ? String(Math.round(x)) : x.toFixed(1).replace(/\.0$/, ''))
+  return r >= 1.05 ? `${n(r)} times faster` : r <= 1 / 1.05 ? `${n(1 / r)} times slower` : 'about the same'
+}
+/** Why a stored-table error refused a query, in one clause; null for an error it does not know. */
+export function refusalCause(error) {
+  const e = String(error || '')
+  if (/where: it inherits/i.test(e) || /unresolved_declaration/.test(e)) return 'Publisher couldn’t confirm the stored table kept a filter the source inherits'
+  if (/\b403\b/.test(e)) return 'Publisher refused it'
+  return null
+}
+/**
+ * One plain sentence for a latency candidate that was not kept: which query was refused or changed, and why. `pairs`
+ * are its query_pairs rows; `later` the name of a later kept try of the same kind, if any.
+ */
+export function notKeptSentence(pairs, later = null) {
+  const refused = (pairs || []).filter((p) => p.candidate_error && !p.base_error)
+  const changed = (pairs || []).filter((p) => p.base_ms != null && p.candidate_ms != null && (p.same_rows === false || p.same_rows === 'false'))
+  const name = (p) => `‘${queryName(p.query_text) || p.query_id}’`
+  let s
+  if (refused.length) {
+    const cause = refusalCause(refused[0].candidate_error)
+    s = `Not kept: ${refused.length === 1 ? 'one query' : `${refused.length} queries`}, ${refused.map(name).join(', ')}, ${refused.length === 1 ? 'was' : 'were'} refused${cause ? `, because ${cause}` : ''}.`
+  } else if (changed.length) {
+    s = `Not kept: ${changed.length === 1 ? 'one query' : `${changed.length} queries`}, ${changed.map(name).join(', ')}, returned different rows.`
+  } else return null
+  return later ? `${s} A later try, ${later}, was kept.` : s
+}
+/** Why "Before" differs between two pairs of the same model: one line, shown under the pairs. */
+export const BEFORE_LINE = 'Before is measured again beside each candidate, on the same server. The same model ran faster in one session than in the other, so compare each pair only with itself.'

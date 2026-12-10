@@ -206,6 +206,7 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
     p, n = check_cases(cfg, workload_only)
     problems += p
     notes += n
+    notes += audit_notes(cfg.set_dir, workload_only)
     p, n = check_model(cfg)
     problems += p
     notes += n
@@ -235,6 +236,23 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
         notes.append(f"no built Publisher clone: `serve` runs the published "
                      f"server, npx @malloy-publisher/server@{version or 'latest'}{pin}")
     return problems, notes
+
+
+def audit_notes(set_dir: pathlib.Path, workload_only: bool) -> list[str]:
+    """The set audit (set_audit.py), as notes: `R begin` is what refuses a
+    quality run on a gap, so here it says what that refusal would be."""
+    import set_audit
+    if workload_only or not (set_dir / "cases.jsonl").is_file():
+        return []
+    try:
+        r = set_audit.audit(set_audit.read_cases(set_dir))
+    except (OSError, ValueError):
+        return []
+    head = [f"set audit: {r['label']}"]
+    if r["ok"]:
+        return head + ["set audit: no gaps"]
+    return head + [f"set audit gap, which R begin refuses a quality run on: {g['what']}. Fix: {g['fix']}"
+                   for g in r["gaps"]]
 
 
 def git_toplevel(path: pathlib.Path) -> pathlib.Path | None:

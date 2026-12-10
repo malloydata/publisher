@@ -201,6 +201,15 @@ class Rules(unittest.TestCase):
         r = self.check(run(self.runs / "a", dev), run(self.runs / "b", dev))
         self.assertFalse(r["rules"]["both splits"]["ok"])
 
+    def test_a_one_group_set_skips_the_holdout_checks_and_says_so(self):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix", "split": "dev"}, {"qid": "keep", "split": "dev"}, {"qid": "held", "split": "dev"})))
+        r = self.check(*self.cands(5), bases=self.more_bases(4))
+        skipped = "No holdout: this set has one group, so this check is skipped"
+        self.assertEqual(r["rules"]["holdout held"], {"ok": True, "detail": skipped})
+        self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": skipped})
+        self.assertEqual(r["decision"], "kept")
+
     def test_a_dev_case_with_no_split_field_counts_as_dev(self):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
             {"qid": "fix"}, {"qid": "keep"}, {"qid": "held", "split": "holdout"})))

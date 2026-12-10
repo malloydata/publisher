@@ -256,6 +256,15 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                         "because a split chosen after the first failures is "
                         "not a holdout")
 
+    patterns, family = case.get("patterns"), case.get("family")
+    if patterns is not None and not (isinstance(patterns, list) and patterns
+                                     and all(isinstance(x, str) and x.strip() for x in patterns)):
+        findings.append(f"{where} {qid}: `patterns` must be a non-empty list of "
+                        "pattern names, such as [\"rank\", \"season\"]. Fix: see "
+                        "skill:eval-loop reference/sizing-a-set.md")
+    if family is not None and not (isinstance(family, str) and family.strip()):
+        findings.append(f"{where} {qid}: `family` must be a name, such as "
+                        "\"top-species\": the template the question was written from")
     stamp = case.get("questionSha")
     problem = stamp_problem(stamp) if stamp is not None else None
     if problem:

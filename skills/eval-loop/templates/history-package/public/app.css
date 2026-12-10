@@ -184,15 +184,6 @@
 .lpair__head { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .lpair__at { color: var(--text-muted); font-size: 13px; }
 .lpair__why { margin: 0 0 6px; font-size: 13px; color: var(--body); max-width: 96ch; }
-.lpair__row { display: grid; grid-template-columns: 9em 1fr 11em; gap: 10px; align-items: center; padding: 3px 0; color: inherit; text-decoration: none; }
-.lpair__row:hover .lpair__name { text-decoration: underline; }
-.lpair__name { font-size: 13px; color: var(--text-strong); }
-.lpair__nums { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
-.lpair__bars { display: grid; gap: 3px; }
-.pbar { display: block; height: 8px; background: var(--surface); border-radius: 3px; overflow: hidden; }
-.pbar i { display: block; height: 100%; border-radius: 3px; }
-.pbar--before i { background: var(--text-soft); }
-.pbar--after i { background: var(--accent); }
 
 /* The two "How it works" pages: a figure, then numbered steps, each with this package's example under it. */
 .explainer__figure { margin: 12px 0 4px; }

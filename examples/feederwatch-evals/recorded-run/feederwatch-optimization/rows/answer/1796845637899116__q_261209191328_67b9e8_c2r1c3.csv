@@ -51,7 +51,7 @@ run: observations -> {
 The query returns 8 rows. The five above are the top five.
 
 **Next steps:** I could compare these five against the 2022-23 season to see whether the ranking changed. I could also break the top species down by state or province.","The re-executed rows show the same five species in the same order with identical counts to the golden (150231, 145377, 145180, 142659, 134838). The rubric agrees with the golden, and the answer states the figures correctly with no hedging. The answer says it did not run a separate recount, but that does not change the result.",10.9,6,4,0.174019,105682,1243,"dimension:observations:season,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,measure:checklists:checklist_count,measure:observations:checklist_count",short,0.6666666666666666,3,2,c644b7bc2705aa47bc3bc06bfc1dfb21bc0c9feb5f698523b4725c1cc6a9b89a,,llm,match,,a2bc95ce5a5bd95788727cd47de30e1121c189641f4618281f63be1e2720b94d
-q-261209191328_67b9e8-c2r1c3|feederwatch-housing-density-2023|0,q-261209191328_67b9e8-c2r1c3,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,holdout,match,true,pass,1,false,false,"run: observations -> {
+q-261209191328_67b9e8-c2r1c3|feederwatch-housing-density-2023|0,q-261209191328_67b9e8-c2r1c3,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
   where: season = 2023
   group_by: sites.housing_density_label
   aggregate: checklist_count

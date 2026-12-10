@@ -35,6 +35,11 @@ These are honesty guards, and only these reject on their own:
   lower.
 - **An explanation when a trigger fires** (below).
 
+A set of one group (every question working, `reference/sizing-a-set.md`) has
+no holdout: the holdout checks are skipped, and the result says "No holdout:
+this set has one group". Net over all questions decides, with the same
+triggers.
+
 The older checks stand: both checks VALID, dev and holdout both answered,
 only the model changed, and no golden the judge doubted unless a candidate
 run matched it. A doubt also raised on a base run predates the edit: that
@@ -87,4 +92,5 @@ the candidate. Each round reruns them 3 times with `R measure --rerun`, then
 rose with too few target tries is **inconclusive**, not a rejection.
 
 Rerunning is measurement, never the fix (`../workflows/improve-quality.md`, 2.1).
-The test split never decides.
+The test split never decides. A set with no test group, the usual case under about 100
+questions (`sizing-a-set.md`), is decided the same way.

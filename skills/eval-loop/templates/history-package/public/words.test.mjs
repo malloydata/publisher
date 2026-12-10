@@ -694,3 +694,46 @@ test('the How it works pages take their example from the rows', () => {
   assert.deepEqual(freshnessWords([{ line: '#(materialize) freshness.window="24h"' }], [{ refresh: null }]),
     ['Each annotation says how old its table may get: 24h.', 'No schedule was recorded here: these tables were built when a build was run on demand, and stay as they are until the next build.'])
 })
+
+import { searchModeLine, lexicalWarning, auditWords, noWorkingWords, queryName, fasterBy, notKeptSentence, BEFORE_LINE } from './words.js'
+
+test('the search line says how every search was ranked, and names the runs that fell back', () => {
+  const all = [{ workflow_run_id: 'w1', run_id: 'a', search_mode: 'semantic', searches: 600 }, { workflow_run_id: 'w2', run_id: 'b', search_mode: 'semantic', searches: 46 }]
+  assert.equal(searchModeLine(all), 'Search: by meaning (embeddings), on all 646 searches.')
+  const none = [...all, { workflow_run_id: 'w2', run_id: 'b', search_mode: 'unreported', searches: 1 }]
+  assert.equal(searchModeLine(none), 'Search: by meaning (embeddings) on 646 of 647 searches; 1 reported no mode.')
+  const mixed = [...all, { workflow_run_id: 'w3', run_id: 'c', search_mode: 'lexical', searches: 12 }]
+  assert.equal(searchModeLine(mixed, (id) => `Run ${id}`), 'Search: by meaning (embeddings) on 646 of 658 searches; by words (lexical) on 12, in run Run w3.')
+  assert.equal(searchModeLine([]), null)
+})
+test('a run with searches that fell back to lexical is warned about; a fully semantic one is not', () => {
+  assert.equal(lexicalWarning([{ search_mode: 'semantic', searches: 20 }, { search_mode: 'unreported', searches: 1 }]), null)
+  assert.match(lexicalWarning([{ search_mode: 'semantic', searches: 18 }, { search_mode: 'lexical', searches: 2 }]), /^2 of 20 searches in this run fell back to search by words \(lexical\)\. Its score is not comparable/)
+})
+test('the set audit in words, with its gaps and the reason a run went ahead', () => {
+  assert.equal(auditWords(null), null)
+  const ok = auditWords({ ok: 'true', label: '40 questions: 28 working, 12 holdout.', gaps_json: '[]', no_working_json: '{}' })
+  assert.match(ok.result, /^Set audit: no gaps/)
+  const gap = auditWords({ ok: 'false', gaps_json: JSON.stringify([{ what: 'pattern rank: 1 held-out question(s), 0 working', fix: 'add 2 working questions on pattern rank' }]), skip_reason: 'a demo', no_working_json: '{"h1":["rank"]}' })
+  assert.equal(gap.result, 'Set audit: 1 gap. Each says how to fix it.')
+  assert.equal(gap.skip, 'The run went ahead anyway, with this reason: a demo')
+  assert.deepEqual(gap.noWorking, { h1: ['rank'] })
+  assert.equal(noWorkingWords(['rank']), 'No working question has its pattern (rank), so the loop could not learn it: add working questions on this pattern.')
+  assert.equal(noWorkingWords([]), null)
+})
+test('a latency pair reads as a table of before, after and how much faster', () => {
+  assert.equal(fasterBy(100, 10), '10 times faster')
+  assert.equal(fasterBy(1849, 400), '4.6 times faster')
+  assert.equal(fasterBy(100, 101), 'about the same')
+  assert.equal(fasterBy(100, 300), '3 times slower')
+  assert.equal(fasterBy(null, 10), null)
+  assert.equal(queryName('run: observations -> { where: season = 2023; group_by: state_province; aggregate: species_richness }'), 'species richness by state province, season = 2023')
+})
+test('a candidate that was not kept says why in one plain sentence, not the raw error', () => {
+  const pairs = [{ candidate_id: 'c', query_text: 'run: observations -> { where: season = 2023; group_by: state_province; aggregate: species_richness }',
+    candidate_error: 'HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it inherits from a source it is built from could not be verified here'}, { candidate_id: 'c', base_ms: 10, candidate_ms: 5, same_rows: true }]
+  assert.equal(notKeptSentence(pairs, 'Latency try 2: with the base file imported'),
+    'Not kept: one query, ‘species richness by state province, season = 2023’, was refused, because Publisher couldn’t confirm the stored table kept a filter the source inherits. A later try, Latency try 2: with the base file imported, was kept.')
+  assert.equal(notKeptSentence([{ base_ms: 1, candidate_ms: 1, same_rows: true }]), null)
+  assert.match(BEFORE_LINE, /compare each pair only with itself/)
+})

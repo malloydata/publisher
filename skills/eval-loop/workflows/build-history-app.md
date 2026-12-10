@@ -116,7 +116,7 @@ run begins.
    `log_samples -> by_window`, `timings -> latest_replay`, `timings -> traffic_by_source`,
    `timings -> traffic_by_query`, `needs -> totals`, `needs -> by_source`,
    `needs -> by_entity`, `questions -> most_asked`, `domain_results -> by_domain`,
-   `domain_results -> by_option`. Each must compile and run, and
+   `domain_results -> by_option`, `set_audits -> latest`, `tool_calls -> by_mode`. Each must compile and run, and
    `workflows -> run_row` must list this workflow run. Then run what a
    run's page needs, filtered to this run: `workflows -> run_row`,
    `retrieval_points -> in_run`, `timeline -> by_time` and

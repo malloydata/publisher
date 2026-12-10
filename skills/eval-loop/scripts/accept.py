@@ -243,6 +243,11 @@ def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> tuple[int, int]
     return sum(x["passed"] is not True for x in att), len(att)
 
 
+# A set of one group (every question working, sizing-a-set.md) has no holdout
+# to check: the rule is skipped, and says so in plain words.
+NO_HOLDOUT = "No holdout: this set has one group, so this check is skipped"
+
+
 def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],
           targets: list[str] | None, replay: pathlib.Path | None,
           aa: pathlib.Path | None = None, final: bool = False) -> dict[str, Any]:
@@ -429,8 +434,10 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     # The holdout must not drop: no holdout stable pass regresses. Kept as it
     # was, per question, not as a pooled rate: one noisy failure among
     # stable holdout passes would drop a pooled rate and reject a good edit.
+    one_group = "holdout" not in split.values()
     rules["holdout held"] = {"ok": not holdout_regressions,
-                             "detail": ("no holdout question that passed every try before failed with it"
+                             "detail": (NO_HOLDOUT if one_group else
+                                        "no holdout question that passed every try before failed with it"
                                         if not holdout_regressions else
                                         "holdout regressed: " + ", ".join(holdout_regressions))}
 
@@ -446,7 +453,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     has_holdout = "holdout" in split.values()
     splits = {split.get(q) or "dev" for q in answered}   # no split field is a dev case
     rules["both splits"] = {"ok": not has_holdout or {"dev", "holdout"} <= splits,
-                            "detail": ("the set has no holdout" if not has_holdout else
+                            "detail": (NO_HOLDOUT if not has_holdout else
                                        f"answered {', '.join(sorted(splits))}")}
     # Every pooled baseline, as well as every candidate, is held to the first
     # baseline's pins: a baseline judged by another model is another change.

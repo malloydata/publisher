@@ -77,6 +77,14 @@ them, rather than writing cases by hand. Then stamp and validate:
 python3 skills/eval-import/scripts/import_cases.py --set <set> --stamp
 ```
 
+Tag each case with `patterns` and a `family`. Under about 100 questions, put
+every case in one working group (`split: dev`); from about 100, split by
+family into working and holdout, about 70/30 (`reference/sizing-a-set.md`,
+which also says how to grow the set). Then
+`python3 skills/eval-loop/scripts/set_audit.py --set <set>` names any gap in
+the split; `R begin` refuses a quality run until each is fixed or a reason is
+given.
+
 It refuses what later steps would fail on, with the fix: no `split`, a value
 claiming `verified` on arrival, a `scalar` value that is a bare number rather
 than `{"<column>": <value>}`. A set of bare questions is valid. It runs and

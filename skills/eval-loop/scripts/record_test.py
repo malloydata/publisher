@@ -239,10 +239,14 @@ class Base(unittest.TestCase):
         # The judge check before a candidate has its own test (JudgeCheckTest).
         self._jcr = record.judge_check_refusal
         record.judge_check_refusal = lambda a, st: None
+        # The set audit before a quality run has its own test (SetAuditBeginTest).
+        self._audit = record.run_set_audit
+        record.run_set_audit = lambda a: None
 
     def tearDown(self):
         record.call, record.utcnow = self._call, self._utcnow
         record.judge_check_refusal = self._jcr
+        record.run_set_audit = self._audit
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def R(self, *argv):
@@ -3283,6 +3287,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_question")]
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
+        names.append(record.table_name("set_audit", wf))
         names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
@@ -4557,7 +4562,8 @@ class SchemaTest(unittest.TestCase):
                                 ("timing", "skipped"), ("timing_call", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
-                                ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat")},
+                                ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
+                                ("set_audit", "skip_reason")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
@@ -5080,6 +5086,90 @@ class NoWorkflowHintTest(unittest.TestCase):
                          "Refused: no workflow run is open here.\n"
                          "Fix: R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
 
+
+class SetAuditBeginTest(Base):
+    """R begin audits the set before a new quality run: a gap refuses, a
+    written reason runs anyway and is stored, and the row says what it found."""
+
+    def setUp(self):
+        super().setUp()
+        record.run_set_audit = self._audit
+        self.cfg = self.set / "eval.toml"
+        self.cfg.write_text('[storage]\nkind = "local"\ndir = "%s"\n' % (self.tmp / "store"))
+        record.init_local_store(self.tmp / "store")
+        # No model server is read here: the test that needs a mode sets one.
+        self._mode = record.configured_retrieval
+        record.configured_retrieval = lambda a: None
+
+    def tearDown(self):
+        record.configured_retrieval = self._mode
+        super().tearDown()
+
+    def cases(self, rows):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+
+    def tagged(self, n_dev=7, n_hold=3):
+        return ([{"qid": f"d{i}", "split": "dev", "family": f"f{i}", "patterns": ["count"]} for i in range(n_dev)]
+                + [{"qid": f"h{i}", "split": "holdout", "family": f"g{i}", "patterns": ["count"]} for i in range(n_hold)])
+
+    def audit_rows(self):
+        return [r for f in sorted(self.out.glob("opt_set_audit__*.csv")) for r in csv.DictReader(f.read_text().splitlines())]
+
+    def test_a_gap_refuses_and_names_its_fix(self):
+        self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
+                    {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
+        msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("add 2 working questions on pattern rank", msg)
+        self.assertIn("--skip-set-audit", msg)
+        self.assertEqual(self.audit_rows(), [])
+
+    def test_a_reason_runs_anyway_and_is_stored(self):
+        self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
+                    {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
+        rc, _ = self.R("begin", "--task", "measure-quality", "--target", TARGET,
+                       "--skip-set-audit", "a demo of the audit")
+        self.assertEqual(rc, 0)
+        [row] = self.audit_rows()
+        self.assertEqual((row["ok"], row["skip_reason"], row["tier"]), ("false", "a demo of the audit", "regression"))
+        self.assertEqual(json.loads(row["no_working_json"]), {"h1": ["rank"]})
+
+    def test_a_set_with_no_test_group_passes(self):
+        self.cases(self.tagged())
+        rc, _ = self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        [row] = self.audit_rows()
+        self.assertEqual((row["ok"], row["dev"], row["holdout"], row["test"], row["skip_reason"]),
+                         ("true", "7", "3", "0", ""))
+        self.assertIn("can't support a reliability claim", row["label"])
+
+    def test_a_one_group_set_passes_and_says_so(self):
+        self.cases([{"qid": f"q{i}", "split": "dev", "patterns": ["count"], "question": f"How many in {i}?"}
+                    for i in range(10)])
+        rc, _ = \
+            self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        [row] = self.audit_rows()
+        self.assertEqual((row["ok"], row["dev"], row["holdout"]), ("true", "10", "0"))
+        self.assertTrue(row["label"].startswith("10 questions, one group."))
+        self.assertEqual(json.loads(row["checks_json"])["parity"], "not_run")
+
+    def test_a_latency_run_is_not_audited(self):
+        self.cases([{"qid": "d1", "split": "dev"}])
+        rc, _ = self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual((rc, self.audit_rows()), (0, []))
+
+    def test_a_change_of_search_mode_is_warned_and_stored(self):
+        self.cases(self.tagged())
+        store = self.tmp / "store" / "measurement"
+        record.write_csv(store / "0000000000000001__m.csv", record.columns("measurement"),
+                         [{"run_id": "q-1", "target": TARGET, "kind": "quality", "retrieval_mode": "semantic",
+                           "started_at": "2026-12-01T00:00:00"}])
+        record.configured_retrieval = lambda a: "lexical"
+        rc, _ = self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("set up for lexical search; the previous run searched semantic", self.err)
+        [row] = self.audit_rows()
+        self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
 
 if __name__ == "__main__":
     unittest.main()

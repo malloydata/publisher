@@ -40,6 +40,7 @@ all of them for every run is how a skill stops being read.
 |---|---|
 | deciding what to run next: an experiment on a slice, or a record of the whole set | `reference/team-workflow.md` |
 | the set does not exist yet, or has never run | `reference/setting-up-a-set.md` |
+| sizing, splitting or growing a set | `reference/sizing-a-set.md` |
 | about to run one | `reference/running-a-run.md` |
 | choosing where the answerer's tools come from, or running against a hosted platform | `reference/targets.md` |
 | scraping cases out of production traffic | `reference/log-scrape.md` |
@@ -82,14 +83,12 @@ a scrolled-away console summary has not been delivered.
 cases. Run writes attempts. Do not invent questions and score
 them in one breath.
 
-**Step d is `skill:eval-improve`, not a hand edit plus another arm.** The
-failure mode is specific and it has happened: the edits were made by hand,
-published, and validated by re-running the whole arm -- with the answer key
-repaired in the same window. No `candidate`, `acceptance_check` or `checkpoint`
-event exists in that run's ledger, and the resulting move cannot be attributed
-to the model, the key, or the answerer. Re-running a whole arm after changing
-two things is the one thing the acceptance check exists to replace: it scores
-the edit against dev AND holdout, and it is cheaper than the arm.
+**Step d is `skill:eval-improve`, not a hand edit plus another arm.** This has
+happened: edits made by hand and published, then checked by re-running the
+whole arm, with the answer key repaired at the same time. The ledger had no
+`candidate`, `acceptance_check` or `checkpoint` event, so the change could not
+be traced to the model, the key or the answerer. The acceptance check replaces
+that re-run: it scores the edit on every question, for less than the arm.
 
 ### Scrape, minimally
 
@@ -119,7 +118,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | In this five-step loop, everything, including goldens and traces. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, and never a holdout or test key: those are sealed in the set's `held-out/` folder, because holdout is the honest check that an edit generalizes (`workflows/concepts.md`, "Who reads which key"). |
+| **You (conductor / improver)** | In this five-step loop, everything, including goldens and traces. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, and never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer

@@ -39,6 +39,20 @@ only where the two agreed.
 9 keys are `unanswerable`: seven need seasons before 2020-21, and two need bird families, which
 come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
 
+## Groups and tags
+
+Each case has `patterns` (what it exercises, such as `rank`, `bird-sum` or `season`) and a
+`family` (the template it was written from). Every question is a working (`dev`) question: under
+about 100 questions one group is the recommended setup, and the keep rule decides on net gain
+over all of them. Forty questions is a regression check, not a reliability claim.
+
+The set had three groups until 2026-12-09: 26 dev, 7 holdout and 7 test, chosen on 2026-11-30.
+Runs recorded before then, such as `../recorded-run/`, used that split, and their keep decisions
+were made on it; its README says what changed. `python3 skills/eval-loop/scripts/set_audit.py
+--set examples/feederwatch-evals/quality` checks the set, and `R begin` runs it before every
+quality run. It names two gaps: `max` and `place-count` have one question each.
+`skills/eval-loop/reference/sizing-a-set.md` says how to grow the set.
+
 ## Conventions the keys assume
 
 - A season is named by the year it starts: the 2023-24 season is season 2023.
