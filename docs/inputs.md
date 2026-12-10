@@ -178,7 +178,7 @@ sits on the query that produces it.
 | --- | --- | --- | --- | --- |
 | **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
 | **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
-| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | the dbt `unique_id` (`model.jaffle_shop.orders`). The handle *is* the id, so handles cannot collide | the package | whoever publishes the package |
+| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide | the package | whoever publishes the package |
 | **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request |
 | **Runtime default** | nothing | the handle, read as a table path (identity) | any handle no earlier step resolves | nobody: the runtime applies it, and records it with reason `runtime-default` |
@@ -229,7 +229,8 @@ Each provider keeps its own ownership rule. This page adds none.
   package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
-- **dbt:** none: the `unique_id` is the handle.
+- **dbt:** none: the handle is the table path, or in the literal `virtual()` form the `unique_id`,
+  and either names one relation.
 - **Environment binding:** stored by the host with the environment's configuration, not on a
   table.
 

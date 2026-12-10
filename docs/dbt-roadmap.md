@@ -385,8 +385,9 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
 - **In the model:** `#(dbt)` carries one key, `unique_id="…"`, which names a binding's dbt node as a
   logical reference. It always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a plain `conn.table()` source in P2, a `conn.table()::T` source in P4, and
-  a `conn.virtual('<unique_id>')::T` source in the virtual form, where the handle is the
-  `unique_id`. It never sits on the type, because a type names no producer. A type's fields carry
+  a `conn.virtual('<unique_id>')::T` source in the virtual form. The handle follows
+  [inputs §2](inputs.md#2-contracts)'s one rule: in the `conn.table()` forms it is the table path,
+  and only in the literal `virtual()` form is it the `unique_id`. It never sits on the type, because a type names no producer. A type's fields carry
   Malloy types only: there is no `#(column) type=`, and `dbt import` writes none
   ([inputs](inputs.md#9-decided-and-open), item 4); dbt `meta.malloy.access` carries access from
   dbt.
@@ -590,9 +591,9 @@ provider tag sits on the source that reads the shape, never on the shape.
 
 | Producer                 | How it is named (sketch)                                                                                | Where the rows live                                                   | Open source |
 | ------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------- |
-| A dbt node               | `#(dbt) unique_id="…"` on the source, whose handle is the `unique_id`                                   | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
+| A dbt node | `#(dbt) unique_id="…"` on the source; its handle is the table path in the `conn.table()` form, and the `unique_id` only in the literal `virtual()` form | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
 | A plain relation         | no tag: `conn.table('schema.orders')::orders_shape`, or a virtual handle the environment binds          | in place                                                              | yes         |
-| A fixture, in tests only | a file per handle, `tests/fixtures/<set>/<connection>.<handle>.csv`                                     | the package's duckdb sandbox                                          | yes         |
+| A fixture, in tests only | a file per handle, `tests/fixtures/<set>/<connection>.<handle>.csv`: `shop.analytics.orders.csv` for `shop.table('analytics.orders')`, and `shop.model.jaffle_shop.orders.csv` only for a literal `shop.virtual('model.jaffle_shop.orders')` | the package's duckdb sandbox                                          | yes         |
 | A sync stream            | `#(ingest)` on a `virtual()` source whose handle is `<sync>.<stream>`                                    | the sync's load schema in the lake, as table `<sync>.<stream>`        | yes         |
 
 A plain relation needs no tag of its own: `conn.table()` already says which relation it is, and a
