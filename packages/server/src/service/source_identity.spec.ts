@@ -123,5 +123,7 @@ describe("routed sites keep their answers", () => {
       // The correction: `a@b` is not the source `a`.
       expect(old(`a@b@${url}`, "a")).toBe(true);
       expect(names(`a@b@${url}`, "a")).toBe(false);
+      // A name holding `@` and a scheme-like tail is still matched whole.
+      expect(names(`x@http://y@${url}`, "x@http://y")).toBe(true);
    });
 });

@@ -66,12 +66,16 @@ export function parseRelativeSourceID(
 }
 
 /**
- * Whether `id` is a sourceID for a source declared as `name`. A URL id is
- * read with `parseSourceID`, so `a@b@file:///m.malloy` is `a@b`, never `a`;
- * an id with no URL (`name@unknown`, `name@m.malloy`) by its prefix.
+ * Whether `id` is a sourceID for a source declared as `name`: `name@` and
+ * then the whole URL, so `a@b@file:///m.malloy` is `a@b`, never `a`; an id
+ * with no URL (`name@unknown`, `name@m.malloy`) by its prefix.
  */
 // MALLOY-GAP(unfiled): parseSourceID / mkSourceID export
 export function sourceIDNamed(id: string, name: string): boolean {
-   const parsed = parseSourceID(id);
-   return parsed ? parsed.name === name : id.startsWith(`${name}@`);
+   if (!id.startsWith(`${name}@`)) return false;
+   // An id with no URL matches by its prefix. A URL id matches only when what
+   // follows `name@` reads as a whole URL: `a@b@file:///m.malloy` is not `a`,
+   // and `x@http://y@file:///m.malloy` is `x@http://y` (and, since the string
+   // alone cannot tell, also `x` at `http://y@file:///m.malloy`).
+   return !parseSourceID(id) || URL.canParse(id.slice(name.length + 1));
 }

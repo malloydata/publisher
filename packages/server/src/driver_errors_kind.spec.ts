@@ -255,6 +255,17 @@ describe("classifyDriverError", () => {
       expect(classifyDriverError(err("x", { errno: 1040 }))).toBe("busy");
       expect(classifyDriverError(err("x", { number: 10928 }))).toBe("busy");
       expect(classifyDriverError(err("x", { code: "57014" }))).toBe("timeout");
+      // Timeout wins over busy whichever wraps the other.
+      expect(
+         classifyDriverError(
+            err("a", { code: "53300" }, err("b", { code: "57014" })),
+         ),
+      ).toBe("timeout");
+      expect(
+         classifyDriverError(
+            err("a", { code: "57014" }, err("b", { code: "53300" })),
+         ),
+      ).toBe("timeout");
       expect(classifyDriverError(err("x", { code: "XX000" }))).toBe("unknown");
    });
 

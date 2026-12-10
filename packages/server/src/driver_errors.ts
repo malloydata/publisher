@@ -523,13 +523,19 @@ export function classifyDriverError(error: unknown): ConnectionErrorKind {
    ) {
       return "deterministic";
    }
-   for (const current of causeChain(error)) {
+   const chain = [...causeChain(error)];
+   // Timeout before busy across the whole chain, whichever wraps which.
+   if (
+      chain.some((current) => (current as { code?: unknown }).code === "57014")
+   ) {
+      return "timeout";
+   }
+   for (const current of chain) {
       const { code, errno, number } = current as Error & {
          code?: unknown;
          errno?: unknown;
          number?: unknown;
       };
-      if (code === "57014") return "timeout";
       if (typeof code === "string" && TRANSIENT_CODES.has(code)) return "busy";
       for (const n of [errno, number]) {
          if (typeof n === "number" && TRANSIENT_ERROR_NUMBERS.has(n)) {
