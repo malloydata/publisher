@@ -360,6 +360,8 @@ export interface LoadPackageJob {
    withEntities?: boolean;
    /** See {@link LoadPackageRequest.readWorkflows}. */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadPackageRequest.inputs}. */
+   inputs?: LoadPackageRequest["inputs"];
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -444,6 +446,8 @@ export interface LoadPackageOutcome {
    sourceContentSha?: string;
    /** See {@link LoadPackageResult.refused}. */
    refused?: LoadPackageResult["refused"];
+   /** See {@link LoadPackageResult.inputs}. */
+   inputs?: LoadPackageResult["inputs"];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -798,6 +802,7 @@ export class PackageLoadPool {
             ? { readWorkflows: qj.request.readWorkflows }
             : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
+         ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
@@ -2001,6 +2006,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
          ? { sourceContentSha: result.sourceContentSha }
          : {}),
       ...(result.refused ? { refused: result.refused } : {}),
+      ...(result.inputs ? { inputs: result.inputs } : {}),
    };
 }
 

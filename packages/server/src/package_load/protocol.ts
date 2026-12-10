@@ -35,6 +35,7 @@
  * fail-closed deny.
  */
 
+import type { VersionContract } from "../service/inputs/contract";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type { PhysicalTableRead } from "../service/physical_table_reads";
@@ -123,8 +124,32 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * `LoadPackageResult.refused`.
  *
  * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: a version's input contracts: `LoadPackageRequest.inputs` and
+ * `LoadPackageResult.inputs` (docs/inputs.md).
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 18;
+
+/**
+ * What a load does about a published version's input contracts
+ * (docs/inputs.md, §2).
+ */
+export interface LoadInputsRequest {
+   /**
+    * Capture the version's inferred contract from what this compile reads
+    * (a publish, its dry run, or a version's first load with no contract),
+    * and return it (`LoadPackageResult.inputs.contract`).
+    */
+   capture?: boolean;
+}
+
+/** What a load returns about a version's input contracts. */
+export interface LoadInputsResult {
+   /** The contract this load captured, in the machine form. */
+   contract?: VersionContract;
+   /** Why a capture that was asked for returned no contract; the load itself stands. */
+   captureError?: string;
+}
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -273,6 +298,8 @@ export interface LoadPackageRequest {
     * skill of the same name against.
     */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadInputsRequest}; only for a published version. */
+   inputs?: LoadInputsRequest;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -491,6 +518,8 @@ export interface LoadPackageResult {
     * `models` empty: what the main thread fails the load with.
     */
    refused?: LoadRefusal;
+   /** See {@link LoadInputsResult}; present when the request asked about inputs. */
+   inputs?: LoadInputsResult;
 }
 
 /**

@@ -607,6 +607,7 @@ export class PackageController {
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
                      ...(materializationSummary && { materializationSummary }),
+                     ...pkg.inputsAnswer(),
                   };
                },
             },

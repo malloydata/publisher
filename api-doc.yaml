@@ -6201,6 +6201,87 @@ components:
                 type: string
                 description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
 
+    InferredContract:
+      type: object
+      description: >-
+        One input's inferred contract (docs/inputs.md, §2): the columns of one
+        table or `.sql()` source the version depends on, captured when it was
+        published.
+      required: [connectionName, handle, kind, columns]
+      properties:
+        connectionName:
+          type: string
+        handle:
+          type: string
+          description: >-
+            The handle the read is bound by: the table path as the model
+            writes it, or `sql:<name>` for an `.sql()` source.
+        kind:
+          type: string
+          enum: [table, virtual, sql]
+          description: How the input is read.
+        columns:
+          type: array
+          description: The columns, in the names, case and order the connection reports.
+          items:
+            $ref: "#/components/schemas/InputContractColumn"
+        wholeRelation:
+          type: boolean
+          description: >-
+            The whole relation is the contract: an `.sql()` source's output, or
+            a table a raw SQL expression or a `%{}` embed reads.
+    InputContractColumn:
+      type: object
+      description: One column of an input contract.
+      required: [name, type]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          description: The Malloy type (`number`, `string`, `timestamptz`, `record`, `sql native`, …).
+        numberKind:
+          type: string
+          enum: [integer, float, bigint]
+          description: For a `number`, its kind, which Malloy's `type:` text cannot say yet.
+        nativeType:
+          type: string
+          description: >-
+            The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when its
+            catalog was read.
+    PackageInput:
+      type: object
+      description: >-
+        One input a version reads, as the publish answer lists it
+        (docs/inputs.md, §3).
+      required: [connectionName, handle, kind, provider, reason, contractOrigin]
+      properties:
+        connectionName:
+          type: string
+        handle:
+          type: string
+        kind:
+          type: string
+          enum: [table, virtual, sql]
+        relation:
+          type: string
+          description: The table path the handle resolved to; absent for an `.sql()` source.
+        provider:
+          type: string
+          enum: [runtime-default]
+          description: >-
+            What supplies the relation. An open set; today every handle
+            resolves by the runtime default.
+        reason:
+          type: string
+          enum: [runtime-default]
+          description: Why the handle is bound as it is. An open set.
+        contractOrigin:
+          type: string
+          enum: [declared, inferred]
+          description: >-
+            `declared` for a `virtual()::T` handle, whose author wrote the
+            type; `inferred` for one Publisher inferred at publish.
     ServeVerdict:
       type: object
       description: >-
@@ -7266,6 +7347,32 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+        inferredContracts:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish (`POST …/packages` with a
+            `location`) and its dry run (`?dryRun=true`): the contract
+            Publisher inferred for each table and `.sql()` source the version
+            reads (docs/inputs.md, §2), the columns it depends on with their
+            Malloy types, number kinds and native types. A column outside it
+            can change without effect. Never a finding. Absent when the load
+            captured no contract. A `virtual()` handle's contract is the type
+            its author declared, so it is listed only in `inputs`.
+          items:
+            $ref: "#/components/schemas/InferredContract"
+        inputs:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish and its dry run: one row per
+            input the version reads, keyed by connection and handle (the table
+            path for a `table()`, the handle of a `virtual()`), with what it
+            resolved to and why, and its contract's origin (docs/inputs.md,
+            §3). Every handle resolves by the runtime default, the handle read
+            as a table path, until environment bindings exist.
+          items:
+            $ref: "#/components/schemas/PackageInput"
         serveVerdicts:
           type: array
           readOnly: true

@@ -1,6 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { LoadInputsResult } from "../package_load/protocol";
+import {
+   inferredContractsOf,
+   inputRowsOf,
+   type InferredContractWire,
+   type InputRowWire,
+   type VersionContract,
+} from "./inputs/contract";
 import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
@@ -715,6 +723,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * keep this process's readings (readUpstreamSchemas).
     */
    private refreshesUpstreamSchemas = false;
+   /** What this load captured of the version's input contracts (docs/inputs.md). */
+   private inputs: LoadInputsResult | undefined;
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -1963,6 +1973,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            // A published version's inferred contract, captured from what
+            // this compile reads (docs/inputs.md, §2).
+            ...(versionId !== undefined ? { inputs: { capture: true } } : {}),
             adoptExtracts: true,
          }),
       );
@@ -2127,6 +2140,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.dryRun = dryRun;
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
+      pkg.inputs = outcome.inputs;
+      if (outcome.inputs?.captureError !== undefined) {
+         logger.warn("A published version's input contract was not captured", {
+            packageName,
+            versionId,
+            error: outcome.inputs.captureError,
+         });
+      }
       pkg.persistNameProblems = nameProblems;
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
@@ -2258,6 +2279,28 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /** The published version this package is, or undefined for a package with none. */
+   /** The version's input contract, as this load captured it; undefined when none was. */
+   public getInputContract(): VersionContract | undefined {
+      return this.inputs?.contract;
+   }
+
+   /**
+    * What a publish and its dry run answer about the version's inputs
+    * (docs/inputs.md, §2 and §3): `inferredContracts` and `inputs`. Empty
+    * when the load captured no contract.
+    */
+   public inputsAnswer(): {
+      inferredContracts?: InferredContractWire[];
+      inputs?: InputRowWire[];
+   } {
+      const contract = this.getInputContract();
+      if (!contract) return {};
+      return {
+         inferredContracts: inferredContractsOf(contract),
+         inputs: inputRowsOf(contract),
+      };
+   }
+
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
    }

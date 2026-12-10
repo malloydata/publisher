@@ -172,6 +172,13 @@ import type {
    WorkflowsRead,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+import {
+   ColumnReads,
+   inputKey,
+   type ColumnReadOptions,
+} from "../service/governance/ir/column_reads";
+import { buildContract } from "../service/inputs/contract";
+import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
 // (duckdb_instance_sharing.spec.ts).
@@ -318,6 +325,43 @@ const writeEntry = logger.write.bind(logger) as (entry: unknown) => boolean;
    return true;
 };
 
+/**
+ * A load's input contracts (docs/inputs.md, §2): the schemas this load's
+ * compile was answered with, recorded as the connections answer them, and
+ * the columns each compiled model reads. A capture builds the version's
+ * contract from both once every model has compiled.
+ */
+class JobInputs {
+   private readonly tables = new Map<string, unknown>();
+   private readonly sql = new Map<string, unknown>();
+   readonly reads = new ColumnReads();
+
+   recordTables(
+      connectionName: string,
+      requested: Record<string, string>,
+      schemas: Record<string, TableSourceDef>,
+   ): void {
+      for (const [key, schema] of Object.entries(schemas)) {
+         const tablePath = requested[key];
+         if (tablePath !== undefined) {
+            this.tables.set(inputKey(connectionName, tablePath), schema);
+         }
+      }
+   }
+
+   recordSql(connectionName: string, structDef: SQLSourceDef): void {
+      this.sql.set(inputKey(connectionName, structDef.name), structDef);
+   }
+
+   table(connectionName: string, tablePath: string): unknown {
+      return this.tables.get(inputKey(connectionName, tablePath));
+   }
+
+   sqlSchema(connectionName: string, name: string): unknown {
+      return this.sql.get(inputKey(connectionName, name));
+   }
+}
+
 class ProxyConnection {
    public readonly name: string;
    public readonly dialectName: string;
@@ -326,13 +370,17 @@ class ProxyConnection {
    /** Prefix of this connection's schema-cache keys. */
    private readonly cacheScope: string;
    private readonly refresh: SchemaRefresh | undefined;
+   /** The job's input capture, when it captures a contract (see JobInputs). */
+   private readonly inputs: JobInputs | undefined;
 
    constructor(
       metadata: ConnectionMetadata,
       jobId: string,
       environmentScope: string,
       refresh?: SchemaRefresh,
+      inputs?: JobInputs,
    ) {
+      this.inputs = inputs;
       this.name = metadata.name;
       this.dialectName = metadata.dialectName;
       this.digest = metadata.digest;
@@ -354,6 +402,18 @@ class ProxyConnection {
    }
 
    async fetchSchemaForTables(
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+   ): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      const answer = await this.fetchTables(tables, options);
+      this.inputs?.recordTables(this.name, tables, answer.schemas);
+      return answer;
+   }
+
+   private async fetchTables(
       tables: Record<string, string>,
       options: FetchSchemaOptions,
    ): Promise<{
@@ -505,6 +565,18 @@ class ProxyConnection {
    }
 
    async fetchSchemaForSQLStruct(
+      sentence: SQLSourceRequest,
+      options: FetchSchemaOptions,
+   ): Promise<
+      | { structDef: SQLSourceDef; error?: undefined }
+      | { error: string; structDef?: undefined }
+   > {
+      const answer = await this.fetchSql(sentence, options);
+      if (answer.structDef) this.inputs?.recordSql(this.name, answer.structDef);
+      return answer;
+   }
+
+   private async fetchSql(
       sentence: SQLSourceRequest,
       options: FetchSchemaOptions,
    ): Promise<
@@ -749,6 +821,7 @@ function buildWorkerMalloyConfig(
       "packagePath" | "requestId" | "defaultConnectionName" | "environmentName"
    >,
    refresh?: SchemaRefresh,
+   inputs?: JobInputs,
 ): MalloyConfig {
    const proxies = new Map<string, ProxyConnection>();
    const inflight = new Map<string, Promise<ProxyConnection>>();
@@ -783,6 +856,7 @@ function buildWorkerMalloyConfig(
                         job.requestId,
                         job.environmentName,
                         refresh,
+                        inputs,
                      ),
                      response.metadata.connectionType,
                      {
@@ -1199,6 +1273,13 @@ interface LoadContext {
     * manifest declares a query boundary (see `BoundaryDescents`).
     */
    provisionalEntities: boolean;
+   /** The load's input capture (see JobInputs), when it captures a contract. */
+   inputs?: JobInputs;
+   /** The published surface of each compiled model, for its column reads. */
+   surfaceOf?: (
+      modelPath: string,
+      modelDef: { exports?: readonly string[] },
+   ) => ColumnReadOptions["surface"];
 }
 
 async function compileMalloyModel(
@@ -1221,8 +1302,19 @@ async function compileMalloyModel(
    const compiled = await mm.getModel();
    const modelDef = compiled._modelDef;
 
-   const { sources, queries, filterMap, givens, sourceInfos, warnings } =
-      await extractCheckedModel(mm, compiled);
+   const {
+      sources,
+      queries,
+      filterMap,
+      givens,
+      sourceInfos,
+      warnings,
+      gateUsage,
+   } = await extractCheckedModel(mm, compiled);
+   load.inputs?.reads.addModel(modelDef, {
+      surface: load.surfaceOf?.(modelPath, modelDef) ?? "all",
+      gateUsage,
+   });
 
    const compileDurationMs = performance.now() - compileStart;
    const { renderTagResults, renderTagResultsDigest } =
@@ -1501,6 +1593,7 @@ async function compileNotebookModel(
    malloyConfig: MalloyConfig,
    modelPath: string,
    files: JobFiles,
+   load?: LoadContext,
 ): Promise<SerializedModel> {
    const compileStart = performance.now();
    const fullPath = path.join(job.packagePath, modelPath);
@@ -1539,6 +1632,13 @@ async function compileNotebookModel(
          ? await extractCheckedModel(materializer, compiled)
          : undefined;
    const modelDef = compiled?._modelDef;
+   // A notebook's own sources are on no surface; what its cells read counts.
+   if (modelDef) {
+      load?.inputs?.reads.addModel(modelDef, {
+         surface: new Set(),
+         gateUsage: checked?.gateUsage,
+      });
+   }
    return {
       modelPath,
       modelType: "notebook",
@@ -1599,7 +1699,13 @@ async function compileOneModel(
          );
       }
       if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return await compileNotebookModel(job, malloyConfig, modelPath, files);
+         return await compileNotebookModel(
+            job,
+            malloyConfig,
+            modelPath,
+            files,
+            load,
+         );
       }
       return {
          modelPath,
@@ -1663,7 +1769,8 @@ async function loadPackage(
       job.refreshTimestamp !== undefined
          ? { timestamp: job.refreshTimestamp, refetched: new Set() }
          : undefined;
-   const malloyConfig = buildWorkerMalloyConfig(job, refresh);
+   const jobInputs = job.inputs?.capture ? new JobInputs() : undefined;
+   const malloyConfig = buildWorkerMalloyConfig(job, refresh, jobInputs);
 
    const replacementMatchedExisting = job.replacement
       ? modelPaths.includes(job.replacement.modelPath)
@@ -1691,6 +1798,13 @@ async function loadPackage(
       failed: false,
       planLeftToMainThread: false,
       provisionalEntities: queryBoundaryActive(packageMetadata),
+      ...(jobInputs
+         ? {
+              inputs: jobInputs,
+              surfaceOf: (modelPath, modelDef) =>
+                 publishedSurface(packageMetadata, modelPath, modelDef),
+           }
+         : {}),
    };
    const files = jobFiles(makeWorkerUrlReader(job));
    const { waitsOn } = await compileOrder(
@@ -1720,6 +1834,9 @@ async function loadPackage(
    const models = await Promise.all(modelPaths.map(compile));
 
    const compileEnd = performance.now();
+   const inputs = jobInputs
+      ? await captureContract(job.requestId, jobInputs, models)
+      : undefined;
    const schemaFetchDurationMs = schemaWait.waitMs;
    const schemaFetchCount = schemaWait.fetches;
    const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
@@ -1790,7 +1907,93 @@ async function loadPackage(
       timings,
       buildPlan,
       ...(indexReach ? { indexReach } : {}),
+      ...(inputs ? { inputs } : {}),
    };
+}
+
+/**
+ * The surface a caller may query in one compiled model (docs/inputs.md, §2):
+ * every source when the package keeps every compiled source queryable by
+ * name; else the model's exports, when it is on the package's surface (all
+ * models when it declares none, the surface files when it does).
+ */
+function publishedSurface(
+   meta: { explores?: string[]; queryableSources?: "declared" | "all" },
+   modelPath: string,
+   modelDef: { exports?: readonly string[] },
+): ColumnReadOptions["surface"] {
+   if (meta.queryableSources === "all") return "all";
+   const exports = new Set(modelDef.exports ?? []);
+   if (meta.explores === undefined) return exports;
+   return meta.explores.includes(modelPath) ? exports : new Set();
+}
+
+/**
+ * The version's inferred contract, from what this load's compile read: the
+ * schemas its connections answered and the columns its models depend on,
+ * each table column with its native type read from the catalog. A load with a
+ * model that did not compile captures nothing (its reads are incomplete). A
+ * capture never fails the load: what went wrong is returned instead.
+ */
+async function captureContract(
+   jobId: string,
+   jobInputs: JobInputs,
+   models: readonly SerializedModel[],
+): Promise<NonNullable<LoadPackageResult["inputs"]>> {
+   if (models.some((m) => m.compilationError)) {
+      return { captureError: "a model did not compile" };
+   }
+   try {
+      const reads = [...jobInputs.reads.inputs.values()];
+      const tables = reads
+         .filter((r) => r.kind === "table")
+         .map((r) => ({ connectionName: r.connectionName, table: r.handle }));
+      const readings =
+         tables.length === 0
+            ? {}
+            : await callMain<UpstreamSchemasResponse>((requestId) => {
+                 const req: UpstreamSchemasRequest = {
+                    type: "upstream-schemas",
+                    requestId,
+                    jobId,
+                    tables,
+                 };
+                 port.postMessage(req);
+              })
+                 .then((r) => r.readings)
+                 // Native types are what the catalog adds; the contract
+                 // stands on Malloy's types without them.
+                 .catch(() => ({}));
+      const nativeTypes = new Map<string, Map<string, string>>();
+      for (const t of tables) {
+         const reading = (
+            readings as Record<string, { columns?: unknown } | undefined>
+         )[upstreamTableKey(t)];
+         if (!reading || !Array.isArray(reading.columns)) continue;
+         nativeTypes.set(
+            inputKey(t.connectionName, t.table),
+            new Map(
+               (reading.columns as { name: string; nativeType: string }[]).map(
+                  (c) => [c.name.toLowerCase(), c.nativeType],
+               ),
+            ),
+         );
+      }
+      return {
+         contract: buildContract(
+            reads,
+            {
+               table: (c, p) => jobInputs.table(c, p),
+               sql: (c, name) => jobInputs.sqlSchema(c, name),
+               nativeType: (c, p, column) =>
+                  nativeTypes.get(inputKey(c, p))?.get(column.toLowerCase()),
+            },
+            new Date(),
+         ),
+      };
+   } catch (error) {
+      return { captureError: errMessage(error) };
+   }
 }
 
 /**

@@ -615,7 +615,12 @@ function registerPackageRoutes(
             parseEnvironmentName(req.params.environmentName),
             false,
          );
-         return environment.describePackage(added);
+         // A publish also answers what the version reads and the contract
+         // it captured (docs/inputs.md, §2).
+         return {
+            ...(await environment.describePackage(added)),
+            ...added.inputsAnswer(),
+         };
       }),
    );
    // A package's published versions, their lifecycle and its `latest`.
