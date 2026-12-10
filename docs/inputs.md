@@ -635,8 +635,9 @@ registry, on by default:
   and returning warnings ([§4](#4-the-binding-check), "Strict loads"). A publish request's `strict`
   parameter overrides it for that request.
 - `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
-  binding check fails on a later load refuses only what the failure breaks, with `SOURCE_REFUSED`
-  or `MODEL_REFUSED`, and serves the rest. Off restores today's behaviour: such a load fails, and a
+  binding check fails on a later load refuses only the sources the failure breaks, with
+  `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
+  compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off restores today's behaviour: such a load fails, and a
   manifest bind keeps serving the last compiled model. It is the switch that turns drift refusal
   off if it misbehaves.
 
