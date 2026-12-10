@@ -12038,6 +12038,14 @@ components:
             here or on another server. A package load whose schema read waited
             out that cap answers it too.
 
+            QUERY_RESOURCES_EXHAUSTED, on a 503, means the database engine
+            could not finish the query within the memory it may use: it ran
+            out of memory, or it had to spill to disk and could not (a
+            package's sandboxed DuckDB cannot write the encrypted temp file a
+            spill needs). The query is not at fault. Retrying it unchanged here
+            fails the same way; raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow
+            the query.
+
             DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
             load's schema read found one connection's database itself out of
             room (too many connections, out of memory, starting up, shutting
@@ -12325,7 +12333,7 @@ components:
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
             STORED_DATA_MISSING, ADMISSION_REFUSED,
-            CONNECTION_POOL_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
+            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,

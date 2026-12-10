@@ -263,6 +263,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `FILE_EXISTS`                     | 409                | A create-only report write found a file at the path. |
 | `SIMULATION_ACTIVE`               | 409                | Simulated materialization is on, so the server makes no materialization write. |
 | `RESULT_TRUNCATED`                | 502                | The database answered with fewer rows than it reported, and no row limit cut them. |
+| `QUERY_RESOURCES_EXHAUSTED`       | 503                | The database engine could not finish the query in the memory it may use, or could not spill to disk (a package sandbox cannot). Not the query's fault: raise `PUBLISHER_DUCKDB_MEMORY_LIMIT` or narrow the query. |
 | `RESULT_SHAPE_MISMATCH`           | 502                | The database answered, but a row does not fit the schema Malloy declared for the result. |
 | `PACKAGE_VERSION_MISSING`         | 400                | A versioned publish whose `publisher.json` has no `version`. |
 | `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |

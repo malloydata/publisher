@@ -543,8 +543,22 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     fail = False
     fail_body = b'{"message": "down"}'
 
+    # GET /api/v0/status's body, when a test sets one; otherwise GET is not
+    # served at all (501), as before.
+    status = None
+
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        if StubPublisher.status is None or self.path.split("?")[0] != "/api/v0/status":
+            self.send_response(501)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(StubPublisher.status).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -716,6 +730,54 @@ class Replay(unittest.TestCase):
             code = qr.main(["--set", str(self.set), "--from", "base", "--label", label,
                             "--publisher", self.url, *extra])
         return code, out.getvalue(), self.root / "w" / "runs" / label
+
+    STALE = {"operationalState": "serving", "loadErrors": [
+        {"environment": "e", "package": "other", "message": "not this one", "stale": True},
+        {"environment": "e", "package": "p", "stale": True, "failedAt": "2026-12-10T01:00:00Z",
+         "message": "orders.malloy:3:1: error: no such field 'x'"}]}
+
+    def test_a_stale_package_is_refused_before_anything_is_timed(self):
+        StubPublisher.status, StubPublisher.bodies = self.STALE, []
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        with self.assertRaises(SystemExit) as cm:
+            self.replay("perf-stale")
+        msg = str(cm.exception)
+        self.assertIn("serves package p in e stale", msg)
+        self.assertIn("no such field 'x'", msg)
+        self.assertIn("fix the model", msg)
+        self.assertIn("--allow-stale", msg)
+        self.assertEqual(StubPublisher.bodies, [])
+        self.assertFalse((self.root / "w" / "runs" / "perf-stale" / "run.json").exists())
+
+    def test_allow_stale_times_it_and_records_the_check(self):
+        StubPublisher.status = self.STALE
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        code, out, d = self.replay("perf-stale-ok", "--allow-stale")
+        self.assertEqual(code, 0)
+        self.assertIn("served stale (--allow-stale)", out)
+        st = json.loads((d / "run.json").read_text())["materialization"]["modelStatus"]
+        self.assertEqual((st["read"], st["stale"], st["allowed"], st["failedAt"]),
+                         (True, True, True, "2026-12-10T01:00:00Z"))
+
+    def test_a_current_package_and_an_unreadable_status_are_recorded_not_refused(self):
+        StubPublisher.status = {"operationalState": "serving", "loadErrors": [
+            {"environment": "e", "package": "other", "stale": True, "message": "m"}]}
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        code, _, d = self.replay("perf-current")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((d / "run.json").read_text())["materialization"]["modelStatus"],
+                         {"read": True, "stale": False})
+        StubPublisher.status = None
+        code, _, d = self.replay("perf-unread")
+        self.assertEqual(code, 0)
+        st = json.loads((d / "run.json").read_text())["materialization"]["modelStatus"]
+        self.assertEqual((st["read"], st["stale"]), (False, None))
+
+    def test_a_transient_stale_package_is_told_to_wait_not_to_fix_the_model(self):
+        st = {"read": True, "stale": True, "transient": True, "message": "database refused"}
+        msg = qr.stale_refusal("http://x", "e", "p", st)
+        self.assertIn("not a model fault", msg)
+        self.assertNotIn("fix the model", msg)
 
     def test_an_unbuilt_extract_is_warned_as_refused_never_as_live(self):
         _, out, _ = self.replay("perf-x", mat={"persistSources": ["orders"], "extractSources": ["orders"],

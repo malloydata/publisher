@@ -2160,7 +2160,7 @@ class LatencyTest(Base):
         self.assertEqual(got[last(conf, "--label")[0]], ("host.example:443", "stg", "true"))
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
-    def confirm(self, compare, status="complete", served=None, summary=None):
+    def confirm(self, compare, status="complete", served=None, summary=None, simulated=False):
         """A candidate published, then its confirm replay, whose comparison
         with the baseline is `compare`. Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -2186,9 +2186,11 @@ class LatencyTest(Base):
                         {**r, "served_by": {"kind": served.get(r["qid"], "live")},
                          "served_from": ["storage" if served.get(r["qid"]) else "none"]}) + "\n"
                         for r in rows))
-                if status != "complete":
+                if status != "complete" or simulated:
                     meta = json.loads((d / "run.json").read_text())
-                    (d / "run.json").write_text(json.dumps({**meta, "status": status}))
+                    (d / "run.json").write_text(json.dumps(
+                        {**meta, "status": status,
+                         **({"materializationMode": "simulated"} if simulated else {})}))
             return got
         record.call = with_compare
         self.R("measure", "--confirm", f"{wf}_c1")
@@ -2206,6 +2208,15 @@ class LatencyTest(Base):
         self.assertNotIn("confirmed", ev)
         (u,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
         self.assertEqual(u["reason"], "aborted")
+
+    def test_a_confirm_replayed_under_simulation_is_undecided_not_confirmed(self):
+        # Same answers, but no table exists: every answer and time is live.
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        ev = self.confirm(ok, served={"w1": "rollup"}, simulated=True)
+        self.assertNotIn("confirmed", ev)
+        self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
+                         {"simulated"})
+        self.assertIn("without --materialize-simulate", self.err)
 
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
@@ -5476,6 +5487,95 @@ class SetAuditBeginTest(Base):
         self.assertIn("set up for lexical search; the previous run searched semantic", self.err)
         [row] = self.audit_rows()
         self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
+
+
+class RefusalMessageTest(unittest.TestCase):
+    """A confirm replay's refusal names what happened to each query: a 403
+    INHERITED_FILTER_UNVERIFIED is Publisher refusing the table (fix: an
+    import), not a wrong answer (fix: take the table out)."""
+
+    DENIED = ('HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it '
+              'inherits from a source it is built from could not be verified here (the source that declares '
+              'it could not be found from this model; reason: unresolved_declaration)."}')
+
+    def run_dir(self, rows):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return d
+
+    REDEFINED = ('HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it '
+                 'inherits from a source it is built from could not be verified here (a field it reads is '
+                 'defined again on the way to this source, by rename:, except: or a new definition; reason: '
+                 'redefined_field). This is not a permission rule"}')
+
+    def test_inherited_filter_403_says_import_not_remove(self):
+        run = self.run_dir([{"qid": "tile", "error": self.DENIED}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["tile"], "compared": 3})
+        self.assertIn("reason unresolved_declaration (tile)", msg)
+        self.assertIn("bare import", msg)
+        self.assertIn("`extend` chain", msg)
+        self.assertIn("the same option", msg)
+        # The log's declaringFile is synthetic for a rollup: never named as the answer.
+        self.assertNotIn("declaringFile", msg)
+        self.assertNotIn("--option", msg)
+        self.assertNotIn("wrong answer", msg)
+
+    def test_a_redefined_field_403_gets_no_import_advice(self):
+        run = self.run_dir([{"qid": "tile", "error": self.REDEFINED}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["tile"], "compared": 3})
+        self.assertIn("reason redefined_field (tile)", msg)
+        self.assertIn("defined again", msg)
+        self.assertIn("An import does not fix it", msg)
+        self.assertNotIn("bare import", msg)
+        self.assertNotIn("wrong answer", msg)
+
+    def test_every_reason_class_has_its_own_line(self):
+        for reason in ("unrecorded_join", "resolution_bound", "check_failed", "some_new_class"):
+            err = self.DENIED.replace("unresolved_declaration", reason)
+            self.assertEqual(record.inherited_filter_reason(err), reason)
+            msg = record.refusal_message("c1", self.run_dir([{"qid": "t", "error": err}]),
+                                         {"blocked": True, "broke": ["t"], "compared": 1})
+            self.assertNotIn("bare import", msg, reason)
+        # A message cut off before its reason is still the refusal, class unknown.
+        self.assertEqual(record.inherited_filter_reason(self.DENIED.split("(the source")[0]), "unknown")
+
+    def test_a_missing_only_block_names_its_cause(self):
+        run = self.run_dir([{"qid": "a", "error": None}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "missing": ["q7", "q8"], "compared": 4})
+        self.assertIn("2 the baseline ran were not run in the confirm replay (q7, q8)", msg)
+        self.assertNotIn("0 quer", msg)
+        self.assertNotIn("wrong answer", msg)
+
+    def test_a_rows_unverifiable_block_names_its_cause(self):
+        run = self.run_dir([])
+        msg = record.refusal_message("c1", run, {"blocked": True, "rows_unverifiable": ["cap", "hash"],
+                                                 "rows_capped": ["cap"], "compared": 2})
+        self.assertIn("row limit cut them off (cap)", msg)
+        self.assertIn("another precision", msg)
+        self.assertIn("(hash)", msg)
+        self.assertNotIn("0 quer", msg)
+
+    def test_nothing_compared_is_named(self):
+        msg = record.refusal_message("c1", self.run_dir([]), {"blocked": True, "compared": 0})
+        self.assertIn("no answer was compared", msg)
+
+    def test_changed_rows_is_a_wrong_answer(self):
+        run = self.run_dir([{"qid": "tile", "error": None}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "rows_changed": ["tile"], "compared": 1})
+        self.assertIn("wrong answer", msg)
+        self.assertNotIn("INHERITED_FILTER_UNVERIFIED", msg)
+
+    def test_other_failure_is_named_for_reading(self):
+        run = self.run_dir([{"qid": "a", "error": "HTTP 500: boom"}, {"qid": "b", "error": self.DENIED}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["a", "b"], "compared": 2})
+        self.assertIn("1 failed (a)", msg)
+        self.assertIn("INHERITED_FILTER_UNVERIFIED, reason unresolved_declaration (b)", msg)
+
+    def test_a_gate_denial_is_not_mistaken_for_it(self):
+        self.assertFalse(record.inherited_filter_refused('HTTP 403: {"reason":"ACCESS_DENIED"}'))
+        self.assertTrue(record.inherited_filter_refused(self.DENIED))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,7 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
 # No label says "query": a managed database refuses that word in SQL text.
 UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
                    "none_from_storage": "no stored table answered its confirm replay",
+                   "simulated": "its confirm replay ran under simulated materialization, which builds no table",
                    "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
@@ -3665,6 +3666,27 @@ def proxy_guard(a, role: str) -> None:
                       "--confirm <candidate> --candidate-package <test package> --baseline-package <target>)")
 
 
+def simulated_run(run: pathlib.Path) -> bool:
+    """Whether a replay ran under simulated materialization: its run.json
+    says so, or a row was routed to a table in `simulated` mode."""
+    try:
+        if json.loads((run / "run.json").read_text()).get("materializationMode") == "simulated":
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        lines = (run / "results.jsonl").read_text().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            if ((json.loads(line).get("served_by") or {}).get("mode")) == "simulated":
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
@@ -3723,6 +3745,17 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
+    if role == "confirm" and simulated_run(run):
+        # Under simulated materialization no table exists: every time is live
+        # and every answer came from the warehouse, so a same-answers verdict
+        # would confirm tables that were never read.
+        print(f"# candidate {cid} is undecided: its confirm replay {label} ran on a server with "
+              f"--materialize-simulate, which builds no table, so it measured nothing of the "
+              f"candidate. Restart the model server without --materialize-simulate, build the "
+              f"candidate's tables, and run R measure --confirm {cid} again.", file=sys.stderr)
+        undecided(a, st, cand, cid, "simulated")
+        st.save()
+        return 1
     if role == "confirm":
         stored, told = storage_answered(run)
         if told and not stored:
@@ -3762,16 +3795,127 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = ev
         if ev == "answers_changed":
-            changed = [*(cmp_.get("rows_changed") or []), *(cmp_.get("broke") or [])]
-            print(f"# candidate {cid} is refused: its confirm replay changed the answer of {len(changed)} "
-                  f"quer{'y' if len(changed) == 1 else 'ies'} ({', '.join(changed[:8])}). Take its annotations "
-                  f"out and publish again; a faster wrong answer is never kept.", file=sys.stderr)
+            print(refusal_message(cid, run, cmp_), file=sys.stderr)
         elif cmp_.get("data_moved"):
             print(f"# {len(cmp_['data_moved'])} queries returned other rows because their source's data moved "
                   f"since the baseline: undecided, not refused. Replay the baseline and the candidate at the "
                   f"same time, right after a refresh, to settle them.", file=sys.stderr)
     st.save()
     return rc
+
+
+# Publisher's INHERITED_FILTER_UNVERIFIED 403 names one reason class at the end
+# of its message (`...; reason: <class>)`, packages/server/src/errors.ts,
+# INHERITED_FILTER_WHY). Every class says "could not be verified here", and only
+# `unresolved_declaration` is fixed by an import, so the advice goes by class.
+INHERITED_FILTER_ADVICE = {
+    "redefined_field": "a field the inherited filter reads is defined again between the source that "
+                       "declares it and this one (rename:, except: or a new definition), so Publisher "
+                       "cannot show the table keeps the filter. An import does not fix it: keep that "
+                       "field's definition on the way down, or leave this source's queries off the table.",
+    "unrecorded_join": "the inherited filter reads through a join whose inputs are not recorded, so "
+                       "Publisher cannot show the table keeps it. An import does not fix it: read the "
+                       "server log for the filter and the join.",
+    "resolution_bound": "the inherited filter is nested past the depth Publisher's check follows, or its "
+                        "proof leads back to itself. An import does not fix it: read the server log for "
+                        "the filter and flatten the chain of sources it comes through.",
+    "check_failed": "Publisher's check itself failed unexpectedly: neither the edit nor the model is "
+                    "shown wrong. Read the server log for the error and report it.",
+}
+
+
+def inherited_filter_reason(error: str | None) -> str | None:
+    """The reason class of a 403 INHERITED_FILTER_UNVERIFIED (a filter the
+    source inherits could not be verified on it), `unknown` when the error is
+    one but names no class (a cut-off message), None when it is not one."""
+    e = error or ""
+    if "403" not in e or not ("INHERITED_FILTER_UNVERIFIED" in e or "could not be verified here" in e):
+        return None
+    m = re.search(r"reason: ([a-z_]+)\)", e)
+    return m.group(1) if m else "unknown"
+
+
+def inherited_filter_refused(error: str | None) -> bool:
+    """Whether Publisher refused the query with a 403 INHERITED_FILTER_UNVERIFIED,
+    of any reason class: it refused the table, which is not a wrong answer."""
+    return inherited_filter_reason(error) is not None
+
+
+def _qids(xs: list[str]) -> str:
+    return ", ".join(xs[:8]) + (f" and {len(xs) - 8} more" if len(xs) > 8 else "")
+
+
+def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
+    """Why a confirm replay refused the candidate, one line per cause
+    (query_replay.compare sets `blocked` for each): rows that changed (a wrong
+    answer), queries that failed (each Publisher refusal named by its class),
+    queries the baseline ran and this replay did not, answers that could not
+    be checked, and nothing compared at all. Only rows that changed are a
+    wrong answer; the rest leave the answers unchecked."""
+    changed = list(cmp_.get("rows_changed") or [])
+    broke = list(cmp_.get("broke") or [])
+    missing = list(cmp_.get("missing") or [])
+    capped = set(cmp_.get("rows_capped") or [])
+    unverifiable = list(cmp_.get("rows_unverifiable") or [])
+    errors: dict[str, str] = {}
+    try:
+        for line in (run / "results.jsonl").read_text().splitlines():
+            r = json.loads(line)
+            if r.get("qid") in broke:
+                errors[r["qid"]] = r.get("error") or ""
+    except (OSError, ValueError):
+        pass
+    by_reason: dict[str, list[str]] = {}
+    other = []
+    for q in broke:
+        reason = inherited_filter_reason(errors.get(q))
+        (by_reason.setdefault(reason, []) if reason else other).append(q)
+    parts = [f"# candidate {cid} is refused: its confirm replay did not show that it returns the "
+             f"baseline's rows."]
+    if changed:
+        parts.append(f"# {len(changed)} returned other rows ({_qids(changed)}): a wrong answer. Find the "
+                     f"table that answered each (its path in results.jsonl) and take that annotation out; a "
+                     f"faster wrong answer is never kept.")
+    for reason, qs in by_reason.items():
+        head = (f"# {len(qs)} failed with 403 INHERITED_FILTER_UNVERIFIED, reason {reason} ({_qids(qs)}): "
+                f"Publisher refused the table, which is not shown wrong. ")
+        if reason == "unresolved_declaration":
+            parts.append(head + "The source inherits a filter (a where:) declared on a source that the "
+                         "queried model cannot reach. Follow the source's `extend` chain, and any source "
+                         "it is a query of, to the file whose source declares that where:, and add a bare "
+                         "import of that file to the model path the workload queries. Then open a new "
+                         "candidate with the same tables and the same option, build, and confirm again "
+                         "(improve-latency.md, step 4).")
+        elif reason in INHERITED_FILTER_ADVICE:
+            parts.append(head + INHERITED_FILTER_ADVICE[reason])
+        else:
+            parts.append(head + "Read the reason in each error in results.jsonl, and the server log, "
+                         "before deciding what to change.")
+    if other:
+        parts.append(f"# {len(other)} failed ({_qids(other)}): read each error in results.jsonl before "
+                     f"deciding whether the edit or Publisher owns it.")
+    if missing:
+        parts.append(f"# {len(missing)} the baseline ran were not run in the confirm replay ({_qids(missing)}), "
+                     f"so their answers were never checked. Confirm again over the same workload as the "
+                     f"baseline.")
+    if unverifiable:
+        cut = [q for q in unverifiable if q in capped]
+        hashed = [q for q in unverifiable if q not in capped]
+        if cut:
+            parts.append(f"# {len(cut)} answers could not be checked because the server's default row limit "
+                         f"cut them off ({_qids(cut)}). Give each query a `limit:` above its row count, or "
+                         f"raise the servers' row limit, and replay the baseline and the candidate.")
+        if hashed:
+            parts.append(f"# {len(hashed)} answers could not be checked because the baseline hashed its rows "
+                         f"at another precision and kept too few to hash again ({_qids(hashed)}). Replay the "
+                         f"baseline, then confirm again.")
+    if not cmp_.get("compared"):
+        parts.append("# no query ran without error in both the baseline and the confirm replay with the same "
+                     "text, so no answer was compared" + (": the failures above are why." if broke else
+                     ". Check both replays ran the same workload against a server that answers it."))
+    if len(parts) == 1:
+        parts.append("# the comparison was blocked for a reason not listed here: read summary.json's compare.")
+    return "\n".join(parts)
 
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:

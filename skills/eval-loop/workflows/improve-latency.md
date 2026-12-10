@@ -46,7 +46,11 @@ effect is measured by a confirm replay over the built tables.
    `<set>/eval.toml` under `[performance]` (`freshness_hours`, `tail_ms`,
    a `[performance.domain.<source>]` per domain that differs,
    `max_build_ms_per_day`; reference/query-performance.md). Say which you
-   used. Set `serving` to where your host builds tables, and `source_bytes` for
+   used. Set `objective = "latency"` there too: this loop's goal is lower
+   latency, and only that objective names its lead option `fastest`. Under
+   the default (`targets`), when no option meets every domain's targets the
+   simulator prints only `closest`, and `R candidate --option fastest`
+   names nothing. Set `serving` to where your host builds tables, and `source_bytes` for
    each source whose size the catalog reports, so stored size is known.
 3. **Loop**, usually at most 3 candidates (`R candidate --max-tries N --why
    "..."` goes past):
@@ -55,13 +59,20 @@ effect is measured by a confirm replay over the built tables.
       (it stores each option, and each option's forecast for each query,
       which the app's page of one query reads).
       The simulator scores the forms `serving` allows: per source, a stored
-      copy and rollups in the warehouse, an extract in the lake, or both
+      copy and rollups in the warehouse (each query's grain and unions of
+      pairs and triples of mergeable queries' grains, at most 12 a source),
+      an extract in the lake, or both, and by default an exact stored result
+      for each slow query no rollup or copy serves fast
       (`../reference/latency-concepts.md`). It picks `fastest`: the set of tables with the lowest
-      latency inside the limits, with the fewest tables among equals. It
+      latency inside the limits, with the fewest tables among equals, each
+      table earning its place (`min_table_saved_ms_per_day`,
+      `min_table_gain`). It
       prints each option's p50 and p95 before and after, its build time a
       refresh and a day against the budget, its stored size, and why an
-      option is out; then `fastest` query by query. `--count-rows` counts
-      each source once: without it a stored copy is never chosen. Read the
+      option is out; then `fastest` query by query, each surface's p95, slow
+      share and open time, and the Pareto front of what it scored.
+      `--count-rows` counts each candidate once, after the per-source cap:
+      without it a stored copy is never chosen. Read the
       rejected candidates for this target first.
       When the replay ran on a Publisher you started, add `--server-log
       <its publisher.log>`. When Publisher's collation probe of a BigQuery
@@ -89,15 +100,56 @@ effect is measured by a confirm replay over the built tables.
       alone is refreshed by the host's scheduler; a package-level
       `materialization.schedule` cannot be combined with sources that declare
       freshness. Never write `storage=`: it is retired, and a host refuses
-      a version that adds it. An option that stores a table where `serving`
+      a version that adds it. **Before a `#(rollup)` or a stored view or query, follow the source's
+      `where:`.** When the source, or a source it is built from (an
+      `extend`, or a query of it), inherits a `where:` from a base declared
+      in another file, add a bare `import` of that file to the target's model
+      path (set.json `targetModelPath`, usually `index.malloy`) in the same
+      edit, unexported. Without it, Publisher refuses every query routed to
+      the table (403 `INHERITED_FILTER_UNVERIFIED`), and no dry run shows
+      it. `simulate` predicts it and prints the line to add
+      (`inherited_filter_unverified`); the `malloy-materialization` skill's
+      Gotchas explain it. The import is the one edit here that is not an
+      annotation. An option that stores a table where `serving`
       does not allow is rejected: `R reject --reason serving_rule`. Never add,
       split or restructure a source; if only a shape change would help (an
       extract of a source written on a table), say so in the reply as a
-      proposal for a person.
+      proposal for a person. A stored result `fastest` picks on a view or
+      named query the workload already calls is `#(materialize)` on that
+      definition: an annotation, written here. An ad hoc query gets none by
+      default, because a stored result serves only a call by name; the
+      report says so for each. Only with `--answers` is one proposed in the
+      answer form (a new named query, its caller rewritten to `run:` it), a
+      model change (`changes_shape: true`): leave it out of this edit and put
+      the lines the report prints under `model changes` in the reply, for a
+      person to approve. A dashboard whose tiles are views (`source -> view`,
+      as a report's tiles are) can be made fast by annotation alone.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
       replay> --candidate <copy dir> --count-rows`. It loads the copy on the
       local server without building anything, and says whether each table
       would serve and whether each extract is planned.
+      **Then replay it under simulated materialization**, which the dry run
+      cannot stand in for: the dry run plans tables, while this sends every
+      workload query through the router over them. It shows exactly which
+      table answers each query, and every query the router refuses (FeederWatch's
+      first candidate passed the dry run, and its three rollups were refused
+      403 `INHERITED_FILTER_UNVERIFIED` here, unbuilt, as after the build).
+      Do it before any build that writes into a warehouse; on a local
+      package's own DuckDB it is optional, because a build and confirm there
+      cost about the same. Restart the model server with
+      `EVAL serve model --set <set> --watch-env <env>
+      --materialize-simulate` (`--stop` it first), replay the workload
+      (`R exec -- EVAL query-replay --set <set> --queries <workload> --label
+      <sim label>`; its cost rule applies, since every query runs live), and
+      rerun this step with `--served <sim label>`, keeping `--count-rows`
+      (without it a stored copy has no row count, and its read is forecast
+      at its live time). Coverage is then `exact`;
+      speed and build time stay predicted, because every time in that replay
+      is live. Each `REFUSED under simulation` line is a query the built
+      table meets the same way: fix it in this candidate (for
+      `INHERITED_FILTER_UNVERIFIED` with `unresolved_declaration`, the import
+      step 4 names), and replay again. Restart without
+      `--materialize-simulate` before step 7, which builds.
    6. **Decide.** The report's "dry run:" line says one of four things.
       - **Its tables would serve, or its extracts are planned:** `R predict
         --metric p95_ms --before <x> --after <y> --basis predicted --dry-run
@@ -161,9 +213,35 @@ effect is measured by a confirm replay over the built tables.
         the base replayed on the same server right after: check out the base,
         `R measure`, and compare the two replays.
       - `answers_changed`: name each query and its error or changed rows,
-        and whether the edit or Publisher owns it. `confirmed`: write up the
-        measured numbers beside the forecast, and set the simulator's read
-        speeds from them (`../reference/latency-concepts.md`).
+        and whether the edit or Publisher owns it. A query that failed is
+        not a wrong answer: read its error first; `R` names the cause. A 403
+        with `reason: INHERITED_FILTER_UNVERIFIED` and
+        `unresolved_declaration` is Publisher refusing the table, not the
+        table changing a row: add the import step 4 names, open a new
+        candidate with the same option, build, and confirm again. Do not
+        drop the tables for it. Its other reasons (`redefined_field`,
+        `unrecorded_join` and the rest) are not fixed by an import: report
+        them as Publisher's (`malloy-source-unreachable`).
+      - `confirmed`: write up the measured numbers beside the forecast. Then
+        calibrate the simulator from this replay, so the next forecast uses
+        this machine's read speeds: `R exec -- EVAL simulate --set <set>
+        --check <the simulation> --against <this confirm replay>` writes
+        `simulations/<the simulation>/check-<replay>.json`, with what it
+        measured for `table_read_ms` and the stored-copy read speeds. Pass
+        that file to every later `simulate` with `--calibrate <file>`, or
+        copy its values into `[performance]` in eval.toml. A replay taken at
+        other server settings (another `PUBLISHER_DUCKDB_THREADS`, another
+        machine) calibrates for those settings only: say which.
+      - **Under load.** The replay sends one query at a time, so it cannot
+        show queueing. On one package, Publisher's DuckDB queries run one
+        after another, so a dashboard whose tiles open together waits for
+        its slowest live tiles whatever the stored ones save, and past
+        `PUBLISHER_QUERY_MAX_CONCURRENT` (32) further queries are refused
+        503. When the workload has a surface many people open at once, run
+        `python3 <eval-loop>/scripts/surface_load.py --set <set> --queries
+        <workload.jsonl> --surface <name> --users 1,4` on the base and on the
+        candidate, and report time to last tile beside the replay's
+        numbers.
       Then go to 4.
 4. **Propose it.** The candidate is now proposed (`predicted`, or measured
    in step 7). A candidate refused in step 7 is not proposed: say why and go

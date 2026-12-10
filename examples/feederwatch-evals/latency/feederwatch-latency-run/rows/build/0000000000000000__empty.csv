@@ -1,0 +1,1 @@
+key,build_id,workflow_run_id,target,recorded_from,run_id,candidate_id,simulation_id,option,source,kind,grain,table_id,physical_table,storage_destination,started_at,ended_at,build_ms,rows,scanned_bytes,stored_bytes,status,error,refresh,serving_state,data_as_of

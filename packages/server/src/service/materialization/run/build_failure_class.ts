@@ -90,6 +90,11 @@ const TRANSIENT_MARKERS: readonly string[] = [
    "out of memory error",
    "could not allocate block",
    "failed to pin block",
+   // The same bound in a package sandbox, which cannot spill: Malloy's
+   // `sandboxed` policy forces an encrypted temp file, and the sandbox cannot
+   // load the crypto module that writes one. It fails only when the build
+   // outgrew memory, so it is retryable on the same terms.
+   "read-only crypto module",
    "build cancelled",
    "operation was aborted",
    // Phrases, not bare words, so an identifier such as `timeout_ms` quoted in
