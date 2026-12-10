@@ -12,6 +12,7 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
+import { parseSourceID } from "../../source_id";
 import {
    contractDigest,
    parseContract,
@@ -42,7 +43,6 @@ import {
 import {
    isPersistedQuerySourceID,
    pairLeafContractKeys,
-   splitSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
 import {
@@ -312,7 +312,7 @@ function modelPathOf(
    persistSource: PersistSource,
    packagePath: string | undefined,
 ): string {
-   const url = splitSourceID(persistSource.sourceID)?.url ?? "";
+   const url = parseSourceID(persistSource.sourceID)?.url ?? "";
    if (packagePath && url.startsWith("file:")) {
       try {
          const file = authorModelPath(fileURLToPath(url));

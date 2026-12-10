@@ -7,11 +7,7 @@ import {
 } from "./manifest_location";
 import { components } from "../api";
 import { API_PREFIX } from "../constants";
-import {
-   BadRequestError,
-   FrozenConfigError,
-   PackageNotFoundError,
-} from "../errors";
+import { BadRequestError, PackageNotFoundError } from "../errors";
 import type {
    ConfigFreezeReader,
    PackageLookup,
@@ -20,6 +16,7 @@ import type { Package } from "../service/package";
 import type { VersionService } from "../service/versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { parseEnvironmentName } from "../service/identity";
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
@@ -75,7 +72,10 @@ export class VersionController {
       version: unknown,
       body: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
+      await this.assertWritable(
+         environmentName,
+         "archiving or restoring a version",
+      );
       const archived = (body as { archived?: unknown } | null)?.archived;
       if (typeof archived !== "boolean") {
          throw new BadRequestError(
@@ -102,7 +102,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
+      await this.assertWritable(environmentName, "deleting a version");
       const { versions } = await this.service(environmentName);
       const deleted = await versions.deleteVersion(packageName, version);
       return toApiVersion(environmentName, deleted.version, null);
@@ -120,7 +120,10 @@ export class VersionController {
          json?: boolean;
       } = {},
    ): Promise<ApiPackage> {
-      this.assertWritable();
+      await this.assertWritable(
+         environmentName,
+         "binding a version's manifest",
+      );
       const location = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
@@ -138,17 +141,22 @@ export class VersionController {
       packageName: string,
       body: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
+      await this.assertWritable(environmentName, "setting the latest version");
       const version = (body as { version?: unknown } | null)?.version;
       const { versions } = await this.service(environmentName);
       const row = await versions.setLatest(packageName, version);
       return toApiVersion(environmentName, row, row.versionId);
    }
 
-   private assertWritable(): void {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+   private assertWritable(
+      environmentName: string,
+      action: string,
+   ): Promise<void> {
+      return assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         action,
+      );
    }
 
    private async service(environmentName: string): Promise<{

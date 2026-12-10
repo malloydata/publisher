@@ -74,6 +74,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import hosted_query  # noqa: E402
 import ledger  # noqa: E402
 import log_transcript as lt  # noqa: E402
+import publisher_rest  # noqa: E402
 
 # A logged get_context call and the retrieval service's own row for it are
 # written by two services, so their timestamps differ. Measured on real turns:
@@ -90,23 +91,13 @@ def rows_query(source: str, field: str, ids: list[str], limit: int) -> str:
     the window rather than an arbitrary slice, which is the half a reader can
     still reason about.
     """
-    alternatives = " | ".join(f"'{_literal(i)}'" for i in ids)
+    alternatives = " | ".join(publisher_rest.malloy_literal(i) for i in ids)
     return (f"run: {source} -> {{\n"
             f"  where: {field} = {alternatives}\n"
             f"  select: *\n"
             f"  order_by: `timestamp` asc\n"
             f"  limit: {int(limit)}\n"
             f"}}")
-
-
-def _literal(value: str) -> str:
-    """A Malloy string literal body.
-
-    Single quotes and backslashes are escaped rather than stripped: an id is an
-    opaque token from a host, and silently rewriting one produces a query for a
-    DIFFERENT turn that returns rows and looks like a success.
-    """
-    return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
 def window_query(source: str, emails: list[str], start: str, end: str,
@@ -116,7 +107,7 @@ def window_query(source: str, emails: list[str], start: str, end: str,
     Bounded by time as well as by person, because these tables are large and a
     person-only filter scans their whole history.
     """
-    who = " | ".join(f"'{_literal(e)}'" for e in emails)
+    who = " | ".join(publisher_rest.malloy_literal(e) for e in emails)
     cond = (f"user_email = {who} and `timestamp` >= @{start} "
             f"and `timestamp` <= @{end}")
     if extra:
@@ -470,7 +461,7 @@ def fetch_windows(a: argparse.Namespace, ids: list[str]
     searches = normalise(run_query(a, a.source_get_context, window_query(
         a.source_get_context, emails, start, end, None, a.row_limit), a.row_limit),
         GET_CONTEXT_COLUMNS)
-    surface = (f"surface = '{_literal(a.window_surface)}'"
+    surface = (f"surface = {publisher_rest.malloy_literal(a.window_surface)}"
                if a.window_surface else None)
     queries = normalise(run_query(a, a.source_queries, window_query(
         a.source_queries, emails, start, end, surface, a.row_limit), a.row_limit),

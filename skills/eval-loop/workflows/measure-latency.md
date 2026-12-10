@@ -26,6 +26,11 @@ before measuring, and say which and why:
 
   `count` comes out as runs a day, from the rows' timestamps; rows with no
   time need `--days <the window>`.
+  On a Publisher on this machine with the logs store, `workload_from_logs.py
+  --package <target> --publisher http://localhost:<port>` reads its `logs`
+  package instead. The store keeps no query text, so only named queries and
+  views come through; for ad-hoc queries read its log at debug level with
+  `--publisher-log`.
 
   The window is chosen as in `sample-logs` step 2.
 - **A written workload**: `workload.jsonl` in the history package, written by a
