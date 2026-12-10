@@ -2765,12 +2765,15 @@ const SESSION_CAP = new RegExp(
 
 /**
  * What a schema read puts in front of the driver's message: Postgres's table
- * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
- * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ * read (`Error fetching schema for <path>: `), a `.sql()` source's read
+ * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
+ * Stripped before the markers are matched at the start, in the order
+ * `isTransientDatabaseMessage` strips them.
  */
 const SCHEMA_READ_PREFIXES = [
    /^Error fetching schema for [^:]*: /,
    /^Invalid SQL, /,
+   /^Error: /,
 ];
 
 /** The driver's own message inside a schema read's error. */
