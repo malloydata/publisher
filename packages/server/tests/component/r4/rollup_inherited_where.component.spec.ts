@@ -215,7 +215,7 @@ describe("a rollup over a base whose inherited where: live cannot prove", () => 
       expect(state.fixture?.built).toEqual([]);
       expect(
          warnings("rollup-not-built").map((w) => [w.subject, w.reason]),
-      ).toEqual([["counts", "access_filter"]]);
+      ).toEqual([["counts", "inherited_where_unproven"]]);
    });
 
    it("is refused as live refuses it", async () => {

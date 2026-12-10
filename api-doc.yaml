@@ -13405,6 +13405,7 @@ components:
             [
               free_parameter,
               inherited_where_with_given,
+              inherited_where_unproven,
               merge_key_scope_unresolved,
               authorize,
               connection_cannot_hold_table,
@@ -13597,9 +13598,10 @@ components:
             (a measure or grain dimension the published surface hides, which a
             rollup would publish), `access_filter` or `authorize` (a
             row-level gate a rollup cannot re-apply to its rows, named by the
-            gate's kind as on every mechanism; `access_filter` also when a
-            `where:` the base inherits could not be proven, in the base's own
-            file, to read the fields it was written against),
+            gate's kind as on every mechanism), `inherited_where_unproven`
+            (a `where:` the base inherits could not be proven, in the base's
+            own file, to read the fields it was written against; releases
+            before this one said `access_filter`),
             `time_zone` (the source sets its own
             time zone, so no query reads the rollup), `unreadable_measure` (a
             measure definition outside what a rollup reads),

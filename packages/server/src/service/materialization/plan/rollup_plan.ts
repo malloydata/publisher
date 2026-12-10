@@ -2064,12 +2064,11 @@ export function rollupInheritedWhereRefusal(
          (reason ? ` (reason: ${reason})` : "") +
          ", and a rollup's table would apply it without the check live runs.",
       sourceName: plan.baseSourceName,
-      // A row filter the build would apply, as every other mechanism names a
-      // row filter it cannot keep.
+      // Not a gate: a `where:` the build would apply, unproven.
       refused: refusalKey(
          source.sourceID,
          source.name,
-         "access_filter",
+         "inherited_where_unproven",
          "database",
       ),
    };
