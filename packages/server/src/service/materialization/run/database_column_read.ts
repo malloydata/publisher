@@ -27,7 +27,7 @@ import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { errMessage } from "../../../utils";
-import { foldedTablePathParts, tablePathParts } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { connectionTypeOf } from "../../connection_type";
 import {
    ducklakeStoresAsDouble,
@@ -176,7 +176,7 @@ export async function readTableColumns(args: {
    /**
     * The names are a model's (`connection.table('...')`), which the
     * warehouse resolves as SQL: each unquoted part is folded as the dialect
-    * folds it ({@link foldedTablePathParts}; Postgres lower-cases, Snowflake
+    * folds it ({@link TablePath.foldedParts}; Postgres lower-cases, Snowflake
     * upper-cases). Otherwise the names are ones Publisher wrote, each part
     * created quoted, so read with its case kept.
     */
@@ -201,7 +201,9 @@ export async function readTableColumns(args: {
     */
    deadline?: number;
 }): Promise<Map<string, ObservedColumns>> {
-   const pathParts = args.foldUnquoted ? foldedTablePathParts : tablePathParts;
+   const pathParts = args.foldUnquoted
+      ? TablePath.foldedParts
+      : TablePath.parts;
    const out = new Map<string, ObservedColumns>();
    const byConnection = new Map<string, string[]>();
    const tableNameOf = new Map(args.tables.map((t) => [t.key, t.tableName]));
@@ -321,7 +323,7 @@ export async function readTableCollations(args: {
       const dialect = connection.dialectName;
       const parts: CatalogTable[] = [];
       for (const t of tables) {
-         const p = tablePathParts(t.tableName, dialect);
+         const p = TablePath.parts(t.tableName, dialect);
          if (p) parts.push({ key: t.key, parts: p });
       }
       for (const batch of collationCatalogBatches(parts, dialect)) {

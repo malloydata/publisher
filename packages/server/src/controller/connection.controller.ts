@@ -102,12 +102,7 @@ import {
    statsCountRows,
 } from "../service/materialization";
 import type { ForwardedCollations } from "../service/dialects/types";
-import {
-   foldedTablePathParts,
-   quotePathParts,
-   duckdbTablePathLiteral,
-   tablePathParts,
-} from "../service/quoting";
+import { duckdbTablePathLiteral, TablePath } from "../service/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
@@ -400,10 +395,10 @@ async function assertManagedTableScope(
    dialect: string,
    schemas: ReadonlySet<string>,
 ): Promise<void> {
-   const parts = foldedTablePathParts(tablePath, dialect);
+   const parts = TablePath.foldedParts(tablePath, dialect);
    const refused = parts
       ? await managedTablePathRefusal(
-           quotePathParts(parts, dialect),
+           TablePath.render(parts, dialect),
            connectionName,
            schemas,
         )
@@ -421,13 +416,13 @@ async function assertManagedTableScope(
  * names unquoted and nothing else. A path that does not parse is refused.
  */
 function quotedTablePath(tablePath: string, dialect: string): string {
-   const parts = foldedTablePathParts(tablePath, dialect);
+   const parts = TablePath.foldedParts(tablePath, dialect);
    if (!parts) {
       throw new BadRequestError(
          `${JSON.stringify(tablePath)} is not a table path: each part is a name or a quoted name, separated by dots`,
       );
    }
-   return quotePathParts(parts, dialect);
+   return TablePath.render(parts, dialect);
 }
 
 /**
@@ -518,7 +513,7 @@ function catalogTablePath(
    dialect: string,
 ): string {
    if (connection.type !== "ducklake") return tablePath;
-   const parsed = tablePathParts(tablePath, dialect);
+   const parsed = TablePath.parts(tablePath, dialect);
    const parts = parsed?.length ?? tablePath.split(".").length;
    if (parts === 1) {
       return schemaName === tablePath
@@ -552,7 +547,7 @@ function metadataTablePath(
       dialect,
    );
    if (catalogued !== tablePath) return catalogued;
-   const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
+   const parts = TablePath.parts(tablePath, dialect) ?? [tablePath];
    return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
 }
 

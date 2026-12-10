@@ -9,7 +9,7 @@ import { registeredDialect } from "./materialization/domain/dialect";
  * target on its own: whether a bare target stays in its container is
  * dialect-specific, which {@link quoteRenameTarget} decides.
  */
-export function bareTableName(tableName: string): string {
+function bareTableName(tableName: string): string {
    const lastDot = tableName.lastIndexOf(".");
    return lastDot >= 0 ? tableName.substring(lastDot + 1) : tableName;
 }
@@ -211,10 +211,8 @@ export function decodeBackslashEscapes(sql: string, dialect: string): string {
 }
 
 /** Dialect-quote each part of a table path and join them. */
-export function quotePathParts(
-   parts: readonly string[],
-   dialect: string,
-): string {
+// MALLOY-GAP(unfiled): Dialect.renderTablePath
+function quotePathParts(parts: readonly string[], dialect: string): string {
    return parts.map((part) => quoteIdentifier(part, dialect)).join(".");
 }
 
@@ -258,7 +256,7 @@ const QUALIFIED_RENAME_TARGET_DIALECTS = new Set([
  * dialects that resolve a bare target against the session, the bare name
  * (within the existing container) on those that require it.
  */
-export function quoteRenameTarget(tableName: string, dialect: string): string {
+function quoteRenameTarget(tableName: string, dialect: string): string {
    const parts = manifestTableParts(tableName, dialect);
    return QUALIFIED_RENAME_TARGET_DIALECTS.has(dialect)
       ? quotePathParts(parts, dialect)
@@ -325,7 +323,7 @@ function pastSpace(path: string, i: number): number {
  * `dialect` "" reads with no dialect's rules but these: a display, or a
  * check every dialect must pass ({@link isUsableTableName}'s).
  */
-export function tablePathParts(
+function tablePathParts(
    path: string,
    dialect: string,
    reading: TablePathReading = {},
@@ -334,7 +332,7 @@ export function tablePathParts(
 }
 
 /** {@link tablePathParts}, with whether each part was quoted. */
-export function readTablePath(
+function readTablePath(
    path: string,
    dialect: string,
    reading: TablePathReading = {},
@@ -347,7 +345,7 @@ export function readTablePath(
  * ({@link foldUnquoted}): the identifiers as the warehouse's catalog stores
  * them.
  */
-export function foldedTablePathParts(
+function foldedTablePathParts(
    path: string,
    dialect: string,
    reading: TablePathReading = {},
@@ -358,6 +356,7 @@ export function foldedTablePathParts(
 }
 
 /** {@link readTablePath}; `dottedParts` is {@link isUsableTableName}'s every-dialect check. */
+// MALLOY-GAP(unfiled): Dialect.parseTablePath (the dialect's own table-path grammar, quoted parts marked)
 function parseTablePath(
    path: string,
    dialect: string,
@@ -445,7 +444,7 @@ function parseTablePath(
  * is usable, since it names one table on Postgres and the rest, but BigQuery
  * cannot quote it, so a BigQuery build or bind refuses that name alone.
  */
-export function isUsableTableName(name: string): boolean {
+function isUsableTableName(name: string): boolean {
    if (name.includes("\\") || CONTROL_CHARACTER.test(name)) return false;
    return (
       parseTablePath(name, "") !== undefined &&
@@ -474,7 +473,8 @@ function quotable(
  * engine does: Postgres `A`-`Z` to lower case (its `downcase_identifier`
  * leaves a multibyte character alone), Snowflake `a`-`z` to UPPER.
  */
-export function foldUnquoted(identifier: string, dialect: string): string {
+function foldUnquoted(identifier: string, dialect: string): string {
+   // MALLOY-GAP(unfiled): Dialect.foldUnquotedIdentifier
    if (dialect === "postgres") {
       return identifier.replace(/[A-Z]/g, (c) => c.toLowerCase());
    }
@@ -502,18 +502,12 @@ export function foldUnquoted(identifier: string, dialect: string): string {
  * Throws {@link UnquotableIdentifierError} for a path that does not parse or
  * holds a part the dialect cannot quote.
  */
-export function quoteManifestTablePath(
-   tableName: string,
-   dialect: string,
-): string {
+function quoteManifestTablePath(tableName: string, dialect: string): string {
    return quotePathParts(manifestTableParts(tableName, dialect), dialect);
 }
 
 /** The identifiers {@link quoteManifestTablePath} quotes, in order. */
-export function manifestTableParts(
-   tableName: string,
-   dialect: string,
-): string[] {
+function manifestTableParts(tableName: string, dialect: string): string[] {
    if (!isQuotedIdentifierPath(tableName)) return tableName.split(".");
    const parts = parseTablePath(tableName, dialect);
    if (parts === undefined) {
@@ -527,3 +521,34 @@ export function manifestTableParts(
       p.quoted ? p.value : foldUnquoted(p.value, dialect),
    );
 }
+
+/**
+ * Table paths, the one owner of reading, folding and rendering one, shaped
+ * like the table-path API a Malloy `Dialect` should own (`parseTablePath`,
+ * `foldUnquotedIdentifier`, `renderTablePath`), over Publisher's own reading
+ * until it does:
+ *
+ * - `parse`: a path's parts with whether each was quoted, or undefined
+ *   ({@link readTablePath}); `parts` the parts alone ({@link tablePathParts});
+ *   `foldedParts` each unquoted part folded ({@link foldedTablePathParts}).
+ * - `foldUnquoted`: an unquoted identifier as the dialect folds it.
+ * - `render`: parts dialect-quoted and joined ({@link quotePathParts});
+ *   `renderManifest` and `manifestParts` a bound table name
+ *   ({@link quoteManifestTablePath}); `renderRenameTarget` the target of a
+ *   rename ({@link quoteRenameTarget}).
+ * - `leaf`: the segment after the last dot ({@link bareTableName}).
+ * - `isUsable`: whether a name from outside reads alike in every dialect
+ *   ({@link isUsableTableName}).
+ */
+export const TablePath = Object.freeze({
+   parse: readTablePath,
+   parts: tablePathParts,
+   foldedParts: foldedTablePathParts,
+   foldUnquoted,
+   render: quotePathParts,
+   renderManifest: quoteManifestTablePath,
+   manifestParts: manifestTableParts,
+   renderRenameTarget: quoteRenameTarget,
+   leaf: bareTableName,
+   isUsable: isUsableTableName,
+});

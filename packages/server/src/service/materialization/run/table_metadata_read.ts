@@ -52,7 +52,7 @@ import {
    refusedOnLockedInstance,
    runAsInternalStatement,
 } from "../../duckdb_lockdown";
-import { foldedTablePathParts, quotePathParts, sqlString } from "../../quoting";
+import { sqlString, TablePath } from "../../quoting";
 import {
    type BigQueryFieldPath,
    bigqueryColumnCollation,
@@ -225,11 +225,11 @@ function resolvedTable(request: TableMetadataRequest): {
    path: string;
 } {
    const dialect = request.connection.dialectName;
-   const parts = foldedTablePathParts(request.tablePath, dialect);
+   const parts = TablePath.foldedParts(request.tablePath, dialect);
    if (!parts || parts.length === 0) {
       throw new TableNotFoundError(`Table ${request.tablePath} not found`);
    }
-   const path = quotePathParts(parts, dialect);
+   const path = TablePath.render(parts, dialect);
    if (readsThroughDuckDBGate(dialect)) {
       const refused = refusedOnLockedInstance(`SELECT * FROM ${path}`);
       if (refused) {
@@ -507,7 +507,7 @@ async function bigqueryFieldPathsOf(
       const rows = await catalogRows(
          connection,
          "SELECT field_path, data_type, collation_name FROM " +
-            `${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS ` +
+            `${TablePath.render(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS ` +
             `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)}`,
       );
       if (rows.length >= NATIVE_SCHEMA_ROW_LIMIT) return "too_many";

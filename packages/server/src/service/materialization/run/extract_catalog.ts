@@ -14,7 +14,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import { quoteIdentifier, TablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
@@ -87,7 +87,7 @@ export function siteOf(
 
 /** `table` in `schema` of the catalog attached as `alias`, quoted. */
 export const quoted = (alias: string, schema: string, table: string) =>
-   quoteManifestTablePath(
+   TablePath.renderManifest(
       storageTablePath(alias, table, schema),
       STORAGE_DIALECT,
    );

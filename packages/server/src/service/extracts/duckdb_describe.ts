@@ -41,7 +41,7 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { sqlString, tablePathParts } from "../quoting";
+import { sqlString, TablePath } from "../quoting";
 import { hasUrlScheme } from "../duckdb_lockdown";
 import { catalogIO } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../single_select";
@@ -392,7 +392,7 @@ export async function describeDuckdbColumns(
    const definitionOf = (path: string) => {
       let p = tableSql.get(path);
       if (!p) {
-         const parts = tablePathParts(path, "duckdb", { strict: true });
+         const parts = TablePath.parts(path, "duckdb", { strict: true });
          if (parts === undefined) return Promise.resolve(undefined);
          const where = ["table_name", "schema_name", "database_name"]
             .slice(0, parts.length)

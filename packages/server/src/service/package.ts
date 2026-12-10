@@ -305,7 +305,7 @@ import {
 } from "./report";
 import {
    duckdbTablePathLiteral,
-   quoteManifestTablePath,
+   TablePath,
    UnquotableIdentifierError,
 } from "./quoting";
 import {
@@ -4487,7 +4487,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
          let tableName: string;
          try {
-            tableName = quoteManifestTablePath(
+            tableName = TablePath.renderManifest(
                entry.tableName,
                connection.dialectName,
             );
