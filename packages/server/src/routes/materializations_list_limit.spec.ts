@@ -47,10 +47,12 @@ describe("GET …/materializations ?limit", () => {
       });
    }
 
-   it("reads an empty limit as unset, as an absent one", async () => {
+   it("refuses an empty limit with a 400 quoting it", async () => {
       const { app: a, seen } = app();
-      expect((await request(a).get(`${LIST}?limit=`)).status).toBe(200);
-      expect((seen[0] as { limit?: number }).limit).toBeUndefined();
+      const res = await request(a).get(`${LIST}?limit=`);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('""');
+      expect(seen).toHaveLength(0);
    });
 
    it("refuses a repeated limit", async () => {
@@ -62,14 +64,18 @@ describe("GET …/materializations ?limit", () => {
 });
 
 describe("GET …/materializations ?offset", () => {
-   it("reads an absent or empty offset as the first page", async () => {
+   it("reads an absent offset as the first page", async () => {
       const { app: a, seen } = app();
       expect((await request(a).get(LIST)).status).toBe(200);
-      expect((await request(a).get(`${LIST}?offset=`)).status).toBe(200);
-      expect(seen.map((o) => (o as { offset?: number }).offset)).toEqual([
-         undefined,
-         undefined,
-      ]);
+      expect((seen[0] as { offset?: number }).offset).toBeUndefined();
+   });
+
+   it("refuses an empty offset with a 400 quoting it", async () => {
+      const { app: a, seen } = app();
+      const res = await request(a).get(`${LIST}?offset=`);
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('""');
+      expect(seen).toHaveLength(0);
    });
 
    it("passes zero through", async () => {

@@ -21,14 +21,14 @@ export type IntegerParam =
 
 /**
  * Parse a whole-number query param: base-10 digits only, so `0` or more.
- * Absent, or an empty string (a client that serializes an absent value that
- * way), is `{ ok: true, value: undefined }`. Anything else (`abc`, `-1`,
- * `1.5`, `0x10`, `1e2`, ` 5`, a repeated param) is `{ ok: false }` for the
- * caller to answer 400. Refused rather than read as unset: `?offset=abc`
- * read as unset answers the first page, as if it were what was asked for.
+ * Absent is `{ ok: true, value: undefined }`. Anything else (an empty value,
+ * `abc`, `-1`, `1.5`, `0x10`, `1e2`, ` 5`, a repeated param) is
+ * `{ ok: false }` for the caller to answer 400, as for a boolean. Refused
+ * rather than read as unset: `?offset=abc` read as unset answers the first
+ * page, as if it were what was asked for.
  */
 export function parseIntegerParam(value: unknown): IntegerParam {
-   if (value === undefined || value === null || value === "") {
+   if (value === undefined || value === null) {
       return { ok: true, value: undefined };
    }
    if (typeof value !== "string" || !/^\d+$/.test(value)) return { ok: false };

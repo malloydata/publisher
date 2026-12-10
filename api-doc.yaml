@@ -4416,7 +4416,9 @@ paths:
           schema:
             type: integer
             minimum: 1
-          description: Maximum number of materializations to return
+          description: Maximum number of materializations to return, in base-10
+            digits. Any other value (`0`, `abc`, an empty one) is a 400 quoting
+            it.
         - name: offset
           in: query
           required: false
@@ -4424,8 +4426,8 @@ paths:
             type: integer
             minimum: 0
           description: Number of materializations to skip, in base-10 digits.
-            Any other value (`abc`, `-1`, `1.5`) is a 400 quoting it; an empty
-            value reads as absent.
+            Any other value (`abc`, `-1`, `1.5`, an empty one) is a 400 quoting
+            it.
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":

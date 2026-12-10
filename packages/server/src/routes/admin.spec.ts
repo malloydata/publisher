@@ -385,7 +385,7 @@ describe("the admin listener", () => {
          "INVALID_REQUEST",
       ]);
       expect(seen).toHaveLength(4);
-      for (const limit of ["0", "1001", "1.5", "x", "0x10", "1e2", " 5"]) {
+      for (const limit of ["0", "1001", "1.5", "x", "0x10", "1e2", " 5", ""]) {
          const refused = await request(app).get(
             `${path}?limit=${encodeURIComponent(limit)}`,
          );
