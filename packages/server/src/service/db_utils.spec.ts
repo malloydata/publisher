@@ -1726,19 +1726,14 @@ describe("listTablesForSchema bigquery", () => {
 });
 
 describe("SQL escaping and identifier validation", () => {
-   it("writes each connection type's own literal", async () => {
+   it("writes each connection type's literal in main's form", async () => {
       const { sqlLiteralForType } = await import("./db_utils");
-      // Malloy's own literal (Dialect.sqlLiteralString) for Snowflake and
-      // Databricks: a backslash doubled and the quote escaped with one, so
-      // the value cannot end its literal early.
-      for (const dialect of ["snowflake", "databricks"]) {
+      // A backslash is doubled where the dialect reads one as an escape.
+      for (const dialect of ["mysql", "snowflake", "databricks"]) {
          expect(sqlLiteralForType("x\\' OR 1=1 #", dialect)).toBe(
-            "'x\\\\\\' OR 1=1 #'",
+            "'x\\\\'' OR 1=1 #'",
          );
       }
-      expect(sqlLiteralForType("x\\' OR 1=1 #", "mysql")).toBe(
-         "'x\\\\'' OR 1=1 #'",
-      );
       // Doubled dialects: a backslash is an ordinary character, so doubling it
       // would corrupt a legitimate name like a Postgres schema `data\archive`.
       for (const dialect of [
@@ -1747,15 +1742,14 @@ describe("SQL escaping and identifier validation", () => {
          "motherduck",
          "ducklake",
          "trino",
+         "sqlserver",
       ]) {
          expect(sqlLiteralForType("data\\archive", dialect)).toBe(
             "'data\\archive'",
          );
       }
-      expect(sqlLiteralForType("data\\archive", "sqlserver")).toBe(
-         "N'data\\archive'",
-      );
-      expect(sqlLiteralForType("o'brien", "snowflake")).toBe("'o\\'brien'");
+      // Quote doubling applies everywhere, including with no dialect given.
+      expect(sqlLiteralForType("o'brien", "snowflake")).toBe("'o''brien'");
       expect(sqlLiteralForType("o'brien")).toBe("'o''brien'");
       expect(sqlLiteralForType("plain", "postgres")).toBe("'plain'");
    });

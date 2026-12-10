@@ -84,7 +84,7 @@ describe("snowflakeCostSQL", () => {
       const sql = snowflakeCostSQL(tag);
       // Computed rather than hand-written: the levels are exactly what is easy to
       // get wrong, so spelling them out in a literal would test the spelling.
-      const snowflakeEscaped = tag.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+      const snowflakeEscaped = tag.replace(/\\/g, "\\\\").replace(/'/g, "''");
       expect(sql).toContain(`QUERY_TAG = '${snowflakeEscaped}'`);
       // And specifically NOT the quote-only form, which matched zero rows live.
       expect(sql).not.toContain(`QUERY_TAG = '${tag.replace(/'/g, "''")}'`);

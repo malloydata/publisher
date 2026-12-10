@@ -21,7 +21,7 @@ import {
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
 } from "../../../dialects/types";
-import { bigqueryLiteral, quoteIdentifier } from "../../../quoting";
+import { quoteIdentifier } from "../../../quoting";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -96,7 +96,8 @@ async function bigqueryCollatedDatasets(
 
 /** A string literal for BigQuery SQL. */
 function bqString(s: string): string {
-   return bigqueryLiteral(s);
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
+   return `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
 /**

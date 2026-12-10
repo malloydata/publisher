@@ -4,7 +4,7 @@
 import { Connection } from "@malloydata/malloy";
 import { logger } from "../logger";
 import { dialectOfConnectionType } from "./connection_type";
-import { sqlString } from "./quoting";
+import { doubledQuoteString, sqlString } from "./quoting";
 
 /**
  * Connection types this module cannot write a literal for.
@@ -51,6 +51,8 @@ export function sqlLiteralForType(
    if (type === "mysql") {
       return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
    }
+   // SQL Server introspection keeps main's literal form; its callers add `N`.
+   if (type === "sqlserver") return doubledQuoteString(value);
    const dialect = dialectOfConnectionType(type);
    if (dialect === undefined) {
       throw new Error(

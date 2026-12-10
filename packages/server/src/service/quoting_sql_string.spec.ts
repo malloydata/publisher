@@ -3,14 +3,15 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import { sqlString, sqlStringConstant } from "./quoting";
+import { sqlString as ownerString, sqlStringConstant } from "./quoting";
+import { sqlString } from "./materialization/run/warehouse_sql";
 
 /**
- * The SQL string owner (`quoting.sqlString`, Malloy's
- * `Dialect.sqlLiteralString`) against
- * the literal Publisher wrote before it (`warehouse_sql.sqlString`), held
- * here as a table of its outputs: for each dialect and value, both read back
- * as the same value. DuckDB runs both; every other dialect is read by a
+ * `warehouse_sql.sqlString`, through the SQL string owner, against the
+ * literal it wrote on main, held here as a table of its outputs: each is
+ * main's literal byte for byte except the cells in CHANGED (Trino, Presto
+ * and SQL Server line breaks, Malloy's `Dialect.sqlLiteralString`), and
+ * every value reads back as itself. DuckDB runs both; every other dialect is read by a
  * small decoder of its literal grammar. `oracle` stands for a dialect
  * Publisher does not register.
  */
@@ -136,17 +137,8 @@ const BEFORE: Record<string, Record<string, string>> = {
  * quote with a backslash rather than doubling it. Nothing else moved.
  */
 const CHANGED = new Set([
-   "postgres.newline",
    "trino.newline",
    "presto.newline",
-   "standardsql.tab",
-   "snowflake.quote",
-   "snowflake.newline",
-   "snowflake.return",
-   "snowflake.tab",
-   "databricks.newline",
-   "databricks.return",
-   "databricks.tab",
    "sqlserver.newline",
    "sqlserver.return",
 ]);
@@ -286,12 +278,12 @@ describe("sqlStringConstant", () => {
       expect(sqlStringConstant("it's", "sqlserver")).toBe("N'it''s'");
    });
 
-   it("is sqlString in every other dialect", () => {
+   it("is the owner's sqlString in every other dialect", () => {
       for (const dialect of Object.keys(BEFORE)) {
          if (dialect === "sqlserver") continue;
          for (const value of Object.values(VALUES)) {
             expect(sqlStringConstant(value, dialect)).toBe(
-               sqlString(value, dialect),
+               ownerString(value, dialect),
             );
          }
       }

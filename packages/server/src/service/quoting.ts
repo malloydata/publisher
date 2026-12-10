@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   DatabricksDialect,
    DuckDBDialect,
    getDialect,
+   MySQLDialect,
    PostgresDialect,
    SnowflakeDialect,
    StandardSQLDialect,
+   TrinoDialect,
 } from "@malloydata/malloy";
 import { registeredDialect } from "./materialization/domain/dialect";
 
@@ -121,11 +124,17 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
 export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 
 /**
- * A SQL string for `dialect`, the one owner of SQL string literals: Malloy's
- * own literal for the dialect (`Dialect.sqlLiteralString`), which also writes
- * a control character escaped (Postgres `E'a\nb'`, Trino
- * `U&'a\000Ab'`, BigQuery, Snowflake and Databricks `'a\nb'`, SQL Server
- * `(N'a' + CHAR(10) + N'b')`). DuckDB and any other dialect double the quote.
+ * A SQL string for `dialect`, the one owner of SQL string literals.
+ *
+ * Trino, Presto and SQL Server take Malloy's own literal for the dialect
+ * (`Dialect.sqlLiteralString`), which also writes a control character
+ * escaped (Trino `U&'a\000Ab'`, SQL Server `(N'a' + CHAR(10) + N'b')`).
+ * Every other dialect keeps main's literal form, so Publisher's bounded
+ * statement reader reads it as before: BigQuery a backslash-escaped string
+ * with its line breaks escaped, Snowflake and Databricks a quote-doubled
+ * string with its backslashes doubled, and Postgres, DuckDB and a dialect
+ * Publisher does not register a quote-doubled string. MySQL is not written
+ * here: the warehouse statements write it (`warehouse_sql.ts`).
  *
  * On SQL Server a value holding a line break is an expression, not a
  * literal; where the SQL takes a constant only (an `EXEC` argument), use
@@ -133,15 +142,26 @@ export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
  */
 export function sqlString(value: string, dialect: string): string {
    const known = registeredDialect(dialect);
-   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect
-   // DuckDB keeps the plain quote-doubled form: Publisher's bounded statement
-   // reader also reads DuckDB text without escapes, where Malloy's `E'…'`
-   // form with an escaped quote would end the string early. DuckDB reads a
-   // control character inside a plain string as written.
-   if (known === undefined || known === "mysql" || known === DUCKDB_SQL) {
-      return doubledQuoteString(value);
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect, in a form Publisher's bounded statement reader reads the same way
+   if (known === MYSQL_SQL) {
+      throw new Error(
+         "quoting.sqlString does not write this dialect's literal; use warehouse_sql.sqlString",
+      );
    }
-   return getDialect(known).sqlLiteralString(value);
+   if (known === TRINO_SQL || known === PRESTO_SQL || known === SQLSERVER_SQL) {
+      return getDialect(known).sqlLiteralString(value);
+   }
+   if (known === BIGQUERY_SQL) {
+      return `'${value
+         .replace(/\\/g, "\\\\")
+         .replace(/'/g, "\\'")
+         .replace(/\n/g, "\\n")
+         .replace(/\r/g, "\\r")}'`;
+   }
+   if (known === SNOWFLAKE_SQL || known === DATABRICKS_SQL) {
+      return doubledQuoteString(value.replace(/\\/g, "\\\\"));
+   }
+   return doubledQuoteString(value);
 }
 
 /** Malloy's own dialects, for SQL that only ever runs on one of them. */
@@ -149,6 +169,11 @@ const DUCKDB_SQL = new DuckDBDialect().name;
 const POSTGRES_SQL = new PostgresDialect().name;
 const SNOWFLAKE_SQL = new SnowflakeDialect().name;
 const BIGQUERY_SQL = new StandardSQLDialect().name;
+const DATABRICKS_SQL = new DatabricksDialect().name;
+const MYSQL_SQL = new MySQLDialect().name;
+const TRINO_SQL = new TrinoDialect().name;
+const PRESTO_SQL = getDialect("presto").name;
+const SQLSERVER_SQL = getDialect("sqlserver").name;
 
 /**
  * {@link sqlString} and {@link quoteIdentifier} for SQL that only ever runs on
@@ -158,8 +183,6 @@ export const duckdbLiteral = (value: string): string =>
    sqlString(value, DUCKDB_SQL);
 export const postgresLiteral = (value: string): string =>
    sqlString(value, POSTGRES_SQL);
-export const bigqueryLiteral = (value: string): string =>
-   sqlString(value, BIGQUERY_SQL);
 export const duckdbIdentifier = (identifier: string): string =>
    quoteIdentifier(identifier, DUCKDB_SQL);
 export const snowflakeIdentifier = (identifier: string): string =>
@@ -173,13 +196,16 @@ export const snowflakeIdentifier = (identifier: string): string =>
  */
 export function sqlStringConstant(value: string, dialect: string): string {
    // MALLOY-GAP(unfiled): Dialect.sqlLiteralString with a constant-only form (SQL Server, for an EXEC argument)
-   return registeredDialect(dialect) === "sqlserver"
+   return registeredDialect(dialect) === SQLSERVER_SQL
       ? `N${doubledQuoteString(value)}`
       : sqlString(value, dialect);
 }
 
-/** A SQL string literal with its single quotes doubled, in any dialect. */
-function doubledQuoteString(value: string): string {
+/**
+ * A SQL string literal with its single quotes doubled, whatever the
+ * dialect: main's form where a statement wrote that for every dialect.
+ */
+export function doubledQuoteString(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 

@@ -178,7 +178,7 @@ async function getSchemasForSQLServer(
  * A SQL Server Unicode string literal, `N'…'` ({@link sqlLiteralForType}).
  */
 function sqlserverNLiteral(value: string): string {
-   return sqlLiteralForType(value, "sqlserver");
+   return `N${sqlLiteralForType(value, "sqlserver")}`;
 }
 
 /** {@link sqlInFilter} for SQL Server, with each value a Unicode literal. */

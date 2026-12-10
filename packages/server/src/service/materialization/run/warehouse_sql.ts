@@ -75,16 +75,55 @@ function unregistered(knownDialect: undefined): void {
 /**
  * A SQL string for `dialect`, as the marks and their probes write one: a
  * literal, except a MySQL value holding a backslash, which is an expression
- * (see {@link mysqlString}). Every other dialect takes the one owner's
+ * (see {@link mysqlString}). Databricks keeps main's literal form, a
+ * backslash-escaped quote; every other dialect takes the one owner's
  * literal ({@link dialectString}).
  */
 export function sqlString(value: string, dialect: string): string {
    switch (registeredDialect(dialect)) {
       case "mysql":
          return mysqlString(value);
+      case "databricks":
+         // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
+         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
       default:
          return dialectString(value, dialect);
    }
+}
+
+/**
+ * Escape a string for a single-quoted SQL literal, as the incremental
+ * refresh writes one (its bounds and its target-column probe).
+ *
+ * Snowflake and BigQuery read `\` in a single-quoted string as an escape
+ * character, so a backslash must be doubled there or a value ending in one
+ * swallows the closing quote; Postgres (standard_conforming_strings, its
+ * default) reads a doubled backslash as two characters. A quote is doubled
+ * everywhere except BigQuery, which has no `''` escape (adjacent literals are a
+ * syntax error) and takes `\'`; its backslashes are escaped first so they
+ * cannot pair with that escape.
+ */
+// MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
+export function escapeSqlString(value: string, dialect?: string): string {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "standardsql":
+         return bigQueryNewlines(
+            value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
+         );
+      case "snowflake":
+         return value.replace(/'/g, "''").replace(/\\/g, "\\\\");
+      default:
+         return value.replace(/'/g, "''");
+   }
+}
+
+/**
+ * A BigQuery string body with its line breaks escaped (`\n`, `\r`), which a
+ * quoted BigQuery string cannot hold raw. Its backslashes are escaped first.
+ */
+function bigQueryNewlines(escaped: string): string {
+   return escaped.replace(/\n/g, "\\n").replace(/\r/g, "\\r");
 }
 
 /**
@@ -739,7 +778,7 @@ export function targetColumnsProbeSql(
       // resolves the name the build created: a bare name in the session's
       // catalog and schema; `a.b` a schema of the session's catalog, else a
       // catalog's default schema; `a.b.c` a catalog, schema and table.
-      const lit = (v: string) => dialectString(v, dialect);
+      const lit = (v: string) => `'${escapeSqlString(v, dialect)}'`;
       const table = lit(segments[segments.length - 1]);
       const where =
          segments.length >= 3
@@ -768,7 +807,7 @@ export function targetColumnsProbeSql(
       // the same table name.
       const schema =
          segments.length >= 2
-            ? dialectString(segments[segments.length - 2], dialect)
+            ? `'${escapeSqlString(segments[segments.length - 2], dialect)}'`
             : "current_schema()";
       // Snowflake's information_schema is per-DATABASE, so a database-qualified
       // name must probe that database's view; Postgres cannot cross databases,
@@ -782,7 +821,7 @@ export function targetColumnsProbeSql(
          `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
            FROM ${infoSchema}
            WHERE table_schema = ${schema}
-             AND table_name = ${dialectString(table, dialect)}
+             AND table_name = '${escapeSqlString(table, dialect)}'
            ORDER BY ordinal_position`,
       );
    }
@@ -796,7 +835,7 @@ export function targetColumnsProbeSql(
       .join(".");
    return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM ${container}.INFORMATION_SCHEMA.COLUMNS
-              WHERE table_name = ${dialectString(table, dialect)}
+              WHERE table_name = '${escapeSqlString(table, dialect)}'
               ORDER BY ordinal_position`;
 }
 

@@ -41,7 +41,7 @@ import {
    type TargetContainerReading,
    type TargetContainerReadings,
 } from "../domain/target_containers";
-import { quoteIdentifier, sqlString } from "../../quoting";
+import { doubledQuoteString, quoteIdentifier } from "../../quoting";
 
 /** How long one container read may take: the upstream schema read's bound. */
 const CONTAINER_READ_TIMEOUT_MS = 15_000;
@@ -113,7 +113,7 @@ export async function readTargetContainer(
 ): Promise<TargetContainerReading> {
    const parts = container.split(".").map(unquoted);
    if (parts.some((p) => p === "")) return { unread: true };
-   const literal = (value: string) => sqlString(value, connection.dialectName);
+   const literal = doubledQuoteString;
    switch (capabilitiesOf(connection.dialectName).containerCatalog) {
       case "dataset":
          return readBigQueryDataset(connection, container);

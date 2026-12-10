@@ -356,7 +356,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       step: "table",
    },
    // the quoting sets, keyed by dialect.
-   "service/quoting.ts": { count: 7, step: "table" },
+   "service/quoting.ts": { count: 6, step: "table" },
    // the package sandbox's name, a DuckLake table path and a DuckDB
    // connection's Azure attachments.
    "controller/connection.controller.ts": { count: 12, step: "D3" },

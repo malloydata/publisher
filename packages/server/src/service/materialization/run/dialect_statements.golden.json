@@ -3,7 +3,7 @@
     "duckdb": "'it''s \\ here'",
     "postgres": "'it''s \\ here'",
     "standardsql": "'it\\'s \\\\ here'",
-    "snowflake": "'it\\'s \\\\ here'",
+    "snowflake": "'it''s \\\\ here'",
     "databricks": "'it\\'s \\\\ here'",
     "trino": "'it''s \\ here'",
     "presto": "'it''s \\ here'",
@@ -13,10 +13,10 @@
   },
   "sqlString.lineBreaks": {
     "duckdb": "'a\nb\rc'",
-    "postgres": "E'a\\nb\\rc'",
+    "postgres": "'a\nb\rc'",
     "standardsql": "'a\\nb\\rc'",
-    "snowflake": "'a\\nb\\rc'",
-    "databricks": "'a\\nb\\rc'",
+    "snowflake": "'a\nb\rc'",
+    "databricks": "'a\nb\rc'",
     "trino": "U&'a\\000Ab\\000Dc'",
     "presto": "U&'a\\000Ab\\000Dc'",
     "mysql": "'a\nb\rc'",
@@ -75,7 +75,7 @@
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data'))) UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data')))",
     "postgres": "SELECT row_to_json(p) AS \"row\" FROM (SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, obj_description(c.oid, 'pg_class') AS comment, current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('\"Sales Data\".\"orders''x\"')) AS p",
     "standardsql": "SELECT t.table_type AS kind, o.option_value AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM `Sales Data`.INFORMATION_SCHEMA.TABLES t LEFT JOIN `Sales Data`.INFORMATION_SCHEMA.TABLE_OPTIONS o ON o.table_name = t.table_name AND o.option_name = 'description' WHERE t.table_name = 'orders\\'x'",
-    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'Sales Data' AND TABLE_NAME = 'orders\\'x'",
+    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'Sales Data' AND TABLE_NAME = 'orders''x'",
     "databricks": "SELECT table_type AS kind, comment, table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM information_schema.tables WHERE table_schema = lower('Sales Data') AND table_name = lower('orders\\'x')",
     "trino": "SELECT t.table_type AS kind, c.comment AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM information_schema.tables t LEFT JOIN system.metadata.table_comments c ON c.catalog_name = t.table_catalog AND c.schema_name = t.table_schema AND c.table_name = t.table_name WHERE t.table_schema = lower('Sales Data') AND t.table_name = lower('orders''x')",
     "presto": {
@@ -93,7 +93,7 @@
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data'))) UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data')))",
     "postgres": "SELECT row_to_json(p) AS \"row\" FROM (SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, obj_description(c.oid, 'pg_class') AS comment, current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('\"Sales Data\".\"orders''x\"')) AS p",
     "standardsql": "SELECT t.table_type AS kind, o.option_value AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM `Sales Data`.INFORMATION_SCHEMA.TABLES t LEFT JOIN `Sales Data`.INFORMATION_SCHEMA.TABLE_OPTIONS o ON o.table_name = t.table_name AND o.option_name = 'description' WHERE t.table_name = 'orders\\'x'",
-    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'Sales Data' AND TABLE_NAME = 'orders\\'x'",
+    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'Sales Data' AND TABLE_NAME = 'orders''x'",
     "databricks": "SELECT table_type AS kind, comment, table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM information_schema.tables WHERE table_schema = lower('Sales Data') AND table_name = lower('orders\\'x')",
     "trino": "SELECT t.table_type AS kind, c.comment AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM information_schema.tables t LEFT JOIN system.metadata.table_comments c ON c.catalog_name = t.table_catalog AND c.schema_name = t.table_schema AND c.table_name = t.table_name WHERE t.table_schema = lower('Sales Data') AND t.table_name = lower('orders''x')",
     "presto": "SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM information_schema.tables WHERE table_schema = lower('Sales Data') AND table_name = lower('orders''x')",
@@ -167,7 +167,7 @@
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`') UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`')",
     "postgres": "SELECT row_to_json(p) AS \"row\" FROM (SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, obj_description(c.oid, 'pg_class') AS comment, current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"')) AS p",
     "standardsql": "SELECT t.table_type AS kind, o.option_value AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.TABLES t LEFT JOIN `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.TABLE_OPTIONS o ON o.table_name = t.table_name AND o.option_name = 'description' WHERE t.table_name = 't`\\'x'",
-    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM \"p`j\\\".INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'd\"s\\\\`' AND TABLE_NAME = 't`\\'x'",
+    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM \"p`j\\\".INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'd\"s\\\\`' AND TABLE_NAME = 't`''x'",
     "databricks": "SELECT table_type AS kind, comment, table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM `p``j\\`.information_schema.tables WHERE table_schema = lower('d\"s\\\\`') AND table_name = lower('t`\\'x')",
     "trino": "SELECT t.table_type AS kind, c.comment AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM \"p`j\\\".information_schema.tables t LEFT JOIN system.metadata.table_comments c ON c.catalog_name = t.table_catalog AND c.schema_name = t.table_schema AND c.table_name = t.table_name WHERE t.table_schema = lower('d\"s\\`') AND t.table_name = lower('t`''x')",
     "presto": {
@@ -187,7 +187,7 @@
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`') UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`')",
     "postgres": "SELECT row_to_json(p) AS \"row\" FROM (SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, obj_description(c.oid, 'pg_class') AS comment, current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"')) AS p",
     "standardsql": "SELECT t.table_type AS kind, o.option_value AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.TABLES t LEFT JOIN `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.TABLE_OPTIONS o ON o.table_name = t.table_name AND o.option_name = 'description' WHERE t.table_name = 't`\\'x'",
-    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM \"p`j\\\".INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'd\"s\\\\`' AND TABLE_NAME = 't`\\'x'",
+    "snowflake": "SELECT TABLE_TYPE AS \"kind\", COMMENT AS \"comment\", TABLE_CATALOG AS \"location_database\", TABLE_SCHEMA AS \"location_schema\", TABLE_NAME AS \"location_name\" FROM \"p`j\\\".INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'd\"s\\\\`' AND TABLE_NAME = 't`''x'",
     "databricks": "SELECT table_type AS kind, comment, table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM `p``j\\`.information_schema.tables WHERE table_schema = lower('d\"s\\\\`') AND table_name = lower('t`\\'x')",
     "trino": "SELECT t.table_type AS kind, c.comment AS comment, t.table_catalog AS location_database, t.table_schema AS location_schema, t.table_name AS location_name FROM \"p`j\\\".information_schema.tables t LEFT JOIN system.metadata.table_comments c ON c.catalog_name = t.table_catalog AND c.schema_name = t.table_schema AND c.table_name = t.table_name WHERE t.table_schema = lower('d\"s\\`') AND t.table_name = lower('t`''x')",
     "presto": "SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, table_catalog AS location_database, table_schema AS location_schema, table_name AS location_name FROM \"p`j\\\".information_schema.tables WHERE table_schema = lower('d\"s\\`') AND table_name = lower('t`''x')",
@@ -534,7 +534,7 @@
       "date": "DATE '2026-01-02'",
       "timestamp": "'2026-01-01 00:00:00'::TIMESTAMP_NTZ",
       "number": "42.5",
-      "string": "'it\\'s a \\\\ test'"
+      "string": "'it''s a \\\\ test'"
     },
     "databricks": {
       "date": "DATE '2026-01-02'",
@@ -1392,7 +1392,7 @@
       "SELECT column_name, data_type FROM `Sales Data`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 'orders\\'x' ORDER BY ordinal_position"
     ],
     "snowflake": [
-      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders\\'x' AND table_schema = 'Sales Data' ORDER BY ordinal_position"
+      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders''x' AND table_schema = 'Sales Data' ORDER BY ordinal_position"
     ],
     "databricks": [
       "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders\\'x') AND lower(table_schema) = lower('Sales Data') ORDER BY ordinal_position"
@@ -1456,7 +1456,7 @@
       "SELECT column_name, data_type FROM `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 't`\\'x' ORDER BY ordinal_position"
     ],
     "snowflake": [
-      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM \"p`j\\\".information_schema.columns WHERE table_name = 't`\\'x' AND table_schema = 'd\"s\\\\`' ORDER BY ordinal_position"
+      "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM \"p`j\\\".information_schema.columns WHERE table_name = 't`''x' AND table_schema = 'd\"s\\\\`' ORDER BY ordinal_position"
     ],
     "databricks": [
       "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM `p``j\\`.information_schema.columns WHERE lower(table_name) = lower('t`\\'x') AND lower(table_schema) = lower('d\"s\\\\`') ORDER BY ordinal_position"
@@ -1479,10 +1479,10 @@
   },
   "bigQueryCostColumns": "\n   total_slot_time_ms,\n   json_extract_string(statistics, '$.query.totalBytesProcessed') AS bytes_processed,\n   json_extract_string(statistics, '$.query.totalBytesBilled')    AS bytes_billed,\n   json_extract_string(statistics, '$.query.cacheHit')            AS cache_hit",
   "snowflakeCostSQL": {
-    "database": "\n      SELECT QUERY_ID       AS \"job_id\",\n             QUERY_TEXT     AS \"query_text\",\n             BYTES_SCANNED  AS \"bytes_scanned\",\n             EXECUTION_TIME AS \"execution_time_ms\",\n             ROWS_PRODUCED  AS \"rows_produced\"\n      FROM TABLE(SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(\n                 RESULT_LIMIT => 10000))\n      WHERE QUERY_TAG = '{\"run\":\"r\\'1\"}'\n        AND EXECUTION_STATUS = 'SUCCESS'",
-    "noDatabase": "\n      SELECT QUERY_ID       AS \"job_id\",\n             QUERY_TEXT     AS \"query_text\",\n             BYTES_SCANNED  AS \"bytes_scanned\",\n             EXECUTION_TIME AS \"execution_time_ms\",\n             ROWS_PRODUCED  AS \"rows_produced\"\n      FROM TABLE(SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(\n                 RESULT_LIMIT => 10000))\n      WHERE QUERY_TAG = '{\"run\":\"r\\'1\"}'\n        AND EXECUTION_STATUS = 'SUCCESS'"
+    "database": "\n      SELECT QUERY_ID       AS \"job_id\",\n             QUERY_TEXT     AS \"query_text\",\n             BYTES_SCANNED  AS \"bytes_scanned\",\n             EXECUTION_TIME AS \"execution_time_ms\",\n             ROWS_PRODUCED  AS \"rows_produced\"\n      FROM TABLE(SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(\n                 RESULT_LIMIT => 10000))\n      WHERE QUERY_TAG = '{\"run\":\"r''1\"}'\n        AND EXECUTION_STATUS = 'SUCCESS'",
+    "noDatabase": "\n      SELECT QUERY_ID       AS \"job_id\",\n             QUERY_TEXT     AS \"query_text\",\n             BYTES_SCANNED  AS \"bytes_scanned\",\n             EXECUTION_TIME AS \"execution_time_ms\",\n             ROWS_PRODUCED  AS \"rows_produced\"\n      FROM TABLE(SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(\n                 RESULT_LIMIT => 10000))\n      WHERE QUERY_TAG = '{\"run\":\"r''1\"}'\n        AND EXECUTION_STATUS = 'SUCCESS'"
   },
-  "snowflakeSetQueryTagSQL": "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"a\\\\\\\\b\\''s\",\"run\":\"r1\"}''', 'sec''ret')",
+  "snowflakeSetQueryTagSQL": "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"a\\\\\\\\b''''s\",\"run\":\"r1\"}''', 'sec''ret')",
   "snowflakeSessionParitySQL": [
     "SELECT * FROM snowflake_query('ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE', 'sec''ret')",
     "SELECT * FROM snowflake_query('ALTER SESSION SET TIMEZONE = ''UTC''', 'sec''ret')",

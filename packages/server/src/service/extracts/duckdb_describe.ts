@@ -41,7 +41,7 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { duckdbStringExpression, TablePath } from "../quoting";
+import { doubledQuoteString, TablePath } from "../quoting";
 import { hasUrlScheme } from "../duckdb_lockdown";
 import { catalogIO } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../single_select";
@@ -401,7 +401,7 @@ export async function describeDuckdbColumns(
             // and would read a backslash-escaped quote as ending the string.
             .map(
                (column, i) =>
-                  `lower(${column}) = lower(${duckdbStringExpression(parts[parts.length - 1 - i])})`,
+                  `lower(${column}) = lower(${doubledQuoteString(parts[parts.length - 1 - i])})`,
             )
             .join(" AND ");
          p = io
