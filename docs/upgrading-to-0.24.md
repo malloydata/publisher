@@ -44,7 +44,8 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | A query with `query` and `sourceName` or `queryName`, or with neither `query` nor `queryName` (REST and MCP) | REST 400 `Invalid query request. (Query AND !sourceName) OR …`; MCP `Either 'query' or both …` or `Cannot provide both …` | 400 (MCP `InvalidParams`) with one message on both, naming the stray or missing field | #2423 |
 | The access record of a query refused for its shape | `adHoc: true` whenever `query` was sent | `adHoc: true` only for a well-formed ad-hoc request | #2423 |
 | `GET /status?includeLoading=1` (any value but `true` or `false`) | Read as `false` | 400 quoting the value | #2423 |
-| `?offset=abc`, `-1`, `1.5` on a materialization list (and the legacy `/projects/…` route) | Read as no offset: the first page | 400 quoting the value; base-10 digits only | #2423 |
+| `?offset=abc` or `-1` on a materialization list (and the legacy `/projects/…` route) | Read as no offset: the first page | 400 quoting the value; base-10 digits only | #2423 |
+| `?offset=1.5` or `5x` (a number with something after it) on the same routes | Read as its leading whole number: `1`, `5` | 400 quoting the value | #2423 |
 | Admin `?limit=0x10` or `1e2` (a table's loads, a catalog's snapshots) | Read as 16 or 100 | 400 `INVALID_REQUEST` quoting the value; base-10 digits from 1 to 1000 | #2423 |
 | `?limit=` (empty) on a materialization list (and the legacy `/projects/…` route) | Read as no limit | 400 quoting the value: an empty value is a 400 for every boolean and integer query parameter (an empty `versionId` still means `latest`) | #2423 |
 | `?offset=` (empty) on a materialization list (and the legacy `/projects/…` route) | Read as no offset | 400 quoting the value | #2423 |
