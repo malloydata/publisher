@@ -1061,10 +1061,16 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
             moved: dict[str, list[int]] | None = None,
             expected: set[str] | None = None,
-            touched: set[str] | None = None) -> dict[str, Any]:
+            touched: set[str] | None = None,
+            rewritten: set[str] | None = None) -> dict[str, Any]:
     """Query-by-query comparison of two replays.
 
-    Only a query with the same text and givens in both is compared. Rows first:
+    Only a query with the same text and givens in both is compared, and a
+    query in `rewritten`: one whose caller the candidate rewrote on purpose
+    (an ad hoc query that now calls a stored named query or view by name,
+    improve-latency.md, "Rewriting callers"). Its new text must return the
+    old text's rows, and its time is compared like any other's; it is listed
+    under `rewritten`. Rows first:
     a query whose rows changed, or that ran before and errors now, blocks. So
     does a query the old replay ran and the new one did not (`missing`), unless
     the new replay was narrowed on purpose: `expected` is then the qids it set
@@ -1095,7 +1101,7 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
                            "missing": sorted(q for q in set(A) - set(B) if expected is None or q in expected),
                            "added": sorted(set(B) - set(A)), "rows_unverifiable": [],
-                           "query_changed": [], "unstable": [], "not_timed": [],
+                           "query_changed": [], "rewritten": [], "unstable": [], "not_timed": [],
                            "data_moved": [], "moved_sources": moved, "within_float_tolerance": [], "faster": [],
                            "slower": [],
                            "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
@@ -1103,8 +1109,10 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     for qid in sorted(set(A) & set(B)):
         a, b = A[qid], B[qid]
         if (a.get("query"), a.get("givens")) != (b.get("query"), b.get("givens")):
-            out["query_changed"].append(qid)
-            continue
+            if qid not in (rewritten or set()) or a.get("givens") != b.get("givens"):
+                out["query_changed"].append(qid)
+                continue
+            out["rewritten"].append(qid)
         if a.get("error") and b.get("error"):
             continue
         if b.get("error"):
@@ -1230,6 +1238,9 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
                      f"the two replays ({said}): not a changed answer, and not a confirmed one. A stored "
                      f"table holds its source as of its build. To settle, replay the baseline and this "
                      f"model at the same time, right after a refresh: {', '.join(c['data_moved'])}")
+    if c.get("rewritten"):
+        lines.append(f"  compared across a rewrite of the caller (rows must match the old text's): "
+                     f"{', '.join(c['rewritten'])}")
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
     if c.get("not_timed"):
@@ -1514,7 +1525,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                                                    summary["source_rows"]),
                                         {q["qid"] for q in queries} if (picked or a.only) else None,
                                         {s.strip() for s in a.touched.split(",") if s.strip()}
-                                        if a.touched is not None else None)}
+                                        if a.touched is not None else None,
+                                        {s.strip() for s in (a.rewritten or "").split(",") if s.strip()})}
         before = base_summary.get("build")
         summary["compare"]["build_before"] = before
         try:
@@ -1639,6 +1651,11 @@ def main(argv: list[str] | None = None) -> int:
                          "default row limit cut off blocks the comparison only on one of these "
                          "(or one a table answered); the rest are listed as unverified. "
                          "Default: every cut result blocks")
+    ap.add_argument("--rewritten", default=None, metavar="QIDS",
+                    help="with --baseline: the queries whose text the candidate rewrote on purpose "
+                         "(a caller that now runs a stored named query or view by name), "
+                         "comma-separated. Each is compared with the baseline's rows for its old "
+                         "text, and timed; any other changed text is not compared")
     ap.add_argument("--label", default=None,
                     help="the run's name under <workdir>/runs. Default: <set>-perf-<nn>")
     ap.add_argument("--out", type=pathlib.Path, default=None)

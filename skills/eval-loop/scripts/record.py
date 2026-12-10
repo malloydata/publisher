@@ -24,7 +24,8 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     rebuild state from the run's stored rows (DIR holds them,
                     one file or folder per table); --print-queries names the
                     query that reads each table
-  R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE] [-- EXTRA]
+  R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE]
+            [--rewritten QIDS] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
                     the questions its selection names (default all; run b
                     answers run a's questions); latency: one cold replay
@@ -209,15 +210,15 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # outcomes the latest wins, whatever its kind (history_model.py
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed", "undecided", "key_read", "reopened")
+          "confirmed", "answers_changed", "slower", "undecided", "key_read", "reopened")
 # reopened: a rejected or inconclusive quality candidate opened again (`R
 # candidate --reopen`) because the keep rule or a key it was decided on changed
 # since. Its status is read from the events after it, so it reads as open.
 # key_read: the key audit found that an agent of the run read a held-out answer key
 # (`key_audit.py`), so the run's candidates are void, whatever was measured.
-OUTCOMES = ("confirmed", "answers_changed", "undecided", "key_read")
+OUTCOMES = ("confirmed", "answers_changed", "slower", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
-              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud",
+              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "slower": "sw", "undecided": "ud",
               "key_read": "kr", "reopened": "ro"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
@@ -235,6 +236,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
                 "answers_changed": "tried, not kept: an answer changed with its tables",
+                "slower": "tried, not kept: a call ran slower with its tables",
                 "undecided": "undecided",
                 "key_read": "not measured: the run was voided, because an agent of it read a held-out answer key"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
@@ -374,6 +376,7 @@ import rules  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
+import domains  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -3037,7 +3040,9 @@ def timing_rows(base: dict, rid: str, run: pathlib.Path, meta: dict) -> tuple[li
             "min_ms": t.get("min_ms"), "query_text": clip("timing", "query_text", t.get("query")),
             "times_run": t.get("count"), "table_id": sb.get("tableId"),
             "engine": rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from")),
-            "tags": ",".join(r.get("tags") or []) or None,
+            # A replay's tags, else the surfaces that ask the query (a
+            # workload line's `surface`): the app tells dashboard tiles by it.
+            "tags": ",".join(r.get("tags") or sorted(domains.surfaces_of(r))) or None,
             "served_tier": sb.get("tier"), "served_mode": sb.get("mode"), "measured_on": sb.get("measuredOn"),
             "served_by_stable": r.get("served_by_stable"), "as_of_form": r.get("as_of_form"),
             "skipped": clip("timing", "skipped", json.dumps(r["skipped"]) if r.get("skipped") else None),
@@ -3325,6 +3330,10 @@ def cmd_measure(a) -> int:
         served_guards(a, st, "rerun")
         wait_for_index(a, st)
         return measure_rerun(a, st, extra)
+    if getattr(a, "rewritten", None) and (kind != "latency" or not a.confirm or not a.workload):
+        raise Refused("--rewritten names the queries a latency candidate's rewritten workload changed on "
+                      "purpose; it goes with --confirm and that workload.",
+                      "R measure --confirm <candidate> --workload <rewritten workload> --rewritten <qids>")
     role, cand, cid = role_for(st, kind, a.confirm)
     p = st.get("pending")
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
@@ -3723,7 +3732,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     served = [*(["--package", a.candidate_package] if getattr(a, "candidate_package", None) else []),
               *(["--target-version", a.candidate_version] if getattr(a, "candidate_version", None) else [])]
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
-             "--cold", "--repeats", "3", *(["--baseline", base] if base else []), *extra, *served]
+             "--cold", "--repeats", "3", *(["--baseline", base] if base else []),
+             *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
+             *extra, *served]
     st.save()
     rc, _, seq = command_step(a, st, words, run_id=label, label={
         "baseline": "Baseline replay", "confirm": f"Confirm replay of candidate {cand}"}.get(role, "Replay"))
@@ -3787,15 +3798,24 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
         except (OSError, ValueError):
             cmp_ = {}
-        ev = "answers_changed" if cmp_.get("blocked") else "undecided" if cmp_.get("data_moved") else "confirmed"
+        ev = confirm_outcome(cmp_)
         if ev == "undecided":
             undecided(a, st, cand, cid, "data_moved")
         else:
             event(a, st, cid, ev, target=st.get("target"))
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = ev
+        if cmp_.get("rewritten"):
+            print(f"# {len(cmp_['rewritten'])} rewritten callers were compared with the baseline's rows for "
+                  f"their old text ({_qids(cmp_['rewritten'])})", file=sys.stderr)
+        if cmp_.get("query_changed"):
+            print(f"# {len(cmp_['query_changed'])} queries changed text and were not compared "
+                  f"({_qids(cmp_['query_changed'])}): replay the baseline's workload, or, for callers the "
+                  f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
         if ev == "answers_changed":
             print(refusal_message(cid, run, cmp_), file=sys.stderr)
+        elif ev == "slower":
+            print(slower_message(cid, cmp_), file=sys.stderr)
         elif cmp_.get("data_moved"):
             print(f"# {len(cmp_['data_moved'])} queries returned other rows because their source's data moved "
                   f"since the baseline: undecided, not refused. Replay the baseline and the candidate at the "
@@ -3916,6 +3936,32 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     if len(parts) == 1:
         parts.append("# the comparison was blocked for a reason not listed here: read summary.json's compare.")
     return "\n".join(parts)
+
+
+def confirm_outcome(cmp_: dict) -> str:
+    """A confirm replay's outcome from its comparison with the baseline. Same
+    answers comes first: changed rows refuse the candidate however fast it is
+    (`answers_changed`). Then time: a latency edit is kept only when no query is
+    slower beyond the band (acceptance-check.md), so one that is refuses it too
+    (`slower`), whatever it made faster. Rows that differ only because the
+    source's data moved since the baseline settle nothing (`undecided`)."""
+    if cmp_.get("blocked"):
+        return "answers_changed"
+    if cmp_.get("data_moved"):
+        return "undecided"
+    if cmp_.get("slower"):
+        return "slower"
+    return "confirmed"
+
+
+def slower_message(cid: str, cmp_: dict) -> str:
+    """Why a confirm replay refused a candidate for a slower query, worst first."""
+    worst = sorted(cmp_.get("slower") or [], key=lambda s: -(s.get("ratio") or 0))
+    shown = ", ".join(f"{s['qid']} {s['before_ms']:g} -> {s['after_ms']:g} ms" for s in worst[:6])
+    more = f", and {len(worst) - 6} more" if len(worst) > 6 else ""
+    return (f"# candidate {cid} is not kept: {len(worst)} queries were slower with its tables than the baseline, "
+            f"beyond the band ({shown}{more}). A latency edit is kept only when none is slower. Each slower row's "
+            f"path in results.jsonl says what answered it; a stored table the router skipped names why.")
 
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
@@ -7227,6 +7273,10 @@ def parser() -> argparse.ArgumentParser:
                    help="quality: one rerun of the questions R decide asked for, on the model it names")
     m.add_argument("--workload", type=pathlib.Path, default=None,
                    help="latency: the queries to replay; default <set>/workload.jsonl")
+    m.add_argument("--rewritten", default=None, metavar="QIDS",
+                   help="latency, with --confirm and the candidate's rewritten --workload: the "
+                        "queries whose callers the candidate rewrote to run a stored named query or "
+                        "view by name, comma-separated. Each must return the baseline's rows")
     m.add_argument("extra", nargs=argparse.REMAINDER, help="-- then flags passed to eval.py")
 
     c = P("check", "quality: classify flips and test validity of run a and run b")

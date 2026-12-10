@@ -526,6 +526,7 @@ function candidateCounts(cands) {
     say(mine.filter((c) => c.status === 'predicted').length, 'proposed')
     say(mine.filter((c) => c.status === 'rejected').length, 'not kept')
     say(mine.filter((c) => c.status === 'answers_changed').length, 'not kept: it changed an answer')
+    say(mine.filter((c) => c.status === 'slower').length, 'not kept: it made a query slower')
     say(mine.filter((c) => c.status === 'undecided').length, 'undecided: its confirm replay settled nothing')
     say(mine.filter((c) => c.status === 'inconclusive').length, 'inconclusive')
     say(mine.filter((c) => c.undecided).length, 'left undecided')
@@ -686,6 +687,7 @@ export function markWords(c) {
   if (c?.kind === 'latency') {
     if (['confirmed', 'published', 'merged'].includes(s)) return 'Faster tables kept: same answers, faster'
     if (s === 'answers_changed') return 'Faster tables tried, not kept: a query was refused with them'
+    if (s === 'slower') return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
     if (s === 'rejected') return 'Faster tables tried, not kept'
     return 'Faster tables tried, not decided'
@@ -1068,6 +1070,7 @@ export function latencyPairs(cands, pairs = []) {
     const lines = refusalLines(mine)
     const label = kept ? 'kept: same answers, faster'
       : c.status === 'answers_changed' ? `not kept: ${refused ? 'a query was refused' : 'an answer changed'}`
+      : c.status === 'slower' ? 'not kept: a query was slower'
       : c.status === 'rejected' ? 'tried, not kept' : 'tried, not decided yet'
     return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, reason: kept ? null : lines[0] || null,
       sameServer: c.baseline_basis === 'same_run' || c.baseline_basis === 'beside',

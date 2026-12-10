@@ -1,0 +1,2 @@
+key,workflow_run_id,target,at,warehouse_billing,usd_per_tib_scanned,usd_per_tb_scanned,min_bytes_per_query,usd_per_compute_hour,auto_suspend_seconds,min_resume_seconds,active_hours_per_day,usd_per_gb_month,lake_usd_per_compute_hour,lake_usd_per_gb_month,lake_free_compute_hours_per_month,lake_free_storage_gb,table_read_ms,stored_scan_rows_per_second,stored_distinct_rows_per_second,build_factor,max_query_ms,max_staleness_hours,price_basis,list_priced
+261210155008_1f735c,261210155008_1f735c,feederwatch,2026-12-10T15:55:16+00:00,,,,,,,,,,,,,,40.0,,,,,24.0,,

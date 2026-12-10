@@ -1158,6 +1158,7 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
           when 'merged' then 'merged' when 'published' then 'published'
           when 'confirmed' then 'confirmed by a replay'
           when 'answers_changed' then 'tried, not kept: an answer changed with its tables'
+          when 'slower' then 'tried, not kept: a call ran slower with its tables'
           when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
           when 'reopened' then 'reopened: what it was decided on changed'

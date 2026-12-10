@@ -266,6 +266,32 @@ effect is measured by a confirm replay over the built tables.
    pull request (none for a local copy), and never merge it. Rebuild it even when the run
    stopped early or kept nothing.
 
+**Rewriting callers.** A stored view or named query answers only a call of
+it by name, so a slow ad hoc query that no rollup or copy serves stays slow
+whatever is stored. When the person asks for it, or the run's request names
+those queries, make each a stored named query and change its callers:
+
+1. `R exec -- EVAL simulate --set <set> --from <baseline replay>
+   --count-rows --rewrite-callers`. Each such query gets a stored result in
+   the answer form; the report prints the `query:` to add (and the export, when
+   the target model has an `export { }`). A result that nests, reads a given,
+   or sits behind a row-level gate is never proposed: Publisher builds none of
+   those. Choose and open the candidate as in step 2 and 3.
+2. In the editable copy, add each named query with `#(materialize)` and
+   its export. Copy the workload to `<set>/workloads/<name>-rewritten.jsonl`
+   and change only those queries' `query` to `run: <name>`, keeping each
+   qid, count and surface. That file is the candidate's change to its
+   callers: say in the write-up which dashboard, app or person sends each,
+   since a person changes them when it is published.
+3. Dry run with `--candidate <copy dir> --rewritten-workload <that file>`,
+   so the stored queries match the new calls, then build as in step 7.
+4. Confirm against the baseline replayed with the old text:
+   `R measure --confirm <candidate> --workload <rewritten file> --rewritten
+   <qid,qid>`. Each named qid must return the baseline's rows for its old
+   text, and is timed; any other query whose text differs is not compared,
+   and the confirm says so. A rewrite whose rows differ is a wrong answer:
+   check the named query's `order_by` and `limit` match the original's.
+
 **The next step, offered in the reply.** A forecast is not a measurement,
 and a local build on DuckDB is not the host's warehouse. Offer the person this:
 publish the candidate as a separate test package or version on a

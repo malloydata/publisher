@@ -198,7 +198,7 @@ const tone = (text, t) => h('span', { class: `tone-${t}`, text })
 // A candidate's status, with why its run stopped when the run left it undecided.
 const candidateStatus = (c) => (c.undecided ? `${c.status_label}${c.stop_reason_label ? `: ${c.stop_reason_label}` : ' (its run recorded no reason)'}` : c.status_label)
 const STATUS_TONE = { done: 'quiet', retried: 'quiet', stopped: 'bad', lost: 'bad', running: 'watch', skipped: 'quiet', open: 'watch', kept: 'good', rejected: 'bad',
-  inconclusive: 'watch', predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', confirmed: 'good', answers_changed: 'bad', undecided: 'watch', VALID: 'good', INVALID: 'bad', unverified: 'watch' }
+  inconclusive: 'watch', predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', confirmed: 'good', answers_changed: 'bad', slower: 'bad', undecided: 'watch', VALID: 'good', INVALID: 'bad', unverified: 'watch' }
 const status = (code, label) => tone(label || code || '', STATUS_TONE[code] || 'quiet')
 const state = (text) => h('div', { class: 'state', style: { '--reserve': '72px' }, text })
 const hide = (body) => { body.closest('.block').hidden = true }
@@ -610,8 +610,11 @@ function overviewLeadBlock() {
       put(body, h('div', { class: 'sparks' },
         sparkStat('Answers right', qf && (qf.n > 1 ? `${qf.first.text} → ${qf.latest.text}` : qf.latest.text), qp.map((x) => x[qk]?.mid).filter((v) => v != null), 'quality'),
         sparkStat('Typical query', lf && (lf.n > 1 ? secsChange(lf.first.mid, lf.latest.mid) : secs(lf.latest.mid)), lp.map((x) => x.p50?.mid).filter((v) => v != null), 'latency', { log: true })))
-      // The newest improve run, by its before and after.
-      const newest = arr(cands).filter((x) => x.candidate_id && x.workflow_run_id && (x.kind === 'quality' || x.kind === 'latency')).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1)
+      // The newest improve run, by its before and after: its kept candidate when it has one, else its newest, so a
+      // run that rejected one try and kept the next is told by the one it kept.
+      const tried = arr(cands).filter((x) => x.candidate_id && x.workflow_run_id && (x.kind === 'quality' || x.kind === 'latency')).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at))
+      const ofRun = tried.filter((x) => x.workflow_run_id === tried.at(-1)?.workflow_run_id)
+      const newest = ofRun.filter(isKept).at(-1) || ofRun.at(-1)
       if (newest) put(body, h('p', { class: 'lead2__say' }, 'Newest improve run: ', link('run', newest.workflow_run_id, runName(newest.workflow_run_id)), `. ${newest.kind === 'quality' ? qualitySentence(newest) : latencySentence(latencyPairs([newest], pairs).list[0]) || cap(candidateWhy(newest, {}))}`))
       const c = newestKept(cands, 'quality')
       const p = latencyPairs(cands, pairs).list.filter((x) => x.kept).at(-1)
@@ -1491,7 +1494,7 @@ function tableLifePage() {
       draw: ([cands, edits, pairs, opts, timings], body) => {
         const lat = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
         const c = newestKept(cands, 'latency') || lat.filter((x) => x.confirm_run_id).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
-        const notKept = lat.filter((x) => x.status === 'answers_changed').sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
+        const notKept = lat.filter((x) => x.status === 'answers_changed' || x.status === 'slower').sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
         const edit = editOf(edits, c)
         const notes = tableAnnotations(edit?.diff)
         const mine = arr(pairs).filter((p) => c && p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))
@@ -1790,6 +1793,7 @@ function candidateWhy(c, st) {
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
+  if (c.status === 'slower') return 'Not kept: with the new tables, some queries were faster but at least one was slower than before. A latency edit is kept only when none is slower.'
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest confirm replay settled nothing, so it is neither confirmed nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
   // Any other end (void, say) is said in the model's words, never as kept.
@@ -1946,7 +1950,7 @@ const hostWords = (t) => (!t.measured_host ? 'Not recorded' : isLocalHost(t.meas
   : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
 const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Tried, not kept', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
-  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Tried, not kept: an answer changed in the replay of the published version',
+  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Tried, not kept: an answer changed in the replay of the published version', slower: 'Tried, not kept: a query was slower in the replay of the published version',
   undecided: 'Undecided by a replay of the published version' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.

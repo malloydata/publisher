@@ -1716,6 +1716,12 @@ class LatencyTest(Base):
         self.assertEqual(self.R("measure", "--workload", str(wl))[0], 0)
         self.assertEqual(len(self.rows("opt_timing__")), 3)
 
+    def test_rewritten_goes_only_with_a_confirm_and_its_workload(self):
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        with self.assertRaises(record.Refused) as e:
+            self.R("measure", "--rewritten", "w0")
+        self.assertIn("--rewritten names the queries", str(e.exception))
+
     def test_a_timing_row_says_what_answered_it_where_it_ran_and_its_tags(self):
         # The first row a stored copy in the lake answered, under the retired tier name.
         self.fake.replay_extra = {
@@ -1730,6 +1736,28 @@ class LatencyTest(Base):
                           "tags": "dashboard,daily"})
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
+
+    def test_a_confirm_with_a_slower_query_is_not_kept(self):
+        slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
+        self.assertEqual(record.confirm_outcome({}), "confirmed")
+        self.assertEqual(record.confirm_outcome({"faster": [{"qid": "x"}], "slower": slow}), "slower")
+        # Changed answers refuse first, and moved data settles nothing.
+        self.assertEqual(record.confirm_outcome({"blocked": True, "slower": slow}), "answers_changed")
+        self.assertEqual(record.confirm_outcome({"data_moved": ["y"], "slower": slow}), "undecided")
+        self.assertIn("dash-season 21 -> 3809 ms", record.slower_message("w_c1", {"slower": slow}))
+        self.assertIn("slower", record.OUTCOMES)
+        self.assertIn("slower", record.STATUS_LABEL)
+
+    def test_a_timing_row_without_tags_carries_the_surfaces_that_ask_it(self):
+        # A workload line's `surface` (a replay's `surfaces`) is how the app
+        # tells a dashboard tile from an ad hoc query; tags win when present.
+        self.fake.replay_extra = {
+            0: {"tags": ["daily"], "surfaces": {"dashboard": 40}},
+            1: {"tags": [], "surfaces": {"dashboard": 40, "adhoc": 2}}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        self.assertEqual((rows["w0"]["tags"], rows["w1"]["tags"]), ("daily", "adhoc,dashboard"))
 
     def test_the_app_counts_a_database_or_extract_answer_as_stored(self):
         # A 0.22 server says `database` for a stored table in the warehouse,
