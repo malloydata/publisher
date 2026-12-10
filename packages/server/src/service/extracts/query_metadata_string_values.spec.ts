@@ -242,14 +242,19 @@ describe("a query_metadata value that is not a string", () => {
       ]) {
          const s = await scan(note);
          expect(s.declarations).toEqual([]);
-         expect([note, s.findings.map((f) => [f.code, f.message])]).toEqual([
+         // Placed as the rewritten declaration's author wrote it: its own
+         // annotation, never an #(extract) note it does not have.
+         const property = /query_metadata\.(\w+)/.exec(note)![1];
+         expect([
+            note,
+            s.findings.map((f) => [f.code, f.line, f.message]),
+         ]).toEqual([
             note,
             [
                [
                   "query-metadata-invalid",
-                  expect.stringContaining(
-                     "must be a plain name with a string value",
-                  ),
+                  0,
+                  `#(materialize) storage="lake" on orders (m.malloy:1): \`query_metadata.${property}\` must be a plain name with a string value`,
                ],
             ],
          ]);

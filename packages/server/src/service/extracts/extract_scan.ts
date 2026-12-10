@@ -2673,10 +2673,11 @@ function declarationsOf(
          if (read.problems.length > 0) continue;
          const declared = readDeclaration(read.tag, (code, message) => {
             // A typed `query_metadata` value on a hand-written extract: at
-            // its note's line, with the value to write, as on
-            // `#(materialize)` (old_key_forms.ts).
+            // its `#(extract)` note's line, with the value to write, as on
+            // `#(materialize)` (old_key_forms.ts). A rewritten `storage=`
+            // declaration has no such note, so it keeps its own placement.
             const typed =
-               code === QUERY_METADATA_INVALID_CODE && !rewrite
+               code === QUERY_METADATA_INVALID_CODE
                   ? typedQueryMetadataForm(def, message)
                   : undefined;
             if (!typed) {
