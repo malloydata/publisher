@@ -8,6 +8,7 @@
  * Publisher's own error classes.
  */
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * Lower-cased substrings of a message that mark a failure as deterministic: a
  * defect in the statement or the model, or a grant the connection lacks. Read
@@ -39,6 +40,7 @@ export function hasDeterministicMarker(message: string): boolean {
    return DETERMINISTIC_MARKERS.some((m) => lower.includes(m));
 }
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * Node's codes for a socket that could not connect or was cut. Postgres,
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
@@ -58,6 +60,7 @@ const NODE_CONNECTION_CODES = new Set([
    "ENETUNREACH",
 ]);
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * Postgres SQLSTATEs that mean the session is gone rather than that the
  * statement was wrong: class 08 (connection exception) and the three
@@ -65,6 +68,7 @@ const NODE_CONNECTION_CODES = new Set([
  */
 const POSTGRES_CONNECTION_SQLSTATE = /^(08[0-9A-Z]{3}|57P0[123])$/;
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * Messages that arrive with no code, matched from the start of the message so
  * a value quoted later in it cannot match.
@@ -97,6 +101,7 @@ const CODELESS_CONNECTION_MESSAGES = [
    /^Failed to connect to \S+( \(redirected from \S+\))?( in \d+ms| - (?!.*certificate).+)$/i,
 ];
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * mysql2 codes that come with `fatal` for a fault in the connection's config,
  * which a retry will not fix. mysql2 marks every handshake and auth-switch
@@ -122,6 +127,7 @@ function isMysqlConfigFault(code: unknown): boolean {
    );
 }
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * tedious's codes for a SQL Server it could not reach: the TCP connect failed
  * or was cut (`ESOCKET`), or the SQL Browser lookup for a named instance
@@ -146,6 +152,7 @@ function isSqlserverConnectTimeout(error: Error, code: string): boolean {
    return code === "ETIMEOUT" && error.name === "ConnectionError";
 }
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * Node's TLS verification codes. tedious raises a certificate the client
  * cannot verify as an `ESOCKET` whose `cause` is the TLS error, so without
@@ -241,12 +248,15 @@ export function* causeChain(error: unknown): Iterable<Error> {
    }
 }
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /** Postgres SQLSTATEs for a rejected login: class 28. */
 const POSTGRES_AUTH_SQLSTATE = /^28[0-9A-Z]{3}$/;
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /** mysql2's code for a rejected user or password. */
 const MYSQL_AUTH_CODES = new Set(["ER_ACCESS_DENIED_ERROR"]);
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * tedious's code for every login the server refused: a wrong user or password
  * (its 18456), a database the login cannot open (4060), a login not permitted
@@ -258,6 +268,7 @@ const MYSQL_AUTH_CODES = new Set(["ER_ACCESS_DENIED_ERROR"]);
  */
 const SQLSERVER_AUTH_CODES = new Set(["ELOGIN", "EFEDAUTH"]);
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * Snowflake's login failures, as its server reports them in `code`: a wrong
  * user or password (390100), an invalid key-pair JWT (390144), an invalid ID
@@ -301,6 +312,232 @@ export function isCredentialRejection(error: unknown): boolean {
       }
    }
    return false;
+}
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * SQLSTATE classes of a statement that is wrong in itself, which fails the
+ * same way on every attempt: 22, data exception (a cast of a value that does
+ * not parse, a division by zero, an overflow), and 42, syntax error or access
+ * rule violation. Read from Postgres's `code` and from Snowflake's `sqlState`,
+ * both the standard SQLSTATE.
+ */
+const DETERMINISTIC_SQLSTATE = /^(22|42)[0-9A-Z]{3}$/;
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * The SQLSTATEs in those classes not read as a statement wrong in itself: a
+ * missing table or column (Postgres 42P01, 42703; Snowflake 42S02, 42S22),
+ * left unclassified, since an upstream reclaimed mid-build reads the same as
+ * a model defect; and a privilege the connection lacks (42501). A Postgres
+ * 42501 is deterministic all the same ({@link isPostgresPrivilegeRefusal}):
+ * no retry acquires the grant, and once it is granted a rebuild succeeds,
+ * as a BigQuery read refused for want of a permission is settled until a
+ * grant and a rebuild. A Snowflake 42501 stays unclassified.
+ */
+const UNCLASSIFIED_SQLSTATES: ReadonlySet<string> = new Set([
+   "42P01",
+   "42703",
+   "42S02",
+   "42S22",
+   "42501",
+]);
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * BigQuery's job error reasons for a query that is wrong in itself: a
+ * syntax, type or value error (`invalidQuery`), a cast or value the query
+ * cannot read (`invalid`). Not `notFound` (a table, as above), and none of
+ * the transient ones (`backendError`, `internalError`, `rateLimitExceeded`,
+ * `quotaExceeded`, `jobBackendError`, `jobInternalError`).
+ */
+const BIGQUERY_DETERMINISTIC_REASONS: ReadonlySet<string> = new Set([
+   "invalidQuery",
+   "invalid",
+]);
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * A BigQuery message for a missing table or column, which `invalidQuery` also
+ * carries: left unclassified, as a Postgres or Snowflake one is. A missing
+ * dataset for the table a build writes never reaches here: the build checks
+ * its container first (`ContainerNotFoundError`, deterministic).
+ */
+const BIGQUERY_MISSING_NAME = /unrecognized name|not found:/i;
+
+/**
+ * Whether the warehouse says the statement itself is wrong: a Postgres or
+ * Snowflake SQLSTATE in class 22 or 42 (less the missing-object and privilege
+ * codes), or a BigQuery `invalidQuery` / `invalid` job error that names no
+ * missing table or column. Read off the driver's fields on the error and its
+ * cause chain; a transient error (40001, 40P01, class 08, 53, 57, a BigQuery
+ * backend or quota reason) never matches.
+ */
+export function isDeterministicWarehouseError(err: unknown): boolean {
+   for (const e of causeChain(err)) {
+      const fields = e as Error & {
+         code?: unknown;
+         sqlState?: unknown;
+         reason?: unknown;
+         errors?: unknown;
+      };
+      for (const value of [
+         fields.code,
+         fields.sqlState,
+         snowflakeStateInMessage(e.message),
+      ]) {
+         if (typeof value !== "string") continue;
+         if (
+            DETERMINISTIC_SQLSTATE.test(value) &&
+            !UNCLASSIFIED_SQLSTATES.has(value)
+         ) {
+            return true;
+         }
+      }
+      const reasons = [
+         fields.reason,
+         ...(Array.isArray(fields.errors)
+            ? fields.errors.map((x) => (x as { reason?: unknown })?.reason)
+            : []),
+      ];
+      if (
+         reasons.some(
+            (r) =>
+               typeof r === "string" && BIGQUERY_DETERMINISTIC_REASONS.has(r),
+         ) &&
+         !BIGQUERY_MISSING_NAME.test(e.message)
+      ) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/**
+ * The SQLSTATE of a Snowflake error as its text carries it when it arrives
+ * through DuckDB's `snowflake` passthrough, which keeps only the message:
+ * `100038 (22018): Numeric value 'TZM' is not recognized`, its six-digit
+ * error code and its SQLSTATE in parentheses, at the start of a line.
+ */
+export function snowflakeStateInMessage(
+   message: string | undefined,
+): string | undefined {
+   return /(?:^|\n|: )\d{6} \(([0-9A-Z]{5})\):/.exec(message ?? "")?.[1];
+}
+
+/** Whether `err` is Postgres refusing a privilege (SQLSTATE 42501 in `code`). */
+export function isPostgresPrivilegeRefusal(err: unknown): boolean {
+   for (const e of causeChain(err)) {
+      if ((e as Error & { code?: unknown }).code === "42501") return true;
+   }
+   return false;
+}
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * Postgres SQLSTATEs and driver codes that decide the class whatever the
+ * message says. Never transient:
+ * - class 28, a refused login: the credentials are wrong;
+ * - 3D000, the database does not exist;
+ * - 53100, disk full: it does not clear by itself in a retry's time;
+ * - 57014, the statement was canceled by its timeout: it already waited, and
+ *   would only wait again.
+ */
+export const PERMANENT_CODES = new Set(["3D000", "53100", "57014"]);
+export const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * Transient: a database at its connection limit (53300), shutting down,
+ * crashed or not yet accepting sessions (57P01, 57P02, 57P03), a session lost
+ * (08006, 08003) or never established (08001), and Node's socket failures
+ * for the same: a reset, a refused connect, a timed-out connect or a pipe
+ * that broke, and a DNS lookup that could not answer now (`EAI_AGAIN`; a name
+ * that does not resolve, `ENOTFOUND`, is a wrong host and is permanent).
+ * MySQL's too many connections (1040) and Azure SQL's request and session
+ * limits (10928, 10929) are the same condition on those databases.
+ */
+export const TRANSIENT_CODES = new Set([
+   "53300",
+   "57P01",
+   "57P02",
+   "57P03",
+   "08006",
+   "08003",
+   "08001",
+   "ECONNRESET",
+   "ECONNREFUSED",
+   "ETIMEDOUT",
+   "EPIPE",
+   "EAI_AGAIN",
+   "ER_CON_COUNT_ERROR",
+]);
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/** mysql2's `errno` and tedious's `number` for the codes above. */
+export const TRANSIENT_ERROR_NUMBERS = new Set([1040, 10928, 10929]);
+
+/**
+ * What a driver's error says about the database, in the shape a driver could
+ * tag its own errors with:
+ * - `auth`: the connection's credentials were rejected
+ *   ({@link isCredentialRejection});
+ * - `unreachable`: the database could not be reached or the session was lost
+ *   ({@link isConnectionFailure});
+ * - `deterministic`: the statement is wrong in itself, or the connection lacks
+ *   a grant ({@link isDeterministicWarehouseError},
+ *   {@link isPostgresPrivilegeRefusal});
+ * - `timeout`: the statement was canceled by its timeout (57014);
+ * - `busy`: the database had no room for the session now (a code in
+ *   {@link TRANSIENT_CODES} or {@link TRANSIENT_ERROR_NUMBERS} that is not
+ *   already unreachable: 53300, `ER_CON_COUNT_ERROR`, 1040, 10928, 10929);
+ * - `unknown`: none of these.
+ *
+ * The first that applies wins, in that order. It reads codes only (and the
+ * codeless messages {@link isConnectionFailure} reads); what a caller does
+ * with a kind (retry, answer 502, keep serving) is the caller's policy.
+ */
+export type ConnectionErrorKind =
+   | "unreachable"
+   | "auth"
+   | "busy"
+   | "timeout"
+   | "deterministic"
+   | "unknown";
+
+/**
+ * The {@link ConnectionErrorKind} of `error`. The query path (`errors.ts`
+ * `databaseAccessFailure`) and a build's retry answer (`classifyBuildError`) read
+ * it. A package load reads the same codes through its own transient policy
+ * (`transient_database_errors.ts`), which differs on purpose for now:
+ * EHOSTUNREACH and ENETUNREACH are `unreachable` here, so a query or a build
+ * answers them as retryable, but a load does not retry them.
+ */
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+export function classifyDriverError(error: unknown): ConnectionErrorKind {
+   if (isCredentialRejection(error)) return "auth";
+   if (isConnectionFailure(error)) return "unreachable";
+   if (
+      isDeterministicWarehouseError(error) ||
+      isPostgresPrivilegeRefusal(error)
+   ) {
+      return "deterministic";
+   }
+   for (const current of causeChain(error)) {
+      const { code, errno, number } = current as Error & {
+         code?: unknown;
+         errno?: unknown;
+         number?: unknown;
+      };
+      if (code === "57014") return "timeout";
+      if (typeof code === "string" && TRANSIENT_CODES.has(code)) return "busy";
+      for (const n of [errno, number]) {
+         if (typeof n === "number" && TRANSIENT_ERROR_NUMBERS.has(n)) {
+            return "busy";
+         }
+      }
+   }
+   return "unknown";
 }
 
 /**
