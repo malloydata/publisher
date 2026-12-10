@@ -720,7 +720,7 @@ function oldKeyFormFindings(
          .filter(
             (form) =>
                form.code !== QUERY_METADATA_INVALID_CODE ||
-               !deletedAfter(form, payload, notes.slice(index + 1), note),
+               !overriddenAfter(form, payload, notes.slice(index + 1), note),
          )
          .map((form) => ({
             route,
@@ -735,12 +735,14 @@ function oldKeyFormFindings(
 }
 
 /**
- * Whether a typed `query_metadata.<name>` value `form` names is deleted
- * after it (`-query_metadata.<name>`), later in its own note or in a later
- * note on the same route of the same object: the declaration reads no such
- * property, so it is not invalid.
+ * Whether the typed `query_metadata.<name>` value `form` names is not the
+ * one in effect: a later `-query_metadata.<name>` deletes it, or a later
+ * `query_metadata.<name>=` sets it again, later in its own note or in a
+ * later note on the same route of the same object. The declaration reads
+ * only the value in effect, so only that one is judged (a later typed value
+ * is reported itself).
  */
-function deletedAfter(
+function overriddenAfter(
    form: { written: string },
    payload: string,
    later: readonly ScannedNote[],
@@ -748,12 +750,9 @@ function deletedAfter(
 ): boolean {
    const name = /^query_metadata\.([^=\s]+)=/.exec(form.written)?.[1];
    if (name === undefined) return false;
-   const deletes = (text: string) =>
-      new RegExp(
-         `(^|\\s)-query_metadata\\.${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`,
-      ).test(text);
+   const overrides = queryMetadataOverride(name);
    const at = payload.indexOf(form.written);
-   if (at >= 0 && deletes(payload.slice(at + form.written.length))) {
+   if (at >= 0 && overrides(payload.slice(at + form.written.length))) {
       return true;
    }
    const route = routeOfNote(note.text.trimStart());
@@ -763,8 +762,21 @@ function deletedAfter(
          other.placement === note.placement &&
          other.output === note.output &&
          routeOfNote(other.text.trimStart()) === route &&
-         deletes(payloadOfNote(other.text)),
+         overrides(payloadOfNote(other.text)),
    );
+}
+
+/**
+ * Whether a payload deletes (`-query_metadata.<name>`) or sets
+ * (`query_metadata.<name>=`) the property `name`.
+ */
+function queryMetadataOverride(
+   name: string,
+): (payload: string) => boolean {
+   const key = `query_metadata\\.${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
+   const deletes = new RegExp(`(^|\\s)-${key}(?=\\s|$)`);
+   const sets = new RegExp(`(^|\\s)${key}\\s*=`);
+   return (payload) => deletes.test(payload) || sets.test(payload);
 }
 
 /** `at` moved down `lines` lines, to the line an old form is on within its note. */

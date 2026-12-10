@@ -129,7 +129,7 @@ describe("a query_metadata value that is not a string", () => {
       }
    });
 
-   it("fails the load once, at its line, unless a later -query_metadata.<name> deletes it", async () => {
+   it("fails the load once, at its line, only for the value in effect: never one a later note deletes or sets again", async () => {
       const packages = tempBuildPlanPackages();
       const { restore } = installSettings({ env: {} });
       try {
@@ -155,9 +155,36 @@ describe("a query_metadata value that is not a string", () => {
          for (const notes of [
             '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.tier="gold"\n#(materialize) -query_metadata.team',
             '#(materialize) name="ds.x" query_metadata.team=42 -query_metadata.team query_metadata.tier="gold"',
+            // Set again to a string, in a later note or later in its own.
+            '#(materialize) name="ds.x" query_metadata.team=42\n#(materialize) query_metadata.team="ok"',
+            '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.team="ok"',
          ]) {
             expect([notes, await gateLines(notes)]).toEqual([notes, []]);
          }
+         // The same on a view: its later note sets it to a string.
+         const viewPkg = await packages.create({
+            "m.malloy": `source: o is duckdb.sql("SELECT 1 AS a") extend {
+  #(materialize) query_metadata.cost_center=42
+  #(materialize) query_metadata.cost_center="ok"
+  view: v is { group_by: a }
+}
+`,
+         });
+         const viewPlan = await compilePackageBuildPlan(viewPkg);
+         expect([
+            ...(viewPlan.annotationFindings ?? [])
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => f.message),
+            ...(viewPlan.modelGateLines?.nearMiss ?? []),
+         ]).toEqual([]);
+         // Set again to another typed value: the last one, at its line.
+         expect(
+            await gateLines(
+               '#(materialize) name="ds.x" query_metadata.team=42\n#(materialize) query_metadata.team=@true',
+            ),
+         ).toEqual([
+            'm.malloy line 3: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="true"`. [query-metadata-invalid]',
+         ]);
       } finally {
          restore();
          await packages.cleanup();
