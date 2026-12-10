@@ -84,9 +84,9 @@ The agent does all of this, and shows each command before it runs it:
   Claude Code already has the repo's skills and Malloy connection from the clone's root.
 - Starts Publisher as a Claude Code background task (`npm start` in `work/`, on Node 24), in
   watch mode, so every save that compiles is live. The agent reads the server's output itself.
-- Opens the Console at http://localhost:4000 and the tour board at
-  http://localhost:4000/environments/default/packages/feederwatch/board.html. Keep the board
-  beside Claude Code.
+- Opens the tour board at
+  http://localhost:4000/environments/default/packages/feederwatch/board.html. Keep it beside
+  Claude Code.
 
 **You** do one thing: in Claude Code, run `/mcp`, select `malloy`, and choose **Reconnect**. The
 connection was made before the server existed. The panel offers "Authenticate" first; that is not
@@ -96,13 +96,19 @@ Skills: malloy-getting-started.
 
 ### The board
 
-- **The tour**: each task, to do, now or done, as the agent goes. Below it, links to your
-  package's reports.
-- **Your package**: "Open your model" opens the Console's model page, with each source your
-  model publishes, its fields and their descriptions. "Open the package" opens the Console's
-  package page, with its data files. Once you have an app, "Open your app".
+The board is a presenter the agent drives. Each time it points you at a page, the board shows
+that Publisher page in a frame, under one line on why it matters, with the tour's steps in a
+column beside it.
 
-A save that does not compile shows a red banner. The board reloads on every save that compiles.
+- **The steps**: each task, to do, now or done, as the agent goes. Under them, **Earlier** lists
+  the pages shown before; click one to look again.
+- **The checkpoint**: at the end of each step, and of each lab, a card above the page says what
+  happened and why it matters.
+- **Clicking around**: you can click inside the page. "Back to this step's page" returns to the
+  page the agent showed, and "Open in new tab" opens what you are looking at in its own tab. The
+  agent also gives every page's address in the chat.
+
+A save that does not compile shows a red banner.
 
 ## If you're behind
 
@@ -135,7 +141,7 @@ can take a minute; later loads are faster, and step 7 makes them fast.
 
 Skills: malloy-modeling and the skills it routes to, malloy-html-data-apps. Look at: your app, at
 http://localhost:4000/environments/default/packages/feederwatch/, and your model in the Console
-(the board's "Open your model").
+(the agent shows it on the board).
 
 If you're behind: load the reference package and open its app,
 http://localhost:4000/environments/default/packages/feederwatch-reference/.
@@ -144,7 +150,7 @@ http://localhost:4000/environments/default/packages/feederwatch-reference/.
 
 **Goal:** you see what is behind the app.
 
-- On the board, **Open your model** opens the Console's model page: each source your model
+- The board shows the Console's model page: each source your model
   publishes, the sources it joins in, and each field with its description. In your app, the ⓘ on
   any tile shows how that tile is made.
 - The agent says, in a sentence, where its assumptions are written down: in each field's
@@ -154,7 +160,7 @@ http://localhost:4000/environments/default/packages/feederwatch-reference/.
   one source and one measure, from your files, and says what each line does.
 - Ask it anything about how it works.
 
-Skills: malloy-modeling. Look at: the Console's model page (the board's "Open your model"), the
+Skills: malloy-modeling. Look at: the Console's model page, on the board, the
 ⓘ on your app's tiles.
 
 ## Step 4: "Ask it things."

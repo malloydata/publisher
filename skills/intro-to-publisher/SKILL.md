@@ -47,7 +47,8 @@ two or three lines: what happened, and why it matters (what the data showed, whi
 made a decision, what the model can now answer). Then ask with the question tool, never as typed
 text: the next step's line as the recommended option, "Ask something else first" as another.
 Lab 1's last checkpoint (after step 5) is the lab's summary: what the person built, in four or
-five lines, ending on the app opened as two different people side by side.
+five lines, ending on the app opened as two different people side by side. Write each checkpoint,
+and each lab's summary, into the board's `summary` too (see "Update the board").
 
 ## How to conduct
 
@@ -73,8 +74,8 @@ five lines, ending on the app opened as two different people side by side.
   the words of "What the data is" in `labs.md`, in four or five lines. The app's first page
   says the same in a sentence or two, so a reader who did not hear you can read it there.
 - **Say where to look: Publisher's own pages only.** A Console page, named exactly, the board, a
-  report, or the data app. Give each as its full address, so the person can click it, never a
-  page's name alone. A file you point at, such as `modeling-notes.md`, gets its full path. The
+  report, or the data app. Show each on the board (see "Update the board"), and give it in the chat
+  too as its full address, so the person can click it or open a tab, never a page's name alone. A file you point at, such as `modeling-notes.md`, gets its full path. The
   addresses, for a package named `feederwatch` in the `default` environment:
 
   | Page | Address |
@@ -84,8 +85,8 @@ five lines, ending on the app opened as two different people side by side.
   | The model page for one source | http://localhost:4000/default/feederwatch/index.malloy?source=<source> |
   | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
 
-  Use a source name `list_packages` or `get_context` returned.  Open the person's app in a new browser tab, never in the board's tab,
-  so the board stays open. Never send the person to the server's log or to an `/api/` address.
+  Use a source name `list_packages` or `get_context` returned. Never send the person to the
+  server's log or to an `/api/` address.
   When a log line or an API answer matters, such as what a query read in step 4 or who was
   refused in step 5, read it yourself and say what it means in one plain sentence or a small
   table. Once Publisher's logs package ships, the board can link to it instead. When a save fails
@@ -110,13 +111,28 @@ five lines, ending on the app opened as two different people side by side.
 - **Examples are for ideas, not specs.** `examples/feederwatch/QUESTIONS.md` and the app in
   `examples/feederwatch/public/` show what is possible. Do not copy them into the person's
   package.
-- **Update the board.** At the start and end of each task, write
-  `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`:
-  `{"current": "<task>", "done": ["<task>", ...], "note": "<one line>"}`, with the task ids from
-  the table above, exactly as written there (`setup`, `build-app`, `how-built`, `ask`,
-  `who-sees-what`, `check-with-agent`, `make-fast`); any other id is not a step. While you offer the next step and wait for a yes, `current` is that next
-  step's id and `note` says it is waiting. The board reads everything else from Publisher: it
-  expects no particular source, field or given name, and links into the Console for the rest.
+- **Update the board.** The board is a presenter you drive: it shows a Publisher page in a frame
+  under a one-line caption, with the steps beside it. Drive it by writing
+  `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`; the board re-reads it
+  within a second of each save. Write the whole file each time:
+  ```json
+  {"current": "<task>", "done": ["<task>", ...], "note": "<one line>",
+   "show": {"url": "<full address>", "why": "<one line>", "rev": 1},
+   "summary": "<checkpoint text>"}
+  ```
+  - `current`, `done`, `note`: write them at the start and end of each task, with the task ids from
+    the table above, exactly as written there (`setup`, `build-app`, `how-built`, `ask`,
+    `who-sees-what`, `check-with-agent`, `make-fast`); any other id is not a step. While you
+    offer the next step and wait for a yes, `current` is that next step's id and `note` says it
+    is waiting.
+  - `show`: each time you point the person at a page, set `url` to its full address from the
+    table above (or the Lab 2 table) and `why` to one line on why it matters now. The board frames
+    only pages on this server; it links any other.
+  - `rev`: a framed Console page does not reload on its own. After a save that changes the page
+    being shown, such as a new measure on the model page, add 1 to `rev` so the board reloads it.
+  - `summary`: at each step's checkpoint and at each lab's end, the same text you say in the chat:
+    what happened, and why it matters. Drop the key when the next step starts.
+  The board expects no particular source, field or given name.
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
   a finished example, not a key: their definitions may differ. It overwrites nothing. You can
@@ -147,8 +163,8 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Server.** Start `npm start` in `examples/intro-to-publisher/work/`, with Node 24 on PATH, as
   a background task, so you can read its output. Wait for its `PUBLISHER_READY` line. On
   `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop.
-- **Pages.** Open the Console and the board yourself: `open <url>` on macOS, otherwise print the
-  two addresses from `labs.md`. Write the first `tour-progress.json`.
+- **Pages.** Write the first `tour-progress.json`, showing the Console's package page, then open
+  the board yourself: `open <url>` on macOS, otherwise print its address from `labs.md`.
 - **Reconnect.** Ask the person to run `/mcp`, select `malloy`, and choose Reconnect (not
   Authenticate). Wait until `list_packages` answers.
 
@@ -156,7 +172,7 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 
 The Console shows it, so keep the message to two or three lines, with no tables:
 
-- Point at the Console's model page (the board's "Open your model"), which shows each published
+- Show the Console's model page on the board, which shows each published
   source, what it joins and each field's description, and at the ⓘ on any tile of the app, which
   shows how that tile is made.
 - Say in one sentence where your assumptions are recorded: each field's description, which the
@@ -219,7 +235,7 @@ diff, then a sentence on what it does), with the file's full path:
   that Lab 2 is a recording of runs made on December 9 and that nothing in it changes or reruns
   live, then say in one sentence why: a live evaluation or speed loop takes a long time and real
   money. Load `feederwatch- reference` (labs.md, "If you're behind") and the recording (labs.md,
-  "Lab 2"), check each load answered 200, and open both apps in new tabs. Never run an evaluation or
+  "Lab 2"), check each load answered 200, and show the optimization app on the board. Never run an evaluation or
   an optimization loop. Read the numbers you report from the optimization app's pages (or the rows
   its package serves), never from memory or this file, and say plainly when an edit or a table was
   not kept, and why. Show the code of each kept change from `recorded-run/edits/` (labs.md, steps 6

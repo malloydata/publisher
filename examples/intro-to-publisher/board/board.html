@@ -11,32 +11,37 @@ SPDX-License-Identifier: MIT
   <link rel="stylesheet" href="./board.css">
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>Intro to Publisher: FeederWatch</h1>
-      <p class="muted">Keep this open beside Claude Code. It reloads each time a save to the package compiles.</p>
+  <aside class="side" aria-labelledby="tour-h">
+    <h1>Intro to Publisher</h1>
+    <p class="muted small" id="where"></p>
+    <h2 id="tour-h">The tour</h2>
+    <div id="tasks"><p class="muted">Reading progress.</p></div>
+    <section id="earlier" class="earlier" hidden>
+      <h2>Earlier</h2>
+      <ol id="earlier-list"></ol>
+    </section>
+    <p id="status-note" class="muted small"></p>
+  </aside>
+  <main class="stage">
+    <div id="banner" class="banner" role="alert" hidden>
+      <h2></h2>
+      <pre></pre>
+      <p>Fix the error and save. This clears when the package compiles again.</p>
     </div>
-    <p class="where"><span id="where"></span><br><span id="status-note" class="muted"></span></p>
-  </header>
-  <div id="banner" class="banner" role="alert" hidden>
-    <h2></h2>
-    <pre></pre>
-    <p>Fix the error and save. The board reloads when the package compiles again.</p>
-  </div>
-  <main class="layout">
-    <section class="panel tour" aria-labelledby="tour-h">
-      <h2 id="tour-h">The tour</h2>
-      <div id="tasks"><p class="muted">Reading progress.</p></div>
-      <p id="progress-note" class="muted small"></p>
-      <div id="reports"></div>
+    <header class="caption">
+      <p id="why" class="why">The agent shows Publisher's pages here as the tour goes. Keep this open beside Claude Code.</p>
+      <div class="caption-actions">
+        <button type="button" id="back-to-step" hidden>Back to this step's page</button>
+        <a id="open-tab" target="_blank" rel="noopener" hidden>Open in new tab</a>
+      </div>
+    </header>
+    <section id="summary" class="summary" aria-labelledby="summary-h" hidden>
+      <h2 id="summary-h">Where you are</h2>
+      <p id="summary-text"></p>
     </section>
-    <section class="panel package" aria-labelledby="package-h">
-      <h2 id="package-h">Your package</h2>
-      <ul id="package-links" class="links"></ul>
-      <p id="package-note" class="muted small"></p>
-    </section>
+    <p id="offsite" class="offsite" hidden></p>
+    <iframe id="frame" title="The page the agent is showing" hidden></iframe>
   </main>
-  <script src="/sdk/publisher.js"></script>
   <script type="module" src="./board.js"></script>
 </body>
 </html>
