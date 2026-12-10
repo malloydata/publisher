@@ -20,6 +20,7 @@
 
 import type { FieldDef } from "@malloydata/malloy";
 import type { ExtractDeclaration } from "./extract_scan";
+import { quoteIdentifier } from "../quoting";
 
 /** One column of an extract's table, as DuckDB declares it. */
 export interface ExtractColumn {
@@ -132,7 +133,7 @@ function duckdbTypeOf(def: TypeDef): string | undefined {
             const t = duckdbTypeOf(f);
             return t === undefined
                ? undefined
-               : `"${f.name.replace(/"/g, '""')}" ${t}`;
+               : `${quoteIdentifier(f.name, "duckdb")} ${t}`;
          });
          return members.length > 0 && members.every((m) => m !== undefined)
             ? `STRUCT(${members.join(", ")})`

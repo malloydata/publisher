@@ -462,7 +462,7 @@ export function connectionStringAsRole(
 const pgLiteral = (value: string) => sqlString(value, "postgres");
 
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
-const pgIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
+const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */

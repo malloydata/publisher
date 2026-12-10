@@ -26,7 +26,7 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { connectionConfigOf } from "./connection_type";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { runInternalSQL } from "./duckdb_lockdown";
-import { sqlString } from "./quoting";
+import { quoteIdentifier, sqlString } from "./quoting";
 
 /** A `[catalog, schema, table]` read through a destination, plain names. */
 export type DestinationTable = readonly [string, string, string];
@@ -35,7 +35,7 @@ export type DestinationTable = readonly [string, string, string];
 type Run = (sql: string) => Promise<Record<string, unknown>[]>;
 
 const literal = (value: string) => sqlString(value, "duckdb");
-const ident = (value: string) => `"${value.replace(/"/g, '""')}"`;
+const ident = (value: string) => quoteIdentifier(value, "duckdb");
 
 /**
  * Whether `file` lies under one of `prefixes` (each ending in one `/`), as a

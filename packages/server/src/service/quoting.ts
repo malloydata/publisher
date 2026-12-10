@@ -14,13 +14,18 @@ export function bareTableName(tableName: string): string {
    return lastDot >= 0 ? tableName.substring(lastDot + 1) : tableName;
 }
 
-// Keyed by Malloy `dialectName`; everything else uses double quotes. The quote
-// character agrees with the control plane's `PhysicalTableName.BACKTICK_TYPES`
-// (keyed by connection type). The BigQuery escape does not: the control plane
-// still doubles a backtick there. It never writes one, since it admits only
-// `[A-Za-z0-9_-]` names, so the two agree on every name it sends. The
-// conformance table in quoting.spec.ts pins the quote character and the escapes.
-const BACKTICK_DIALECTS = new Set(["standardsql", "mysql", "databricks"]);
+// Whether `dialect` quotes an identifier with a backtick: Malloy's
+// `identifierQuoteChar` (BigQuery, MySQL and Databricks); a dialect Publisher
+// does not register uses double quotes. The quote character agrees with the
+// control plane's `PhysicalTableName.BACKTICK_TYPES` (keyed by connection
+// type). The BigQuery escape does not: the control plane still doubles a
+// backtick there. It never writes one, since it admits only `[A-Za-z0-9_-]`
+// names, so the two agree on every name it sends. The conformance table in
+// quoting.spec.ts pins the quote character and the escapes.
+function quotesWithBacktick(dialect: string): boolean {
+   const known = registeredDialect(dialect);
+   return known !== undefined && getDialect(known).identifierQuoteChar === "`";
+}
 
 /** Thrown for a name part a dialect's quoted identifier cannot hold. */
 export class UnquotableIdentifierError extends Error {
@@ -50,9 +55,12 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
  *   reads a dot inside backticks as a path separator (`` `a.b` `` is the path
  *   `a`.`b`), so a dotted name part would name another table. Elsewhere a
  *   quoted part may hold a dot (`"my.schema"."t"` on Postgres).
- * - MySQL and Databricks: backticks, an embedded backtick doubled; a
- *   backslash is an ordinary character in their quoted identifiers.
- * - Everything else: double quotes, an embedded double quote doubled.
+ * - Every other registered dialect: Malloy's own
+ *   (`Dialect.sqlQuoteIdentifier`): MySQL and Databricks backticks, an
+ *   embedded backtick doubled (a backslash is an ordinary character in their
+ *   quoted identifiers); the rest double quotes, an embedded double quote
+ *   doubled.
+ * - A dialect Publisher does not register: double quotes, as above.
  *
  * NUL is refused in every dialect: MySQL and Postgres do not allow it in an
  * identifier.
@@ -66,6 +74,7 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
       );
    }
    if (dialect === "standardsql") {
+      // MALLOY-GAP(unfiled): Dialect.sqlQuoteIdentifier refusing . and control characters for StandardSQL
       if (identifier === "") {
          throw new UnquotableIdentifierError(
             identifier,
@@ -89,9 +98,9 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
       }
       return "`" + identifier.replace(/[\\`]/g, (c) => "\\" + c) + "`";
    }
-   if (BACKTICK_DIALECTS.has(dialect)) {
-      return "`" + identifier.replace(/`/g, "``") + "`";
-   }
+   const known = registeredDialect(dialect);
+   if (known !== undefined)
+      return getDialect(known).sqlQuoteIdentifier(identifier);
    return '"' + identifier.replace(/"/g, '""') + '"';
 }
 
@@ -364,7 +373,7 @@ function parseTablePath(
       if (strict) i = pastSpace(path, i);
       const q = path[i];
       if (q === '"' || q === "`") {
-         if (strict && (q === "`") !== BACKTICK_DIALECTS.has(dialect)) {
+         if (strict && (q === "`") !== quotesWithBacktick(dialect)) {
             return undefined;
          }
          const backslashes = bigQuery && q === "`";

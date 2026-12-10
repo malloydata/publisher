@@ -1030,7 +1030,7 @@ export function firstAttachClauses(options: {
  * quoted as an identifier inside the string literal the setting takes.
  */
 export function managedSearchPathSql(dbName: string): string {
-   const alias = `"${dbName.replace(/"/g, '""')}"`;
+   const alias = quoteIdentifier(dbName, "duckdb");
    return `SET search_path = ${sqlString(`${alias}.main`, "duckdb")}`;
 }
 

@@ -235,7 +235,7 @@ import {
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
-import { sqlString } from "../quoting";
+import { quoteIdentifier, sqlString } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1822,7 +1822,7 @@ export class ExtractBoundConnection implements Connection {
       const select = prediction.columns
          .map(
             (c) =>
-               `CAST(NULL AS ${c.duckdbType}) AS "${c.name.replace(/"/g, '""')}"`,
+               `CAST(NULL AS ${c.duckdbType}) AS ${quoteIdentifier(c.name, "duckdb")}`,
          )
          .join(", ");
       const struct = await destination.fetchSchemaForSQLStruct(
@@ -2351,7 +2351,7 @@ export class ExtractBoundConnection implements Connection {
       const rows = (
          await this.internalSQL(
             destination,
-            `SELECT id FROM "${d.name.replace(/"/g, '""')}".current_snapshot()`,
+            `SELECT id FROM ${quoteIdentifier(d.name, "duckdb")}.current_snapshot()`,
          )
       ).rows as { id?: unknown }[];
       return String(rows[0]?.id);
@@ -2540,7 +2540,7 @@ export class ExtractBoundConnection implements Connection {
       const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
+            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM ${quoteIdentifier(d.name, "duckdb")}.snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
       ).rows as { l?: unknown }[];
       const rows = (Array.isArray(listed?.l) ? listed.l : []) as {

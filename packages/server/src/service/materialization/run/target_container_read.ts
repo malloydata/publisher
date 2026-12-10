@@ -41,7 +41,7 @@ import {
    type TargetContainerReading,
    type TargetContainerReadings,
 } from "../domain/target_containers";
-import { sqlString } from "../../quoting";
+import { quoteIdentifier, sqlString } from "../../quoting";
 
 /** How long one container read may take: the upstream schema read's bound. */
 const CONTAINER_READ_TIMEOUT_MS = 15_000;
@@ -145,7 +145,7 @@ export async function readTargetContainer(
          const catalog =
             database === undefined
                ? "information_schema"
-               : `"${database.replace(/"/g, '""')}".information_schema`;
+               : `${quoteIdentifier(database, connection.dialectName)}.information_schema`;
          return answer(
             await countRow(
                connection,

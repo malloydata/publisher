@@ -42,7 +42,7 @@ import {
 } from "../domain/extract_generation";
 import { fromSubselect, subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
-import { sqlString } from "../../quoting";
+import { quoteIdentifier, sqlString } from "../../quoting";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -57,7 +57,7 @@ interface SnowflakeRead {
 
 /** A double-quoted identifier, as Snowflake and DuckDB both write one. */
 function quoted(name: string): string {
-   return `"${name.replace(/"/g, '""')}"`;
+   return quoteIdentifier(name, "snowflake");
 }
 
 /** A DuckDB string literal. */

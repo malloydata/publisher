@@ -3,15 +3,15 @@
 
 /**
  * DuckDB quoting for domain/'s SQL builders, which may not import
- * quoting.ts: an identifier always double-quoted, each quote doubled, and a
- * string as Malloy's DuckDB dialect writes one. Pure.
+ * quoting.ts: an identifier and a string as Malloy's DuckDB dialect writes
+ * each. Pure.
  */
 
 import { getDialect } from "@malloydata/malloy";
 
-/** `name` as a DuckDB identifier. */
+/** `name` as a DuckDB identifier ({@link getDialect}'s `sqlQuoteIdentifier`). */
 export function duckdbIdent(name: string): string {
-   return `"${name.replace(/"/g, '""')}"`;
+   return getDialect("duckdb").sqlQuoteIdentifier(name);
 }
 
 /** `value` as a DuckDB string literal ({@link getDialect}'s `sqlLiteralString`). */
