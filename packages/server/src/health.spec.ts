@@ -371,6 +371,92 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(record).toBeLessThan(calls.indexOf("close"));
    });
 
+   it("writes a pending access record before it closes the store", async () => {
+      const { withAccessRecord } = await import("./service/access_record");
+      let settle: (outcome: {
+         storageReadUnavailable: "log_emptied";
+      }) => void = () => undefined;
+      await withAccessRecord(
+         { environment: "env", package: "pkg", adHoc: true },
+         undefined,
+         async (audit) => {
+            audit.storageRead = new Promise((resolve) => (settle = resolve));
+         },
+      );
+      // The read settles after the pool shuts down: only a shutdown that waits
+      // for the record before closing the store writes it first.
+      (logger.info as unknown as ReturnType<typeof spyOn>).mockImplementation(((
+         msg: string,
+      ) => {
+         calls.push(`info:${msg}`);
+         if (msg === "Package-load worker pool shut down") {
+            setTimeout(
+               () => settle({ storageReadUnavailable: "log_emptied" }),
+               20,
+            );
+         }
+         return logger;
+      }) as never);
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+
+      const record = calls.indexOf("info:Access record");
+      expect(record).toBeGreaterThanOrEqual(0);
+      expect(record).toBeLessThan(calls.indexOf("store"));
+   });
+
+   it("closes the store after the pool and the access records, before the logger", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+
+      const pool = calls.indexOf("info:Package-load worker pool shut down");
+      const store = calls.indexOf("store");
+      expect(pool).toBeGreaterThanOrEqual(0);
+      expect(store).toBeGreaterThan(pool);
+      expect(calls.slice(store + 1)).toEqual([
+         "info:Publisher's own database closed",
+         "close",
+         "exit:0",
+      ]);
+   });
+
+   it("exits when closing the store hangs past its bound, and says so", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: () => new Promise<void>(() => undefined),
+         timeoutMs: 20,
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith(
+         "Publisher's own database did not close in time; exiting without it",
+         expect.objectContaining({ code: "store_close_timeout" }),
+      );
+      expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
+   });
+
+   it("exits when closing the store fails, and says so", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            throw new Error("boom");
+         },
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith(
+         "Publisher's own database could not be closed; exiting without it",
+         expect.objectContaining({ code: "store_close_failed" }),
+      );
+      expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
+   });
+
    it("skips the wait when the graceful-close timeout is 0", async () => {
       const health = await freshHealth();
       await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);

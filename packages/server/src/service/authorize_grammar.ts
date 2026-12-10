@@ -561,6 +561,28 @@ export function assertAuthorizeGrammarTermsCoherent(
 }
 
 /**
+ * The givens a gate body's grammar terms read, deduped in first-seen order,
+ * on either route: `[]` for a sentinel, `undefined` when the body is not
+ * grammar text. Read from the parsed terms, so a `$NAME` inside a string
+ * literal or a backticked field name is not a given.
+ */
+export function grammarGivenNames(body: string): string[] | undefined {
+   const trimmed = body.trim();
+   const sentinel = trimmed.toLowerCase();
+   if (sentinel === "false" || sentinel === "true") return [];
+   try {
+      const { terms, compoundTokens } = splitTerms(trimmed);
+      if (compoundTokens.length > 0) return undefined;
+      const names = terms.map(
+         (term) => parseTerm("", trimmed, term, new Map()).given,
+      );
+      return [...new Set(names)];
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Parse and validate one note body against the grammar, throwing
  * {@link AuthorizeGrammarError} on any violation and returning the parsed
  * terms for the caller's struct-aware fan-out check.

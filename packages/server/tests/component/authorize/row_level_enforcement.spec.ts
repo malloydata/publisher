@@ -10,8 +10,8 @@
  * Most tests use the fixture's `buildGatedModel`: real compiled Malloy IR that
  * skips `Model.create`'s load-time validation, so a gate deliberately
  * unexpressible at the entry point under test reaches request time instead of
- * aborting the load. Tests that need `hasAuthorize()` / introspection go
- * through the real `Model.create`.
+ * aborting the load. Tests that need introspection go through the real
+ * `Model.create`.
  */
 import { unrecordedAudit } from "../../../src/service/access_record";
 import {
@@ -1488,12 +1488,8 @@ describe("row-level authorize — stored-table routing", () => {
       const duckdb = await seededDuckdb();
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-stored-"));
       try {
-         // Model.create (not buildGatedModel): the routing pre-check's cheap
-         // pre-filter (`hasAuthorize()`) reads `this.sources`, which only a
-         // real compile populates — buildGatedModel's harness constructs a
-         // `Model` with `sources` left `undefined`, which would make
-         // `hasAuthorize()` false regardless of the gate and defeat the very
-         // pre-check this test verifies.
+         // Model.create (not buildGatedModel), so `this.sources` is
+         // populated as it is on a real load.
          fs.writeFileSync(
             path.join(dir, "m.malloy"),
             `##! experimental.givens
@@ -1561,20 +1557,11 @@ source: X is duckdb.table('parent') extend {
       }
    });
 
-   it("CRITICAL — a row-level gated query does not route to a stored table when `this.sources` is unavailable (`hasAuthorize()` is not a safe gate for this decision)", async () => {
-      // `queryEntryPointHasRowLevelGate` used to short-circuit on
-      // `!this.hasAuthorize()`, which reads `this.sources` — populated only
-      // by a full `Model.create`/`fromSerialized` compile. `buildGatedModel`
-      // (this file's harness for exercising real compiled IR without that
-      // load-time probe — see the file header) leaves `sources` `undefined`,
-      // so `hasAuthorize()` returns false UNCONDITIONALLY here regardless of
-      // the gate actually on the model — exactly the gap the test above's
-      // comment warns `Model.create` avoids by populating `this.sources`.
-      // Nothing in the `Model` constructor's contract guarantees `sources`
-      // is always populated before a query can run, so a routing decision
-      // that depends on it is not sound. This test pins that the FIXED
-      // predictor still finds the gate by walking the compiled entry point
-      // directly, independent of `this.sources`.
+   it("CRITICAL — a row-level gated query does not route to a stored table when `this.sources` is unavailable (a presence check over `this.sources` is not a safe gate for this decision)", async () => {
+      // `buildGatedModel` leaves `this.sources` `undefined` (see the file
+      // header). Nothing guarantees `sources` is populated before a query
+      // runs, so the routing decision must find the gate by walking the
+      // compiled entry point, independent of `this.sources`.
       const { model, duckdb } = await buildGatedModel(`
 #(secure)
 given:
@@ -1589,10 +1576,8 @@ source: X is duckdb.table('parent') extend {
          env: {},
       });
       try {
-         // Confirms the premise: `hasAuthorize()` really is blind here, which
-         // is why the guard removed from `queryEntryPointHasRowLevelGate`
-         // could not be relied on to keep the routing pre-check sound.
-         expect(model.hasAuthorize()).toBe(false);
+         // Confirms the premise: `this.sources` is absent here.
+         expect(model.getSources()).toBeUndefined();
 
          // A stored binding for X that, if routed to, would answer with a
          // value ("999") the live, gate-filtered query could never produce.

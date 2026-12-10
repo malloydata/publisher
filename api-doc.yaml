@@ -12002,6 +12002,12 @@ components:
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
 
+            DUCKDB_STREAM_STALLED, on a 503 with `Retry-After: 5`, means a
+            DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`,
+            so its statement was interrupted and its connection serves the
+            next one. Retry it; if it repeats, a slow read is outlasting
+            that bound, which the operator can raise.
+
             EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
             the query reads an extract whose storage destination's catalog
             could not be read on this server just now, and no generation of
@@ -12320,7 +12326,7 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
@@ -12538,6 +12544,10 @@ components:
             positions land in the concatenated virtual file. "file" compiles
             the source AS that model, replacing its on-disk content for the
             check — validates an edit before saving, at true file coordinates.
+            It also runs the checks a load runs on each compiled model (a
+            retired route marker, a gated source read inside sql(), an
+            inherited gate the model cannot express), each refusal an error
+            worded as the load words it.
             "package" runs the same worker compiler and file selection as
             reload over every .malloy and .malloynb file, without swapping the
             result into the served package; with a source, importers compile
@@ -12559,7 +12569,13 @@ components:
             when the file names a materialization route or the package plans
             a table). The package's other warnings (storage, bound tables,
             explores, surface and discovery warnings, among others) are not
-            reported. Package diagnostics can name
+            reported, and neither scope runs the checks a load runs over the
+            whole package once it is built (a field outside a source's
+            #(carries), author SQL that is not one SELECT, a join inside a
+            query on an array): only a reload reports those. A source that
+            declares #(authorize) or #(access_filter) is refused with a 400 at
+            every scope; when the gate breaks the grammar the load enforces,
+            the 400 starts with the load's own refusal. Package diagnostics can name
             files hidden from discovery. No rows or SQL are returned, and
             caller-provided source remains subject to authorize gates.
             includeSql is not available at "package".

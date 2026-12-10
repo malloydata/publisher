@@ -165,6 +165,7 @@ warning.
 | `duckdb.bulkDeallocationFlushThreshold` | `PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD` | `--duckdb-bulk-deallocation-flush-threshold <value>` |  | `64MB` | DuckDB's `allocator_bulk_deallocation_flush_threshold`, as a flat DuckDB size (`64MB`), set on every DuckDB session Publisher opens through its session setup (admin loads and table PUTs, materialization builds, storage destinations and connection sessions) before its lock, and on the metadata store as an instance option. A package sandbox, which is locked as it opens with only the options `@malloydata/db-duckdb` passes, keeps DuckDB's default; it runs with the general thread pool, whose idle worker threads flush, and a flush from any other instance purges every arena in the process. When one release of DuckDB memory is larger than this, DuckDB hands the freed memory back to the operating system at once (`FlushAll`: it purges every allocator arena in the process and trims the system heap). **Why it matters:** on Linux DuckDB allocates through its bundled jemalloc, and `memory_limit` bounds only what DuckDB is holding, not what jemalloc keeps after DuckDB frees it. DuckDB returns that memory in three ways: its own worker threads flush when idle, this threshold, and jemalloc's background threads, which are off by default and switched off for the whole process whenever any DuckDB instance closes. A session that runs with one thread has no worker threads, so the first never happens, and DuckDB's default threshold of 512 MiB is rarely crossed by one release. Then every statement's freed hash tables stay resident and the process grows statement by statement past `memory_limit` until the kernel kills it, while DuckDB's own accounting (`duckdb_memory()`) stays under the limit. Measured with DuckDB 1.5.5 on Linux, a keyed replace of 8M rows into a 14M-row DuckLake table at `memory_limit` 2GB and one thread, in a 4 GiB container: at DuckDB's default 512 MiB and at 256MB the process was killed at 4 GiB (7.6 GiB when the container allowed it), and at 32MB, 64MB and 128MB it finished at 2.5 to 2.8 GiB in the same time, about 20 s (see [performance.md](performance.md#duckdb-memory-the-limit-and-the-process)). **Cost:** each flush is a system call that returns pages, which the next allocation faults back in; lower values flush more often, though from 32MB to 128MB the load's time did not change. macOS and Windows use the system allocator, where the setting has no effect. Validated at startup. |
 | `duckdb.storageReadStats` | `PUBLISHER_DUCKDB_STORAGE_READ_STATS` | `--duckdb-storage-read-stats`, `--no-duckdb-storage-read-stats` |  | `true` | Every query an extract answers gets a `storageRead` block in its access record (see [access-record.md](access-record.md#storageread)): the HTTP requests it made, the bytes they fetched, and the Parquet row groups and files it read. An extract's statements run on sessions of its storage destination, and each destination's DuckDB instance logs its HTTP requests and Parquet row-group reads to an in-memory log, turned on before the instance is locked. After each statement, its result goes back at once; then, before the session is handed on, one statement on that session reads the query's rows back, and empties the log when no other read is on the instance. **Cost**, measured over a 366-row-group Parquet file over HTTP: reading back and emptying took 2.6 to 4.1 ms after the response, which the next statement on that session waits for and the caller does not. A full scan making 367 requests showed no difference within noise. A selective query was about 2.5 ms slower with the log on, because DuckDB writes a log row for every row group a scan considers, skipped ones included: the cost grows with the table's row groups (about 7 µs each), not with what the query reads. The log is emptied once it holds 20,000 rows (about 20 MB) even under overlapping reads, and a query that held a session while that happened records `storageReadUnavailable: "log_emptied"` rather than a short count. The access record's log line waits at most 2 seconds for the read. **The log holds each request's URL and headers, so a signed request's credentials** (an S3 `Authorization` signature, a session token), in the instance's memory only, readable by no caller or author SQL (see access-record.md). Off, nothing is logged or read, and the access record carries no `storageRead`. An extract's build event carries `storedTable` (its files and bytes) whatever this setting says: it is one catalog query on the build's own session. Read when a destination's DuckDB instance opens: a change takes effect on the next instance (a restart, or a destination edit). |
 | `duckdb.tempDirectory` | `PUBLISHER_DUCKDB_TEMP_DIRECTORY` | `--duckdb-temp-directory <value>` |  | _unset_ | Where DuckDB spills. A materialization build overrides this with its own disposable working directory (unique per build, removed with the build); every other session and instance uses this. Unset leaves DuckDB's default of `.tmp` relative to the process working directory, whose default `max_temp_directory_size` is 90% of whatever filesystem that lands on — on a container with no ephemeral-storage limit, the node's shared disk. Created at startup if missing, since `SET temp_directory` accepts a path that does not exist and only fails at the first spill. Unlike the memory limit there is no `off` sentinel, because a directory named `off` is a legal path. An extract's build pushes its SQL to the origin warehouse and streams the result into the destination with nothing to spill. Local compute, and so spill, is the serve path. |
+| `duckdb.streamStallTimeoutMs` | `PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS` | `--duckdb-stream-stall-timeout-ms <n>` |  | `600000` (10 min) | A watchdog on every streamed DuckDB read: a raw SQL query, an extract build staging a DuckDB origin, a materialization build's read. When one fetch of the stream's next rows returns nothing for this long, the statement is interrupted through DuckDB's own interrupt, it fails with a 503 `DUCKDB_STREAM_STALLED` that a caller retries (a build reports it `retryable`), and its connection serves the next statement. **Why:** DuckDB 1.5.5 can spin forever inside a streaming fetch, holding the connection so every later statement on it queues behind; measured at about 2 in 12,000 streams of 300,000 rows under a 1-CPU quota, and none at 4 CPUs. **What it cannot end:** DuckDB reads the interrupt only in its simple stream buffer. A stream it serves through its batched buffer (an order-preserving plan whose sources support a batch index, on an instance with more than one thread, such as an extract's staged read at the default `duckdb.threads` on a host with several CPUs) does not end on the interrupt, so a stall there still holds the connection until DuckDB fixes it upstream. At one thread, the default on a one-CPU host, every stream uses the simple buffer. **What it times:** each fetch on its own, so a slow stream that keeps returning rows is never cut. A blocking step (a sort, an aggregate, a join's build) finishes when the statement starts, before any fetch; but the plan's last step, a scan and its filter, runs during the fetches, so a selective scan of a large remote table can go minutes between rows. That is why the default is generous. Bounded by time because DuckDB exposes no progress for a streaming result. Read at each fetch; an integer from 0 to 2147483647 (about 24.8 days, the longest timer the runtime keeps). |
 | `ducklake.rowGroupSizeBytes` | `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES` | `--ducklake-row-group-size-bytes <value>` |  | _unset_ | Bytes DuckLake buffers per Parquet row group before flushing, applied as a **catalog** option on each writable lake at attach. Unset issues nothing and leaves DuckLake's default of 122,880 ROWS. A DuckLake write buffers a whole row group per COLUMN, so its memory is driven by the table's width rather than its row count, and `PUBLISHER_DUCKDB_MEMORY_LIMIT` does not bound it — those buffers sit outside the buffer manager, so a low limit and a large row group OOM together. Measured on a 72-column, 5M-row write, sampling cgroup `memory.stat` anon: 2772 MiB at the default, 1530 MiB at `64MB`, 1006 MiB at `16MB`. Bytes rather than a row count because one row count cannot suit a 9-column and a 110-column table at once; the byte form derives rows-per-group from the data actually buffered, so it tracks width with nobody estimating it. Smaller is not free: more row groups cost Parquet metadata and read-side pruning quality, and the read cost has not been measured here. Requires `preserve_insertion_order=false`, which Publisher sets on the attaching session — DuckLake plans its copy parallel unconditionally and does not honour insertion order regardless (measured: 15 adjacent inversions per 1.5M rows with it on, 10 with it off), so the guarantee being waived is not one that was being provided. Written to `ducklake_metadata`, so it outlives the connection and is seen by every writer of that lake; skipped on a read-only attach. A catalog that refuses the option is logged and attaches anyway. Validated at startup. |
 | `ducklake.targetFileSizeBytes` | `PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES` | `--ducklake-target-file-size-bytes <value>` |  | _unset_ | Bytes DuckLake writes into one Parquet file before rotating to the next, applied as a **catalog** option on each writable lake at attach. Unset issues nothing and leaves DuckLake's own default of roughly 512MB. A separate term from `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, not a replacement: that bounds the per-column buffer _within_ a file, this bounds how much of the file stays resident. Writing to object storage, DuckDB copies each multipart part into a buffer it allocates itself and holds it until the file completes, so a file's bytes are resident however they are grouped inside it — and `PUBLISHER_DUCKDB_MEMORY_LIMIT` bounds neither, since both sit outside the buffer manager. The same write to a local path streams and shows none of this, so the cost is invisible to testing that does not target a cloud destination. Measured on a 72-column, 20M-row DuckLake write to GCS, all cells in one batch: 650 MiB at DuckLake's default, 550 MiB at `512MB`, 373 MiB at `256MB`, 262 MiB at `128MB`, 255 MiB at `64MB`. **Pick the largest value that clears your memory ceiling, not the smallest** — memory is the only axis where smaller wins and it stops improving below ~`128MB`, while write throughput, full-scan time and catalog size all get worse (a full scan measured 13.0s at `512MB` against 21.6s at `64MB`; the catalog holds one row per file per column, in a database every writer of that lake shares). Where sources carry a required equality filter, scan time is the least binding of the three: a selective lookup ran in 17–63 ms at every size tested. Unlike the row-group bound it does **not** require `preserve_insertion_order=false`, and the order the two are applied in does not matter. Written to `ducklake_metadata`, so it outlives the connection and is seen by every writer of that lake; skipped on a read-only attach. **Unsetting this variable does not revert it** — the last value written stays in the catalog; to change it back, run `CALL <lake>.set_option('target_file_size', '<value>')` against the catalog. A catalog that refuses the option is logged and attaches anyway. Validated at startup. |
 | `materialize.simulate` | `PUBLISHER_MATERIALIZE_SIMULATE` | `--materialize-simulate`, `--no-materialize-simulate` |  | `false` | Simulated materialization, an authoring mode for a local watch-mode server: it plans, simulates the build of, and serves through the real router every materialized source of the packages watch mode mounts in place, over tables that are never created, with rows coming back live: the path report, the summary, the `/status` digest, the access record and the metrics say `mode: simulated`, and each item's facts say what is exact, predicted or knowable only on the host. A stored source on a `publisher` proxy is planned, in an unversioned package, as the type of the host connection it stands for, with the host's stats. While it is on, the server makes no materialization write on any path. Every write route answers 409 `SIMULATION_ACTIVE`: creating a materialization (REST, the CLI and the scheduler), deleting one, dropping a materialized table, a storage destination's table drop and file cleanup, every admin catalog write, deleting or archiving a version, deleting a package that has versions, deleting an environment, changing watch mode at runtime, and binding a manifest (`PATCH …/packages/{pkg}` with a `manifestLocation`, `PUT …/versions/{v}/manifest`). The scheduler does not start and the reclaimer is skipped. No host manifest is bound and no table from this server's run store is rebound: a package or version with a `manifestLocation` serves live with a `simulation-manifest-bound` warning, and its manifest is never fetched. A storage destination entry of type `publisher` is accepted, but no lookup of a destination by name finds it and nothing queries through it. Startup fails (`PUBLISHER_INIT_FAILED`) with it on and `frozenConfig` on, or with no watched environment (`--watch-env`). A variable or flag only: a config file can travel between servers, so the file cannot turn it on. See [materialization.md](materialization.md#simulated-materialization). |
@@ -204,6 +205,10 @@ warning.
 | `retrieval.embedding.credentialFile` | `PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE` | `--retrieval-embedding-credential-file <value>` |  | _unset_ | Path to a JSON file that holds the embedding provider's credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file's modification time, size and inode at each embedding call and reads it again when one changed, so a file replaced by an atomic rename is always seen. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below. |
 | `retrieval.llm.credentialFile` | `PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE` | `--retrieval-llm-credential-file <value>` |  | _unset_ | Path to a JSON file that holds the retrieval LLM's credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Its modification time, size and inode are checked at each chat call, and it is read again when one changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below. |
 | `retrieval.llm.apiKey` | `PUBLISHER_RETRIEVAL_LLM_API_KEY` |  | `LLM_API_KEY` | _unset_ | API key for the chat model named by `retrieval.llm` in `publisher.config.json` (OpenAI, an OpenAI-compatible server, Anthropic or Google; not needed for `ollama` or `vertex`). Used for index-time keyphrases and source summaries. Unset with a keyed provider: every LLM feature is off and nothing errors. In `publisher.config.json` only as one `${VAR}` reference; never logged. See "Providers and the retrieval settings" below. |
+| `logs.enabled` | `PUBLISHER_LOGS_ENABLED` | `--logs-enabled`, `--no-logs-enabled` |  | `false` | Whether Publisher keeps its own events in the logs store: one row per query (the access record without `#(secure)` given values, the error as a code only), per MCP tool call (with its arguments, which hold what a user searched for; see `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED`), and per materialization build and run. The store is a DuckDB file, `publisher_data/logs/logs.duckdb` under the server root, served by the built-in `logs` environment. Off by default. On, anyone who can reach the server can read every environment's activity through that environment, over REST and over MCP, so turn it on only where every caller may see it, such as a server you run for yourself. Each event is also an OpenTelemetry log record, sent to a collector set with `OTEL_EXPORTER_OTLP_ENDPOINT` whether this is on or off. See [The logs store](local-state.md#the-logs-store). |
+| `logs.retentionDays` | `PUBLISHER_LOGS_RETENTION_DAYS` | `--logs-retention-days <n>` |  | `30` | How many days the logs store keeps Publisher's own tables (`server.*`). Older rows are deleted at startup and every six hours after. Tables in any other schema of the store are never touched. |
+| `logs.package.enabled` | `PUBLISHER_LOGS_PACKAGE_ENABLED` | `--logs-package-enabled`, `--no-logs-package-enabled` |  | `true` | Whether the built-in `logs` environment serves the bundled `logs` package, whose sources read the logs store. Off, the package is absent from REST and MCP, and events are still written. Turn it off on a server an agent answers questions against, so it cannot read what earlier queries asked. |
+| `logs.toolArguments.enabled` | `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED` | `--logs-tool-arguments-enabled`, `--no-logs-tool-arguments-enabled` |  | `true` | Whether a `server.tool_call` row keeps the call's arguments, cut at 16,000 characters. They hold what a user searched for (`get_context` search text and example values) and the Malloy an agent ran. Off, the column is null and the rest of the row is kept. Read only while `PUBLISHER_LOGS_ENABLED` is on: with the store off, a collector's `publisher.tool_call` records never carry arguments. |
 
 <!-- settings-reference:end -->
 
@@ -467,7 +472,7 @@ credentials, what may leave the machine and the spend ceilings are all in the op
 | `embedding.model`, `dimensions`, `baseUrl`, `projectId`, `location` | As for `llm`. `model` defaults to `text-embedding-3-small` for `openai` and is required for the other providers. `dimensions` is omitted from requests when unset.                                                                     |
 | `embedding.queryPrefix` / `documentPrefix`                          | Text put before a search query / before indexed text (default empty). `nomic-embed-text` wants `search_query: ` and `search_document: `. Changing `documentPrefix` re-embeds; changing `queryPrefix` does not.                         |
 | `dimensionValues.enabled`                                           | See "Dimension value search".                                                                                                                                                                                                          |
-| `dimensionValues.givens`                                            | See "Dimension value search".                                                                                                                                                                                                          |
+| `dimensionValues.givens`                                            | Local development only: givens passed to value-index reads. See "Narrowing the value index for local development".                                                                                                                     |
 
 **Keys.** Secrets are environment variables only, never file entries: `PUBLISHER_RETRIEVAL_LLM_API_KEY` for the chat
 model and `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` for the embedding model (they are separate because the two are often
@@ -838,8 +843,8 @@ combination of listed givens. A later build reuses it instead of reading again, 
 edit, a reload or a restart. A stored read is reused while it is less than 24 hours old and its source's
 compiled definition is unchanged, apart from docs and line positions. So editing a doc reads nothing.
 Changing anything else in a source (its table, a `where:`, a join, any field, a gate) reads that source's
-`#(index)` dimensions again, and other sources keep theirs. Listing one more report reads only that
-report. A source is read once for each combination of the listed givens it names, so a source that
+`#(index)` dimensions again, and other sources keep theirs. Listing one more given value reads only
+that value. A source is read once for each combination of the listed givens it names, so a source that
 names none is read once. A read is also redone when a connection is pointed at another database,
 account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from
 those of a package the config no longer lists.
@@ -850,12 +855,12 @@ those of a package the config no longer lists.
   in `retrieval.dimensionValues.givens` (below), and skipped otherwise, with a server log line that names
   the setting. That means every `#(access_filter)` term is `column = $GIVEN` over a scalar given, no
   given in the source's model is secure, and no source it joins has an `#(authorize)` or a secure given.
-  An example is `#(access_filter) report_id = $REPORT_ID`. Each listed report is read through the gate,
-  like any query for that report, and each value is stored with its report id. A search returns a value
-  only to a caller whose `givens` name that report, as hosted Credible does. A number given's report id
-  is compared as a number (`7` and `"7.0"` match); any other given's is compared as text (`"001"` and
-  `"1"` do not). Nothing reads every report at once: on a production model that is a scan of the whole
-  table, and the cap would keep values for almost none of the reports.
+  An example is `#(access_filter) report_id = $REPORT_ID`. Each listed value is read through the gate,
+  like any query that passes it, and each stored value is tagged with the given value it was read
+  with. A search returns a stored value only to a caller whose `givens` name that same given value, as
+  hosted Credible does. A number given is compared as a number (`7` and `"7.0"` match); any other given's is compared as text (`"001"` and
+  `"1"` do not). Nothing reads every given value at once: on a production model that is a scan of the whole
+  table, and the cap would keep values for almost none of them.
 - **A source with an `#(authorize)` lock**, under the same rules, is read with the givens you list, and
   its values are stored. A lock decides only whether a caller may query the source, never which rows,
   so at search time the lock is checked against the caller's `givens` with the same check a query runs.
@@ -864,18 +869,18 @@ those of a package the config no longer lists.
 - **Any other gated source** is never read at index time and its values are never embedded. When a
   `dimensional_value` target reaches one of its dimensions, because the target is scoped to it or because
   the search picked it by its name or doc, the values are read when asked, through the query path, with
-  the caller's givens. The same read answers for a report-gated source's dimension when the caller's
-  report is not listed.
+  the caller's givens. The same read answers for a source gated by `column = $GIVEN` when the caller's
+  given value is not listed.
   - `#(authorize)`: a caller whose givens do not pass gets no values from that source. The source still
     returns, with its dimensions and no `values`, and a warning says the values were withheld.
   - `#(access_filter)`: values come only from rows the filter admits. With no givens the gate cannot
     apply and the source is withheld.
 
   That read takes up to 2,000 values in no set order, so a rare value can be missed, and a dimension the
-  search did not pick is not read. For a report-gated source, listing the reports in
+  search did not pick is not read. For a source gated by `column = $GIVEN`, listing its values in
   `retrieval.dimensionValues.givens` is the reliable path.
 - `get_context` takes an optional `givens` argument, with the trust `execute_query`'s `givens` has: the
-  caller asserts them. It is read by this lookup, and it picks which report's stored values a search
+  caller asserts them. It is read by this lookup, and it picks which given value's stored values a search
   returns. See [authorize.md](authorize.md#security-model).
 
 A value search that pins no dimension says which gated sources it skipped.
@@ -886,23 +891,88 @@ package never carries.
 - `retrieval.dimensionValues.enabled` (default `true`): `false` reads no `#(index)` value when a
   package's index is built, whatever the package's `fcj.values` says. A `dimensional_value` target then
   answers with the "No index for target_type" warning.
-- `retrieval.dimensionValues.givens`: for local development against a large model. Per package, the
-  givens the index reads with, each one value or a list:
+- `retrieval.dimensionValues.givens`: for local development only. The givens the index reads with,
+  per package. See the next section.
 
-  ```json
+#### Narrowing the value index for local development
+
+`retrieval.dimensionValues.givens` is a local development tool. It decides what a local server's
+value index reads. Hosted Credible never reads it, and publishing a package never carries it, because
+it lives in the server's own `publisher.config.json`.
+
+**The rule.** The givens you list are passed to every value read. A source whose model filters on one
+of them is read with the value you listed, so its stored values come only from the matching rows. A
+source that never uses the given is read whole.
+
+Use it when:
+
+- **A source needs a given to be read at all**, because it is gated by one or filters on one with no
+  default. With nothing listed, its `#(index)` dimensions are skipped and value search finds nothing
+  there.
+- **A source is too large to read whole on every local build**, and a slice is enough to work against.
+
+**An example, with the bundled `storefront` package.** Its `data_app.malloy` declares
+`scoped_orders`, which filters `region ~ $REGION`. `REGION` defaults to every region. List one region:
+
+```json
+{
+  "environments": [ ... ],
   "retrieval": { "dimensionValues": { "givens": {
-    "campaigns": { "REPORT_ID": [1042, 1077] }
+    "storefront": { "REGION": "West" }
   } } }
-  ```
+}
+```
 
-  Each indexed dimension is then read once for each combination of the listed values (at most 50),
-  with that combination as its givens and up to the cap for each read. A source gated by
-  `column = $GIVEN` gets only the listed reports' values. A source that filters on a given with a plain
-  `where:` and no default, which cannot be read at all without one, is read too. Each model is sent
-  only the givens it declares. A read that needs a given nobody listed is skipped, and the server log
-  names the given and this setting. Every read counts against the build's 5-minute budget above, so
-  list only the reports you are working on: on one production model, two reports took 160 seconds.
-  Changing the setting takes a restart. It is not a way to limit what hosted Credible indexes.
+After a restart, the index reads `scoped_orders` for the West only. `storefront.malloy`'s
+`order_items` does not use `REGION`, so it is still read whole:
+
+| `dimensional_value` search | scoped to `scoped_orders` | scoped to `order_items` |
+| -------------------------- | ------------------------- | ----------------------- |
+| `Denver` (a West city)     | found                     | found                   |
+| `Miami` (a South city)     | not found                 | found                   |
+
+**To narrow a source the model does not filter**, add the filter to the model first: declare a given
+with a default that keeps every row, and filter on it.
+
+```malloy
+##! experimental.givens
+given: REGION :: filter<string> is f''
+
+source: scoped_orders is order_items extend {
+  where: region ~ $REGION
+}
+```
+
+The default matters. The filter applies to every query, not only to the index, so a given with no
+default makes every query that does not pass it fail. With `f''`, a caller who passes nothing sees
+every row, and only your local index reads the slice you listed.
+
+**Each value can be one value or a list.** `{ "REGION": ["West", "South"] }` reads each listed value
+separately and keeps the values from both. Several givens are read in every combination of their
+values, at most 50 combinations per package.
+
+**What each kind of source does with a listed given:**
+
+| The source's model                                     | Nothing listed                     | A value listed                                                 |
+| ------------------------------------------------------ | ---------------------------------- | -------------------------------------------------------------- |
+| Does not use the given                                 | read whole                         | read whole                                                     |
+| Filters on it with `where:`, given has a default       | read with the default              | read with the listed value; every caller sees the values       |
+| Filters on it with `where:`, given has no default      | skipped; the server log says why  | read with the listed value; every caller sees the values       |
+| Gated by `#(access_filter) column = $GIVEN`            | skipped; the server log says why   | read through the gate; a caller sees a value only when its `givens` name the same given value |
+| Locked with `#(authorize)`                             | skipped                            | read with the listed givens; the lock is checked again for each caller |
+
+The [Access](#dimension-value-search) list above has the full rules for gated sources.
+
+**Things that catch people:**
+
+- **Write the value the way the data stores it.** A value that matches no rows reads nothing, and
+  nothing warns you. If the column holds `Colorado`, the value `CO` indexes no values for that source.
+- **Changing the setting takes a restart.** `--init` is not needed. A restart reads only what
+  changed: one more listed value reads only that value.
+- **The first search after a restart can come back empty** while the index builds. Search again after
+  a few seconds.
+- **Every read counts against the build's 5-minute budget.** List only the values you are working on.
+  On one large production model, two values of one given took 160 seconds to read.
 
 ## Semantic ranking for `search_database_schema`
 
@@ -994,6 +1064,7 @@ Under the same `publisher` meter, with bounded labels.
 | `publisher_duckdb_refusals_total{reason}`                                        | Counter            | Answers refused because of a lost or replaced instance, or a connection whose own setup crashes DuckDB, over REST and MCP, by the `reason` code the caller got: `CONNECTION_REPLACING` (a replaced instance, or a lost DuckLake catalog), `CONNECTION_UNRECOVERABLE`, `CONNECTION_SETUP_CRASHED` or `STORE_UNRECOVERABLE`. |
 | `publisher_interrupted_run_sweep_failures_total`                                 | Counter            | Sweeps of interrupted or lease-expired materialization runs that threw: at startup, and on the periodic tick. The server keeps running, logging the error, and the next tick tries again. |
 | `publisher_mcp_row_limit_hits_total`                                             | Counter            | `execute_query` answers that landed on the server's default row limit, so the agent saw a sample.                                      |
+| `publisher_store_opens_total{previous_close}`                                    | Counter            | Opens of `publisher.db` by how the previous process left it: `none` (a new store), `no_wal` (no write-ahead log beside it: a store that was closed, or a copy that took `publisher.db` without the log it still needed, which look the same), `unclean` (its write-ahead log still there: a crash, a SIGKILL, or a shutdown that did not reach the close). Every label is seeded at 0. An `unclean` open after a planned restart means shutdown is not reaching the close. |
 
 Materialization, serving from stored tables and the router have their own table, under
 [Materialization metrics](#materialization-metrics).
@@ -1045,6 +1116,12 @@ MCP tool call is a `publisher.mcp.tool` span carrying `mcp.tool.name` and `mcp.t
 run is a `publisher.materialization.build` span (package, build id, and `publisher.materialization.run_mode`, `auto` or `orchestrated`; `publisher.materialization.mode` before 0.19), with one
 `publisher.materialization.build_source` span per persist source it builds. They nest under the HTTP
 spans auto-instrumentation creates.
+
+Each query, MCP tool call, materialization build and run is also an OpenTelemetry log record on the
+`publisher.events` logger (`publisher.query`, `publisher.tool_call`, `publisher.build`,
+`publisher.build_run`), carrying the span it was written in. With `OTEL_EXPORTER_OTLP_ENDPOINT` set,
+a collector receives them; with `PUBLISHER_LOGS_ENABLED` on, the same records are written to the
+[logs store](local-state.md#the-logs-store). With neither, no span or record leaves the process.
 
 ### HTTP requests
 

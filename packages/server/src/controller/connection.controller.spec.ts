@@ -40,7 +40,12 @@ import {
 } from "./connection.controller";
 import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
-import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
+import {
+   driverValue,
+   failingSnowflake,
+   fakeSnowflake,
+   snowflakeServerError,
+} from "../test_helpers/fake_snowflake";
 import type { ConnectionAdmin } from "../service/environment_ports";
 
 /**
@@ -2479,6 +2484,180 @@ describe("ConnectionController on a database that cannot be reached", () => {
    });
 });
 
+describe("ConnectionController on a Snowflake object the role cannot see", () => {
+   // A real Malloy Snowflake driver whose every statement fails the way
+   // Snowflake answers a role without USAGE on the schema: code 002003,
+   // which it also sends for an object that is absent. The warehouse answered
+   // and the connection is fine, so none of these is a 5xx: a 5xx counts
+   // against the router's error budget, and a caller retrying the lookup
+   // pages on-call.
+   afterEach(() => sinon.restore());
+
+   type Home = { database?: string; schema?: string };
+
+   /**
+    * `updatedTo`, when given, replaces the connection's config as the
+    * statement fails, as a connection update does while the connection it
+    * retires is still running.
+    */
+   function controllerOnSnowflake(
+      snowflakeConnection: Home = { database: "SALES_DB" },
+      updatedTo?: Home,
+   ): ConnectionController {
+      const apiConnection = {
+         name: "warehouse",
+         type: "snowflake",
+         snowflakeConnection,
+      };
+      const snowflake = failingSnowflake(() => {
+         if (updatedTo) apiConnection.snowflakeConnection = updatedTo;
+         return snowflakeServerError(
+            "002003",
+            "02000",
+            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+         );
+      });
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: sinon.stub(),
+            getApiConnection: () => apiConnection,
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      const internals = controller as unknown as {
+         getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+         getApiConnectionForLookup: (...args: unknown[]) => unknown;
+      };
+      sinon
+         .stub(internals, "getMalloyConnection")
+         .resolves(snowflake as unknown as Connection);
+      sinon.stub(internals, "getApiConnectionForLookup").returns(apiConnection);
+      return controller;
+   }
+
+   const routes: [string, (c: ConnectionController) => Promise<unknown>][] = [
+      [
+         "the table lookup",
+         (c: ConnectionController) =>
+            c.getTable(
+               "env",
+               "warehouse",
+               "SALES_DB.FINANCE",
+               "SALES_DB.FINANCE.ORDERS",
+            ),
+      ],
+      [
+         "a table listing",
+         (c: ConnectionController) =>
+            c.listTables("env", "warehouse", "SALES_DB.FINANCE"),
+      ],
+      [
+         "a table's stats",
+         (c: ConnectionController) =>
+            c.getTableStats(
+               "env",
+               "warehouse",
+               "SALES_DB.FINANCE",
+               "SALES_DB.FINANCE.ORDERS",
+            ),
+      ],
+      [
+         "a SQL source",
+         (c: ConnectionController) =>
+            c.getConnectionSqlSource(
+               "env",
+               "warehouse",
+               "SELECT * FROM SALES_DB.FINANCE.ORDERS",
+            ),
+      ],
+      [
+         "a SQL query",
+         (c: ConnectionController) =>
+            c.getConnectionQueryData(
+               "env",
+               "warehouse",
+               "SELECT * FROM SALES_DB.FINANCE.ORDERS",
+               "",
+               undefined,
+               undefined,
+               undefined,
+               {},
+            ),
+      ],
+      [
+         "a temporary table",
+         (c: ConnectionController) =>
+            c.getConnectionTemporaryTable(
+               "env",
+               "warehouse",
+               "SELECT * FROM SALES_DB.FINANCE.ORDERS",
+               undefined,
+               undefined,
+               {},
+            ),
+      ],
+   ];
+
+   it.each(routes)(
+      "answers %s 404 TABLE_NOT_FOUND, not a 5xx",
+      async (_label, call) => {
+         const error = await call(controllerOnSnowflake()).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBeInstanceOf(TableNotFoundError);
+         expect(internalErrorToHttpError(error as Error).json).toEqual({
+            code: 404,
+            message:
+               "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+            reason: "TABLE_NOT_FOUND",
+         });
+      },
+   );
+
+   it.each(routes)(
+      "answers %s with a 5xx when Snowflake names the connection's own schema",
+      async (_label, call) => {
+         // The schema every request on this connection reads: a revoked grant
+         // or a dropped schema is an outage, which must page, not a 404. Each
+         // route keeps the 5xx it answered before Snowflake was classified
+         // (502, or 500 on the listing and stats routes). Configured in lower
+         // case, as unquoted names often are.
+         const error = await call(
+            controllerOnSnowflake({ database: "sales_db", schema: "finance" }),
+         ).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).not.toBeInstanceOf(TableNotFoundError);
+         expect(
+            internalErrorToHttpError(error as Error).status,
+         ).toBeGreaterThanOrEqual(500);
+      },
+   );
+
+   it.each(routes)(
+      "answers %s with a 5xx when its own schema fails after an update moved the connection elsewhere",
+      async (_label, call) => {
+         // The statement ran on SALES_DB.FINANCE, so losing it is still that
+         // connection's outage, whatever the config says by the time it fails.
+         const error = await call(
+            controllerOnSnowflake(
+               { database: "SALES_DB", schema: "FINANCE" },
+               { database: "OTHER_DB", schema: "OTHER" },
+            ),
+         ).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).not.toBeInstanceOf(TableNotFoundError);
+         expect(
+            internalErrorToHttpError(error as Error).status,
+         ).toBeGreaterThanOrEqual(500);
+      },
+   );
+});
+
 /**
  * The per-package "duckdb" lookup. A router that cached which worker serves a
  * package version re-resolves on a 404 and retries; a 400 sends it back to the
@@ -2691,6 +2870,12 @@ describe("ConnectionController getTable DuckLake paths", () => {
    it("leaves a path already naming the catalog as it is", async () => {
       expect(await describedPath("lake", "lake.main.orders")).toBe(
          '"lake"."main"."orders"',
+      );
+   });
+
+   it("prefixes a schema whose name only begins with the catalog's", async () => {
+      expect(await describedPath("lakehouse", "lakehouse.orders")).toBe(
+         '"lake"."lakehouse"."orders"',
       );
    });
 });

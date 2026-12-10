@@ -20,12 +20,12 @@
  * themselves; here it is one source with three model paths.
  */
 
+import { parseSourceID } from "../../service/source_id";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { createHash } from "crypto";
 import { isIndexNote, marksSecure } from "../../service/annotation_reader";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
-import { splitSourceId } from "../../service/source_id";
 import { forEachFieldPath } from "../../service/governance/ir/array_query";
 import {
    collectRecordMembers,
@@ -593,20 +593,19 @@ function unservedCopies(args: {
 } {
    const { modelPaths, sources, hasNode, cap } = args;
    const keyOfId = (id: string | undefined) => {
-      const parsed = splitSourceId(id);
+      const parsed = parseSourceID(id);
       const at = parsed ? modelPathOfUrl(parsed.url, modelPaths) : undefined;
       return parsed && at !== undefined
-         ? sourceKeyOf(parsed.source, at)
+         ? sourceKeyOf(parsed.name, at)
          : undefined;
    };
    const isDropped = (id: string | undefined) => {
-      const parsed = splitSourceId(id);
+      const parsed = parseSourceID(id);
       const at = parsed ? modelPathOfUrl(parsed.url, modelPaths) : undefined;
       return (
          parsed !== undefined &&
          at !== undefined &&
-         (args.droppedSources?.has(sourceContextKey(at, parsed.source)) ??
-            false)
+         (args.droppedSources?.has(sourceContextKey(at, parsed.name)) ?? false)
       );
    };
    interface Found {
@@ -809,20 +808,20 @@ export function buildCatalog(input: CatalogInput): Catalog {
          modelByPath.get(modelPath)?.modelDef,
          name,
       );
-      const id = splitSourceId(compiled?.sourceID);
+      const id = parseSourceID(compiled?.sourceID);
       const definedIn =
-         (id && id.source === name
+         (id && id.name === name
             ? modelPathOfUrl(id.url, modelPaths)
             : undefined) ?? modelPath;
       // The parent is keyed the way the source is: by the file that defines
       // it, or, when that file is not published (an index.malloy package),
       // by the file serving it here. A key no source has records no edge.
-      const parent = splitSourceId(compiled?.extends);
+      const parent = parseSourceID(compiled?.extends);
       return {
          definedIn,
          extendsKey: parent
             ? sourceKeyOf(
-                 parent.source,
+                 parent.name,
                  modelPathOfUrl(parent.url, modelPaths) ?? modelPath,
               )
             : undefined,
@@ -1074,12 +1073,12 @@ export function buildCatalog(input: CatalogInput): Catalog {
          const joinIds = joinSourceIds(compiled?.fields);
          for (const key of sources.get(sourceKey)?.fields ?? []) {
             const node = nodes.get(key)!;
-            const id = splitSourceId(
+            const id = parseSourceID(
                node.joinPath ? joinIds.get(node.joinPath) : undefined,
             );
             const at = id ? modelPathOfUrl(id.url, modelPaths) : undefined;
             const joined =
-               id && at !== undefined ? sourceKeyOf(id.source, at) : undefined;
+               id && at !== undefined ? sourceKeyOf(id.name, at) : undefined;
             if (joined && sources.has(joined) && joined !== sourceKey) {
                node.joinedSourceKey = joined;
             }

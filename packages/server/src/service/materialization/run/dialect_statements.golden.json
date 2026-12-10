@@ -1320,36 +1320,36 @@
     ]
   },
   "DatabaseTier.drop.hostile": {
-    "duckdb": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ],
-    "postgres": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ],
-    "standardsql": [
-      "DROP TABLE IF EXISTS `s\\`c\\\\`.`Or\"d\\`ers__m1`"
-    ],
-    "snowflake": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ],
-    "databricks": [
-      "DROP TABLE IF EXISTS `s``c\\`.`Or\"d``ers__m1`"
-    ],
-    "trino": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ],
-    "presto": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ],
-    "mysql": [
-      "DROP TABLE IF EXISTS `s``c\\`.`Or\"d``ers__m1`"
-    ],
-    "sqlserver": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ],
-    "unknown_dialect": [
-      "DROP TABLE IF EXISTS \"s`c\\\".\"Or\"\"d`ers__m1\""
-    ]
+    "duckdb": {
+      "refused": "duckdb cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "postgres": {
+      "refused": "postgres cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "standardsql": {
+      "refused": "standardsql cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "snowflake": {
+      "refused": "snowflake cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "databricks": {
+      "refused": "databricks cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "trino": {
+      "refused": "trino cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "presto": {
+      "refused": "presto cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "mysql": {
+      "refused": "mysql cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "sqlserver": {
+      "refused": "sqlserver cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    },
+    "unknown_dialect": {
+      "refused": "unknown_dialect cannot quote the identifier \"s`c\\\\.Or\\\"d`ers__m1\": it is not a table path the dialect can read and quote"
+    }
   },
   "capturedNativeSchema.one": {
     "duckdb": [

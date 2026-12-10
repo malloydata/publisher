@@ -641,6 +641,7 @@ source: visits is duckdb.sql("""select 7 as cid, {'source': 'google', 'city': 'D
             listModels: async () => [{ path: "m.malloy" }],
             getModel: (p: string) => (p === "m.malloy" ? model : undefined),
             getVersionId: () => undefined,
+            getDeclaredQueryMetadata: () => undefined,
          };
          const store = fakeOf<PackageLookup>({
             getEnvironment: async () => ({

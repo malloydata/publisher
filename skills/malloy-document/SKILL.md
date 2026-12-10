@@ -40,6 +40,8 @@ measure:
   revenue is sum(total)
 ```
 
+**A description longer than one line is one block.** Open it with `#|(doc)` on its own line, put the text on the lines after it, and close it with `|#` on its own line, just above the field. Malloy attaches the whole block as one description. Do not stack several `#(doc)` lines. A short description stays a one-line `#(doc)`.
+
 **One annotation per line.** After `#(index)` (or any tag route), the rest of the line is read as tag properties, and a `#` starts a comment, so `#(index) #(doc) "…"` documents nothing. Publisher fails the load on it: put `#(doc)` on its own line.
 
 ### `#(index)`: values for value search
@@ -52,6 +54,23 @@ dimension:
   #(doc) City the store is in
   store_city is city
 ```
+
+A local server reads each `#(index)` dimension's values when it builds its index, and keeps at most 5,000 per dimension, the most frequent. Check a tag worked with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds.
+
+**When the local index cannot read a source, or should read less of it (local development only).** Givens listed in the server's `publisher.config.json` are passed to every value read:
+
+```json
+"retrieval": { "dimensionValues": { "givens": {
+  "storefront": { "REGION": ["West"] }
+} } }
+```
+
+A source whose model filters on a listed given is read with that value, so its values come only from the matching rows. A source that does not use the given is read whole. Reach for it in two cases:
+
+- A source is gated by a given (`#(access_filter) report_id = $REPORT_ID`) or filters on one with no default. With nothing listed, the index skips it and the server log names the setting to add.
+- A source is too large to read on every local build. If its model does not filter on a given yet, add one with a default that keeps every row (`given: REGION :: filter<string> is f''` and `where: region ~ $REGION`), so queries that pass nothing still see every row. Then list the slice you want.
+
+Write each value the way the data stores it: a value that matches no rows indexes nothing, with no warning. The setting takes a restart, never ships with a package, and hosted Credible ignores it. Full rules: docs/configuration.md, "Narrowing the value index for local development".
 
 ### Writing Doc Strings for Retrieval
 
@@ -83,9 +102,11 @@ A `#(doc)` must let a reader tell a **measured fact** from a **choice someone ma
 #(doc) Popularity band: Hit (70+), Popular (40-69), Moderate (15-39), Obscure (<15)
 
 // RIGHT - the choice is visible and auditable
-#(doc) Popularity band: Hit (70+), Popular (40-69), Moderate (15-39), Obscure (<15).
-#(doc) 70 follows the source dataset's own high-popularity cutoff; 40 and 15 are
-#(doc) working boundaries for this model, not settled by the data.
+#|(doc)
+Popularity band: Hit (70+), Popular (40-69), Moderate (15-39), Obscure (<15).
+70 follows the source dataset's own high-popularity cutoff; 40 and 15 are
+working boundaries for this model, not settled by the data.
+|#
 ```
 
 These are governed models: a threshold nobody confirmed is an assumption, and an unlabeled assumption reads as a fact to everyone downstream, including the agents that answer questions from these docs. The hedge in the `#(doc)` is the artifact-time record; the "Flag Ambiguous Descriptions" table below is the conversation-time surface for getting them confirmed, and `modeling-notes.md`'s "Open decisions" section (see `skill:malloy-modeling`) is where they wait for a subject-matter expert.
