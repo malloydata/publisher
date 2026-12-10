@@ -125,6 +125,7 @@ import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
 import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { authorSqlInventory } from "../service/author_sql_inventory";
+import { physicalTableReads } from "../service/physical_table_reads";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -1305,6 +1306,7 @@ async function compileMalloyModel(
       governsAccess: governsAccess(modelDef),
       annotationFindings: [...modelAnnotationFindings(modelDef)],
       authorSql: authorSqlInventory(modelDef),
+      physicalTableReads: physicalTableReads(modelDef),
    };
 }
 
@@ -1589,6 +1591,7 @@ async function compileNotebookModel(
          ? [...modelAnnotationFindings(modelDef, { notebook: true })]
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
 }
 
