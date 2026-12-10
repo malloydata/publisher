@@ -1,0 +1,73 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * At most 50 unproven stored answers are kept per wiring of the package's
+ * models for the `materialization-answer-unproven` warning. The ones past
+ * the cap are not dropped silently: the first is logged, and the next wiring
+ * logs how many were dropped.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as sinon from "sinon";
+import { logger } from "../../logger";
+import type { UnprovenAnswerReport } from "./domain/leg_decline";
+import { PackageMaterialization } from "./package_materialization";
+
+type Report = (modelPath: string, report: UnprovenAnswerReport) => void;
+
+function facade(): { m: PackageMaterialization; report: () => Report } {
+   let report: Report | undefined;
+   const m = new PackageMaterialization({
+      packageName: () => "pkg",
+      versionId: () => undefined,
+      metadata: () => ({}) as never,
+      models: () => new Map(),
+      modelPolicy: () =>
+         ({
+            setServingResolvers: (r: { reportUnprovenAnswer: Report }) => {
+               report = r.reportUnprovenAnswer;
+            },
+         }) as never,
+      packagePath: () => "/pkg",
+      malloyConfig: () => ({}) as never,
+      connection: async () => ({}) as never,
+      buildPlanPackage: {} as never,
+      publishedSurface: () => undefined,
+   });
+   return { m, report: () => report! };
+}
+
+describe("the unproven-answer cap", () => {
+   let warn: sinon.SinonStub;
+   beforeEach(() => {
+      warn = sinon.stub(logger, "warn");
+   });
+   afterEach(() => {
+      warn.restore();
+   });
+   const capLines = () =>
+      warn
+         .getCalls()
+         .filter((c) => String(c.args[0]).includes("per-reload cap"))
+         .map((c) => c.args[1] as Record<string, unknown>);
+
+   it("logs the first report past the cap, and the count dropped at the next wiring", () => {
+      const { m, report } = facade();
+      m.wireServingResolvers();
+      for (let i = 0; i < 53; i++) {
+         report()("m.malloy", { leg: "rollup", sourceName: `s${i}` });
+      }
+      // A repeat of a kept one is not a drop.
+      report()("m.malloy", { leg: "rollup", sourceName: "s0" });
+      expect(capLines()).toEqual([{ packageName: "pkg", cap: 50 }]);
+      m.wireServingResolvers();
+      expect(capLines()).toEqual([
+         { packageName: "pkg", cap: 50 },
+         { packageName: "pkg", cap: 50, dropped: 3 },
+      ]);
+      // The count starts again.
+      m.wireServingResolvers();
+      expect(capLines()).toHaveLength(2);
+   });
+});

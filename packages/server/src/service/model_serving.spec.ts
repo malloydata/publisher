@@ -431,6 +431,49 @@ describe("the query pipeline over a fake leg list", () => {
       }
    });
 
+   it("govern: the unproven-answer report names the source as the caller queried it, never the compiled name", async () => {
+      const fake = host([]);
+      const reports: unknown[] = [];
+      // Under a renamed export (`import { orders is internal_orders }`) the
+      // compiled run target can carry the declared name the package does
+      // not publish.
+      const s = stages({
+         ...fake.host,
+         governor: {
+            ...(fake.host.governor as object),
+            resolveAuthorizeSourceFromRunnable: async () => "internal_orders",
+            govern: async (_r: unknown, target: { runnable: unknown }) => {
+               if (target.runnable !== prepared.liveRunnable) {
+                  throw AccessDeniedError.forSource("orders");
+               }
+               return {
+                  runnable: target.runnable,
+                  decision: { grafts: [], enforced: [] },
+               };
+            },
+         },
+         reportUnprovenAnswer: (r: unknown) => reports.push(r),
+      } as unknown as ModelServingHost);
+      const routedAnswer = (): Answer => ({
+         leg: "rollup",
+         considered: [{ kind: "rollup", outcome: "used" }],
+         answer: answer({ rollupMember: "orders__rollup_0" }),
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      });
+      for (const request of [
+         { query: "run: orders -> { aggregate: n }" },
+         { query: undefined, sourceName: "orders", queryName: "by_day" },
+      ]) {
+         await s.govern(ctxOf(request), admitted, prepared, routedAnswer());
+      }
+      expect(reports).toEqual([
+         { leg: "rollup", sourceName: "orders" },
+         { leg: "rollup", sourceName: "orders" },
+      ]);
+   });
+
    it("govern: a bypass request whose routed answer is unproven, answered live, writes one bypass audit line", async () => {
       const fake = host([]);
       const auditLines: unknown[] = [];

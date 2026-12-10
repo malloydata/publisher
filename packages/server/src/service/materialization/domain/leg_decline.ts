@@ -252,6 +252,10 @@ export class LegDecline extends Error {
  */
 export interface UnprovenAnswerReport {
    readonly leg: Leg;
+   /**
+    * The name the caller queried the source by (an export's, under a renamed
+    * export), never the declared name it resolves to: `/status` shows it.
+    */
    readonly sourceName: string;
 }
 

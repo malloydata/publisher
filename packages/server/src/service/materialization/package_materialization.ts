@@ -28,6 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { logger } from "../../logger";
 import { parseSourceID } from "../source_id";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
@@ -191,6 +192,8 @@ export class PackageMaterialization {
     * package's models are wired again (a reload). In memory.
     */
    private unprovenAnswers = new Map<string, UnprovenAnswer>();
+   /** Reports {@link noteUnprovenAnswer} dropped past the cap since the last wiring. */
+   private droppedUnprovenAnswers = 0;
    /**
     * A host owns this version's binding: a manifest it named bound, or its
     * instructed run committed (see Environment.isHostOwned). Never cleared:
@@ -502,7 +505,18 @@ export class PackageMaterialization {
     * models (a reload) start with no unproven answer reported.
     */
    wireServingResolvers(): void {
+      if (this.droppedUnprovenAnswers > 0) {
+         logger.warn(
+            "Unproven stored answers went unreported past the per-reload cap",
+            {
+               packageName: this.owner.packageName(),
+               cap: MAX_UNPROVEN_ANSWERS,
+               dropped: this.droppedUnprovenAnswers,
+            },
+         );
+      }
       this.unprovenAnswers.clear();
+      this.droppedUnprovenAnswers = 0;
       this.owner.modelPolicy().setServingResolvers({
          snapshot: () => this.binding.servedSnapshot(),
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
@@ -523,10 +537,20 @@ export class PackageMaterialization {
       report: UnprovenAnswerReport,
    ): void {
       const key = JSON.stringify([modelPath, report.leg, report.sourceName]);
-      if (
-         this.unprovenAnswers.has(key) ||
-         this.unprovenAnswers.size >= MAX_UNPROVEN_ANSWERS
-      ) {
+      if (this.unprovenAnswers.has(key)) return;
+      if (this.unprovenAnswers.size >= MAX_UNPROVEN_ANSWERS) {
+         // Counted, and logged at the first drop and again when the models
+         // are wired next, with the total.
+         this.droppedUnprovenAnswers++;
+         if (this.droppedUnprovenAnswers === 1) {
+            logger.warn(
+               "Unproven stored answers reached the per-reload cap; further ones are not reported on /status",
+               {
+                  packageName: this.owner.packageName(),
+                  cap: MAX_UNPROVEN_ANSWERS,
+               },
+            );
+         }
          return;
       }
       this.unprovenAnswers.set(key, { modelPath, ...report });

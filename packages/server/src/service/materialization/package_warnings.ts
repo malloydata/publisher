@@ -790,7 +790,7 @@ export interface UnprovenAnswer {
    readonly modelPath: string;
    /** The leg that answered: `rollup`, `served`, `view` or `query`. */
    readonly leg: string;
-   /** The source the query read. */
+   /** The source as the caller queried it, never a declared name the package does not publish. */
    readonly sourceName: string;
 }
 

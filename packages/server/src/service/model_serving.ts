@@ -173,6 +173,7 @@ import {
    runStatementCount,
 } from "./model_query_compile";
 import { quotedIdentifier } from "./malloy_text";
+import { extractRunTargetSourceName } from "./query_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
@@ -1107,6 +1108,12 @@ export class ModelServing {
     * (the leg answered what governance cannot prove), never a routing
     * outcome, so it is logged as an error, counted, and reported to the
     * package, which warns of it.
+    *
+    * The package's warning, which `/status` shows, names the source as the
+    * caller queried it: the request's source, or its text's run target, or
+    * its named query. Never the compiled source, which under a renamed
+    * export is the declared name the package does not publish. The server
+    * log keeps the compiled name too.
     */
    private reportUnproven(
       ctx: QueryContext,
@@ -1114,14 +1121,19 @@ export class ModelServing {
       governed: Governed,
       err: AccessDeniedError,
    ): void {
-      const sourceName =
-         governed.compiledSource ?? ctx.request.sourceName ?? "unknown";
+      const queriedAs =
+         ctx.request.sourceName ??
+         extractRunTargetSourceName(ctx.request.query) ??
+         ctx.request.queryName ??
+         "unknown";
+      const sourceName = governed.compiledSource ?? queriedAs;
       logger.error(
          "Governance refused a stored answer it allows live; the query is answered live, under live's own checks",
          {
             package: this.host.packageName,
             modelPath: this.host.modelPath,
             source: sourceName,
+            queriedAs,
             leg: answer.leg,
             ...(answer.answer.rollupMember
                ? { rollup: answer.answer.rollupMember }
@@ -1135,7 +1147,10 @@ export class ModelServing {
          },
       );
       if (ctx.mode !== "simulated") recordAnswerUnproven(answer.leg);
-      this.host.reportUnprovenAnswer?.({ leg: answer.leg, sourceName });
+      this.host.reportUnprovenAnswer?.({
+         leg: answer.leg,
+         sourceName: queriedAs,
+      });
    }
 
    /**
