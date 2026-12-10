@@ -76,15 +76,18 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # A pull request into the default branch is reviewed when it opens ready or is marked
-  # ready, and again on every push, without pausing. (With `auto_incremental_review:
-  # false` CodeRabbit reviews only the first open, so a pull request opened as a draft
-  # and marked ready later was never reviewed.)
+  # A pull request into the default branch is reviewed once, when it opens ready or is
+  # marked ready, and then pauses: a later push is not reviewed until a person comments
+  # `@coderabbitai review` (one more review) or `@coderabbitai resume` (review again,
+  # pausing after the next reviewed commit). Reviewing every push turned each fix for a
+  # finding into another round. (With `auto_incremental_review: false` CodeRabbit
+  # reviews only the first open, so a pull request opened as a draft and marked ready
+  # later was never reviewed; the pause keeps that case covered.)
   auto_review:
     enabled: true
     drafts: false
     auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 0
+    auto_pause_after_reviewed_commits: 1
 
   # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
   # the whole review with "Consumption pre-merge execution is not available yet". The
