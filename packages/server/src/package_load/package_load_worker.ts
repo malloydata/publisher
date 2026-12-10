@@ -178,6 +178,7 @@ import {
    type ColumnReadOptions,
 } from "../service/governance/ir/column_reads";
 import { buildContract } from "../service/inputs/contract";
+import { ContractSchemas } from "../service/inputs/contract_schemas";
 import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
@@ -372,6 +373,8 @@ class ProxyConnection {
    private readonly refresh: SchemaRefresh | undefined;
    /** The job's input capture, when it captures a contract (see JobInputs). */
    private readonly inputs: JobInputs | undefined;
+   /** The version's stored contract, which answers the reads it holds (see ContractSchemas). */
+   private readonly contract: ContractSchemas | undefined;
 
    constructor(
       metadata: ConnectionMetadata,
@@ -379,8 +382,10 @@ class ProxyConnection {
       environmentScope: string,
       refresh?: SchemaRefresh,
       inputs?: JobInputs,
+      contract?: ContractSchemas,
    ) {
       this.inputs = inputs;
+      this.contract = contract;
       this.name = metadata.name;
       this.dialectName = metadata.dialectName;
       this.digest = metadata.digest;
@@ -408,9 +413,33 @@ class ProxyConnection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
-      const answer = await this.fetchTables(tables, options);
-      this.inputs?.recordTables(this.name, tables, answer.schemas);
-      return answer;
+      // A read the version's contract holds is answered from it, never
+      // fetched; any other read is fetched live, as before.
+      const fromContract = this.contract?.answerTables(
+         this.name,
+         this.dialectName,
+         tables,
+      );
+      const live = fromContract
+         ? Object.fromEntries(
+              Object.entries(tables).filter(
+                 ([key]) =>
+                    !(key in fromContract.schemas) &&
+                    !(key in fromContract.errors),
+              ),
+           )
+         : tables;
+      const answer =
+         Object.keys(live).length > 0
+            ? await this.fetchTables(live, options)
+            : { schemas: {}, errors: {} };
+      this.inputs?.recordTables(this.name, live, answer.schemas);
+      return fromContract
+         ? {
+              schemas: { ...answer.schemas, ...fromContract.schemas },
+              errors: { ...answer.errors, ...fromContract.errors },
+           }
+         : answer;
    }
 
    private async fetchTables(
@@ -571,6 +600,8 @@ class ProxyConnection {
       | { structDef: SQLSourceDef; error?: undefined }
       | { error: string; structDef?: undefined }
    > {
+      const fromContract = this.contract?.answerSql(this.name, sentence);
+      if (fromContract) return { structDef: fromContract };
       const answer = await this.fetchSql(sentence, options);
       if (answer.structDef) this.inputs?.recordSql(this.name, answer.structDef);
       return answer;
@@ -822,6 +853,7 @@ function buildWorkerMalloyConfig(
    >,
    refresh?: SchemaRefresh,
    inputs?: JobInputs,
+   contract?: ContractSchemas,
 ): MalloyConfig {
    const proxies = new Map<string, ProxyConnection>();
    const inflight = new Map<string, Promise<ProxyConnection>>();
@@ -857,6 +889,7 @@ function buildWorkerMalloyConfig(
                         job.environmentName,
                         refresh,
                         inputs,
+                        contract,
                      ),
                      response.metadata.connectionType,
                      {
@@ -1770,7 +1803,14 @@ async function loadPackage(
          ? { timestamp: job.refreshTimestamp, refetched: new Set() }
          : undefined;
    const jobInputs = job.inputs?.capture ? new JobInputs() : undefined;
-   const malloyConfig = buildWorkerMalloyConfig(job, refresh, jobInputs);
+   const malloyConfig = buildWorkerMalloyConfig(
+      job,
+      refresh,
+      jobInputs,
+      job.inputs?.contract
+         ? new ContractSchemas(job.inputs.contract)
+         : undefined,
+   );
 
    const replacementMatchedExisting = job.replacement
       ? modelPaths.includes(job.replacement.modelPath)

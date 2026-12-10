@@ -1996,7 +1996,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
             // A published version's inferred contract, captured from what
             // this compile reads (docs/inputs.md, §2).
-            ...(capture ? { inputs: { capture: true } } : {}),
+            ...(capture
+               ? { inputs: { capture: true } }
+               : inputs?.contract
+                 ? // Compiled against its stored contract (docs/inputs.md, §8).
+                   { inputs: { contract: inputs.contract } }
+                 : {}),
             adoptExtracts: true,
          }),
       );

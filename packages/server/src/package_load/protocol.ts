@@ -141,6 +141,12 @@ export interface LoadInputsRequest {
     * and return it (`LoadPackageResult.inputs.contract`).
     */
    capture?: boolean;
+   /**
+    * The version's stored contract, in the machine form: every table and
+    * `.sql()` read it holds compiles against it, never a live schema fetch
+    * (docs/inputs.md, §8).
+    */
+   contract?: VersionContract;
 }
 
 /** What a load returns about a version's input contracts. */
