@@ -98,7 +98,7 @@ class FakeEval:
             label = flag("--label")
             if label in self.no_run:
                 return self.rc_for.get(label, 3), ""
-            d = self.work / "runs" / label
+            d = pathlib.Path(flag("--out")) if flag("--out") else self.work / "runs" / label
             d.mkdir(parents=True, exist_ok=True)
             vs = self.verdicts.get(label, self.default)
             sl = flag("--slice")
@@ -131,7 +131,7 @@ class FakeEval:
             return 0, ""
         if words[:2] == ["EVAL", "query-replay"]:
             label = flag("--label")
-            d = self.work / "runs" / label
+            d = pathlib.Path(flag("--out")) if flag("--out") else self.work / "runs" / label
             d.mkdir(parents=True, exist_ok=True)
             # query_replay's argparse keeps the last --package; no flag is the set's [model] package.
             pkg = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--package"]
@@ -5383,6 +5383,24 @@ class JudgeCheckTest(Base):
         self.R("judge-check", "--again")
         self.assertEqual(len(self.checked), 2)
 
+    def test_its_spend_counts_toward_the_run(self):
+        self.checked = []
+
+        def costed(words, env_file, capture=False):
+            rc, out = self.fake_check(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "check_judge.py"]:
+                out_ = pathlib.Path(words[words.index("--out") + 1])
+                out_.write_text(json.dumps({**json.loads(out_.read_text()), "costUsd": 1.25}))
+            return rc, out
+        record.call = costed
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                        "--workdir", str(self.work)])
+        before = record.spent_usd(a, record.State.load(self.out))
+        self.R("judge-check")
+        self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 1.25)
+
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.refused("judge-check")
@@ -5473,6 +5491,14 @@ class SetAuditBeginTest(Base):
         self.assertIn("--skip-set-audit", msg)
         self.assertEqual(self.audit_rows(), [])
 
+    def test_a_refused_or_print_only_begin_leaves_no_lock(self):
+        self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
+                    {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
+        self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+        self.assertEqual(self.R("begin", "--resume", "261210000000_aaaaaa", "--print-queries")[0], 0)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
     def test_a_reason_runs_anyway_and_is_stored(self):
         self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
                     {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
@@ -5520,6 +5546,18 @@ class SetAuditBeginTest(Base):
         self.assertIn("set up for lexical search; the previous run searched semantic", self.err)
         [row] = self.audit_rows()
         self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
+
+    def test_the_search_mode_is_read_from_the_model_servers_index(self):
+        import serve
+        record.configured_retrieval = self._mode
+        self.cfg.write_text(self.cfg.read_text() + '[model]\nport = 4984\nenvironment = "e"\npackage = "p"\n')
+        old = serve.read_index
+        serve.read_index = lambda port, env, pkg: {"status": "ready"}
+        try:
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set)])
+            self.assertEqual(record.configured_retrieval(a), "semantic")
+        finally:
+            serve.read_index = old
 
 
 class RefusalMessageTest(unittest.TestCase):

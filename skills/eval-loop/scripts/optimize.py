@@ -91,6 +91,14 @@ class Run:
         except record.Refused as exc:
             return str(exc)
 
+    def try_R_code(self, verb: str, *argv: str) -> str | None:
+        """try_R, with a nonzero exit also returned as text."""
+        try:
+            rc = self.R(verb, *argv)
+        except record.Refused as exc:
+            return str(exc)
+        return f"exit {rc}" if rc else None
+
     def st(self) -> record.State:
         return record.State.load(self.a.out)
 
@@ -115,13 +123,27 @@ def set_size(a) -> int:
     return record.count_lines(a.set_dir / "cases.jsonl")
 
 
+# R measure exits 3 when the eval stopped for the turn, and 1 when the run
+# came back incomplete: either way the side is not measured, and the next R
+# measure runs it again. A check tries each side at most this many times.
+MEASURE_TRIES = 2
+
+
 def check(run: Run, *select: str) -> dict:
     """R measure twice and R check: one check. INVALID only for voided
-    answers is recovered; another INVALID is measured again once."""
+    answers is recovered; another INVALID is measured again once. Only a
+    VALID check is returned: an unverified one (its flips could not all be
+    classified) stops, since nothing it measured can be decided on."""
     for attempt in (1, 2):
         run.afford(set_size(run.a), 2, "a check")
-        for _ in range(2):
-            run.R("measure", *select)
+        measured = tries = 0
+        while measured < 2 and tries < 2 * MEASURE_TRIES:
+            tries += 1
+            rc = run.R("measure", *select)
+            if rc == 0:
+                measured += 1
+            else:
+                run.say(f"R measure exited {rc}: that side is measured again")
         run.R("check")
         st = run.st()
         ck = st["checks"][str(st["check_n"])]
@@ -129,8 +151,12 @@ def check(run: Run, *select: str) -> dict:
             run.try_R("check", "--recover")
             st = run.st()
             ck = st["checks"][str(st["check_n"])]
-        if ck["verdict"] != "INVALID":
+        if ck["verdict"] == "VALID":
             return ck
+        if ck["verdict"] != "INVALID":
+            raise Stop(EXIT_DONE, "check_unverified",
+                       f"check {st['check_n']} is {ck['verdict']} ({', '.join(ck.get('failed') or [])}): "
+                       f"its flips could not all be classified, so it cannot be decided on")
         run.say(f"check {st['check_n']} INVALID ({', '.join(ck.get('failed') or [])})"
                 + ("; measuring it again" if attempt == 1 else ""))
     raise Stop(EXIT_DONE, "check_invalid", "the check was INVALID twice: the harness failed, not the model")
@@ -210,16 +236,45 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         refused = run.try_R("candidate", *argv)
         if refused:
             run.say(f"candidate not opened: {refused.splitlines()[0][:200]}")
+            restore_base(run, None, base_tree)
             continue
         cid = run.st().open_candidate()[1]["id"]
         try:
             check(run)
         except Stop as stop:
-            if stop.reason != "check_invalid":
+            if stop.reason not in ("check_invalid", "check_unverified"):
                 raise
             run.R("reject", "--reason", "other", "--note", str(stop))
+            restore_base(run, cid, base_tree)
             continue
-        run.say(f"{cid}: {decide(run, cid)}")
+        last = decide(run, cid)
+        run.say(f"{cid}: {last}")
+        if last != "kept":
+            restore_base(run, cid, base_tree)
+
+
+def restore_base(run: Run, cid: str | None, base_tree: str | None) -> None:
+    """Put the model back as it was before the conductor's edit, which was not
+    kept ("Revert on reject"), so the next candidate starts from the base. R
+    decide does this itself only when it served the reruns; with none, the
+    edited files were left in place. A restore that fails stops the run: the
+    next check would measure the rejected edit as the base."""
+    st = run.st()
+    c = next((x for x in st.cands().values() if x["id"] == cid), None) if cid else None
+    if c is not None and record.serve_command(run.ns):
+        ok = c.get("serving") == "baseline" or record.serve_model(run.ns, st, c, "baseline")
+    elif base_tree:
+        if record.snapshot_tree(run.ns) == base_tree:
+            return  # already the base: R decide served it, or the conductor undid its edit
+        ok = record.write_tree(run.ns, base_tree)
+        if ok:
+            record.reload_target(run.ns, st)
+    else:
+        return  # nothing recorded to restore from: no [model] repo, no serve command
+    if not ok:
+        raise Stop(EXIT_REFUSED, "blocked", f"{cid or 'the edit'} was not kept, and the model's files could not be "
+                                            f"put back to its base; fix that before another candidate")
+    run.say(f"{cid or 'the edit'}: not kept, so the model is back to its base")
 
 
 def notes(a) -> list[str]:
@@ -234,23 +289,26 @@ def confirm(run: Run) -> None:
         run.R("decide")
 
 
-def finish(run: Run, status: str, reason: str) -> None:
+def finish(run: Run, status: str, reason: str) -> Stop | None:
     """End the step, push the rows, build the recording. Each is tried; a
-    refusal is said, never hidden."""
+    refusal or a failed exit is said, never hidden. Returns the safety stop
+    R end raised (a held-out key read), which the run's exit then reports."""
+    breach = None
     if run.st().get("step"):
         try:
             refused = run.try_R("end", *(["--status", status, "--reason", reason] if reason else []))
         except Stop as stop:  # a key read: R end records it on the step and refuses, as it should
-            refused = str(stop)
+            refused, breach = str(stop), stop
         if refused:
             run.say(f"R end: {refused.splitlines()[0][:200]}")
     for verb, argv in (("push", []), ("publish-recording", (["--package", str(run.a.package)] if run.a.package else [])
                                       + (["--recording"] if run.a.recording else []))):
         if verb == "publish-recording" and not (run.a.package or os.environ.get("OPTIMIZE_PUBLISH")):
             continue
-        refused = run.try_R(verb, *argv)
+        refused = run.try_R_code(verb, *argv)
         if refused:
             run.say(f"R {verb}: {refused.splitlines()[0][:200]}")
+    return breach
 
 
 def optimize(a) -> int:
@@ -266,6 +324,9 @@ def optimize(a) -> int:
     except Stop as stop:
         print(f"optimize: could not start: {stop}", file=sys.stderr)
         return EXIT_SAFETY
+    except record.Refused as exc:
+        print(f"optimize: could not start: {exc}", file=sys.stderr)
+        return EXIT_CANNOT
     st = run.st()
     st.update(optimize=True, budget_usd=a.budget_usd)
     st.save()
@@ -276,8 +337,10 @@ def optimize(a) -> int:
         why_gate = judge_check(run)
         st = run.st()
         ck = st["checks"][str(st["baseline_check"])]
-        run.R("exec", "--", "EVAL", "diagnose", "--set", str(a.set_dir), "--run", ck["a"][0],
-              "--compare-run", ck["b"][0], "--both-arms")
+        # The runs by path: a bare name is looked up in eval.toml's workdir,
+        # which is not this run's when --workdir names another.
+        run.R("exec", "--", "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(record.run_dir(run.ns, ck["a"][0])),
+              "--compare-run", str(record.run_dir(run.ns, ck["b"][0])), "--both-arms")
         candidates(run, why_gate)
         confirm(run)
     except Stop as stop:
@@ -287,7 +350,9 @@ def optimize(a) -> int:
         # A refusal no step here knows how to clear: said, and the run ends.
         code, reason, status = EXIT_REFUSED, "refused", "stopped"
         run.say(f"stopped on a refusal: {exc}")
-    finish(run, status, reason if status == "stopped" else "")
+    breach = finish(run, status, reason if status == "stopped" else "")
+    if breach is not None:
+        code, reason = breach.code, breach.reason
     st = run.st()
     summary = {"workflow": st.get("workflow"), "exit": code, "reason": reason or None,
                "spent_usd": record.spent_usd(run.ns, st),
