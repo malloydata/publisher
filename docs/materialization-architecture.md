@@ -4,13 +4,17 @@
 > table Publisher builds goes through, and points at where each is defined today. It records one
 > principle the maintainers hold, and lists where today's code departs from it as open findings. It
 > invents no design: what is not cited is open.
+>
+> Here a **contract** is an API shape between Publisher and a host or a client (a plan entry, an
+> instruction, a run, a manifest, a status, a serve verdict), not a table's input, output or column
+> contract ([inputs §1](inputs.md#1-the-rule-and-its-terms)).
 
 ## The principle
 
 Every built table uses the same plan entry, instruction, run, manifest, status, scheduler, and
 ownership and reclaim. That holds for a `#(materialize)` source, view or named query, a `#(rollup)`,
 an `#(extract)` generation, an `#(index)`, the v1 `#@ persist`, and ingest (proposed) once it lands.
-Anything kind-specific in one of those contracts is a finding, to be removed or justified.
+Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified.
 
 A review of this page is invited from the author of the ingest (dlt) design, whose tables would be
 the next kind to go through these contracts.
