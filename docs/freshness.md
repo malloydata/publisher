@@ -168,8 +168,8 @@ Options:
 (b) allow both: the cron is the trigger, and the window and bound are the tolerance;
 (c) allow both only with a bound (`freshness.max`), so a cron that stops firing is noticed.
 
-**Decision 6 (decided, with two sub-points open): `freshness.fallback="live"` survives for
-warehouse-backed stored tables.** Within the window a source answers from its table; past the
+**Decision 6 (decided): `freshness.fallback="live"` survives for warehouse-backed stored
+tables, and `refuse` opts out.** Within the window a source answers from its table; past the
 window and within the bound, from its table marked stale. When no stored table satisfies the
 contract (none built, past its bound, or failing its check), a warehouse-backed source
 (`#(materialize)`, a rollup, `#@ persist`) under `live` answers live on the warehouse if its
@@ -178,10 +178,12 @@ refused, since it has no warehouse to fall back to. A rollup falls to its base s
 follows the same rule. During a dbt run, past the bound, a warehouse-backed source under `live`
 answers live, marked `upstream_rebuilding`, since the answer may mix old and new relations; an
 extract or ingest source is refused ([inputs §5](inputs.md#5-serving-and-refusal),
-[S6 and S7](dbt-roadmap.md#the-open-source-primitives)). Still open, for the maintainers:
-(i) whether a warehouse-backed source can opt out of the live fallback with a value such as
-`refuse`, for an author whose live query is too costly;
-(ii) whether the default stays `live`.
+[S6 and S7](dbt-roadmap.md#the-open-source-primitives)). The default stays `live`. A
+warehouse-backed source opts out with `freshness.fallback="refuse"`, for an author whose live query
+is too costly: when no stored table satisfies its contract it answers `409 SOURCE_REFUSED` instead
+of running live. `refuse` changes only that case; within the bound the table still answers, marked
+stale past the window. `refuse` is a new value, its name signed off; the retired `fail` stays
+retired.
 
 **Decision 7 (open, for the maintainers): a reader fresher than its input** (rule 2). Today
 [materialization](materialization.md#freshness-a-window-and-a-fallback), "A table is never fresher

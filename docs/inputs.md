@@ -465,8 +465,10 @@ when the broken binding is upstream, the input a build reads:
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound, or
   failing its check), what answers depends on where the data lives:
   - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
-    `freshness.fallback` is `live` answers live on the warehouse, provided its upstream is healthy.
-    If the upstream is broken (it fails its own contract), the source is refused;
+    `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
+    upstream is healthy. If the upstream is broken (it fails its own contract), the source is
+    refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
+    too much, it is refused, `409 SOURCE_REFUSED`, instead of running live;
   - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
     back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
@@ -477,8 +479,8 @@ when the broken binding is upstream, the input a build reads:
   the bound the last good table answers; past it, a warehouse-backed source under `live` answers
   live, marked `upstream_rebuilding`, and an extract or ingest source is refused.
 
-Whether a warehouse-backed source can opt out of the live fallback, and whether `live` stays the
-default, are open ([freshness](freshness.md), Decision 6).
+`refuse` changes only the case where no stored table satisfies the contract: within the bound,
+the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
 
 This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
 no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
@@ -490,7 +492,7 @@ carries `{handle, provider, …}` in one shape.
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
 table and extract generation. At that instant it removes the stored table's binding, with
 `load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
-upstream is healthy; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
+upstream is healthy, and is refused under `refuse`; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
 `load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
 binding record, so no replica answers differently and nothing is retried on another replica.
 Staleness stays separate: past the window and within the bound, the table still serves, marked
