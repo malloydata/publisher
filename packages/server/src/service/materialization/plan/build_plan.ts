@@ -2349,6 +2349,8 @@ export function deriveBuildPlan(
       | "tableFolds"
       | "upstreamSchemas"
       | "servedThroughFreshness"
+      | "persistedViews"
+      | "persistedQueries"
    > & { addresses: PlanAddresses },
    packageMaterialization?: WirePackageMaterialization | null,
    verdicts: ReadonlyMap<string, TableVerdict> = planVerdicts(compiled),
@@ -2399,6 +2401,7 @@ export function deriveBuildPlan(
             planAddressOf(compiled, sourceID),
             packageMaterialization,
             compiled.upstreamSchemas,
+            authorNameOfPlanned(compiled, sourceID),
          );
       } catch (err) {
          // Reported, so a host does not read the source's absence as its
@@ -2463,10 +2466,12 @@ function wireSourceOf(
    sourceEntityId: string,
    packageMaterialization: WirePackageMaterialization | null | undefined,
    upstreamSchemaReadings: UpstreamSchemaReadings | undefined,
+   authorName?: string,
 ): WirePersistSourcePlan {
    const { source, rollup, modelPath } = table;
    return {
       name: source.name,
+      ...(authorName !== undefined ? { authorName } : {}),
       sourceID: source.sourceID,
       connectionName: source.connectionName,
       dialect: source.dialectName,
@@ -2503,6 +2508,21 @@ function wireSourceOf(
       // (extracts are bound at load, not yet planned), so none is marked.
       ...neverLiveField(false),
    };
+}
+
+/**
+ * The name a planned persisted view's or named query's author wrote, as a
+ * refusal names it (`persistedResultSubject`): `<source> -> <view>` for a
+ * view, the query's name for a query; undefined for any other source, and
+ * for a view whose names the plan does not hold.
+ */
+function authorNameOfPlanned(
+   compiled: Pick<CompiledBuildPlan, "persistedViews" | "persistedQueries">,
+   sourceID: string,
+): string | undefined {
+   const view = compiled.persistedViews?.[sourceID];
+   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   return compiled.persistedQueries?.[sourceID]?.queryName;
 }
 
 /** The plan's `upstreamSchemas` for one source; {} when it folds none. */

@@ -9,3 +9,5 @@ A view or named query declared with `#(materialize)` and refused at load warned 
 It now warns `materialize-view-not-built` or `materialize-query-not-built`, as [docs/materialization.md](docs/materialization.md) documents. The message names the author's object, "view 'v1' of source 'tq'" or "query 'q1'", and gives the fix in the spelling the author wrote. A view or query declared with `#@ persist` keeps its `persist-view-not-built` / `persist-query-not-built` code and wording.
 
 **What to do:** if you match the old `persist-view-not-built` or `persist-query-not-built` code for a `#(materialize)` view or query, match `materialize-view-not-built` or `materialize-query-not-built` instead.
+
+**[feature] The build plan names a persisted view's or named query's author-facing name.** A `PersistSourcePlan` entry that is a view's or named query's generated build source (`tq__v1__view`, `q1__query`) now carries `authorName`: `tq -> v1` for a view and `q1` for a query, under either spelling, so a host can show the name the author wrote. It is absent for every other entry. This is additive.
