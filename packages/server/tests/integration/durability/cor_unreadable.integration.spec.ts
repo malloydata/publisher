@@ -193,7 +193,7 @@ describe.skipIf(process.platform === "win32")(
                const line = (outcome as { line: string }).line;
                expect(line).toMatch(damage.reason);
                expect(line).toContain("DuckDB cannot read it");
-               expect(line).toContain("To recover: restore a backup");
+               expect(line).toContain("To recover: restore the whole backup set");
 
                const status = await get(server, "/api/v0/status");
                expect(status.status).toBe(200);

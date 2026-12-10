@@ -276,27 +276,31 @@ describe("setting the store aside", () => {
       expect(moved.moved).toContain("publisher.db");
    });
 
-   it("does not report a completed move as refused when an older set-aside cannot be removed", async () => {
-      writeStore();
-      const first = await setAside("2026-12-08T10:00:00Z");
-      // An older set-aside whose contents cannot be removed.
-      const stuck = path.join(first.dir, "publisher_data");
-      fs.chmodSync(stuck, 0o500);
-      writeStore();
-      try {
-         const second = await setAside("2026-12-08T11:00:00Z");
+   // Mode 0500 does not stop root from removing it, so the failure this needs only happens unprivileged.
+   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "does not report a completed move as refused when an older set-aside cannot be removed",
+      async () => {
+         writeStore();
+         const first = await setAside("2026-12-08T10:00:00Z");
+         // An older set-aside whose contents cannot be removed.
+         const stuck = path.join(first.dir, "publisher_data");
+         fs.chmodSync(stuck, 0o500);
+         writeStore();
+         try {
+            const second = await setAside("2026-12-08T11:00:00Z");
 
-         expect(second.moved).toContain("publisher.db");
-         expect(fs.existsSync(path.join(second.dir, "publisher.db"))).toBe(
-            true,
-         );
-         expect(
-            fs.existsSync(path.join(unusableRoot(), SET_ASIDE_JOURNAL)),
-         ).toBe(false);
-      } finally {
-         fs.chmodSync(stuck, 0o700);
-      }
-   });
+            expect(second.moved).toContain("publisher.db");
+            expect(fs.existsSync(path.join(second.dir, "publisher.db"))).toBe(
+               true,
+            );
+            expect(
+               fs.existsSync(path.join(unusableRoot(), SET_ASIDE_JOURNAL)),
+            ).toBe(false);
+         } finally {
+            fs.chmodSync(stuck, 0o700);
+         }
+      },
+   );
 
    describe("a set-aside a boot started and did not finish", () => {
       function interruptedAfterTheDatabase(): string {
@@ -430,7 +434,7 @@ describe("what a boot that cannot use its store tells the operator", () => {
    it("unreadable: a backup, recreate, or moving the files; not --initialize-storage, which must open the store", () => {
       const remedy = unusableStoreRemedy("unreadable", "refuse");
       expect(remedy).toContain(
-         "restore a backup of publisher.db taken together with its .wal",
+         "restore the whole backup set, taken together at the same path",
       );
       expect(remedy).toContain("store.onUnusable=recreate");
       expect(remedy).toContain(

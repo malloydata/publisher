@@ -217,7 +217,11 @@ async function moveEntry(from: string, to: string): Promise<void> {
    } catch (error) {
       // From another filesystem (publisher_data on its own volume): copy, then remove.
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-      await fs.promises.cp(from, to, { recursive: true });
+      // Links as written: a relative link keeps pointing inside the copy.
+      await fs.promises.cp(from, to, {
+         recursive: true,
+         verbatimSymlinks: true,
+      });
       await fs.promises.rm(from, { recursive: true, force: true });
    }
 }
@@ -517,7 +521,7 @@ export function unusableStoreRemedy(
          break;
       case "unreadable":
          options.push(
-            "restore a backup of publisher.db taken together with its .wal",
+            "restore the whole backup set, taken together at the same path (publisher.db, its .wal and publisher_data/)",
          );
          if (mode === "refuse") options.push(RECREATE);
          options.push(
