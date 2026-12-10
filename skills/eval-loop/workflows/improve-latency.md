@@ -46,7 +46,11 @@ effect is measured by a confirm replay over the built tables.
    `<set>/eval.toml` under `[performance]` (`freshness_hours`, `tail_ms`,
    a `[performance.domain.<source>]` per domain that differs,
    `max_build_ms_per_day`; reference/query-performance.md). Say which you
-   used. Set `serving` to where your host builds tables, and `source_bytes` for
+   used. Set `objective = "latency"` there too: this loop's goal is lower
+   latency, and only that objective names its lead option `fastest`. Under
+   the default (`targets`), when no option meets every domain's targets the
+   simulator prints only `closest`, and `R candidate --option fastest`
+   names nothing. Set `serving` to where your host builds tables, and `source_bytes` for
    each source whose size the catalog reports, so stored size is known.
 3. **Loop**, usually at most 3 candidates (`R candidate --max-tries N --why
    "..."` goes past):
@@ -90,14 +94,16 @@ effect is measured by a confirm replay over the built tables.
       `materialization.schedule` cannot be combined with sources that declare
       freshness. Never write `storage=`: it is retired, and a host refuses
       a version that adds it. **Before a `#(rollup)`, follow the source's
-      `where:`.** When the source, or a source it is built from, inherits a
-      `where:` from a base declared in another file, add a bare `import` of
-      that file to the target's model path (set.json `targetModelPath`,
-      usually `index.malloy`) in the same edit, unexported. Without it,
-      Publisher refuses every query routed to the rollup (403
-      `INHERITED_FILTER_UNVERIFIED`), and no dry run shows it: the
-      `malloy-materialization` skill's Gotchas. The import is the one edit
-      here that is not an annotation. An option that stores a table where `serving`
+      `where:`.** When the source, or a source it is built from (an
+      `extend`, or a query of it), inherits a `where:` from a base declared
+      in another file, add a bare `import` of that file to the target's model
+      path (set.json `targetModelPath`, usually `index.malloy`) in the same
+      edit, unexported. Without it, Publisher refuses every query routed to
+      the rollup (403 `INHERITED_FILTER_UNVERIFIED`), and no dry run shows
+      it. `simulate` predicts it and prints the line to add
+      (`inherited_filter_unverified`); the `malloy-materialization` skill's
+      Gotchas explain it. The import is the one edit here that is not an
+      annotation. An option that stores a table where `serving`
       does not allow is rejected: `R reject --reason serving_rule`. Never add,
       split or restructure a source; if only a shape change would help (an
       extract of a source written on a table), say so in the reply as a
@@ -170,13 +176,34 @@ effect is measured by a confirm replay over the built tables.
         `R measure`, and compare the two replays.
       - `answers_changed`: name each query and its error or changed rows,
         and whether the edit or Publisher owns it. A query that failed is
-        not a wrong answer: read its error first. A 403 with `reason:
-        INHERITED_FILTER_UNVERIFIED` is Publisher refusing the table, not the
-        table changing a row. Add the import step 4 names, open a new
-        candidate with the same tables (`R candidate --option fastest`),
-        build, and confirm again. Do not drop the tables for it. `confirmed`: write up the
-        measured numbers beside the forecast, and set the simulator's read
-        speeds from them (`../reference/latency-concepts.md`).
+        not a wrong answer: read its error first; `R` names the cause. A 403
+        with `reason: INHERITED_FILTER_UNVERIFIED` and
+        `unresolved_declaration` is Publisher refusing the table, not the
+        table changing a row: add the import step 4 names, open a new
+        candidate with the same option, build, and confirm again. Do not
+        drop the tables for it. Its other reasons (`redefined_field`,
+        `unrecorded_join` and the rest) are not fixed by an import: report
+        them as Publisher's (`malloy-source-unreachable`).
+      - `confirmed`: write up the measured numbers beside the forecast. Then
+        calibrate the simulator from this replay, so the next forecast uses
+        this machine's read speeds: `R exec -- EVAL simulate --set <set>
+        --check <the simulation> --against <this confirm replay>` writes
+        `simulations/<the simulation>/check-<replay>.json`, with what it
+        measured for `table_read_ms` and the stored-copy read speeds. Pass
+        that file to every later `simulate` with `--calibrate <file>`, or
+        copy its values into `[performance]` in eval.toml. A replay taken at
+        other server settings (another `PUBLISHER_DUCKDB_THREADS`, another
+        machine) calibrates for those settings only: say which.
+      - **Under load.** The replay sends one query at a time, so it cannot
+        show queueing. On one package, Publisher's DuckDB queries run one
+        after another, so a dashboard whose tiles open together waits for
+        its slowest live tiles whatever the stored ones save, and past
+        `PUBLISHER_QUERY_MAX_CONCURRENT` (32) further queries are refused
+        503. When the workload has a surface many people open at once, run
+        `python3 <eval-loop>/scripts/surface_load.py --set <set> --queries
+        <workload.jsonl> --surface <name> --users 1,4` on the base and on the
+        candidate, and report time to last tile beside the replay's
+        numbers.
       Then go to 4.
 4. **Propose it.** The candidate is now proposed (`predicted`, or measured
    in step 7). A candidate refused in step 7 is not proposed: say why and go

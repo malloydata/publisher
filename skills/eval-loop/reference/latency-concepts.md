@@ -44,7 +44,14 @@ table may be built. It is not yours to change.
    many different fields for one grain: write `#(materialize)` on the source
    as it is written. It needs no rewrite.
 3. One view or named query, called as written, takes most of the time: write
-   `#@ persist` on that view or query.
+   `#(materialize)` on that view or query (`#@ persist` with a key fails the
+   load). It answers only a call of that view or query as written, not a
+   refinement of it. A view or query whose result nests is never built, and
+   neither is one that reaches a row-level gate or reads a given: the
+   `malloy-materialization` skill's `reference/annotation.md`. `simulate`
+   does not propose this form: when the workload calls a flat view or named
+   query by name and it is among the slowest, propose it yourself and dry-run
+   it like any other candidate.
 4. Never `#(extract)` here.
 
 All three fall back to a live query when the table cannot answer, so a wrong
@@ -54,8 +61,8 @@ score `#(materialize)` too.
 **`lake`: no table may be built in the owner's warehouse.**
 
 The only form is `#(extract) into="<managed connection>.<name>"`.
-`#(materialize)`, `#(rollup)` and `#@ persist` all build in the warehouse, so
-write none of them. How to write an extract, and the keys it takes, is
+`#(materialize)` (on a source, a view or a named query) and `#(rollup)` all
+build in the warehouse, so write none of them. How to write an extract, and the keys it takes, is
 the `malloy-materialization` skill's `reference/serving.md`. Do not restate it
 here. `simulate` prints the line for each extract it proposes.
 

@@ -118,7 +118,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | In this five-step loop, everything, including goldens and traces. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, and never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
+| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer
@@ -255,8 +255,8 @@ that includes **improve** needs a local target.
    `provisional` throughout by design (`skill:eval-import`), and the only thing
    that changes that is `verify_goldens.py --promote` after a re-derivation
    through the truth package. A run whose every key is underived goes ahead
-   with a warning and decides nothing (its transcripts may still be useful); a set of bare questions runs, because its answers are
-   what keys get derived from. A verified golden that holds a value but
+   with a warning and decides nothing; a set of bare questions runs, because
+   its answers are what keys get derived from. A verified golden that holds a value but
    no local artifact stays verified by provenance and is not scorable until you
    have rows or a scalar to compare (the judge needs both sides). A `criteria`
    golden is the exception: it holds no value, so its clauses are both sides. If diagnosis later marks

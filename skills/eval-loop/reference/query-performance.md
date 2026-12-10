@@ -264,6 +264,11 @@ python3 skills/eval-loop/scripts/eval.py simulate --set <set> --from perf-01 --c
 python3 skills/eval-loop/scripts/eval.py simulate --set <set> --check sim-perf-01 --against perf-02
 ```
 
+A `--candidate` run writes its own folder, `sim-perf-01-candidate`, and leaves
+the first form's `sim-perf-01` (and its `options.json`) as it was. `--check`
+takes whichever simulation forecast the tables you built; use the folder the
+run printed.
+
 Step 4 of the optimization loop (`optimization-loop.md`). The first form
 proposes rollup grains from the queries still answered live and predicts, for
 each, which queries it answers, the time saved, the build time a day at the
