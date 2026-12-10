@@ -41,9 +41,21 @@ this set has one group". Net over all questions decides, with the same
 triggers.
 
 The older checks stand: both checks VALID, dev and holdout both answered,
-only the model changed, and no golden the judge doubted unless a candidate
-run matched it. A doubt also raised on a base run predates the edit: that
-question is **held for repair** and blocks only itself.
+and only the model changed.
+
+A key the judge doubted, and no candidate run matched:
+
+- **Doubted on a base run too.** The doubt came before the edit. The
+  question is **held for repair**, left out of every rule, and blocks only
+  itself.
+- **Doubted only with the edit.** It counts as the worst case for the edit:
+  a loss when it was lost, and it is never rerun. The other rules decide as
+  usual. If the edit is kept anyway, the question is held for repair with
+  the reason "doubted only with the edit", and `R decide` prints it. Repair
+  its key, and a person reviews it.
+- **The decision hinges on it.** Net would be above 0 without it and is not
+  with it, or the holdout drops only on it. Then the check halts and says
+  so. Repair the key before you decide.
 
 Each target needs 3 tries a side, 5 when it is the only target, before
 `R decide` decides. Their pass rate is reported, and does not decide. A

@@ -70,9 +70,12 @@ Every check that decides (kept, rejected or inconclusive) is appended to
 went. That file is what the next edit reads.
 
 It decides nothing a rule cannot: a judge's verdict is taken as given, and a
-suspect golden still halts the check (read `doubtedGoldens` in run.json),
-unless a candidate run matched that golden exactly, or the judge doubted it
-on a baseline run too (then it is held for repair and blocks only itself).
+suspect golden (read `doubtedGoldens` in run.json) is cleared when a
+candidate run matched it exactly, and held for repair when the judge doubted
+it on a baseline run too (it then blocks only itself). One doubted only on
+the candidate counts as the edit's loss where it was lost: the edit is kept
+if it passes anyway, with the question held for repair, and the check halts
+only when the decision hinges on it.
 Exit 0 kept, 1 rejected, 3 could not check (a run that is not there or did
 not finish, the same run named twice, candidates that served different
 models), 4 more runs needed, 5 inconclusive. The result is written to
@@ -287,8 +290,11 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     # leave the old key behind. An uncleared doubt the judge also raised on
     # a base run predates the edit, so no edit caused it: the question is
     # held for repair, left out of every rule, and blocks only itself. An
-    # uncleared doubt raised only on the candidate halts: the edit may have
-    # changed what the key means.
+    # uncleared doubt raised only on the candidate counts as the worst case
+    # for the edit: a loss when it was lost, never rerun. When the edit is
+    # kept anyway, the question is held for repair. When the decision hinges
+    # on it (net would be 0 or less, or the holdout would drop), the check
+    # halts: the edit may have changed what the key means.
     def doubts(rs: list[pathlib.Path]) -> set[str]:
         return {d.get("qid") for r in rs for d in run_config(r).get("doubtedGoldens") or [] if d.get("qid")}
     doubted_all = sorted(doubts(candidates))
@@ -296,7 +302,9 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     matched = {q: sorted(shown[n] for n, v in runs.items() if q in v and v[q]["passed"] is True)
                for q in doubted_all}
     held = sorted(q for q in doubted_all if not matched[q] and q in in_base)
-    doubted = [q for q in doubted_all if not matched[q] and q not in in_base]
+    # A question set aside (its key changed since the baseline) compares with
+    # nothing, so its doubt neither halts nor holds the edit.
+    doubted = [q for q in doubted_all if not matched[q] and q not in in_base and q not in set_aside]
     held_targets = sorted(q for q in targets if q in held)
     targets = [q for q in dict.fromkeys(targets)
                if q not in set_aside and q not in not_dev and q not in held]
@@ -355,6 +363,16 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     regressed: set[str] = set()
     for q in answered:
         if q in targets or q in set_aside or q in held:
+            continue
+        if q in doubted:
+            # Worst case, decided now: a rerun against a doubted key measures
+            # nothing. A holdout one that passed every base try counts as a
+            # holdout regression; a dev one counts in the score by its results.
+            seen = [v[q]["passed"] for v in Bs.values() if q in v and v[q].get("verdict") is not None]
+            f, n = tally(runs, q)
+            if split.get(q) == "holdout" and seen and all(x is True for x in seen) and f:
+                regressions.append(f"{q} ({f} of {n} candidate attempts failed, key doubted)")
+                regressed.add(q)
             continue
         seen = [v[q]["passed"] for v in Bs.values() if q in v and v[q].get("verdict") is not None]
         # A candidate failure is any verdict that is not a pass, near_match
@@ -478,7 +496,29 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                                          if not c else f"{len(c['rows_changed'])} changed, "
                                          f"{len(c['broke'])} broke, "
                                          f"{len(c.get('missing') or [])} missing, over {c['compared']}")}
-    if doubted or any(r["ok"] is False for r in rules.values()):
+    # Does the decision hinge on a doubted question? Score the edit again
+    # without the doubted ones: when that passes where the worst case failed,
+    # the doubt decides, so the check halts.
+    def score_ok(qs: list[str]) -> bool:
+        g = sum(share(runs, q) > share(Bs, q) for q in qs)
+        lo = sum(share(runs, q) < share(Bs, q) for q in qs)
+        fb_ = sum(tally(Bs, q)[0] for q in qs)
+        nb_ = sum(tally(Bs, q)[1] for q in qs)
+        fc_ = sum(tally(runs, q)[0] for q in qs)
+        nc_ = sum(tally(runs, q)[1] for q in qs)
+        return bool(nb_ and nc_ and (nc_ - fc_) / nc_ > (nb_ - fb_) / nb_ and g - lo > 0)
+    halt_why: list[str] = []
+    if doubted and rules["score rises"]["ok"] is False and score_ok([q for q in scored if q not in doubted]):
+        halt_why.append("net would be above 0 without the doubted question(s), and is not with them "
+                        "counted as the edit's losses")
+    doubted_holdout = [r for r in holdout_regressions if r.split(" (")[0] in doubted]
+    if doubted_holdout and len(doubted_holdout) == len(holdout_regressions):
+        halt_why.append("the holdout drops only on the doubted question(s)")
+    halted = doubted if halt_why else []
+    doubted_with_edit = [q for q in doubted if q not in halted]
+    held_why = {**{q: "doubted before this edit too" for q in held},
+                **{q: "doubted only with the edit" for q in doubted_with_edit}}
+    if halted or any(r["ok"] is False for r in rules.values()):
         decision = "rejected"
     elif any(r["ok"] is None for r in rules.values()):
         decision = "inconclusive" if final else "more_runs"
@@ -512,7 +552,9 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             "replay": replay.name if replay else None, "targets": targets,
             "notDevTargets": not_dev,
             "setAside": sorted(set_aside), "setAsideTargets": set_aside_targets,
-            "doubtedGoldens": doubted, "heldForRepair": held, "heldTargets": held_targets,
+            "doubtedGoldens": halted, "haltWhy": "; ".join(halt_why),
+            "doubtedWithEdit": doubted_with_edit,
+            "heldForRepair": held + doubted_with_edit, "heldWhy": held_why, "heldTargets": held_targets,
             "doubtedButMatched": {q: m for q, m in matched.items() if m},
             "evidence": {"baselineFailures": fb, "baselineAttempts": nb, "candidateFailures": fc,
                          "candidateAttempts": nc,
@@ -640,11 +682,17 @@ def main(argv: list[str] | None = None) -> int:
         if r["setAsideTargets"]:
             print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
     if r["doubtedGoldens"]:
-        print(f"  HALT: the judge doubts the key on {', '.join(r['doubtedGoldens'])}. "
-              f"Settle each through the golden side door first (golden-side-door.md).")
-    if r["heldForRepair"]:
+        print(f"  HALT: the judge doubts the key on {', '.join(r['doubtedGoldens'])}, and the decision "
+              f"hinges on it: {r['haltWhy']}. Settle each through the golden side door first "
+              f"(golden-side-door.md).")
+    before = [q for q in r["heldForRepair"] if q not in r["doubtedWithEdit"]]
+    if before:
         print(f"  held for repair (the judge doubted the key before this edit too, so it blocks only "
-              f"itself): {', '.join(r['heldForRepair'])}")
+              f"itself): {', '.join(before)}")
+    if r["doubtedWithEdit"]:
+        print(f"  held for repair (doubted only with the edit; counted as the edit's loss where it was "
+              f"lost, and the decision does not hinge on it): {', '.join(r['doubtedWithEdit'])}. "
+              f"Repair its key; a person reviews it")
         if r["heldTargets"]:
             print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
     for q, m in r["doubtedButMatched"].items():

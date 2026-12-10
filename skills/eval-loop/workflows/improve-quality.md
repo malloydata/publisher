@@ -137,9 +137,11 @@ of the candidates and what became of each: usually up to 3 (`R candidate
         to avoid that edit later.
 
       When it says a question is **held for repair**, the judge doubted its
-      key before this edit too. Start the repair agent for it
+      key, before this edit or only with it, and the decision did not hinge
+      on it. Start the repair agent for it
       (`../reference/repair-agent.md`) if no one has. A held question is not a reason
-      to stop.
+      to stop. When it says **HALT**, the decision hinges on a doubted key:
+      repair the key before you decide.
 
       When it **refuses because an agent read a held-out answer key**, the run is
       void. `R` has marked every candidate of it `key_read`, and nothing
