@@ -1949,6 +1949,7 @@ and setting one logs a startup warning rather than failing.
 | `PUBLISHER_MODEL_PAGE` (the model viewer) | `modelPage` (enum: `explorer`, `viewer`) | unchanged | — | a lasting choice between two pages, both kept |
 | `PUBLISHER_PACKAGE_INLINE_FIELDS` (#1532) | `packageInlineFields` (enum: `on`, `off`) | unchanged | — | a transition setting, off by default, that a later release removes with the fields, so, like `packageVersioning`, it keeps its name and has no flag |
 | _new_ (#1882) | `admin.requestTimeoutMs` | `PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS` | `--admin-request-timeout-ms` | added after the design was written, so it took its derived names from the start |
+| _new_ | `admin.allowedHosts` | `PUBLISHER_ADMIN_ALLOWED_HOSTS` | `--admin-allowed-hosts` | the Host names, besides loopback, the admin listener answers (a Host check against DNS rebinding); an entry is a bare hostname or IP literal, and a leading `.` or `*` is refused to reserve a wildcard |
 | _new_ | `admin.memoryLimit` | `PUBLISHER_ADMIN_MEMORY_LIMIT` | `--admin-memory-limit` | the memory cap of an admin load or copy session (default `1.5GB`), held to `duckdb.memoryLimit` when that is lower |
 | _new_ | `admin.maxTempDirectorySize` | `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` | `--admin-max-temp-directory-size` | the spill cap of an admin load or copy session (default `6GiB`) |
 

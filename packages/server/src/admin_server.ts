@@ -10,7 +10,7 @@ import { markReady, registerSignalHandlers } from "./health";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import { logListening, longTimeouts } from "./listen";
-import { createAdminApp } from "./routes/admin";
+import { createAdminApp, warnIfAdminHostWidened } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { settings } from "./settings";
@@ -26,7 +26,16 @@ const catalogs = CATALOG_CONFIG ? new CatalogAdmin(CATALOG_CONFIG) : null;
 removeStaleBuildDirs();
 
 // The only listener, so the only place the process's metrics can be scraped.
-const adminApp = createAdminApp(catalogs, null, getPrometheusMetricsHandler());
+const ALLOWED_HOSTS = settings.get("admin.allowedHosts");
+warnIfAdminHostWidened(ADMIN_HOST, ALLOWED_HOSTS);
+const adminApp = createAdminApp(
+   catalogs,
+   null,
+   getPrometheusMetricsHandler(),
+   undefined,
+   undefined,
+   ALLOWED_HOSTS,
+);
 
 const adminServer = adminApp.listen(
    ADMIN_PORT,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { setting } from "../setting";
-import { integer, oneOf, string } from "../types";
+import { integer, list, oneOf, string } from "../types";
 
 /** The configuration design's `admin` table: the admin API's settings. */
 export const admin = [
@@ -24,8 +24,16 @@ export const admin = [
       // the admin operations with it.
       default: "127.0.0.1",
       description: "Host the admin API binds to; {host} does not move it.",
-      notes: "Host binding for the admin API. Deliberately not moved by `PUBLISHER_HOST`: putting the main API on every interface does not expose the admin operations. Widen it only inside the network the orchestrator calls from, never behind a public ingress.",
+      notes: "Host binding for the admin API. Deliberately not moved by `PUBLISHER_HOST`: putting the main API on every interface does not expose the admin operations. Widen it only inside the network the orchestrator calls from, never behind a public ingress. A listener off loopback answers only the Host names in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, so list the names its callers use.",
       aliases: { env: ["PUBLISHER_ADMIN_HOST"], flags: ["--admin_host"] },
+   }),
+   setting({
+      key: "admin.allowedHosts",
+      type: list({ ordered: false }),
+      default: [],
+      description:
+         "Host names, besides loopback, the admin API answers; any other Host is refused 403.",
+      notes: "Comma-separated Host names the admin API answers besides `localhost`, `127.0.0.1` and `[::1]`, compared by name alone (no port) and without regard to case. A request for any other name, a missing `Host` or `0.0.0.0` is refused `403 HOST_NOT_ALLOWED`, so a page reaching the listener by a DNS name it controls (DNS rebinding) is refused. Name what callers use to reach a widened listener, such as the Kubernetes service name or `host.docker.internal`. An entry is a hostname, an IPv4 address or a bracketed IPv6 address, with no scheme, port or path and no leading `.` or `*`; anything else fails startup. Startup logs a warning when `PUBLISHER_ADMIN_HOST` is off loopback and this is empty. A request with an `Origin` other than its own, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is refused `403 CROSS_ORIGIN_REFUSED` whatever this lists. A proxy that rewrites `Host` owns this check.",
    }),
    setting({
       key: "admin.requestTimeoutMs",

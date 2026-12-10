@@ -16,8 +16,10 @@ import {
    registerHealthEndpoints,
    type UnrecoverableProblem,
 } from "../health";
+import { frameAncestorsMiddleware } from "../frame_ancestors";
+import { hostOriginGuard } from "../host_origin_guard";
 import { httpMetricsMiddleware } from "../instrumentation";
-import { loggerMiddleware } from "../logger";
+import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
 import { BadRequestError } from "../errors";
@@ -30,6 +32,24 @@ import {
 } from "./json_route";
 
 export const ADMIN_API_PREFIX = "/api/v0";
+
+/** An admin refusal answers its own status with `{code, message, reason}`, logged once. */
+function sendAdminRefusal(
+   req: express.Request,
+   res: express.Response,
+   error: CatalogAdminError,
+): void {
+   logRefusal(req, error)(error.status);
+   if (error.headers) res.set(error.headers);
+   res.status(error.status).json({
+      code: error.status,
+      message: redactSecrets(error.message, "operator"),
+      reason: error.reason,
+      ...(error.detail
+         ? { detail: redactSecretsDeep(error.detail, "operator") }
+         : {}),
+   });
+}
 
 /**
  * A JSON route: the handler's value is the body with `status`; an admin refusal
@@ -58,16 +78,7 @@ function adminRoute(
          if (!res.headersSent) res.status(status).json(result);
       } catch (error) {
          if (error instanceof CatalogAdminError) {
-            logRefusal(req, error)(error.status);
-            if (error.headers) res.set(error.headers);
-            res.status(error.status).json({
-               code: error.status,
-               message: redactSecrets(error.message, "operator"),
-               reason: error.reason,
-               ...(error.detail
-                  ? { detail: redactSecretsDeep(error.detail, "operator") }
-                  : {}),
-            });
+            sendAdminRefusal(req, res, error);
             return;
          }
          sendRouteError(res, error as Error, logRefusal(req, error as Error));
@@ -311,6 +322,18 @@ export function registerWatchModeRoutes(
    );
 }
 
+/** Warns once at startup when the listener is off loopback and no name beyond loopback is allowed, which locks out every client that is not on loopback. */
+export function warnIfAdminHostWidened(
+   bindHost: string,
+   allowedHosts: readonly string[],
+): void {
+   const loopback = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(bindHost);
+   if (loopback || allowedHosts.length > 0) return;
+   logger.warn(
+      `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
+   );
+}
+
 /**
  * The admin app; `catalogs` is null when no catalog database is configured, and
  * `watchMode` is null with serving off, which loads no environments to watch.
@@ -318,7 +341,7 @@ export function registerWatchModeRoutes(
  * one; in-process, the main API already serves the same registry.
  * `loadProblems` is what strict readiness fails on, and `unrecoverable` what
  * strict liveness fails on; the standalone admin server loads no packages and
- * passes neither.
+ * passes neither. `allowedHosts` are the Host names beyond loopback it answers.
  */
 export function createAdminApp(
    catalogs: CatalogAdmin | null,
@@ -326,12 +349,23 @@ export function createAdminApp(
    metrics?: express.RequestHandler,
    loadProblems?: () => readonly LoadProblem[],
    unrecoverable?: () => readonly UnrecoverableProblem[],
+   allowedHosts: readonly string[] = [],
 ): express.Express {
    const adminApp = express();
+   adminApp.use(frameAncestorsMiddleware("'none'"));
    registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);
+   adminApp.use(
+      hostOriginGuard(allowedHosts, (req, res, reason, message) =>
+         sendAdminRefusal(
+            req,
+            res,
+            new CatalogAdminError(403, reason, message),
+         ),
+      ),
+   );
    adminApp.use(bodyParser.json({ limit: "1mb" }));
    registerAdminRoutes(adminApp, ADMIN_API_PREFIX, catalogs);
    if (watchMode)

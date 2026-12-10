@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { type AddressInfo, connect } from "node:net";
 import request from "supertest";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { EnvironmentNotFoundError } from "../errors";
@@ -11,10 +12,11 @@ import {
    catalogAdminConfig,
    connectionStringAsRole,
 } from "../service/catalog_admin";
+import { logger } from "../logger";
 import { settings } from "../settings";
 import { buildRouteApp } from "../test_helpers/route_app";
 import { withSettings } from "../test_helpers/settings_env";
-import { createAdminApp } from "./admin";
+import { createAdminApp, warnIfAdminHostWidened } from "./admin";
 
 /** The admin port the variables `env` give a server. */
 const adminPort = (env: Record<string, string>) =>
@@ -686,6 +688,324 @@ describe("the admin listener's configuration", () => {
             "PUBLISHER_ADMIN_CATALOG_DATABASE: the connection string sets",
          );
          expect(error).not.toContain("hunter2");
+      }
+   });
+});
+
+/** `admin.allowedHosts` in every deployment cell: the name the control plane's client calls. */
+const CONTROL_PLANE_ALLOWED_HOSTS = ["publisher-admin"];
+
+const guardedApp = (allowedHosts: readonly string[] = []) =>
+   createAdminApp(
+      catalogs({ listCatalogs: async () => ({ catalogs: [] }) as never }),
+      watch,
+      (_req, res) => {
+         res.type("text/plain").send("publisher_up 1\n");
+      },
+      undefined,
+      undefined,
+      allowedHosts,
+   );
+
+/** Sends `payload` over a raw socket to `app`, and returns the response's status and body. */
+async function rawRequest(
+   app: ReturnType<typeof guardedApp>,
+   payload: string,
+): Promise<{ status: number; body: string }> {
+   const server = app.listen(0, "127.0.0.1");
+   await new Promise((resolve) => server.once("listening", resolve));
+   try {
+      const port = (server.address() as AddressInfo).port;
+      const text = await new Promise<string>((resolve, reject) => {
+         const socket = connect(port, "127.0.0.1", () => socket.write(payload));
+         let received = "";
+         socket.on("data", (chunk) => (received += chunk));
+         socket.on("end", () => resolve(received));
+         socket.on("error", reject);
+      });
+      return {
+         status: Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1]),
+         body: text.slice(text.indexOf("\r\n\r\n") + 4),
+      };
+   } finally {
+      server.close();
+      server.closeAllConnections();
+   }
+}
+
+const CATALOGS = "/api/v0/catalogs";
+
+describe("the admin listener's Host and Origin guard", () => {
+   it("passes requests with no Origin or Sec-Fetch-Site on any loopback name, in any case and on any port", async () => {
+      const app = guardedApp();
+      for (const host of [
+         "localhost:4050",
+         "LOCALHOST",
+         "LocalHost:9",
+         "127.0.0.1:4050",
+         "[::1]:4050",
+      ]) {
+         const res = await request(app).get(CATALOGS).set("Host", host);
+         expect([host, res.status]).toEqual([host, 200]);
+      }
+   });
+
+   it("passes a same-origin browser request and Sec-Fetch-Site: none", async () => {
+      const app = guardedApp();
+      const same = await request(app)
+         .get(CATALOGS)
+         .set("Host", "localhost:4050")
+         .set("Origin", "http://localhost:4050")
+         .set("Sec-Fetch-Site", "same-origin");
+      expect(same.status).toBe(200);
+      const none = await request(app)
+         .get(CATALOGS)
+         .set("Host", "localhost:4050")
+         .set("Sec-Fetch-Site", "none");
+      expect(none.status).toBe(200);
+   });
+
+   it("refuses a request that is not same-origin with 403 CROSS_ORIGIN_REFUSED", async () => {
+      const app = guardedApp();
+      const cases: [string, Record<string, string>][] = [
+         ["a same-site origin", { Origin: "http://localhost:3000" }],
+         ["same-site with no Origin", { "Sec-Fetch-Site": "same-site" }],
+         ["cross-site", { "Sec-Fetch-Site": "cross-site" }],
+         ["an empty Sec-Fetch-Site", { "Sec-Fetch-Site": "" }],
+         ["Origin: null", { Origin: "null" }],
+         ["a garbage Origin", { Origin: "not a url" }],
+         ["a wrong scheme", { Origin: "https://localhost:4050" }],
+      ];
+      for (const [label, headers] of cases) {
+         const res = await request(app)
+            .get(CATALOGS)
+            .set("Host", "localhost:4050")
+            .set(headers);
+         expect([label, res.status, res.body.reason]).toEqual([
+            label,
+            403,
+            "CROSS_ORIGIN_REFUSED",
+         ]);
+         expect(res.body.code).toBe(403);
+      }
+   });
+
+   it("refuses a DNS-rebound Host with 403 HOST_NOT_ALLOWED even when Origin and Sec-Fetch-Site agree", async () => {
+      const res = await request(guardedApp())
+         .get(CATALOGS)
+         .set("Host", "evil.example:4050")
+         .set("Origin", "http://evil.example:4050")
+         .set("Sec-Fetch-Site", "same-origin");
+      expect(res.status).toBe(403);
+      expect(res.body.reason).toBe("HOST_NOT_ALLOWED");
+      expect(res.body.message).toContain("evil.example:4050");
+      expect(res.body.message).toContain("admin.allowedHosts");
+      expect(res.body.message).toContain("PUBLISHER_ADMIN_ALLOWED_HOSTS");
+   });
+
+   it("truncates the Host it echoes", async () => {
+      const res = await request(guardedApp())
+         .get(CATALOGS)
+         .set("Host", `${"a".repeat(500)}.example`);
+      expect(res.status).toBe(403);
+      expect(res.body.message.length).toBeLessThan(400);
+   });
+
+   it("does not take the Host from X-Forwarded-Host", async () => {
+      const res = await request(guardedApp())
+         .get(CATALOGS)
+         .set("Host", "evil.example")
+         .set("X-Forwarded-Host", "localhost");
+      expect([res.status, res.body.reason]).toEqual([403, "HOST_NOT_ALLOWED"]);
+   });
+
+   it("refuses a Host that only parses as loopback through its userinfo, path or scheme", async () => {
+      for (const host of [
+         "evil.example@localhost",
+         "localhost/x",
+         "localhost?x",
+         "http://localhost",
+      ]) {
+         const res = await request(guardedApp())
+            .get(CATALOGS)
+            .set("Host", host);
+         expect([host, res.status]).toEqual([host, 403]);
+      }
+   });
+
+   it("refuses an unlisted Host on a widened listener: a service name, a pod IP and 0.0.0.0", async () => {
+      for (const host of [
+         "publisher-admin:4050",
+         "10.0.0.5:4050",
+         "0.0.0.0:4050",
+      ]) {
+         const res = await request(guardedApp())
+            .get(CATALOGS)
+            .set("Host", host);
+         expect([host, res.status, res.body.reason]).toEqual([
+            host,
+            403,
+            "HOST_NOT_ALLOWED",
+         ]);
+      }
+   });
+
+   it("answers the control plane's Host on any port and in any case, and no other name near it", async () => {
+      const app = guardedApp(CONTROL_PLANE_ALLOWED_HOSTS);
+      for (const host of [
+         "publisher-admin:4050",
+         "publisher-admin:9999",
+         "publisher-admin",
+         "Publisher-Admin:4050",
+         "PUBLISHER-ADMIN",
+         "localhost:4050",
+      ]) {
+         const res = await request(app).get(CATALOGS).set("Host", host);
+         expect([host, res.status]).toEqual([host, 200]);
+      }
+      for (const host of [
+         "publisher-admin.evil.example:4050",
+         "xpublisher-admin:4050",
+         "publisher:4050",
+      ]) {
+         const res = await request(app).get(CATALOGS).set("Host", host);
+         expect([host, res.status]).toEqual([host, 403]);
+      }
+   });
+
+   it("answers the control plane's client exactly: its Host and a traceparent, with no Origin", async () => {
+      const res = await request(guardedApp(CONTROL_PLANE_ALLOWED_HOSTS))
+         .get(CATALOGS)
+         .set("Host", "publisher-admin:4050")
+         .set(
+            "traceparent",
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+         );
+      expect(res.status).toBe(200);
+   });
+
+   it("normalizes configured entries the way it normalizes the Host", async () => {
+      const named = await request(guardedApp(["Host.Docker.Internal"]))
+         .get(CATALOGS)
+         .set("Host", "HOST.docker.internal:4050");
+      expect(named.status).toBe(200);
+      const v6 = await request(guardedApp(["[::ffff:1.2.3.4]"]))
+         .get(CATALOGS)
+         .set("Host", "[::ffff:102:304]:4050");
+      expect(v6.status).toBe(200);
+   });
+
+   it("refuses a missing or empty Host over a raw socket, and HTTP/1.0 with none", async () => {
+      const app = guardedApp();
+      const cases: [string, string, number][] = [
+         // The HTTP parser itself refuses an HTTP/1.1 request with no Host, before any middleware.
+         [
+            "no Host",
+            "GET /api/v0/catalogs HTTP/1.1\r\nConnection: close\r\n\r\n",
+            400,
+         ],
+         [
+            "an empty Host",
+            "GET /api/v0/catalogs HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n",
+            403,
+         ],
+         [
+            "HTTP/1.0 with no Host",
+            "GET /api/v0/catalogs HTTP/1.0\r\n\r\n",
+            403,
+         ],
+      ];
+      for (const [label, payload, status] of cases) {
+         const res = await rawRequest(app, payload);
+         expect([label, res.status]).toEqual([label, status]);
+      }
+   });
+
+   it("answers probes and metrics on a pod-IP Host", async () => {
+      const app = guardedApp();
+      for (const path of ["/health", "/health/liveness", "/metrics"]) {
+         const res = await request(app).get(path).set("Host", "10.1.2.3:8080");
+         expect([path, res.status]).toEqual([path, 200]);
+      }
+      const readiness = await request(app)
+         .get("/health/readiness")
+         .set("Host", "10.1.2.3:8080");
+      expect(readiness.status).not.toBe(403);
+   });
+
+   it("sends frame-ancestors 'none' and no CORS header on a pass, a refusal and a cross-origin preflight", async () => {
+      const app = guardedApp();
+      const responses = [
+         await request(app).get(CATALOGS),
+         await request(app).get(CATALOGS).set("Host", "evil.example"),
+         await request(app)
+            .options(CATALOGS)
+            .set("Origin", "http://localhost:3000")
+            .set("Access-Control-Request-Method", "POST"),
+      ];
+      expect(responses.map((r) => r.status)).toEqual([200, 403, 403]);
+      for (const res of responses) {
+         expect(res.headers["content-security-policy"]).toBe(
+            "frame-ancestors 'none'",
+         );
+         expect(
+            Object.keys(res.headers).filter((h) =>
+               h.startsWith("access-control-allow"),
+            ),
+         ).toEqual([]);
+      }
+   });
+
+   it("refuses a cross-origin POST with an oversized body as 403, before the body is read", async () => {
+      const res = await request(guardedApp())
+         .post(CATALOGS)
+         .set("Origin", "http://localhost:3000")
+         .set("Content-Type", "application/json")
+         .send(JSON.stringify({ filler: "x".repeat(2_000_000) }));
+      expect([res.status, res.body.reason]).toEqual([
+         403,
+         "CROSS_ORIGIN_REFUSED",
+      ]);
+   });
+
+   it("fails construction on an entry outside the grammar", () => {
+      for (const entry of [
+         "host:4050",
+         "http://x",
+         "*.x",
+         ".x",
+         "x.",
+         "",
+         "a/b",
+         "[::1",
+      ]) {
+         expect(() => guardedApp([entry])).toThrow(/admin\.allowedHosts/);
+      }
+   });
+
+   it("accepts hostnames with underscores, IPv4 and bracketed IPv6", () => {
+      expect(() =>
+         guardedApp(["my_host", "a.b-c.d", "10.0.0.5", "[fd00::1]"]),
+      ).not.toThrow();
+   });
+
+   it("warns once when the listener is widened and no host is listed, and not otherwise", () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => {}) as never,
+      );
+      try {
+         warnIfAdminHostWidened("127.0.0.1", []);
+         warnIfAdminHostWidened("localhost", []);
+         warnIfAdminHostWidened("::1", []);
+         warnIfAdminHostWidened("0.0.0.0", ["publisher-admin"]);
+         expect(warn).not.toHaveBeenCalled();
+         warnIfAdminHostWidened("0.0.0.0", []);
+         expect(warn).toHaveBeenCalledTimes(1);
+         expect(String(warn.mock.calls[0]?.[0])).toContain(
+            "PUBLISHER_ADMIN_ALLOWED_HOSTS",
+         );
+      } finally {
+         warn.mockRestore();
       }
    });
 });
