@@ -8,7 +8,7 @@ import { errorCodeOf } from "../error_code";
 import { logger, redactSensitive } from "../logger";
 import { settings } from "../settings";
 import { accessIdentityOf } from "../service/access_record";
-import { clipped, emitEvent } from "../service/logs/events";
+import { clipped, emitEvent, eventsEnabled } from "../service/logs/events";
 import {
    lazyCounter,
    lazyHistogram,
@@ -178,6 +178,7 @@ function emitToolCallEvent(
    extra: RequestExtra | undefined,
    result: ToolResult | undefined,
 ): void {
+   if (!eventsEnabled()) return;
    try {
       // Only when the store is on: a collector alone never gets what users
       // searched for unless the operator turned the store on as well.

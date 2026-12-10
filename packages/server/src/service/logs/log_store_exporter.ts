@@ -133,13 +133,14 @@ export class LogStoreExporter implements LogRecordExporter {
             } catch (error) {
                ok = false;
                droppedRows().add(tableRows.length, { reason: "write_failed" });
+               // The code only: a DuckDB message can quote the INSERT's
+               // values. Imported here, not at the top: this module loads in
+               // the instrumentation preload, before the service layer.
+               const { errorCodeOf } = await import("../../error_code");
                logger.error("Logs store write failed; the rows are dropped", {
                   table,
                   rows: tableRows.length,
-                  // The class only: a DuckDB message can quote the
-                  // INSERT's values. Not errorCodeOf, which the preload
-                  // this module loads in must not pull in.
-                  error: error instanceof Error ? error.name : typeof error,
+                  code: errorCodeOf(error),
                });
             }
          }

@@ -35,7 +35,13 @@ export interface EventTable {
    columns: readonly Column[];
 }
 
-const c = (name: string, type: ColumnType): Column => ({ name, type });
+// Keeps each name and type literal, so EventAttributes can check an emit
+// site's attribute names and value types against the columns. NoInfer stops
+// the table's `Column` type from widening T back to every ColumnType.
+const c = <N extends string, T extends ColumnType>(
+   name: N,
+   type: T,
+): { readonly name: N; readonly type: NoInfer<T> } => ({ name, type });
 
 /** The logger every event is emitted on; the exporter ignores every other one. */
 export const EVENTS_LOGGER = "publisher.events";

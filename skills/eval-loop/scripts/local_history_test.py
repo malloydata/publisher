@@ -88,6 +88,15 @@ class Log(unittest.TestCase):
         self.assertEqual(len(queries), 1)
         self.assertEqual(left, {lh.LOGS_READ: 1})
 
+    def test_an_environment_of_your_own_named_logs_is_kept_when_asked(self):
+        logs_query = "info: Access record " + json.dumps({**REC, "environment": "logs"})
+        left: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            queries, _ = lh.from_log(self.write(d, "publisher.log", [HEAD, ACCESS, logs_query]),
+                                     left, keep_logs_environment=True)
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(left, {})
+
     def test_two_identical_queries_are_two_rows_and_a_rotation_adds_nothing_twice(self):
         with tempfile.TemporaryDirectory() as d:
             log = self.write(d, "publisher.log", [HEAD, ACCESS, ACCESS])

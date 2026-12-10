@@ -30,6 +30,7 @@ import {
    LogStoreSchemaError,
    STORE_COMPATIBLE_WITH,
    STORE_SCHEMA_VERSION,
+   lookedUpEachTime,
 } from "./local_sink";
 import { LogStoreExporter } from "./log_store_exporter";
 import { queryEventAttributes } from "./query_event";
@@ -269,6 +270,25 @@ describe("logs store", () => {
          });
       },
    );
+
+   it("keeps writing after its connection is replaced, when it looks the connection up each time", async () => {
+      const file = path.join(dir, "logs.duckdb");
+      await exporter.attach(
+         await LocalSink.open(lookedUpEachTime(async () => db)),
+      );
+      emit("publisher.tool_call", { "publisher.tool_call.tool": "before" });
+      await flush();
+      // As an environment does after evicting a connection: the old one is
+      // closed, and the next lookup gets a new one on the same file.
+      await db.close();
+      db = new DuckDBConnection("logs", file);
+      emit("publisher.tool_call", { "publisher.tool_call.tool": "after" });
+      await flush();
+      const stored = await rows(
+         `SELECT tool FROM "server"."tool_call" ORDER BY tool`,
+      );
+      expect(stored.map((r) => r.tool)).toEqual(["after", "before"]);
+   });
 
    it("prunes only its own tables, by age, and leaves another schema alone", async () => {
       const sink = await LocalSink.open(db);

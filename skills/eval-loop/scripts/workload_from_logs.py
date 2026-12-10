@@ -110,15 +110,28 @@ def per_day(lines: list[dict[str, Any]], days: float) -> list[dict[str, Any]]:
     return [{**w, "count": round(w["count"] / days, 4)} for w in lines]
 
 
+def quoted_identifier(name: str) -> str:
+    """`name` as one Malloy identifier, backquoted, as the server quotes a
+    named call (malloy_text.ts `quotedIdentifier`): `order-items` is a name,
+    not a subtraction. A backslash and a backquote are escaped, a line break
+    written as its escape."""
+    text = name.replace("\\", "\\\\").replace("`", "\\`")
+    text = text.replace("\n", "\\n").replace("\r", "\\r")
+    return f"`{text}`"
+
+
 def query_text(payload: dict[str, Any]) -> str | None:
-    """The Malloy to replay: ad-hoc text as sent, a named query or view rebuilt."""
+    """The Malloy to replay: ad-hoc text as sent, a named query or view
+    rebuilt as the server runs it, each name quoted."""
     if isinstance(payload.get("query"), str) and payload["query"].strip():
         return payload["query"]
     name = payload.get("queryName")
     if not isinstance(name, str) or not name:
         return None
     src = payload.get("sourceName")
-    return f"run: {src} -> {name}" if isinstance(src, str) and src else f"run: {name}"
+    if isinstance(src, str) and src:
+        return f"run: {quoted_identifier(src)} -> {quoted_identifier(name)}"
+    return f"run: {quoted_identifier(name)}"
 
 
 def from_publisher_log(lines: Iterable[str], package: str,
@@ -139,11 +152,12 @@ def from_publisher_log(lines: Iterable[str], package: str,
         at = stamp(rec.get("timestamp"))
         payload = rec.get("payload")
         if not isinstance(payload, dict):
-            yield {"skip": "no request body (the log is not at debug level)", "at": at}
+            yield {"skip": "no request body (the log is not at debug level)", "at": at,
+                   "environment": env}
             continue
         why = refusal(int(rec.get("statusCode") or 0), rec.get("outcome"))
         if why:
-            yield {"skip": why, "at": at}
+            yield {"skip": why, "at": at, "environment": env}
             continue
         yield {"query": query_text(payload), "modelPath": urllib.parse.unquote(m["model"]),
                "givens": payload.get("givens") or None, "count": 1, "environment": env,
@@ -172,15 +186,19 @@ def from_store(base: str, package: str,
     for r in publisher_rest.logs_rows(base, "queries", fields, where=where,
                                       fallback="--publisher-log <its log at debug level>"):
         at = stamp(r.get("recorded_at"))
+        # A left-out row keeps its environment: two environments are two
+        # packages, whichever rows of them are kept.
+        env = r.get("environment")
         why = refusal(r.get("status"), r.get("outcome"))
         if why:
-            yield {"skip": why, "at": at}
+            yield {"skip": why, "at": at, "environment": env}
             continue
         if r.get("given_names"):
-            yield {"skip": "names givens without their values", "at": at}
+            yield {"skip": "names givens without their values", "at": at, "environment": env}
             continue
         if r.get("ad_hoc") or not r.get("query_name"):
-            yield {"skip": "ad-hoc query text is not in the logs store", "at": at}
+            yield {"skip": "ad-hoc query text is not in the logs store", "at": at,
+                   "environment": env}
             continue
         yield {"query": query_text({"queryName": r["query_name"],
                                     "sourceName": r.get("requested_source")}),
@@ -199,14 +217,15 @@ def from_rows(lines: Iterable[str], package: str,
         if environment is not None and r.get("environment") not in (None, environment):
             continue
         at = stamp(r.get("at") or r.get("timestamp"))
+        env = r.get("environment") or None
         status = r.get("status")
         why = refusal(int(status) if str(status or "").isdigit() else None,
                       r.get("outcome") or (status if isinstance(status, str) and not status.isdigit() else None))
         if why:
-            yield {"skip": why, "at": at}
+            yield {"skip": why, "at": at, "environment": env}
             continue
         if r.get("givenKeys") and not r.get("givens"):
-            yield {"skip": "names givens without their values", "at": at}
+            yield {"skip": "names givens without their values", "at": at, "environment": env}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": r.get("givens") or None, "count": int(r.get("count") or 1),

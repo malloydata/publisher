@@ -68,7 +68,13 @@ class PublisherLog(unittest.TestCase):
         got, _ = self.go([line({"queryName": "by_category", "sourceName": "order_items"}),
                           line({"queryName": "top_carriers"})])
         self.assertEqual(sorted(w["query"] for w in got),
-                         ["run: order_items -> by_category", "run: top_carriers"])
+                         ["run: `order_items` -> `by_category`", "run: `top_carriers`"])
+
+    def test_a_rebuilt_name_is_quoted_as_one_identifier(self):
+        got, _ = self.go([line({"queryName": "by-category", "sourceName": "order-items"}),
+                          line({"queryName": "a`b"})])
+        self.assertEqual(sorted(w["query"] for w in got),
+                         ["run: `a\\`b`", "run: `order-items` -> `by-category`"])
 
     def test_failed_queries_other_packages_and_other_routes_are_left_out(self):
         other = "\x1b[32minfo\x1b[39m: GET /api/v0/environments/bench/packages/perfshop/status {}\n"
@@ -154,6 +160,17 @@ class PerDay(unittest.TestCase):
         code, got, err = self.run_main(rows)
         self.assertEqual((code, got[0]["count"]), (0, round(2 / 30, 4)))
         self.assertIn("2 runs over 30 days, from the timestamps", err)
+
+
+    def test_a_left_out_row_still_counts_its_environment(self):
+        # A kept row in one environment and a left-out row in another are two
+        # packages of one name, refused as any two environments are.
+        rows = [{**self.ROW, "environment": "e1", "at": "2026-11-01T10:00:00Z"},
+                {**self.ROW, "environment": "e2", "outcome": "bad_request", "status": 400,
+                 "at": "2026-11-02T10:00:00Z"}]
+        code, got, err = self.run_main(rows)
+        self.assertEqual((code, got), (2, []))
+        self.assertIn("Fix: add --environment e1", err)
 
 
 class Rows(unittest.TestCase):

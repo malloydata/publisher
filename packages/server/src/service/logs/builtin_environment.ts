@@ -40,7 +40,7 @@ import { safeJoinUnderRoot } from "../../path_safety";
 import { settings } from "../../settings";
 import { registerPublisherOwnedDuckDBFile } from "../connection_config";
 import type { Environment } from "../environment";
-import { LocalSink, type SqlRunner } from "./local_sink";
+import { LocalSink, lookedUpEachTime, type SqlRunner } from "./local_sink";
 import type { LogSink } from "./log_store";
 import { logStoreExporter } from "./log_store_exporter";
 
@@ -345,8 +345,14 @@ export async function setUpLogsEnvironment(
    let retention: { stop: () => void } | undefined;
    try {
       // Its tables exist before any package compiles against them.
-      const connection = await environment.getMalloyConnection(LOGS_CONNECTION);
-      const sink = await LocalSink.open(connection as unknown as SqlRunner);
+      const sink = await LocalSink.open(
+         lookedUpEachTime(
+            async () =>
+               (await environment.getMalloyConnection(
+                  LOGS_CONNECTION,
+               )) as unknown as SqlRunner,
+         ),
+      );
       await logStoreExporter().attach(sink);
       retention = startRetention(sink);
       for (const pkg of BUILTIN_PACKAGES) {

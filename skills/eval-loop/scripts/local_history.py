@@ -158,7 +158,8 @@ def events(files: Iterable[pathlib.Path]) -> Iterable[tuple[str, dict[str, Any],
 LOGS_READ = "of the logs environment"
 
 
-def from_log(log: pathlib.Path, left_out: dict[str, int] | None = None
+def from_log(log: pathlib.Path, left_out: dict[str, int] | None = None,
+             keep_logs_environment: bool = False
              ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(queries, builds) from a server log and its rotated file.
 
@@ -168,13 +169,15 @@ def from_log(log: pathlib.Path, left_out: dict[str, int] | None = None
     read as a fast live query. It is counted in `left_out` by outcome. A
     query of an environment named `logs` is no row either, and is counted
     under LOGS_READ: on a server with the logs store it is this history being
-    read (by `--publisher`, say), not traffic. A config can declare its own
-    `logs` environment, whose real traffic this leaves out, so it is counted
-    rather than dropped silently."""
+    read (by `--publisher`, say), not traffic. A server whose own environment
+    is named `logs` has no logs store, and that environment's queries are its
+    traffic: `keep_logs_environment` keeps them. The log alone cannot tell
+    the two apart."""
     queries, built = [], []
     for event, rec, at, rid in events(log_files(log)):
         if event == "Access record":
-            if rec.get("environment") == publisher_rest.LOGS_ENVIRONMENT:
+            if (not keep_logs_environment
+                    and rec.get("environment") == publisher_rest.LOGS_ENVIRONMENT):
                 if left_out is not None:
                     left_out[LOGS_READ] = left_out.get(LOGS_READ, 0) + 1
                 continue
@@ -289,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--log", type=pathlib.Path,
                      help="the server's log, such as <server root>/publisher.log; <log>.1 is read "
                           "too. For a server without the logs store")
+    ap.add_argument("--keep-logs-environment", action="store_true",
+                    help="with --log, keep queries of an environment named `logs`. Pass it when "
+                         "that environment is the server's own, not the built-in logs store")
     ap.add_argument("--builds", action="store_true",
                     help="also read every materialization run's builds from the running server "
                          "(--publisher, else the set's model server)")
@@ -309,11 +315,13 @@ def main(argv: list[str] | None = None) -> int:
             if not log_files(a.log):
                 raise SystemExit(f"no log at {a.log}. Fix: name the server's own log: "
                                  f"publisher.log in its server root (serve.py writes it there)")
-            queries, built = from_log(a.log, left_out)
+            queries, built = from_log(a.log, left_out, a.keep_logs_environment)
         write(a.out / "queries.jsonl", queries)
         print(f"{len(queries)} queries -> {a.out / 'queries.jsonl'}"
               + (f"; left out {sum(left_out.values())} ("
-                 + ", ".join(f"{n} {o}" for o, n in sorted(left_out.items())) + ")" if left_out else ""))
+                 + ", ".join(f"{n} {o}" for o, n in sorted(left_out.items())) + ")" if left_out else "")
+              + (". If `logs` is an environment of your own, not the built-in logs store, "
+                 "pass --keep-logs-environment" if a.log and left_out.get(LOGS_READ) else ""))
     if a.builds:
         cfg = config.load(pathlib.Path(a.set_dir))
         built += builds(a.publisher or cfg.model_publisher(), cfg.get("model", "environment"),

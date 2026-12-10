@@ -1352,6 +1352,11 @@ export class EnvironmentStore
                   ),
                ),
             );
+            await this.addConfiguredBuiltinNameIfMissing(
+               environmentManifest,
+               operatorRows,
+               builtinRows,
+            );
          } else {
             // From the config: always on --init, else when the database is
             // empty. A configured `logs` takes the built-in row's place.
@@ -1440,11 +1445,53 @@ export class EnvironmentStore
    /**
     * Hand the built-in environment's name and directory to another
     * environment: its stored row (and the rows under it) goes, and so do the
-    * marker and the bundled package copies. logs.duckdb stays.
+    * marker and the bundled package copies. logs.duckdb stays. A boot
+    * stopped part way through is finished by the next one
+    * ({@link addConfiguredBuiltinNameIfMissing}).
     */
    private async releaseBuiltinRow(directory: string): Promise<void> {
       await this.deleteEnvironmentFromDatabase(LOGS_ENVIRONMENT);
       await releaseBuiltinDirectory(directory);
+   }
+
+   /**
+    * A configured `logs` with no stored row of its own, on a boot that
+    * restored from the database. Restore loads only stored rows, so a
+    * replacement of the built-in row that stopped part way (the row deleted,
+    * the configured environment not yet stored) would otherwise leave the
+    * name unserved on every later boot. It is added now, after the built-in
+    * marker, if one is left, is released.
+    */
+   private async addConfiguredBuiltinNameIfMissing(
+      environmentManifest: ProcessedPublisherConfig,
+      operatorRows: DbEnvironment[],
+      builtinRows: DbEnvironment[],
+   ): Promise<void> {
+      const configured = environmentManifest.environments.find((e) =>
+         takesBuiltinName(e.name),
+      );
+      if (!configured) return;
+      // A stored row of the name: restore loaded it, or the built-in row's
+      // replacement ran (replaceBuiltinRowWithConfigured).
+      if (
+         [...operatorRows, ...builtinRows].some((r) => takesBuiltinName(r.name))
+      ) {
+         return;
+      }
+      const directory = safeJoinUnderRoot(
+         this.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         configured.name,
+      );
+      try {
+         if ((await builtinDirectoryOwner(directory)) === "builtin") {
+            await releaseBuiltinDirectory(directory);
+         }
+      } catch (error) {
+         this.recordEnvironmentInitializationFailure(configured.name, error);
+         return;
+      }
+      await this.addConfiguredEnvironment(configured);
    }
 
    /**

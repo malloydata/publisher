@@ -48,6 +48,17 @@ export interface SqlRunner {
 }
 
 /**
+ * A runner that looks its connection up for every statement. An environment
+ * rebuilds a connection it evicted on the next lookup, so a sink holding one
+ * connection would keep writing to a closed one until the server restarts.
+ */
+export function lookedUpEachTime(lookup: () => Promise<SqlRunner>): SqlRunner {
+   return {
+      runSQL: async (sql, options) => (await lookup()).runSQL(sql, options),
+   };
+}
+
+/**
  * The store's statements, each admitted as Publisher's own by the
  * connection's lockdown, which otherwise refuses any statement naming
  * `query` (DuckDB's function that runs SQL from text) anywhere in it, a

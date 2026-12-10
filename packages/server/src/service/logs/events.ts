@@ -43,6 +43,18 @@ export type EventAttributes<N extends EventName> = {
 };
 
 /**
+ * Whether anything takes an event: the logs store (`logs.enabled`) or an
+ * OTLP collector. An emit site that does work to build its attributes checks
+ * this first.
+ */
+export function eventsEnabled(): boolean {
+   return (
+      settings.get("logs.enabled") ||
+      Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"))
+   );
+}
+
+/**
  * Emit one OpenTelemetry log record named `name` on the `publisher.events`
  * logger, with `attributes` and an `event.id` (a UUID). The SDK stamps it with
  * the active span's trace and span ids. Returns at once and never throws.
@@ -54,12 +66,7 @@ export function emitEvent<N extends EventName>(
    attributes: EventAttributes<N>,
 ): void {
    try {
-      if (
-         !settings.get("logs.enabled") &&
-         !externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT")
-      ) {
-         return;
-      }
+      if (!eventsEnabled()) return;
       const kept: Record<string, string | number | boolean | string[]> = {};
       for (const [key, value] of Object.entries(attributes)) {
          if (value !== undefined && value !== null) {

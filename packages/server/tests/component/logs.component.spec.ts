@@ -634,6 +634,42 @@ describe.skipIf(process.platform === "win32")("logs store", () => {
       await stopGracefully(second);
    }, 300_000);
 
+   it("loads a configured logs environment whose replacement of the built-in row stopped part way", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-interrupted-");
+      cleanups.push(cleanup);
+      const location = source();
+      // The state a boot leaves when it deleted the built-in row and stopped
+      // before storing the configured environment: other rows stored, no
+      // `logs` row, and the built-in's marker still in its directory.
+      await stopGracefully(
+         await start(root, {
+            config: config(location),
+            env: { PUBLISHER_LOGS_ENABLED: "false" },
+         }),
+      );
+      const logsDir = path.join(root, "publisher_data", "logs");
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.writeFileSync(path.join(logsDir, ".publisher-builtin"), "");
+
+      const second = await start(root, {
+         config: config(location, [
+            {
+               name: "logs",
+               packages: [{ name: PKG, location: source() }],
+               connections: [],
+            },
+         ]),
+      });
+      const packages = await fetch(
+         `${second.baseUrl}/api/v0/environments/logs/packages`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(packages.map((p) => p.name)).toEqual([PKG]);
+      await stopGracefully(second);
+      expect(fs.existsSync(path.join(logsDir, ".publisher-builtin"))).toBe(
+         false,
+      );
+   }, 300_000);
+
    it("rejects creating an environment named logs over the API", async () => {
       const { dir: root, cleanup } = tempDir("logs-component-api-");
       cleanups.push(cleanup);
