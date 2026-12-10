@@ -577,6 +577,7 @@ export class ServeVerdicts {
                gateDeclined: preview.gateDeclined,
                gateDeclinesSource: preview.gateDeclinesSource,
                chainDeclined: preview.chainDeclined,
+               servedChainOf: preview.servedChainOf,
                problems: preview.problems,
             });
          }
@@ -808,6 +809,7 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
          gateDeclinesSource: (name) =>
             model.servedCopyGateDeclinesSource?.(name) ?? false,
          chainDeclined: model.servedCopyChainDeclinedIDs?.() ?? new Set(),
+         servedChainOf: (sourceID) => model.servedCopyServedChainOf?.(sourceID),
          problems,
       });
       parts.push(
@@ -889,6 +891,14 @@ interface CompiledServedCopy {
     * `checkOptOut` reads them. Absent: none.
     */
    chainDeclined?: ReadonlySet<string>;
+   /**
+    * The chain the copy walks for a query on a source when it declines one
+    * for a source on it ({@link chainDeclined}): the copy's own, where a
+    * re-rooted source reads its table and no longer reaches what it was
+    * built from. Undefined (or absent) when the copy does not hold it: the
+    * author's chain is read instead.
+    */
+   servedChainOf?(sourceID: string): readonly string[] | undefined;
    /** What its `served-copy-not-served` warnings are read from. */
    problems: readonly ServedCopyProblem[];
 }
@@ -936,7 +946,7 @@ export function servedCopyOutcomeOf(
       // Declined at query time and answered live, as `checkOptOut` declines
       // it: a source on its chain opts out of persist, or its served copy
       // exposes a field the compile of record does not classify or carry.
-      const chainReasons = chainDeclinedReasons(copy, map, node?.def);
+      const chainReasons = chainDeclinedReasons(copy, map, sourceID);
       if (
          !gateDeclined &&
          chainReasons.length === 0 &&
@@ -976,20 +986,39 @@ export function servedCopyOutcomeOf(
 }
 
 /**
- * Why `copy` declines every query on the source `def` declares for a source
- * on its chain (`chainDeclined`, as `checkOptOut` reads it): each chained
- * source's own served-copy reasons (`classification_not_kept`), and
- * `opted_out` for one that opts out of persist. Empty when none is declined.
+ * The chain `copy` walks for a query on `sourceID` when it declines one for
+ * a source on it (`checkOptOut`): the copy's own chain when it records one
+ * ({@link CompiledServedCopy.servedChainOf}), where a re-rooted source no
+ * longer reaches what it was built from, else the author's. Empty when
+ * neither holds the source.
+ */
+function declineChainOf(
+   copy: CompiledServedCopy,
+   map: SourceMap,
+   sourceID: string,
+): readonly string[] {
+   const served = copy.servedChainOf?.(sourceID);
+   if (served) return served;
+   const node = map.node(sourceID);
+   return node ? map.chainOf(node.def) : [];
+}
+
+/**
+ * Why `copy` declines every query on `sourceID` for a source on its chain
+ * (`chainDeclined`, as `checkOptOut` reads it, along {@link declineChainOf}):
+ * each chained source's own served-copy reasons (`classification_not_kept`),
+ * and `opted_out` for one that opts out of persist. Empty when none is
+ * declined.
  */
 function chainDeclinedReasons(
    copy: CompiledServedCopy,
    map: SourceMap,
-   def: unknown,
+   sourceID: string,
 ): string[] {
-   if (!def || !copy.chainDeclined?.size) return [];
-   const declined = map
-      .chainOf(def)
-      .filter((id) => copy.chainDeclined?.has(id));
+   if (!copy.chainDeclined?.size) return [];
+   const declined = declineChainOf(copy, map, sourceID).filter((id) =>
+      copy.chainDeclined?.has(id),
+   );
    return declined.flatMap((id) => {
       const chained = map.node(id)?.def as DerivedSourceDef | undefined;
       return [
@@ -1028,7 +1057,11 @@ export function readThroughBaseIn(
       // Nor is one whose chain holds a source the copy declines every query
       // through (opted out of persist, or exposing an uncarried field), as
       // `checkOptOut` declines it.
-      if (map.chainOf(node.def).some((id) => copy.chainDeclined?.has(id))) {
+      if (
+         declineChainOf(copy, map, sourceID).some((id) =>
+            copy.chainDeclined?.has(id),
+         )
+      ) {
          continue;
       }
       for (let hops = 0; node && hops < 64; hops++) {

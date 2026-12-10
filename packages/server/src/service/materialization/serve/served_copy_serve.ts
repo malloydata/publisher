@@ -599,6 +599,21 @@ export class ServedCopyServe {
    }
 
    /**
+    * The chain `checkOptOut` walks for a query on the author's source
+    * `sourceID`: its chain in the compiled copy, where a re-rooted source
+    * reads its table and no longer reaches what it was built from (an
+    * opted-out input among them). Undefined before the first compile, or
+    * when the copy does not hold the source.
+    */
+   servedChainOf(sourceID: string): readonly string[] | undefined {
+      const compiled = this.lanes.judged(0);
+      if (!compiled?.modelDef) return undefined;
+      const map = SourceMap.of(compiled.modelDef);
+      const node = map.node(sourceID);
+      return node ? map.chainOf(node.def) : undefined;
+   }
+
+   /**
     * Whether a re-rooted source this model does not name (an import of an
     * import: held only as the base of the sources it names) is read here
     * only through sources whose row-level gate the copy cannot graft: every

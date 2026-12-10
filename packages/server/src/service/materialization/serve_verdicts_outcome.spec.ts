@@ -121,6 +121,7 @@ source: quiet is base -> { select: * }
          sourceName: string;
          sourceID?: string;
       }[] = [],
+      servedChainOf?: (sourceID: string) => readonly string[] | undefined,
    ) {
       const modelDef = await mz.compile(model, { root: ROOT });
       return servedCopyOutcomeOf(
@@ -133,6 +134,7 @@ source: quiet is base -> { select: * }
                rerooted,
                throughBase: new Set(),
                chainDeclined,
+               ...(servedChainOf ? { servedChainOf } : {}),
                problems,
             },
          ],
@@ -193,6 +195,61 @@ source: quiet is base -> { select: * }
             id("quiet"),
             new Set([id("quiet")]),
             new Set([id("quiet")]),
+         ),
+      ).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["opted_out"] }],
+      });
+   });
+
+   // `quiet_in` opts out of persist and feeds the stored `fed`: the copy
+   // re-roots `fed` on its table, so a query on it reads the table and no
+   // longer reaches `quiet_in`, as `checkOptOut` walks the copy's chain.
+   const OPTED_INPUT = `${MODEL}
+#@ -persist
+source: quiet_in is duckdb.sql("SELECT 1 AS org_id, 10 AS amount")
+#(materialize) name="fed"
+source: fed is quiet_in -> { select: * }
+`;
+
+   it("`serves` when the copy's re-root replaces an opted-out input on the author's chain", async () => {
+      expect(
+         await chained(
+            OPTED_INPUT,
+            id("fed"),
+            new Set([id("fed")]),
+            new Set([id("quiet_in")]),
+            [],
+            (s) => (s === id("fed") ? [id("fed")] : undefined),
+         ),
+      ).toEqual({ serves: true, notServedIn: [] });
+   });
+
+   it("still names `opted_out` when the opted-out input stays on the copy's chain", async () => {
+      expect(
+         await chained(
+            OPTED_INPUT,
+            id("fed"),
+            new Set([id("fed")]),
+            new Set([id("quiet_in")]),
+            [],
+            (s) => (s === id("fed") ? [id("fed"), id("quiet_in")] : undefined),
+         ),
+      ).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["opted_out"] }],
+      });
+   });
+
+   it("reads the author's chain when the copy records none for the source", async () => {
+      expect(
+         await chained(
+            OPTED_INPUT,
+            id("fed"),
+            new Set([id("fed")]),
+            new Set([id("quiet_in")]),
+            [],
+            () => undefined,
          ),
       ).toEqual({
          serves: false,

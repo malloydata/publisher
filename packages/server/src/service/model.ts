@@ -3464,6 +3464,19 @@ export class Model {
    }
 
    /**
+    * The chain this model's served copy walks for a query on `sourceID` when
+    * it declines one for a source on it (`checkOptOut`): the copy's own,
+    * where a re-rooted source no longer reaches what it was built from.
+    * Undefined when off, not yet compiled, or the copy does not hold it.
+    */
+   public servedCopyServedChainOf(
+      sourceID: string,
+   ): readonly string[] | undefined {
+      if (!this.servedCopyEnabled()) return undefined;
+      return this.servedCopy.servedChainOf(sourceID);
+   }
+
+   /**
     * Whether this model's served copy would decline a query on the source of
     * this name for a row-level gate it cannot graft (false when off or not
     * yet compiled).
@@ -3521,6 +3534,7 @@ export class Model {
            gateDeclined: ReadonlySet<string>;
            gateDeclinesSource: (name: string) => boolean;
            chainDeclined: ReadonlySet<string>;
+           servedChainOf: (sourceID: string) => readonly string[] | undefined;
            problems: readonly ServedCopyProblem[];
         }
       | undefined
@@ -3548,6 +3562,7 @@ export class Model {
          gateDeclined: copy.gateDeclinedSourceIDs(),
          gateDeclinesSource: (name: string) => copy.gateDeclinesSource(name),
          chainDeclined: copy.chainDeclinedSourceIDs(),
+         servedChainOf: (sourceID: string) => copy.servedChainOf(sourceID),
          problems: copy.problems(),
       };
    }

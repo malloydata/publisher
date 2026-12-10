@@ -313,6 +313,49 @@ describe("a source two models hold, one of whose copies leaves it as written", (
    });
 });
 
+// `raw` opts out of persist and feeds the stored `acc_stored`. The served
+// copy re-roots `acc_stored` on its table, so a query on it no longer reaches
+// `raw` and is answered from the table.
+const OPTED_OUT_INPUT = `##! experimental { persistence }
+#@ -persist
+source: raw is duckdb.table('accounts.csv') extend {
+  measure: n is count()
+}
+
+#(materialize) name="acc_stored"
+source: acc_stored is raw -> { select: * } extend {
+  measure: c is count()
+}
+`;
+
+const OPTED_OUT_INPUT_QUERIES = {
+   acc_stored: inM(
+      "run: acc_stored -> { group_by: region; aggregate: c; order_by: region }",
+   ),
+};
+
+describe("a stored source whose opted-out input its re-root replaces", () => {
+   const s = scenario({ "m.malloy": OPTED_OUT_INPUT }, OPTED_OUT_INPUT_QUERIES);
+
+   it("is answered from its table, equal to live", () => {
+      expect(answer(s.served.acc_stored).servedBy).toBe("materialized");
+      expect(answer(s.served.acc_stored).rows).toBe(
+         answer(s.live.acc_stored).rows,
+      );
+   });
+
+   it("serves: the opted-out input is not on its served chain", () => {
+      expect(verdict(s.fixture, "acc_stored")).toMatchObject({
+         verdict: "serves",
+      });
+      expect(verdict(s.fixture, "acc_stored").notServedIn ?? []).toEqual([]);
+   });
+
+   it("agrees with the warnings and the answers", () => {
+      expectAgreement(s, OPTED_OUT_INPUT_QUERIES);
+   });
+});
+
 const SERVED_QUERIES = {
    acc_db: inM(
       "run: acc_db -> { group_by: region; aggregate: n; order_by: region }",
