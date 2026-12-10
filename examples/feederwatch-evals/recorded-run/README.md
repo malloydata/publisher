@@ -44,8 +44,8 @@ Each page below is that address plus the part after `#`.
 
 | What | Page |
 |---|---|
-| The quality run: measure, improve, measure after | `#/run/261210043503_e181a8` |
-| Its one candidate | `#/candidate/261210043503_e181a8_c1` |
+| The quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
+| Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
 | The latency run | `#/run/261209190903_915bf2`, `#/candidate/261209190903_915bf2_c1`, `#/latency` |
 
 The app shows answer keys and answers to the person reading it. That is fine here: every key is
@@ -67,51 +67,54 @@ already in `../quality/`.
 
 ## 1. Measure
 
-Workflow run `261210043503_e181a8` answered all 88 questions twice on the unedited model. The
+Workflow run `261210054637_6875a5` answered all 88 questions twice on the unedited model. The
 check was VALID. Ranges are 95% Wilson intervals.
 
 | | All | Working | Holdout |
 |---|---|---|---|
-| Run a | 79 of 88 (82-95%) | 56 of 63 | 23 of 25 |
-| Run b | 81 of 88 (84-96%) | 57 of 63 | 24 of 25 |
+| Run a | 81 of 88 (84-96%) | 57 of 63 | 24 of 25 |
+| Run b | 74 of 88 (75-90%) | 51 of 63 | 23 of 25 |
 
-Seven questions changed result between the two runs. A judge check, which judges every answer
-three times to see whether the judge agrees with itself, had already run on this set version,
-so it was not run again.
+Nine questions changed result between the two runs. Most were species questions.
 
 Diagnose read the working failures and grouped them by cause. The largest group, owned by the
-model, was six species questions (`mallard-2022`, `top-species-checklists-2023`,
-`foxspa-top-places-2022`, `top-species-birds-2023`, `rocpig-2023`,
+model, was seven species questions (`mallard-2022`, `top-species-birds-2023`,
+`top-species-checklists-2023`, `widespread-species-2023`, `foxspa-top-places-2022`, `rocpig-2023`,
 `species-10k-checklists-2023`). Their answers filtered or grouped on a species' name or code. A
-species can have several codes: Mallard has a separate "Mallard (Domestic type)" code, and
-Yellow-rumped Warbler has four. So a filter on one code misses part of the count.
+species can have several codes: Mallard has a separate "Mallard (Domestic type)" code, and Fox
+Sparrow has four subspecies groups. So a filter on one code or one name misses part of the
+count.
+
+The set had changed by one repaired key since its last judge check (which judges every answer
+three times, to see whether the judge agrees with itself). That check had changed 0 of 86 sure
+verdicts. Running it again would have passed the run's spending cap, so the candidate went
+ahead without it, and the reason is stored on the candidate.
 
 ## 2. Improve
 
-**One candidate**, `edits/quality-88-c1-rejected.diff`: three docs in `species.malloy` that say a
-species total filters or groups on `species_level_code`, the field that maps every subspecies
-group and domestic type to its species. Each claim in the docs was checked by a query on the
-model server first.
+**One candidate**, `edits/quality-88-c1-kept.diff`: three docs in `species.malloy` that say a
+species total, or a breakdown by species, filters or groups on `species_level_code`. That field
+maps every subspecies group, domestic type and intergrade to its species. Each claim in the docs
+was checked by a query on the model server first.
 
-Its targets were `mallard-2022` and `top-species-checklists-2023`. Two other questions in the
-group were left out, because the judge had doubted their keys in the baseline. With only two
-targets, the check answered every question, not a subset.
+Its targets were five of the seven: `mallard-2022`, `top-species-birds-2023`,
+`top-species-checklists-2023`, `foxspa-top-places-2022` and `widespread-species-2023`. Its check
+answered all 88 questions. The keep rule then asked for reruns, so each target had at least 5
+tries on each side.
 
-**The keep rule rejected it**, on one rule. With the edit, the judge doubted the key of
-`top-species-on-2023`, a question that had passed both baseline runs. A doubted key stops the
-decision: the edit may be right and the key wrong, and the loop cannot tell which until the key
-is settled. Everything else pointed the other way:
+**The keep rule kept it.**
 
-- the targets passed 2 of 4 tries before and 4 of 4 with the edit;
-- working questions passed 113 of 124 tries before and 117 of 124 with it: gained 7, lost 3,
-  net +4;
-- no holdout question that passed every try before failed with it.
+- The targets passed 6 of 25 tries before and 25 of 25 with the edit.
+- Working questions passed 110 of 139 tries before and 135 of 139 with it: gained 11, lost 1,
+  net +10.
+- No holdout question that passed every try before failed with it.
+- The one lost question, `states-count-2023`, had already passed only 1 of 2 tries before. It
+  is about which codes count as a state, not species.
 
-The likely cause: the edit makes a "top species" ranking group by full species, which merges
-subspecies groups into their species, and this key may count each code on its own. Two other
-ranking keys had that problem and were repaired before this run. The next step is to have the
-repair agent settle this key, then try the same edit again. That was not done here: a second
-full check would have passed the run's spending cap.
+The rule asked for a person's judgement once, because three of these questions had also moved
+under a kept edit in an earlier run, on a different model and set. The written reason: two of
+them now pass every try, which is recovery, and the third failed in this run's own baseline
+too. The reason is stored with the decision.
 
 ## 3. Measure after
 
@@ -120,18 +123,19 @@ was VALID.
 
 | | All | Working | Holdout |
 |---|---|---|---|
-| Before, run a | 79 of 88 | 56 of 63 | 23 of 25 |
-| Before, run b | 81 of 88 | 57 of 63 | 24 of 25 |
-| After, run a | 83 of 88 (87-98%) | 59 of 63 | 24 of 25 |
-| After, run b | 82 of 88 (86-97%) | 58 of 63 | 24 of 25 |
+| Before, run a | 81 of 88 (84-96%) | 57 of 63 | 24 of 25 |
+| Before, run b | 74 of 88 (75-90%) | 51 of 63 | 23 of 25 |
+| After, run a | 84 of 88 (89-98%) | 60 of 63 | 24 of 25 |
+| After, run b | 83 of 88 (87-98%) | 60 of 63 | 23 of 25 |
 
-The ranges overlap, so the two checks alone do not show a difference. The per-question
-comparison in section 2 is what the keep rule reads. Three questions changed result between
-the two after runs, against seven before.
+Two questions changed result between the two after runs, against nine before. The holdout held:
+the loop never read those questions, so it is the honest sign the edit carries over.
 
-The edit was not kept, so the model in `examples/feederwatch` is unchanged.
+The judge doubted the key of `woodpecker-share-2023` in both checks. It is held for repair and
+left out of the keep rule. The edit stays in the eval repository's branch for a person to
+publish; `examples/feederwatch` here is unchanged.
 
-The key audit read the conducting agent's whole transcript at the decision and at the end, and
+The key audit read the conducting agent's whole transcript at each decision and at the end, and
 found 0 reads of a held-out key.
 
 ## 4. Latency: confirmed on released 0.22.2
@@ -171,19 +175,19 @@ The change is `confirmed`: a person can now publish it.
 
 | Part | Cost |
 |---|---|
-| Measure: two runs | $27.15 |
-| Diagnose | $3.61 |
-| Candidate 1: two runs | $26.23 |
+| Measure: two runs | $25.65 |
+| Diagnose | $4.10 |
+| Candidate 1: two runs | $26.04 |
+| Reruns the keep rule asked for: 3 on each model | $6.18 |
 | Flip triage, two passes | not printed, about $1.50 |
 | The latency run | $0 (local DuckDB, no model calls) |
 
-About $58.50 in all. The conducting agent's own model use is not in these figures.
+About $63.50 in all. The conducting agent's own model use is not in these figures.
 
 ## Earlier runs
 
-Earlier runs on this model, on the 40- and 75-question sets, are no longer in the app. Their
-records stay in `runs/`, their diffs in `edits/`, and their rows and write-ups in git history
-(this README before 2026-12-10).
+Earlier runs on this model, on the 40-, 75- and 88-question sets, are in git history: their
+records, diffs, rows and write-ups.
 
 ## Left out, and why
 
@@ -191,5 +195,8 @@ records stay in `runs/`, their diffs in `edits/`, and their rows and write-ups i
   Verdicts, final queries, answers, judges' reasons and search results are all kept.
 - **The truth model and the data.** They need about 100 MB of Parquet, which is never
   committed (`../../feederwatch/scripts/fetch.sh`).
-- **This run's folder under `runs/`.** The conducting agent never opens a run's files, and
-  copying a run folder opens them, so `runs/` holds only the earlier runs' records.
+- **This run's ledgers and `artifacts/` folders** under `runs/261210054637_6875a5/`. The ledger
+  holds the same answers, verdicts and tool calls as `feederwatch-optimization/rows/`, which is
+  what the app reads, so keeping both would double the folder. Each run's `run.json`, model
+  snapshot, flips and diagnosis are kept, with the workflow's state, key audit and candidate
+  notes.
