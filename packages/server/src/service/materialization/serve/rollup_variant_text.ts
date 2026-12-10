@@ -191,6 +191,12 @@ function internalPartials(plan: RollupVariantPlan, struct?: object): string {
          if (how) hide(name, how);
       }
    }
+   // A measure's partials are at least as hidden as the measure: a private
+   // measure's `total__partial` is private too, as `keepsAccess` requires.
+   for (const m of plan.rollupMeasures) {
+      if (access.get(m.name) !== "private") continue;
+      for (const p of m.partials) hide(p.column, "private");
+   }
    const list = (how: "internal" | "private") =>
       [...access]
          .filter(([, h]) => h === how)
