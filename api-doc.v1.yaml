@@ -6066,7 +6066,9 @@ components:
         database was busy for the whole wait; the message names the connection, and the server's other connections are
         unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
         database itself out of room or lost its session; another server meets the same database, so wait and retry.
-        ADMISSION_REFUSED is for server-wide causes only.
+        ADMISSION_REFUSED is for server-wide causes only. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
+        retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
         than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
         the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
@@ -6120,6 +6122,7 @@ components:
         - DATABASE_BUSY
         - CONNECTION_REPLACING
         - EXTRACT_CATALOG_UNREADABLE
+        - EXTRACT_DECLARATIONS_UNREADABLE
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
         - CONNECTION_CRASHED_BY_QUERY

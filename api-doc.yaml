@@ -12021,6 +12021,14 @@ components:
             known to be unbuilt; retry shortly. The refusal is the
             destination's, not this pod's.
 
+            EXTRACT_DECLARATIONS_UNREADABLE, on a 503 with no `Retry-After`,
+            means a package-scoped route on a managed connection (its
+            connection, schema, table and SQL routes) was refused because the
+            package's `#(extract)` declarations
+            could not be read, so which tables are its extract targets is not
+            known. A retry fails the same way until the package reloads with
+            models that load.
+
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and could not be closed safely, so this server does not reopen
@@ -12332,6 +12340,7 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
             CONNECTION_REPLACING, EXTRACT_CATALOG_UNREADABLE,
+            EXTRACT_DECLARATIONS_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,

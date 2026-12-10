@@ -28,8 +28,8 @@
  */
 
 import {
+   ExtractDeclarationsUnreadableError,
    ExtractTargetRefusedError,
-   ServiceUnavailableError,
 } from "../../errors";
 import { foldedTablePathParts } from "../quoting";
 import { extractBinderOf } from "./extract_binding";
@@ -54,7 +54,7 @@ export async function routeExtractTargets(
    if (!binder) return new Set();
    const targets = await binder.targetsOf(connection);
    if (targets === "every") {
-      throw new ServiceUnavailableError(
+      throw new ExtractDeclarationsUnreadableError(
          `The package's #(extract) declarations could not be read, so its routes on ${connection} are refused until they can: reload the package once its models load.`,
       );
    }

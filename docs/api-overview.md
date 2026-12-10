@@ -232,6 +232,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
 | `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
+| `EXTRACT_DECLARATIONS_UNREADABLE` | 503                | A route on a managed connection was refused because the package's `#(extract)` declarations could not be read. No `Retry-After`: only a package reload clears it. |
 | `STORAGE_ACCESS_DENIED`           | 403                | The object store under an operator-configured data path refused the read. |
 | `PATH_ACCESS_DENIED`              | 403                | The object store at a path the query or model names refused access. |
 | `STORED_DATA_MISSING`             | 409                | A data file of a stored table or extract the query read is gone. It answers once the table is rebuilt. |

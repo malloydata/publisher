@@ -60,6 +60,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ExtractCatalogUnreadableError,
+   ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
@@ -527,6 +528,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractCatalogUnreadableError(
             "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
+      "ExtractDeclarationsUnreadableError",
+      () =>
+         new ExtractDeclarationsUnreadableError(
+            "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
          ),
    ],
    [

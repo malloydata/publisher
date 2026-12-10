@@ -3024,6 +3024,40 @@
       ]
     }
   },
+  "ExtractDeclarationsUnreadableError": {
+    "class": "ExtractDeclarationsUnreadableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+        "reason": "EXTRACT_DECLARATIONS_UNREADABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDeclarationsRefusedError": {
     "class": "ExtractDeclarationsRefusedError",
     "http": {
