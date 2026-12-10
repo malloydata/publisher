@@ -57,8 +57,10 @@ import "trips.malloy"
 query: by_day is ${PIPELINE}`;
 // A re-export chain, top -> mid -> trips: an intermediate file that passes
 // `trips` on with a query of its own, and a top file importing only it, with
-// another. A query declared at the top reads `trips` through the
-// intermediate file, which must keep reading the rollup too.
+// another. A guard, not a regression test: the variant retargets only the
+// model file's own imports, so no file here is retargeted. Should it ever
+// retarget an intermediate file, a query at the top must still read the
+// rollup through it.
 const SHELF = `${FLAGS}
 import "trips.malloy"
 query: by_day_shelf is ${PIPELINE}
@@ -204,7 +206,7 @@ describe("a rollup read by a named query declared in an importing file", () => {
       }
    }, 120_000);
 
-   it("answers through a re-export chain, reading the rollup through the intermediate file", async () => {
+   it("guard: answers through a re-export chain, reading the rollup through the intermediate file", async () => {
       const live = (await ask("pa", "reports.malloy", { query: ADHOC })).rows;
       await builtAndTampered("pa", "rollup_a");
       const answers = [

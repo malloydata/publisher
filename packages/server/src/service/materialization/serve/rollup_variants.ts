@@ -1037,7 +1037,7 @@ export class RollupVariantServe {
       if (!variant.materializer) {
          this.warnCompileFailure(
             variant,
-            "A #(rollup) join-to-rollup variant did not compile",
+            "A #(rollup) join-to-rollup variant did not compile; the query is answered live",
             {
                modelPath: this.host.modelPath(),
                rollup: plan.rollupSourceName,
@@ -1238,11 +1238,11 @@ export class RollupVariantServe {
       );
       if (variant.refusal) throw storedReadSkip(variant.refusal);
       if (!variant.materializer) {
-         // Not compiled: a generated-text defect, or a declaration beside
-         // a called named query that reads what the rollup does not keep.
+         // The query, or a declaration beside a named query it calls,
+         // reads what the rollup does not keep: the query answers live.
          this.warnCompileFailure(
             variant,
-            "A #(rollup) rollup variant did not compile",
+            "A #(rollup) rollup variant did not compile; the query is answered live",
             {
                modelPath: this.host.modelPath(),
                rollup: plan.rollupSourceName,
