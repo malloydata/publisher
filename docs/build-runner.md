@@ -64,9 +64,8 @@ on a serving Publisher, and a runner would keep it:
 - **Run status.** Today's run states (v0 `MaterializationStatus`; v1 `RunStatus`: `pending`,
   `running`, `committed`, `failed`, `cancelled`). A runner has no API for a host to poll after it
   exits, so how it reports status is open (Decision 2).
-- **"New data arrived".** One batch per run, `{changed[], failed[], asOf}`, as
-  [inputs §6](inputs.md#6-drift-and-recovery) and
-  [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) define it. Whether a runner emits it,
+- **"New data arrived".** One batch per run, as [inputs §6](inputs.md#6-drift-and-recovery)
+  defines it. Whether a runner emits it,
   or the host emits it from the manifest, is open (Decision 3).
 
 ## 5. Cancellation and lease
