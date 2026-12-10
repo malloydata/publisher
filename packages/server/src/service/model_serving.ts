@@ -171,7 +171,11 @@ import { quotedIdentifier } from "./malloy_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
-import { type QueryTarget, queryTargetOf } from "./query_target";
+import {
+   isAdHocRequest,
+   type QueryTarget,
+   queryTargetOf,
+} from "./query_target";
 import {
    readExtractSoFar,
    recordingExtractReads,
@@ -482,7 +486,11 @@ export type ViewCall =
 interface QueryContext {
    readonly audit: QueryAudit;
    readonly request: QueryRequest;
-   /** What the request runs, by the one rule (query_target.ts). */
+   /**
+    * What the request runs, by the one rule (query_target.ts). Read only
+    * once the request is admitted: a malformed request to a file or source
+    * the caller may not query answers that refusal, never the shape's 400.
+    */
    readonly target: QueryTarget;
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
@@ -500,6 +508,9 @@ interface QueryContext {
     */
    mode?: Snapshot["mode"];
 }
+
+/** A query's context before admission: its shape is not read yet. */
+type AdmissionContext = Omit<QueryContext, "target">;
 
 /**
  * `servedBy`, unless the query read extracts: then it was answered by them,
@@ -566,11 +577,12 @@ function queryMetricAttributes(
 
 /**
  * What `request` runs ({@link queryTargetOf}), or its 400, counted once on
- * the query histogram as `rejected` under the model's labels. The one place
- * a malformed request is counted: the use case refuses one before it reaches
- * the model, and the model before it reaches the pipeline.
+ * the query histogram as `rejected` under the model's labels. Called by the
+ * pipeline once the request is admitted, so a malformed request to a file
+ * or source the caller may not query answers that refusal, and is not
+ * counted.
  */
-export function countedQueryTarget(
+function countedQueryTarget(
    request: Pick<QueryRequest, "query" | "sourceName" | "queryName">,
    model: { modelPath: string; packageName: string; environment?: string },
    startTime: number = performance.now(),
@@ -624,13 +636,11 @@ export class ModelServing {
       // report: the served copy, the rollup leg or the view leg. The live
       // compile reads none (see the run stage's manifests).
       const servedCopy = this.host.servedCopy();
-      const startTime = performance.now();
-      const ctx: QueryContext = {
+      const admission: AdmissionContext = {
          audit,
          request,
-         target: this.targetOf(request, startTime),
          privileges,
-         startTime,
+         startTime: performance.now(),
          ...(viewCall ? { viewCall } : {}),
       };
       this.assertCompiled();
@@ -647,12 +657,19 @@ export class ModelServing {
          // Under simulation nothing real is bound anywhere on the server, so a
          // table any query routes to is a simulated one, whatever its snapshot
          // says: its routed SQL must never run.
-         ctx.mode = simulationActive() ? "simulated" : pinned.snapshot.mode;
+         admission.mode = simulationActive()
+            ? "simulated"
+            : pinned.snapshot.mode;
          // Without rollup entries, for the persisted-view leg's variant.
          const viewManifest = this.host.withoutPreaggregateEntries(
             pinnedManifest(pinned),
          );
-         const admitted = await this.admit(ctx);
+         const admitted = await this.admit(admission);
+         // The request's shape, checked (and counted) only once it is
+         // admitted, as the query route always has.
+         const ctx: QueryContext = Object.assign(admission, {
+            target: this.targetOf(request, admission.startTime),
+         });
          let prepared: Prepared;
          let answer: Answer;
          // Query parsing errors from the compile and the route map to a 400.
@@ -750,7 +767,7 @@ export class ModelServing {
     * boundary's 404 before any compile error could describe the source. Never
     * the authority; `govern` is.
     */
-   private async admit(ctx: QueryContext): Promise<Admitted> {
+   private async admit(ctx: AdmissionContext): Promise<Admitted> {
       const { sourceName, queryName, query, givens } = ctx.request;
       const { bypassAuthorize, includeHiddenFilesAndSources } = ctx.privileges;
       const boundary = includeHiddenFilesAndSources
@@ -758,8 +775,8 @@ export class ModelServing {
          : this.host.assertQueryBoundaryEarly(sourceName, queryName, query);
       // Text carrying an annotation is left to the forgery rejecter below.
       const callerRegion: CallerRegion | undefined =
-         ctx.target.kind === "adhoc"
-            ? { kind: "query", text: ctx.target.query }
+         query && isAdHocRequest(ctx.request)
+            ? { kind: "query", text: query }
             : undefined;
       const { earlySource } =
          await this.host.governor.oracle.beforeQueryCompile({
@@ -842,10 +859,7 @@ export class ModelServing {
     * What `request` runs, or the 400 naming its stray or missing field,
     * counted as a rejected query.
     */
-   targetOf(
-      request: QueryRequest,
-      startTime: number = performance.now(),
-   ): QueryTarget {
+   private targetOf(request: QueryRequest, startTime: number): QueryTarget {
       return countedQueryTarget(
          request,
          {

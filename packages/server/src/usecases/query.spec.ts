@@ -191,21 +191,6 @@ describe("QueryUseCase", () => {
       expect(records()[0].version).toBeUndefined();
    });
 
-   it("refuses a malformed request as malformed before an eager compile fails", async () => {
-      sinon
-         .stub(model, "getCompilationError")
-         .returns(new Error("does not compile"));
-      const err = await useCaseOver("2.0.0")
-         .run(
-            { ...COMMAND, query: "run: s -> v" },
-            { ...REST, eagerCompile: true },
-            (o) => o,
-         )
-         .catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(InvalidQueryRequestError);
-      expect(records()[0]).toMatchObject({ status: 400, version: "2.0.0" });
-   });
-
    it("eagerCompile surfaces a placeholder's compile error exactly as getModel() throws it", async () => {
       const failure = new ModelCompilationError({
          message: "Error(s) compiling model:\nline 1: 'nope' is not defined",
@@ -273,8 +258,7 @@ describe("QueryUseCase", () => {
       expect(ignored().bypassAuthorize).toBe(false);
    });
 
-   it("refuses ad-hoc text sent with a sourceName as a 400 naming it, before the model runs", async () => {
-      const run = sinon.spy(model, "runQuery");
+   it("refuses ad-hoc text sent with a sourceName as a 400 naming it", async () => {
       const err = await useCaseOver()
          .run(
             { ...COMMAND, queryName: undefined, query: "run: s -> v" },
@@ -286,7 +270,6 @@ describe("QueryUseCase", () => {
       expect((err as Error).message).toContain(
          "`sourceName` cannot be sent with `query`",
       );
-      expect(run.called).toBe(false);
       // Refused as malformed, so not recorded as an ad-hoc request.
       expect(records()[0]).toMatchObject({
          status: 400,

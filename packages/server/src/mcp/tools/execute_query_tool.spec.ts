@@ -6,7 +6,6 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { MalloyError } from "@malloydata/malloy";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { isMcpIncludeHiddenFilesAndSources } from "../../config";
 import { logger } from "../../logger";
 import { registerExecuteQueryTool } from "./execute_query_tool";
@@ -403,31 +402,6 @@ describe("execute_query error classification", () => {
       const textBlock = result.content.find((b) => b.type === "text");
       expect(textBlock).toBeDefined();
       expect(textBlock!.text).toContain(parsed.error);
-   });
-});
-
-describe("execute_query request shape", () => {
-   it("refuses ad-hoc text sent with a sourceName, naming it, as REST does", async () => {
-      const { store, captured } = storeCapturingMetadata();
-      const err = await captureHandler(store)({ ...args, sourceName: "a" })
-         .then(() => undefined)
-         .catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(McpError);
-      expect((err as McpError).code).toBe(ErrorCode.InvalidParams);
-      expect((err as Error).message).toContain(
-         "`sourceName` cannot be sent with `query`",
-      );
-      expect(captured()).toBeUndefined();
-   });
-
-   it("refuses ad-hoc text sent with a queryName with the same rule", async () => {
-      const { store } = storeCapturingMetadata();
-      const err = await captureHandler(store)({ ...args, queryName: "v" })
-         .then(() => undefined)
-         .catch((e: unknown) => e);
-      expect((err as Error).message).toContain(
-         "`queryName` cannot be sent with `query`",
-      );
    });
 });
 

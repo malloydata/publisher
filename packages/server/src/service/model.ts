@@ -3575,9 +3575,6 @@ export class Model {
       request: QueryRequest,
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
-      // A malformed request is refused, and counted as rejected, before any
-      // target is read from it.
-      const target = this.serving.targetOf(request);
       // A call of an extract's view target answers from its stored copy,
       // never live (extracts/extract_reroot_query.ts). A refusal naming the
       // target waits for the boundary and the gates, so a caller they deny
@@ -3608,7 +3605,7 @@ export class Model {
                        privileges,
                        {
                           // Read while the query runs, not before it.
-                          live: this.viewCallLive(target),
+                          live: this.viewCallLive(request),
                           source: rerooted.target.sourceName,
                           view: rerooted.target.viewName,
                        },
@@ -3650,7 +3647,14 @@ export class Model {
     * refinement only the copy can take). Kept per call text for as long as
     * this model is served: a reload makes a new model.
     */
-   private viewCallLive(target: QueryTarget): Promise<LiveCall | undefined> {
+   private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
+      let target: QueryTarget;
+      try {
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed: the pipeline refuses it once it is admitted.
+         return Promise.resolve(undefined);
+      }
       const text =
          target.kind === "adhoc"
             ? target.query

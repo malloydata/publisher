@@ -6,10 +6,10 @@
  * share: one fixed sequence, so the two transports cannot drift on the steps
  * that decide what runs and what is recorded.
  *
- *   withAccessRecord → metadata parse → resolve the model (the transport's
- *   early refusal, then the request shape (query_target.ts), then the eager
- *   compile) → audit.version → query-metadata input → concurrency slot →
- *   runModelQuery
+ *   withAccessRecord → metadata parse → resolve the model (with the
+ *   transport's early refusal and eager compile) → audit.version →
+ *   query-metadata input → concurrency slot → runModelQuery, whose pipeline
+ *   checks the request's shape (query_target.ts) once it is admitted
  *
  * What each transport decides for itself is an explicit option
  * ({@link QueryTransportOptions}): how a missing model is found and worded,
@@ -38,7 +38,6 @@ import type { PackageLookup } from "../service/environment_ports";
 import type { FilterParams } from "../service/filter";
 import type { Model } from "../service/model";
 import type { Package } from "../service/package";
-import { countedQueryTarget } from "../service/model_serving";
 import { isAdHocRequest } from "../service/query_target";
 import {
    buildQueryMetadataInput,
@@ -164,15 +163,11 @@ export type QueryResolutionOptions = Pick<
  * The resolving step of {@link QueryUseCase.run}, on its own for a caller
  * that needs the model without running a query (value search): the
  * command's model, with the transport's early refusal and eager compile.
- * `beforeCompile` runs once a model is found, ahead of the eager compile, so
- * a malformed request is refused as such even on a model that does not
- * compile.
  */
 export async function resolveQueryTarget(
    environmentStore: PackageLookup,
    command: QueryCommand,
    options: QueryResolutionOptions,
-   beforeCompile?: (resolved: { pkg: Package; model: Model }) => void,
 ): Promise<{ environment: Environment; pkg: Package; model?: Model }> {
    let resolved: Awaited<ReturnType<QueryModelResolver>>;
    try {
@@ -185,7 +180,6 @@ export async function resolveQueryTarget(
    if (options.refuseNotebook && (!model || model.getType() === "notebook")) {
       throw options.modelNotFound(command);
    }
-   if (model) beforeCompile?.({ pkg: resolved.pkg, model });
    if (options.eagerCompile && model) {
       try {
          // Surface a compilation error here rather than mid-query: the error
@@ -315,28 +309,6 @@ export class QueryUseCase {
             this.environmentStore,
             command,
             options,
-            ({ pkg: found }) => {
-               // One rule for what the request runs, on every transport: a
-               // 400 naming a stray or missing field, counted as a rejected
-               // query of the model it reached. Only once the model resolves
-               // (a path that names no served model answers its 404 and adds
-               // no series to the query histogram), and before an eager
-               // compile, so a malformed request to a model that does not
-               // compile is still refused as malformed. The names are the
-               // ones the model resolved by (looked up as given).
-               try {
-                  countedQueryTarget(command, {
-                     modelPath: command.modelPath,
-                     packageName: command.packageName,
-                     environment: command.environmentName,
-                  });
-               } catch (error) {
-                  // The refusal names the version that would have answered.
-                  const foundVersion = found.getVersionId();
-                  if (foundVersion) audit.version = foundVersion;
-                  throw error;
-               }
-            },
          );
          const version = pkg.getVersionId();
          if (version) audit.version = version;
