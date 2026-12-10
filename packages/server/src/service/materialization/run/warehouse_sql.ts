@@ -33,7 +33,13 @@ import {
    type DeltaBound,
    type DeltaRange,
 } from "../domain/watermark";
-import { foldUnquoted, quoteIdentifier, quotePathParts } from "../../quoting";
+import {
+   foldUnquoted,
+   manifestTableParts,
+   quoteIdentifier,
+   quotePathParts,
+   UnquotableIdentifierError,
+} from "../../quoting";
 import {
    bigqueryColumnCollation,
    type Collation,
@@ -1081,6 +1087,20 @@ function informationSchemaType(row: Record<string, unknown>): string {
 }
 
 /**
+ * A table name's parts as the manifest reads them, so a quoted path finds the
+ * table its build wrote. A name the manifest cannot parse keeps its plain
+ * `.` split; every part is quoted either way.
+ */
+function catalogPathParts(name: string, dialect: string): string[] {
+   try {
+      return manifestTableParts(name, dialect);
+   } catch (error) {
+      if (error instanceof UnquotableIdentifierError) return name.split(".");
+      throw error;
+   }
+}
+
+/**
  * The catalog query for a table's columns, how to read its rows, and, for a
  * read that can match more than one table, which table a row describes.
  * DuckDB's `DESCRIBE`, Postgres's `format_type`, and
@@ -1100,7 +1120,7 @@ export function nativeTypeCatalogRead(
    | undefined {
    const parts =
       typeof physicalTableName === "string"
-         ? physicalTableName.split(".")
+         ? catalogPathParts(physicalTableName, dialect)
          : [...physicalTableName];
    const quoted = quotePathParts(parts, dialect);
    const table = parts[parts.length - 1];

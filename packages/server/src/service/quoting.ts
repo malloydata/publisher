@@ -411,7 +411,10 @@ export function quoteManifestTablePath(
 }
 
 /** The identifiers {@link quoteManifestTablePath} quotes, in order. */
-function manifestTableParts(tableName: string, dialect: string): string[] {
+export function manifestTableParts(
+   tableName: string,
+   dialect: string,
+): string[] {
    if (!isQuotedIdentifierPath(tableName)) return tableName.split(".");
    const parts = parseTablePath(tableName, dialect);
    if (parts === undefined) {
