@@ -215,14 +215,15 @@ diff, then a sentence on what it does), with the file's full path:
 - **Lab 2 (steps 6 and 7) switches to the pre-built example.** Step 5 ends by offering "Next: switch
   to the example and check it with an agent?" Whenever the person asks for step 6 or 7, by "Switch
   to the example", "Check it with an agent", "Make it fast" or a yes to either offer, and the
-  example is not loaded yet, switch first: never run step 6 or 7 on their own package. Say in one
-  sentence why: a live evaluation or speed loop takes a long time and real money. Load `feederwatch-
-  reference` (labs.md, "If you're behind") and the recording (labs.md, "Lab 2"), check each load
-  answered 200, and open both apps in new tabs. Never run an evaluation or an optimization loop.
-  Read the numbers you report from the optimization app's pages (or the rows its package serves),
-  never from memory or this file, and say plainly when an edit or a table was not kept, and why.
-  Show the code of each kept change from `recorded-run/edits/` (labs.md, steps 6 and 7) and say in a
-  sentence what it does. `recorded-run/README.md` says what was recorded.
+  example is not loaded yet, switch first: never run step 6 or 7 on their own package. Say plainly
+  that Lab 2 is a recording of runs made on December 9 and that nothing in it changes or reruns
+  live, then say in one sentence why: a live evaluation or speed loop takes a long time and real
+  money. Load `feederwatch- reference` (labs.md, "If you're behind") and the recording (labs.md,
+  "Lab 2"), check each load answered 200, and open both apps in new tabs. Never run an evaluation or
+  an optimization loop. Read the numbers you report from the optimization app's pages (or the rows
+  its package serves), never from memory or this file, and say plainly when an edit or a table was
+  not kept, and why. Show the code of each kept change from `recorded-run/edits/` (labs.md, steps 6
+  and 7) and say in a sentence what it does. `recorded-run/README.md` says what was recorded.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
 - At the end, list what was built with the page to open for each, then stop the background server
   you started.
