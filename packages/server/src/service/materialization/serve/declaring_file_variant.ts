@@ -116,6 +116,11 @@ export async function compileDeclaringFileVariant(args: {
    alsoExported?: readonly string[];
    /** Appended to the declaring file's path to name its copy. */
    copySuffix: string;
+   /**
+    * The file that declares the named query the caller runs: it keeps
+    * reading the overlay, so the query reads the redeclared source.
+    */
+   calledQueryURL?: string;
    /** The query model's URL, beside the author's model. */
    queryModelURL: URL;
    /** The `##!` line both generated files start with. */
@@ -197,6 +202,9 @@ export async function compileDeclaringFileVariant(args: {
       copyURL,
       overlay,
       authorFiles,
+      ...(args.calledQueryURL !== undefined
+         ? { calledQueryURL: args.calledQueryURL }
+         : {}),
    })) {
       written.add(overlayKey(importer));
    }
@@ -280,8 +288,11 @@ ${extra}`,
  * reads a column the stored table lacks) compiles as the author's model
  * does, and only the query model's run target reads the stored table. The
  * author's model is left alone when it exports a redeclared name: the query
- * model imports that name from it. Each retargeted file is set in
- * `overlay`; returns their URLs.
+ * model imports that name from it. So is the file declaring the named query
+ * the caller runs, which the query model imports that query from; a sibling
+ * declaration there that the stored table cannot serve then fails the
+ * variant's compile, and the query answers live. Each retargeted file is
+ * set in `overlay`; returns their URLs.
  */
 async function retargetImporters(args: {
    namesModel: ModelDef;
@@ -291,12 +302,17 @@ async function retargetImporters(args: {
    copyURL: URL;
    overlay: Map<string, string>;
    authorFiles: GeneratedFiles;
+   calledQueryURL?: string;
 }): Promise<URL[]> {
    const { namesModel, redeclared, declaringURL, copyURL, overlay } = args;
    const exported = new Set(
       (namesModel as { exports?: string[] }).exports ?? [],
    );
    const modelHref = overlayKey(pathToFileURL(args.modelFile));
+   const calledQueryHref =
+      args.calledQueryURL !== undefined
+         ? overlayKey(args.calledQueryURL)
+         : undefined;
    const retargetedURLs: URL[] = [];
    for (const importer of importersOf(namesModel, declaringURL)) {
       if (
@@ -305,6 +321,7 @@ async function retargetImporters(args: {
       ) {
          continue;
       }
+      if (overlayKey(importer) === calledQueryHref) continue;
       const text =
          overlay.get(overlayKey(importer)) ??
          (await args.authorFiles.readIfAny(importer.href));

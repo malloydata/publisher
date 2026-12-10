@@ -126,6 +126,7 @@ import {
 } from "../../governance/ir/source_graph";
 import {
    definitionTextAt,
+   extractRunQueryCall,
    extractRunViewCall,
    malloyIdentifiers,
    type TextRange,
@@ -1031,6 +1032,7 @@ export class RollupVariantServe {
             ...(q.gates ? { gated: { sourceID: q.sourceID } } : {}),
          },
          table,
+         this.calledQueryURL(q.args.queryString),
       );
       if (!variant.materializer) {
          this.warnCompileFailure(
@@ -1232,10 +1234,12 @@ export class RollupVariantServe {
             measures: read.declared,
          },
          table,
+         this.calledQueryURL(args.queryString),
       );
       if (variant.refusal) throw storedReadSkip(variant.refusal);
       if (!variant.materializer) {
-         // A generated model that does not compile is a publisher bug.
+         // Not compiled: a generated-text defect, or a declaration beside
+         // a called named query that reads what the rollup does not keep.
          this.warnCompileFailure(
             variant,
             "A #(rollup) rollup variant did not compile",
@@ -1551,10 +1555,29 @@ export class RollupVariantServe {
       logger.warn(message, fields);
    }
 
+   /**
+    * The file declaring the model's named query `queryString` runs
+    * (`run: q`, `run: q -> { … }`), by a token scan: a variant leaves it
+    * reading the redeclared source.
+    */
+   private calledQueryURL(queryString: string): string | undefined {
+      const call = extractRunQueryCall(queryString);
+      if (!call) return undefined;
+      const modelDef = this.host.modelDef() as ModelDef | undefined;
+      const entry = (
+         modelDef?.contents as Record<string, unknown> | undefined
+      )?.[call.query] as
+         | { type?: unknown; location?: { url?: unknown } }
+         | undefined;
+      const url = entry?.type === "query" ? entry.location?.url : undefined;
+      return typeof url === "string" ? url : undefined;
+   }
+
    private compiledVariant(
       plan: RollupVariantPlan,
       use: VariantUse,
       table: NonNullable<ReturnType<RollupVariantServe["tableOf"]>>,
+      calledQueryURL?: string,
    ): Promise<CompiledVariant> {
       const key = [
          plan.rollupSourceName,
@@ -1571,6 +1594,7 @@ export class RollupVariantServe {
          ...(use.kind === "base"
             ? [...use.views, ...use.measures.map((m) => m.name)]
             : []),
+         `query:${calledQueryURL ?? ""}`,
       ].join("\u0000");
       return this.compiled.get(
          key,
@@ -1582,7 +1606,7 @@ export class RollupVariantServe {
             const cacheScope = `rollup\u0000${scope}\u0000${key}`;
             const unreadDetail = this.unreadDetailOf(plan, table);
             return reportedVariantCompile("rollup", () =>
-               this.compile(plan, use, table),
+               this.compile(plan, use, table, calledQueryURL),
             ).then((v) => {
                // Each path record's fields get the joined fields' notes
                // before any query compiles against the variant, so a query
@@ -1653,6 +1677,7 @@ export class RollupVariantServe {
       plan: RollupVariantPlan,
       use: VariantUse,
       table: NonNullable<ReturnType<RollupVariantServe["tableOf"]>>,
+      calledQueryURL: string | undefined,
    ): Promise<CompiledVariant> {
       const packagePath = this.packagePath;
       const packageConfig = this.packageConfig;
@@ -1677,6 +1702,7 @@ export class RollupVariantServe {
             packageConfig,
             config,
             leftOut: table.leftOut,
+            ...(calledQueryURL !== undefined ? { calledQueryURL } : {}),
          });
       }
       if (use.kind === "base") {
@@ -1687,6 +1713,7 @@ export class RollupVariantServe {
             modelPath,
             queryModelURL,
             ...(reads ? { reads } : {}),
+            ...(calledQueryURL !== undefined ? { calledQueryURL } : {}),
          });
       }
       const { localName } = use;
@@ -1809,6 +1836,8 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
          queryModelURL: URL;
          /** The columns the bind left out. */
          leftOut?: readonly string[];
+         /** The file declaring the named query the caller runs. */
+         calledQueryURL?: string;
       },
    ): Promise<CompiledVariant> {
       const modelDef = this.host.modelDef() as ModelDef | undefined;
@@ -1827,6 +1856,9 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
          copySuffix: ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
+         ...(ctx.calledQueryURL !== undefined
+            ? { calledQueryURL: ctx.calledQueryURL }
+            : {}),
          // The rollup and the author's source the variant includes, seen
          // from the query model too: the build manifest substitutes the
          // rollup's table there, and the governor resolves the source that
@@ -1883,6 +1915,8 @@ ${gateText}${overRollup}`;
          queryModelURL: URL;
          /** A held rollup's stored reads ({@link storedRollupReads}). */
          reads?: StoredRollupReads;
+         /** The file declaring the named query the caller runs. */
+         calledQueryURL?: string;
       },
    ): Promise<CompiledVariant> {
       const modelDef = this.host.modelDef() as ModelDef | undefined;
@@ -1903,6 +1937,9 @@ ${gateText}${overRollup}`;
          copySuffix: ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
+         ...(ctx.calledQueryURL !== undefined
+            ? { calledQueryURL: ctx.calledQueryURL }
+            : {}),
          declare: async ({
             gates,
             sourceName,
