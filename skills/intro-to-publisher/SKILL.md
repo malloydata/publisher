@@ -44,7 +44,9 @@ pre-made at the start. Steps 6 and 7 are Lab 2: they switch to the pre-built exa
 
 **End every step with a checkpoint, then offer the next step as a choice.** The checkpoint is
 two or three lines: what happened, and why it matters (what the data showed, which skill's rule
-made a decision, what the model can now answer). Then ask with the question tool, never as typed
+made a decision, what the model can now answer). Take them from the "Worth your eyes" list at
+the top of `modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added,
+Open question), and write them as the board's `summary`. Then ask with the question tool, never as typed
 text: the next step's line as the recommended option, "Ask something else first" as another.
 Lab 1's last checkpoint (after step 5) is the lab's summary: what the person built, in four or
 five lines, ending on the app opened as two different people side by side. Write each checkpoint,
@@ -194,7 +196,7 @@ full address, so the person can tell it from the board.
   matters: it lives in the model now, so the next question or person gets it without asking.
 - List the assumptions an answer made (a definition, a threshold, a list typed into the query)
   and ask with the question tool whether to harden any into the model. Record what stays an
-  assumption in `modeling-notes.md`.
+  assumption in `modeling-notes.md`, and a view or measure you added under its Added section.
 
 ## Step 5: who sees what, the links
 
