@@ -122,6 +122,9 @@ const KEPT: Record<string, number> = {
    "service/retired_preaggregate.ts": 3,
    // The registry itself.
    "service/annotation_reader.ts": 12,
+   // The annotation size bound's fallback without Malloy's lexer: any block
+   // opener, so it over-measures and decides no route.
+   "service/annotation_size.ts": 1,
    // The extract prefilter, and the spans of notes for text surgery.
    "service/extracts/extract_scan.ts": 4,
    "service/malloy_lexer_core.ts": 3,

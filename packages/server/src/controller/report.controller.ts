@@ -30,6 +30,10 @@ import {
    readReportTagOfText,
    reportWritePathProblem,
 } from "../service/report";
+import {
+   annotationsWithinLimit,
+   assertAnnotationsWithinLimit,
+} from "../service/annotation_size";
 import { formatProblem } from "../service/query_text";
 import type {
    ConfigFreezeReader,
@@ -196,7 +200,8 @@ export class ReportController {
          typeof modelPath === "string" &&
          typeof body?.source === "string" &&
          !this.environmentStore.publisherConfigIsFrozen &&
-         reportWritePathProblem(modelPath) === undefined
+         reportWritePathProblem(modelPath) === undefined &&
+         annotationsWithinLimit(body.source)
             ? readReportTagOfText(body.source)
             : undefined;
       const layout: ReportLayout =
@@ -252,6 +257,7 @@ export class ReportController {
             "The request body needs a `source`: the whole file's Malloy text.",
          );
       }
+      assertAnnotationsWithinLimit(body.source);
       // An untagged file is a model that other files may import, not a
       // report. A tag that does not parse, or that sets `kind=`, passes here so
       // the compile below refuses it with the lint's fix.

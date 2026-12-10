@@ -28,7 +28,7 @@ import fsSync from "fs";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { CompileRefusedError } from "../errors";
+import { BadRequestError, CompileRefusedError } from "../errors";
 import { onlyParseFailures, renderTagRefusal } from "./compile_restriction";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -545,10 +545,6 @@ source: published is duckdb.sql("select 1 as id") extend {
                grp("  # image {"),
                "does not parse",
             ],
-            "an annotation past the length bound": [
-               grp(`  # label="${"a".repeat(9000)}"`),
-               "exceeds",
-            ],
          };
          for (const [name, [source, message]] of Object.entries(unsafe)) {
             it(`refuses ${name}`, async () => {
@@ -557,6 +553,14 @@ source: published is duckdb.sql("select 1 as id") extend {
                expect(error.message).toContain(message);
             });
          }
+         it("refuses an annotation past the length bound before the render-tag check reads it", async () => {
+            const error = await docRefusalFor(
+               grp(`  # label="${"a".repeat(9000)}"`),
+               "append",
+            );
+            expect(error).toBeInstanceOf(BadRequestError);
+            expect(error.message).toContain("8192 characters");
+         });
       });
 
       describe("a fragment with more annotations than any document carries", () => {
