@@ -7,9 +7,11 @@ import os from "os";
 import path from "path";
 
 import { internalErrorToHttpError } from "../errors";
-import { getPackageLoadPool } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
-import { writePackageFiles } from "../test_helpers/temp_package";
+import {
+   usePackageLoadPool,
+   writePackageFiles,
+} from "../test_helpers/temp_package";
 import { Environment } from "./environment";
 import { ExtractDeclarationError } from "./extracts/extract_binding";
 
@@ -20,6 +22,10 @@ import { ExtractDeclarationError } from "./extracts/extract_binding";
  * reads as a worker outage (503) a retry would clear.
  */
 describe("compile scope package reads a load failure as the load does", () => {
+   // A pool of this file's own, cleared after it: the spy below leaves the
+   // instance it patched with an own loadPackage, which would shadow a later
+   // file's spy on PackageLoadPool.prototype.
+   const loads = usePackageLoadPool();
    let rootDir: string;
    let env: Environment;
 
@@ -41,10 +47,9 @@ describe("compile scope package reads a load failure as the load does", () => {
 
    /** The status a package-scope compile answers when the load job rejects with `error`. */
    async function statusWhenLoadRejects(error: Error): Promise<unknown> {
-      const loadPackage = spyOn(
-         getPackageLoadPool(),
-         "loadPackage",
-      ).mockImplementation(() => Promise.reject(error));
+      const loadPackage = spyOn(loads.pool, "loadPackage").mockImplementation(
+         () => Promise.reject(error),
+      );
       try {
          return await env
             .compileSource(
