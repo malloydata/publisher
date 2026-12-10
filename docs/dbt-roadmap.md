@@ -335,8 +335,7 @@ it happens, signals Publisher.
 - **Logical references from the first release.** The importer writes logical dbt references
   (`#(dbt) unique_id`, resolved per environment), never hard-coded schema paths, so S10 needs no
   migration of existing packages later.
-- **Drift never blocks on its own.** Drift findings are issues with stable codes (note, warning,
-  error) that never block serving by themselves, matching the warning codes and serve verdicts
+- **Drift never blocks on its own.** Drift findings are issues with stable codes (severity `error` or `warn`) that never block serving by themselves, matching the warning codes and serve verdicts
   Publisher already has. Deliberate ignores are committed in code, and a refresh never auto-commits
   changes to the model.
 - **The upstream ladder.** A query → a Malloy source → `#(materialize)` → a dbt model, once logic

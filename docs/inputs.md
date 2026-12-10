@@ -740,8 +740,8 @@ code upper-cased.
 | --- | --- | --- | --- |
 | `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
 | `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind | the same |
-| `load-type-field-widened` | warning | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
-| `load-type-field-precision` | warning | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
+| `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
+| `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
 | `load-table-expired` | error | the bound table is past its source's freshness bound | the source, with dependents |
@@ -751,7 +751,7 @@ code upper-cased.
 | `load-dependency-refused` | error | a source depends on a refused source | that source |
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused | the importer; the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
-| `load-contract-large` | warning | an inferred contract is above the size threshold; names its column and table counts | nothing |
+| `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`,
 `409 EXTRACT_EXPIRED` and `409 EXTRACT_REFUSED`, and a gate's own 403. An expired extract keeps

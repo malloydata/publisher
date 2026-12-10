@@ -12,7 +12,9 @@ or `2`, and `--check-fail-on-warnings` fails a check on a `warn`
 `--allow` and the `128+n` exit are proposed, as are the commands other than `publisher --check`.
 
 The format follows the [annotation rules](annotation-rules.md): codes are kebab-case, a printed
-position is 1-based, and a severity is `error` or `warn`.
+position is 1-based, and a severity is `error` or `warn`. `note` exists only in the text output,
+where `publisher --check` prints one `note` line per materialized item; it never fails a check
+and is never a problem's `severity`.
 
 ## Exit codes
 
@@ -70,8 +72,8 @@ target (`queryName`, or `sourceName` with or without `viewName`) is `subject`.
 ## Codes
 
 Codes share one kebab-case namespace with the package warning codes. Compiler and package warning
-codes pass through unchanged. The check's own code is `materialization-summary`, a `note` per
-materialized item saying whether it is built and how it is served.
+codes pass through unchanged. The check's own code is `materialization-summary`, printed as one `note` line per
+materialized item in the text output only, saying whether it is built and how it is served.
 
 **Drift is an `error` in a check and a `warn` as a package warning at serve time,** so it never
 blocks serving on its own.
