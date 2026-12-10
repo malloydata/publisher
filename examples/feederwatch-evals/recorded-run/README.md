@@ -14,11 +14,11 @@ covers:
 3. latency measured, then an improve loop;
 4. the history app over all of it.
 
-**The set is now one group.** The runs used three groups: 26 dev, 7 holdout and 7 test
-questions. Forty questions are too few to hold any out, so every question is now a working
-(`dev`) question (`skills/eval-loop/reference/sizing-a-set.md`). Every recorded run was rescored
-from the answers and verdicts it stored; no question was asked again. What changed and what
-did not is in "The set is now one group", below.
+**These runs used the earlier 40-question set.** They answered 40 questions in three groups: 26
+dev, 7 holdout and 7 test, and they made their keep decisions on that split. The set in
+`../quality/` now has 75 questions: 50 working and 25 holdout. The runs were not rescored onto the
+35 new questions, which they never answered, and they keep the decisions they recorded. What
+changed is in "How the set changed after these runs", below.
 
 Publisher never loads this folder by default. It is a worked example, not part of the runnable
 set: the set in `../quality/` is still only questions and keys.
@@ -98,7 +98,8 @@ Two limits of a local log showed up here:
 
 ## 2. Quality: measured, then an improve loop
 
-The baseline check, two runs of all 40 questions, was VALID. Every question is now working:
+The baseline check, two runs of all 40 questions, was VALID. The app shows each of the 40 as
+working, as they were rescored after the run (below):
 
 | | Right |
 |---|---|
@@ -112,7 +113,7 @@ questions is a regression check, not a reliability claim: at best, 40 of 40 show
 92.8% at 95% confidence.
 
 **The planted gap did not fail.** `feederwatch-avg-feeders-2023` was a holdout question in these
-runs; it is a working question now, like every other. It
+runs; it is a working question in the 75-question set. It
 passed every try. With semantic retrieval, a search for "average feeders per site" already
 returns `sites.avg_feeders` first, and the joined `observations` path second. A holdout question
 is never a target in any case: its key is the check that an edit generalizes.
@@ -286,35 +287,35 @@ Every view the workflow lists then ran on this committed copy, loaded into a pla
 server as above, and all answered. The page itself was not opened in a browser for
 this recording.
 
-## The set is now one group
+## How the set changed after these runs
 
-The set was split on 2026-11-30 into 26 dev, 7 holdout and 7 test questions. Groups of 7 cannot
-measure anything, and they hid failures the improve loop could have learned from. So after these
-runs each question was tagged with the patterns it exercises and a family (the template it was
-written from), and every question became a working question. Under about 100 questions that is
-the recommended setup: the loop sees every failure, the keep rule decides on net gain over all
-40, and a person reviewing each kept edit in its pull request, the check against pasting an
-answer into a doc, and measuring each candidate on the whole set guard against overfitting.
+The set was split on 2026-11-30 into 26 dev, 7 holdout and 7 test questions, and these runs used
+that split. It then changed twice.
 
-What the rescore changed and what it did not:
+**First, one group (2026-12-09).** Groups of 7 cannot measure anything, so each question was
+tagged with the patterns it exercises and a family (the template it was written from), and all
+40 became working questions. The recorded runs were rescored to match, from the answers and
+verdicts they stored; no question was asked again.
 
 - **Changed:** each stored answer's split, each check's pass rate per split, the set's members
-  and sizes, and a new revision of every question with its tags. The app's "What it is measured
-  on" reads "40 questions, one group" and shows the set audit.
+  and sizes, and a new revision of every question with its tags.
 - **Not changed:** the answers, verdicts and judges' reasons, and every keep decision. Those
   decisions used the old split, and their stored evidence still names it: the "Dev went from
   49 of 61 tries" above and the decision rows count the 26 dev questions, and "holdout held"
   checked the 7 holdout questions.
 
-The set audit (`skills/eval-loop/scripts/set_audit.py`) is the input for growing the set to
-about 75 questions. It found two gaps, each a pattern on only one question:
+**Then, 75 questions in two groups (2026-12-09).** The set audit found `max` and `place-count`
+on one question each, and other patterns thin. 35 questions were added, aimed at those patterns
+and at three new ones: a season filter through the site join, subspecies, and the dates the
+data covers. The 75 were split by family into 50 working and 25 holdout, so a demo can show
+that an edit the loop learned on working questions carries over to holdout questions it never
+read (`../quality/README.md`).
 
-- add a question on `max`;
-- add a question on `place-count`.
-
-The thin patterns after those are `bird-families` and `threshold` (2 questions each), and
-`by-month` and `by-season` (3 each). `season` (28), `checklist-count` (14), `bird-sum` and `rank`
-(13 each) are already well covered. A reliability claim needs about 300 questions.
+The recorded runs were not changed for this. Their answers, splits and decisions stay as the
+first change left them, because they never answered the new questions. The app's "What it is
+measured on" shows the newest set audit: "75 questions: 50 working, 25 holdout", and says the
+recorded runs answered the earlier 40-question set. Its questions table lists the 40 the runs
+answered. A baseline on the 75-question set has not been run.
 
 ## What it cost
 

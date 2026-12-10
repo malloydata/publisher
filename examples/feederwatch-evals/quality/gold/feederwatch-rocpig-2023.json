@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-rocpig-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and (pick s.alt_full_spp_code when s.alt_full_spp_code is not null pick null when s.american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else SPECIES_CODE) = 'rocpig'; aggregate: value is HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024' and (SPECIES_CODE = 'rocpig' or alt_full_spp_code = 'rocpig'); group_by: SUB_ID; aggregate: n is HOW_MANY.sum() } -> { aggregate: value is n.sum() }",
+ "truthRows": [
+  {
+   "value": 53297
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 53297
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

@@ -5,8 +5,10 @@ SPDX-License-Identifier: MIT
 
 # feederwatch-quality
 
-Forty questions over the `feederwatch` reference model, with verified answer keys, for the eval
-loop (`skill:eval-loop`): counts, ranks, ratios and distinct counts by season, state and species.
+75 questions over the `feederwatch` reference model, with verified answer keys, for the eval
+loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
+and species, plus joins to the site descriptions, subspecies and the dates the data covers. They
+are in two groups: 50 working and 25 holdout.
 
 This directory is the **questions and their answer key, and nothing else**. What a run produces
 stays out of the repository (`../.gitignore`).
@@ -26,18 +28,57 @@ The keys hold only for the default fetch: the May 2024 release, seasons 2020-21 
 
 | | |
 |---|---|
-| `as-received/questions.jsonl` | the questions as authored, unchanged |
-| `cases.jsonl` | one case per question: the sealed question text, its key, and the model fields an answer depends on |
-| `gold/` | both derivations of every value key, and their agreement |
+| `as-received/questions.jsonl` | the first 40 questions as authored, unchanged |
+| `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the key, for a working question |
+| `gold/` | both derivations of every working value key, and their agreement |
+| `held-out/` | the holdout questions' keys and derivations. A conducting agent never opens it; the scoring scripts read it |
 | (`examples/feederwatch-truth/`) | the raw tables the keys are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
 | `eval.toml` | where each step finds its servers |
 
-31 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
+63 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
 queries that reach the number by different routes, and promoted by `verify_goldens.py --promote`
 only where the two agreed.
 
-9 keys are `unanswerable`: seven need seasons before 2020-21, and two need bird families, which
+12 keys are `unanswerable`: seven need seasons before 2020-21, and five need bird families, which
 come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
+
+The first 40 questions are the authored file in `as-received/`. The other 35 were written on
+2026-12-09 for the patterns the set audit found thin (`max`, `place-count`, `bird-families`,
+`threshold`, `by-month`, `by-season`) and three it did not cover: `joined-season` (a season filter
+through the site join), `subspecies` (a subspecies counts as its species) and `date-range` (the
+dates the data covers). No question quotes or depends on the model's doc text.
+
+## Groups and tags
+
+Each case has `patterns` (what it exercises, such as `rank`, `bird-sum` or `season`) and a
+`family` (the template it was written from). The set has two groups, split by family and balanced
+by pattern:
+
+- **50 working** (`dev`) questions. The improve loop reads only their failures.
+- **25 holdout** questions. Their keys are in `held-out/`, and a kept edit must not break one that
+  passed before. A holdout pass shows that an edit carries over to questions the loop never read.
+
+Every pattern has at least 4 questions, and every pattern a holdout question has also has at
+least 2 working questions. The two known traps are in both groups, in different families, so a
+fix learned on a working question can be seen to carry over:
+
+| Trap | Working | Holdout |
+|---|---|---|
+| `joined-season`: filtering on the site description's season drops the checklists from sites with no description | 3 | 2 |
+| `subspecies`: a subspecies or domestic type counts as its species, so filtering on the species' own name undercounts | 3 | 2 |
+
+75 questions is a regression check, not a reliability claim: 75 of 75 right shows only at least
+96.1% at 95% confidence, and 25 of 25 on the holdout at least 88.7%
+(`skills/eval-loop/reference/sizing-a-set.md`).
+
+`python3 skills/eval-loop/scripts/set_audit.py --set examples/feederwatch-evals/quality` checks the
+set, and `R begin` runs it before every quality run. It passes with no gap. Parity, which compares
+the groups' pass rates, runs once a baseline is measured.
+
+**Earlier runs used the earlier set.** The runs in `../recorded-run/` answered the first 40
+questions, split 26 dev, 7 holdout and 7 test, and their keep decisions were made on that split.
+They keep those decisions, and they were not rescored onto the 35 new questions, which they never
+answered.
 
 ## Conventions the keys assume
 

@@ -1,16 +1,16 @@
 {
   "name": "feederwatch-quality",
-  "description": "Forty questions over the FeederWatch reference model: counts, ranks, ratios and distinct counts by season, state and species, plus nine the default data cannot answer (seasons before 2020-21, and bird families). Every value key is re-derived on the raw truth package two different ways.",
+  "description": "Seventy-five questions over the FeederWatch reference model, in two groups: 50 working and 25 holdout. Counts, ranks, ratios, maxima and distinct counts by season, month, state and species; joins to the site descriptions; subspecies rolled up to their species; the dates the data covers; and twelve the default data cannot answer (seasons before 2020-21, and bird families). Every value key is derived on the raw truth package two different ways.",
   "conventions": [
     "A FeederWatch \"season\" runs November to April and is named by its first year: the 2023-24 season is season 2023.",
     "Only rows FeederWatch marks valid count.",
     "\"Species\" means full species: a subspecies group or domestic type counts as its parent species; a hybrid, a slash or a \"sp.\" entry does not count."
   ],
-  "datasetVersion": 1,
+  "datasetVersion": 2,
   "targetPackage": "feederwatch",
   "targetModelPath": "index.malloy",
   "truthPackage": "feederwatch-truth",
   "truthModel": "truth.malloy",
-  "sourceNote": "as-received/questions.jsonl is the authored file, copied unchanged. The questions were written with a BigQuery copy of the same public data; every key here was re-derived on 2026-12-08 against the May 2024 files as local Parquet (examples/feederwatch/scripts/fetch.sh, default: seasons 2020-21 to 2023-24), and all 31 value keys came out equal to the BigQuery ones. Question text, splits and seals are unchanged. \"Species\" now comes from FeederWatch's own species list instead of the eBird taxonomy, classified by English name. Nine questions need data the default fetch does not include and are keyed unanswerable.",
-  "splitNote": "Split 2026-11-30, before this re-derivation: 26 dev, 7 holdout, 7 test. Unchanged here."
+  "sourceNote": "as-received/questions.jsonl is the authored file for the first 40 questions, copied unchanged. They were written with a BigQuery copy of the same public data; every key was re-derived on 2026-12-08 against the May 2024 files as local Parquet (examples/feederwatch/scripts/fetch.sh, default: seasons 2020-21 to 2023-24), and all 31 value keys came out equal to the BigQuery ones. \"Species\" comes from FeederWatch's own species list instead of the eBird taxonomy, classified by English name. The other 35 questions were written on 2026-12-09, aimed at the patterns the set audit found thin, plus three it did not cover: a season filter through the site join, subspecies rolled up to their species, and the dates the data covers. Each of their 32 value keys was derived twice on the truth package and agreed; the other 3 are bird-family questions, keyed unanswerable. Twelve questions in all are keyed unanswerable: seven need seasons before 2020-21, and five need bird families, which this model does not have.",
+  "splitNote": "Two groups since 2026-12-09: 50 working (dev) and 25 holdout, split by family and balanced by pattern. The holdout keys are in held-out/, which a conducting agent never opens. The loop reads only working failures, and a kept edit must not break a holdout question; the holdout shows whether an edit carries over, and 75 questions is a regression check, not a reliability claim. The two known traps, a season filter through the site join and subspecies, are in both groups in different families. Earlier splits: 26 dev, 7 holdout and 7 test (2026-11-30), then all 40 working (2026-12-09). Runs recorded before the 75-question set answered the earlier 40 questions and keep the decisions they recorded."
 }
