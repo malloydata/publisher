@@ -872,6 +872,22 @@ describe("a table path is pasted as its dialect reads it", () => {
             depth: listedPathDepth({ type: "ducklake" } as never, "sch"),
          }),
       ).toBe("lake.sch.t");
+      // A schema name of more than `<catalog>.<schema>` holds a dot in a
+      // name, so where it splits is not known.
+      for (const resource of [
+         "memory.my.schema.odd name",
+         "memory.my.schema.t",
+      ]) {
+         expect(
+            pasteableTablePath(resource, "memory.my.schema", {
+               dialectName: "duckdb",
+               depth: listedPathDepth(
+                  { type: "duckdb" } as never,
+                  "memory.my.schema",
+               ),
+            }),
+         ).toBeUndefined();
+      }
       // Fewer parts than the listing writes: not one of its paths.
       expect(
          pasteableTablePath("ORDERS", "SALES", {

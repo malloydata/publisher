@@ -138,14 +138,19 @@ export interface TablePathShape {
  * parts as the listing writes identifiers, each part is one. When it has
  * more, a name holds a dot, and the table is everything after the schema,
  * read only when `schemaName` starts at exactly one segment boundary with as
- * many parts before it as the listing puts there. Undefined otherwise: then
- * the boundaries are not known.
+ * many parts before it as the listing puts there. Undefined otherwise, and
+ * for a schema name of more than two parts: then the boundaries are not
+ * known.
  */
 function identifierSegments(
    resource: string,
    schemaName: string,
    depth: number | undefined,
 ): string[] | undefined {
+   // A listing names a schema as at most `<catalog>.<schema>`, so a schema
+   // name of more parts holds a dot in a name (DuckDB `memory.my.schema`),
+   // and where it splits is not known.
+   if (schemaName.split(".").length > 2) return undefined;
    const parts = resource.split(".");
    if (depth !== undefined && parts.length === depth) return parts;
    if (depth !== undefined && parts.length < depth) return undefined;
