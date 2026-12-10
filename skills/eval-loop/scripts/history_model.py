@@ -833,7 +833,8 @@ ANSWER_RETRIEVAL = """select x.*,
 # candidate's draft, a rerun of chosen questions, focus questions, or a run
 # that did not complete); only
 # those make the trend. `is_latest`: a target's newest such try. `run_id` is its
-# first part, the page a link opens.
+# first part, the page a link opens; `run_ids` is every part's, comma-joined,
+# for what was stored per part (its misses, its issues).
 RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_share,
       p.entities_found * 1.0 / nullif(p.entities_needed, 0) as entity_share,
       p.passed * 1.0 / nullif(p.scored, 0) as pass_rate,
@@ -842,6 +843,7 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
     from (select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id) as point_key,
             max(m.target) as target, max(m.workflow_run_id) as workflow_run_id, max(m.check_n) as check_n,
             max(m.side) as side, min(m.run_id) as run_id, count(distinct m.run_id) as parts,
+            string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
             min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
             bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
