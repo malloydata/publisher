@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import sinon from "sinon";
 
 import { ModelController } from "./controller/model.controller";
@@ -26,7 +26,10 @@ function wrappedAccessFailure(): Error {
 
 /** Every transport answers an error from the one error table. */
 describe("REST and MCP answer from the same error table", () => {
-   afterEach(() => sinon.restore());
+   afterEach(() => {
+      sinon.restore();
+      mock.restore();
+   });
 
    it("a refused filesystem access is named on MCP too, not dressed as a missing resource", () => {
       spyOn(logger, "warn").mockImplementation(() => logger);
