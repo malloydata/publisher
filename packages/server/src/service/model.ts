@@ -2054,7 +2054,7 @@ export class Model {
     * here: a hidden source and a name that does not exist read the same, and
     * list only what the surface already shows. An ungated model explains a
     * hidden source instead (see {@link notQueryable}), worded from `explained`.
-    * The list is every caller's; {@link runQuery} narrows it to what the
+    * As thrown it lists nothing; {@link runQuery} writes in the list the
     * caller's givens show ({@link refusalForCaller}).
     */
    private unpublishedSourceRefusal(

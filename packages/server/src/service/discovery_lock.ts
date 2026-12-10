@@ -62,36 +62,45 @@ export async function lockedForCaller(
 
 /**
  * The boundary's 404 for a source name the caller sent that a file does not
- * publish, hidden or missing alike (`Model.unpublishedSourceRefusal`). It
- * lists `published`, the sources the model read shows with no givens, and
- * keeps the model whose locks decide what a caller's givens hide, so
- * {@link refusalForCaller} can narrow the list. The model is held in a
- * private field, so a logged error never serializes it.
+ * publish, hidden or missing alike (`Model.unpublishedSourceRefusal`).
+ *
+ * As thrown, its message names no published source: the list it keeps is
+ * every caller's, and some of those a caller's givens hide. Only
+ * {@link forCaller} (through {@link refusalForCaller}) writes a list into the
+ * message, narrowed to what discovery shows that caller. So a path that
+ * answers with the error as thrown leaks no locked name. The list and the
+ * model are held in private fields, so a logged error never serializes them.
  *
  * It is a NotQueryableError and answers from that kind's row on purpose:
  * only its list differs, never its status or kind. So it lives here, not in
  * errors.ts, whose exported classes each own a kind.
  */
 export class UnpublishedSourceError extends NotQueryableError {
+   readonly #published: readonly string[];
    readonly #lockModel: LockJudge;
 
    constructor(
       readonly refusedName: string,
       readonly modelPath: string,
-      readonly published: readonly string[],
+      published: readonly string[],
       lockModel: LockJudge,
+      /** The caller's narrowed list, written into the message; only {@link forCaller} passes one. */
+      listed?: readonly string[],
    ) {
       super(
-         `No published source named '${refusedName}' in ${modelPath}. ` +
-            (published.length > 0
-               ? `Published sources: ${published.join(", ")}. Fix: query one of those.`
-               : "This model publishes no sources."),
+         `No published source named '${refusedName}' in ${modelPath}.` +
+            (listed === undefined
+               ? ""
+               : listed.length > 0
+                 ? ` Published sources: ${listed.join(", ")}. Fix: query one of those.`
+                 : " This model publishes no sources."),
       );
+      this.#published = published;
       this.#lockModel = lockModel;
    }
 
    /**
-    * The refusal a caller holding `givens` reads: the list keeps only the
+    * The refusal a caller holding `givens` reads: its message lists only the
     * sources discovery shows them ({@link lockedForCaller}).
     */
    async forCaller(
@@ -99,15 +108,16 @@ export class UnpublishedSourceError extends NotQueryableError {
    ): Promise<UnpublishedSourceError> {
       const locked = await lockedForCaller(
          this.#lockModel,
-         this.published,
+         this.#published,
          givens,
       );
-      if (locked.size === 0) return this;
+      const listed = this.#published.filter((name) => !locked.has(name));
       return new UnpublishedSourceError(
          this.refusedName,
          this.modelPath,
-         this.published.filter((name) => !locked.has(name)),
+         listed,
          this.#lockModel,
+         listed,
       );
    }
 }
