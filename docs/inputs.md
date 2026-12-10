@@ -400,9 +400,8 @@ A strict publish's rejection says whose problem it is: 400 when the package's ow
 `publisher.json` keys answer 424 ([materialization](materialization.md#freshness-a-window-and-a-fallback),
 "One grammar, checked at load"); under this design they answer 400.
 
-**The finding shape.** Each finding follows the [check format](check-format.md) and carries `id`,
-`scope`, `cause`, `code`, `severity`, `message`, `why`, `fix`, `location`, `phase`, `detectedAt` and
-operator-only `detail`. `message` uses model names; physical names go in `detail`, with
+**The finding shape** is the [check format](check-format.md#a-problem)'s, which owns it; `detail` is
+operator-only. `message` uses model names; physical names go in `detail`, with
 `detail.provider` and, on every finding about one input's contract, `detail.contractOrigin`
 (`declared` or `inferred`). A finding with no single contract (`load-nothing-servable`,
 `load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in

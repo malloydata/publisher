@@ -57,6 +57,16 @@ Each entry of `problems[]` carries:
 | `model`, `subject` | no | as on a package warning |
 | `upstream` | no | `{ tool, id }`, for example `{ "tool": "dbt", "id": "model.jaffle.fct_orders" }` |
 | `detail` | no | a per-code object |
+| `id` | no | a stable identity: the same finding on the same subject keeps its `id` across loads, computed by a hash with a published test vector |
+| `scope` | no | the kind of part the finding is about (a source, a model file, a package, …) |
+| `cause` | no | why, from a small vocabulary (for example `connection`, for a revoked grant) |
+| `phase` | no | when it was found: at load, on a re-check, or at query time (`query`) |
+| `detectedAt` | no | the instant it was found, RFC 3339 |
+
+This page owns the finding shape: every family that reports findings, the load's binding check
+([inputs](inputs.md#4-the-binding-check)) included, uses these fields and adds no other top-level
+field. A finding that carries a `location` (as a load finding does) maps it onto `file`, `line`
+and `column`.
 
 **`fix`** has the shape an `ExtractFinding`'s does (`ExtractFix` in `api-doc.yaml`): an array of
 alternatives, first preferred, each `{ requiresConfirmation, note?, edits }`, where `edits` is an
