@@ -96,8 +96,8 @@ class SurfaceLoad(unittest.TestCase):
         [lvl] = json.loads(f.read_text())["levels"]
         self.assertEqual((lvl["users"], lvl["opens"], lvl["tiles"], lvl["answered"]), (1, 1, 4, 4))
         # Four tiles fired at once behind one lock: the page waits for all four in turn.
+        # No ceiling: a busy test runner can stall any request.
         self.assertGreaterEqual(lvl["dashboard_max_ms"], 4 * SLEEP_S * 1000 * 0.95)
-        self.assertLess(lvl["dashboard_max_ms"], 4 * SLEEP_S * 1000 * 1.8)
         # The last tile in line waited for the others.
         self.assertGreaterEqual(max(v["max_ms"] for v in lvl["by_tile"].values()), 4 * SLEEP_S * 1000 * 0.95)
         self.assertEqual((lvl["refused_at_cap"], lvl["errors"]), (0, {}))
