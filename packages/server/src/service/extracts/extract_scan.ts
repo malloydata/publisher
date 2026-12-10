@@ -53,6 +53,7 @@ import {
 import {
    declaresRoute,
    governanceRouteOf,
+   payloadOfNote,
    routeOfNote,
    sigilLineNames,
    routeGroup,
@@ -60,6 +61,8 @@ import {
    writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
+import { oldKeyForms } from "../old_key_forms";
+import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -1140,6 +1143,25 @@ function windowOfNotes(
 }
 
 /** The `#(extract)` tag on a definition's notes, as Malloy merges the route. */
+/**
+ * The first typed `query_metadata` value an `#(extract)` note of `def`
+ * writes, as the near-miss scan reads it (old_key_forms.ts): its 0-based
+ * line in the file and the value to write in its place.
+ */
+function typedQueryMetadataForm(
+   def: Pick<Definition, "blockNotes" | "notes">,
+): { line: number; rewrite: string } | undefined {
+   for (const note of [...def.blockNotes, ...def.notes]) {
+      if (routeOfNote(note.text.trimStart()) !== EXTRACT_ROUTE) continue;
+      const form = oldKeyForms({
+         route: EXTRACT_ROUTE,
+         payload: payloadOfNote(note.text),
+      }).find((f) => f.code === QUERY_METADATA_INVALID_CODE);
+      if (form) return { line: note.line + form.line, rewrite: form.rewrite };
+   }
+   return undefined;
+}
+
 function extractTag(
    file: ParsedFile,
    def: Definition,
@@ -2638,9 +2660,25 @@ function declarationsOf(
          }
          // A payload that does not parse has no keys to check.
          if (read.problems.length > 0) continue;
-         const declared = readDeclaration(read.tag, (code, message) =>
-            declarationFinding(code, q, message),
-         );
+         const declared = readDeclaration(read.tag, (code, message) => {
+            // A typed `query_metadata` value on a hand-written extract: at
+            // its note's line, with the value to write, as on
+            // `#(materialize)` (old_key_forms.ts).
+            const typed =
+               code === QUERY_METADATA_INVALID_CODE && !rewrite
+                  ? typedQueryMetadataForm(def)
+                  : undefined;
+            if (!typed) {
+               declarationFinding(code, q, message);
+               return;
+            }
+            findings.push({
+               code,
+               modelPath: file.file.modelPath,
+               line: typed.line,
+               message: `#(extract) on ${q}: ${message}; ${typed.rewrite}`,
+            });
+         });
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
          // file's, the package's. An inherited value that is not a window

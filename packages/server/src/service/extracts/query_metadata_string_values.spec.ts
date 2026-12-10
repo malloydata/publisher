@@ -74,14 +74,14 @@ function materializeRefusal(
 }
 
 const TYPED = [
-   ["query_metadata.cost_center=42", "cost_center"],
-   ["query_metadata.billable=@true", "billable"],
-   ["query_metadata.since=@2024-01-01", "since"],
+   ["query_metadata.cost_center=42", "cost_center", '"42"'],
+   ["query_metadata.billable=@true", "billable", '"true"'],
+   ["query_metadata.since=@2024-01-01", "since", '"@2024-01-01"'],
 ];
 
 describe("a query_metadata value that is not a string", () => {
    it("fails #(materialize) and #(extract) alike, naming the property", async () => {
-      for (const [keys, property] of TYPED) {
+      for (const [keys, property, quoted] of TYPED) {
          const problem = `\`query_metadata.${property}\` must be a plain name with a string value`;
          expect([keys, materializeRefusal(keys)]).toEqual([
             keys,
@@ -92,9 +92,20 @@ describe("a query_metadata value that is not a string", () => {
          ]);
          const s = await scan(`#(extract) into="credible.orders" ${keys}`);
          expect(s.declarations).toEqual([]);
-         expect([keys, s.findings.map((f) => [f.code, f.message])]).toEqual([
+         // At the note's line (0, above the query on line 1), with the
+         // value to write.
+         expect([
             keys,
-            [["query-metadata-invalid", `#(extract) on orders: ${problem}`]],
+            s.findings.map((f) => [f.code, f.line, f.message]),
+         ]).toEqual([
+            keys,
+            [
+               [
+                  "query-metadata-invalid",
+                  0,
+                  `#(extract) on orders: ${problem}; write \`query_metadata.${property}=${quoted}\``,
+               ],
+            ],
          ]);
       }
    });
