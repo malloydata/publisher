@@ -4,9 +4,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import {
+   cacheKeys,
    clearCache,
    mockServerProvider,
    serverWrapper,
+   TEST_SERVER,
 } from "../../../test/serverProvider";
 
 const sourceText = `import "shared/base.malloy"
@@ -176,5 +178,15 @@ describe("ModelCode", () => {
       expect(onNavigate).not.toHaveBeenCalled();
       expect(fireEvent.click(link)).toBe(false);
       expect(onNavigate).toHaveBeenCalledTimes(1);
+   });
+
+   it("keys its read by the server, and passes the request a signal", async () => {
+      render(<ModelCode resourceUri={URI} />, { wrapper: serverWrapper });
+      await screen.findByTestId("model-code");
+      const keys = cacheKeys("model-viewer-sources");
+      expect(keys).toHaveLength(1);
+      expect(keys[0]).toContain(TEST_SERVER);
+      const options = getModel.mock.calls[0][6] as { signal?: unknown };
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
    });
 });
