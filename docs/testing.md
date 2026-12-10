@@ -415,7 +415,8 @@ places:
 
 - **The package's `warnings`**: every `test-failed` and `test-not-run`
   result, whatever its audience, with the test's `description`. The Console
-  shows them with the package's other warnings.
+  shows the latest results in a Tests section on the package's page, one row
+  per test with what was expected and what the run found.
 - **`get_context`**: the failures whose `audience` is `readers`, as a warning
   that names the fields, views and queries a failure affects, so an agent
   caveats the answers that read them.
