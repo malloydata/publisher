@@ -142,12 +142,13 @@ It targeted `states-count-2023`, `sites-with-cats-2023`, `woodpecker-share-2023`
 
 **The keep rule kept it.**
 
-- The targets passed 14 of 25 tries before and 21 of 25 with the edit. Three went from failing
-  to passing every try. `sites-all-time` went from 0 to 3 of 5.
+- The targets passed 14 of 25 tries before and 21 of 25 with the edit. Three now pass every
+  try: `sites-with-cats-2023` went from 1 to 5 of 5, `top-seasons-sites-2016` from 2 to 5 and
+  `woodpecker-share-2023` from 4 to 5. `sites-all-time` stayed at 3 of 5.
 - Working questions passed 129 of 141 tries before and 136 of 141 with it: gained 3, lost 1,
   net +2.
 - No holdout question that passed every try before failed with it.
-- The one lost question is `states-count-2023`, 5 of 5 to 3 of 5. The likely cause: the answer
+- The one lost question is `states-count-2023`, 4 of 5 to 3 of 5. The likely cause: the answer
   now meets two state measures and sometimes leads with the 65. That is a guess from the
   verdicts; the conducting agent may not read the answers.
 

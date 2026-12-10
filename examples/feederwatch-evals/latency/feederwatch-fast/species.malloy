@@ -32,8 +32,8 @@ extend {
     #(doc) A rough bird group taken from the last word of the English name, such as "Sparrow", "Warbler" or "Woodpecker". Hybrids, slashes and "sp." entries take whatever their last word is.
     bird_group is regexp_extract(american_english_name, r'([A-Za-z]+)$')
 
-    #(doc) True for hawks, eagles, falcons, owls and other birds of prey, matched on the English name.
-    is_raptor is american_english_name ~ r'(?i)(hawk|eagle|falcon|owl|kite|harrier|osprey|kestrel|merlin|goshawk|vulture)'
+    #(doc) True for hawks, eagles, falcons, owls and other birds of prey, matched on whole words of the English name, so a Meadowlark, a Nighthawk or a Yellowlegs is not one.
+    is_raptor is american_english_name ~ r'(?i)\b(hawk|eagle|falcon|gyrfalcon|owl|kite|harrier|osprey|kestrel|merlin|goshawk|vulture)s?\b'
 
   measure:
     #(doc) Number of species codes in the list.

@@ -32,11 +32,11 @@
   "package": "feederwatch",
   "modelPath": "index.malloy",
   "modelSha": "a17fa67e920bd6bfd7b4629a0407facc68ae125fd5b599d0ecef284f6db883d6",
-  "modelRepo": "/Users/jamesswirhun/eval-runs/fw-recording/repo/feederwatch",
+  "modelRepo": "~/eval-runs/fw-recording/repo/feederwatch",
   "modelDir": null,
   "modelGitSha": "e1272bcd48b997f103e9075951b0e18fa4f8fd69-dirty",
   "skillsVersion": "751fbf0c38ee4c5f353cbe667a6013f16a26852e-dirty",
-  "skillsRoot": "/Users/jamesswirhun/code/work/malloy/publisher-fw-recording/skills",
+  "skillsRoot": "~/code/work/malloy/publisher-fw-recording/skills",
   "harnessVersion": "751fbf0c38ee4c5f353cbe667a6013f16a26852e",
   "packageSkillsMode": "off",
   "packageSkillsSha": null,
@@ -58,24 +58,24 @@
   "mcpUrl": "http://localhost:4912/mcp",
   "publisher": "http://localhost:4911",
   "evalConfig": {
-    "path": "/Users/jamesswirhun/eval-runs/fw-recording/repo/evals/quality/eval.toml",
+    "path": "~/eval-runs/fw-recording/repo/evals/quality/eval.toml",
     "values": {
       "model": {
         "environment": "examples",
         "package": "feederwatch",
-        "repo": "/Users/jamesswirhun/eval-runs/fw-recording/repo/feederwatch",
+        "repo": "~/eval-runs/fw-recording/repo/feederwatch",
         "port": 4911,
         "mcp_port": 4912
       },
       "truth": {
         "environment": "opt",
-        "package_dir": "/Users/jamesswirhun/eval-runs/fw-recording/optimization",
+        "package_dir": "~/eval-runs/fw-recording/optimization",
         "port": 4881,
         "mcp_port": 4882
       },
       "paths": {
         "publisher_version": "0.22.2",
-        "workdir": "/Users/jamesswirhun/eval-runs/fw-recording/runs-root"
+        "workdir": "~/eval-runs/fw-recording/runs-root"
       },
       "storage": {
         "kind": "local"
