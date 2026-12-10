@@ -575,7 +575,8 @@ source: published is duckdb.sql("select 1 as id") extend {
             const { error, ms } = await timed(
                `${"# a\n".repeat(250_000)}${run}`,
             );
-            expect(error.message).toContain("more annotations");
+            // The request's annotation total refuses it before this check reads it.
+            expect(error.message).toContain("add up to more than 65536");
             expect(ms).toBeLessThan(1500);
          });
 
@@ -587,7 +588,8 @@ source: published is duckdb.sql("select 1 as id") extend {
          it("refuses many long annotations, which cost parse time rather than count", async () => {
             const nested = `# ${"a{".repeat(2_700)}${"}".repeat(2_700)}\n`;
             const { error, ms } = await timed(`${nested.repeat(125)}${run}`);
-            expect(error.message).toContain("more annotations");
+            // The request's nesting bound refuses it before this check reads it.
+            expect(error.message).toContain("16 deep");
             expect(ms).toBeLessThan(1500);
          });
 

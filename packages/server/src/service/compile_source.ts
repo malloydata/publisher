@@ -64,7 +64,7 @@ import {
 } from "./annotation_near_miss";
 import { findingSeverity, routeOfNote } from "./annotation_reader";
 import { readColumnNote } from "./column_note";
-import { assertAnnotationsWithinLimit } from "./annotation_size";
+import { assertAnnotationsWithinLimits } from "./annotation_size";
 import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
@@ -416,8 +416,10 @@ function assertValidCompileRequest({
    assertSafePackageName(packageName);
    assertSafeRelativeModelPath(modelName);
    // Before anything parses the caller's text, the authorize check below included.
-   if (source !== undefined) assertAnnotationsWithinLimit(source);
-   for (const file of overlay ?? []) assertAnnotationsWithinLimit(file.content);
+   assertAnnotationsWithinLimits([
+      ...(source !== undefined ? [source] : []),
+      ...(overlay ?? []).map((file) => file.content),
+   ]);
    if (!COMPILE_SCOPES.includes(scope)) {
       throw new BadRequestError(
          `Invalid compile scope "${String(scope)}": expected one of ` +

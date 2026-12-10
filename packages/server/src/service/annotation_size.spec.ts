@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Caller-supplied Malloy text with an annotation over MAX_ANNOTATION_CHARS is
+ * Caller-supplied Malloy text whose annotations break a bound (one tag's
+ * length or nesting, the request's tags in all, one prose note's length) is
  * refused with a 400 before anything parses it, on every route that takes
  * such text: a query (REST and MCP share the use case), `/compile` and
  * `compile_model` at every scope and in a `files` overlay, and the report
@@ -24,8 +25,11 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../usecases/query";
 import {
-   annotationsWithinLimit,
-   assertAnnotationsWithinLimit,
+   annotationLimitProblem,
+   assertAnnotationsWithinLimits,
+   MAX_ANNOTATION_CHARS_TOTAL,
+   MAX_ANNOTATION_DEPTH,
+   MAX_PROSE_NOTE_CHARS,
 } from "./annotation_size";
 import { setMalloyParserLoaderForTest } from "./authorize";
 import { Environment } from "./environment";
@@ -33,7 +37,7 @@ import type { EnvironmentStore } from "./environment_store";
 import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { MAX_ANNOTATION_CHARS } from "./motly";
 
-/** No parse ran: a 600 KB annotation takes seconds to parse, and this a few milliseconds. */
+/** No parse ran: the shapes below take seconds to parse, and this a few milliseconds. */
 const FAST_MS = 200;
 
 const MODEL = `source: s is duckdb.sql("select 1 as a") extend {
@@ -41,7 +45,7 @@ const MODEL = `source: s is duckdb.sql("select 1 as a") extend {
 }
 `;
 
-/** `n` MOTLY properties on one line, `k0=0 k1=1 …`: the shape whose parse is slowest. */
+/** `n` MOTLY properties on one line, `k0=0 k1=1 …`. */
 const properties = (n: number) =>
    Array.from({ length: n }, (_, i) => `k${i}=${i}`).join(" ");
 
@@ -50,7 +54,20 @@ const BIG_TAG = `# ${properties(60_000)}\n`;
 const BIG_QUERY = `${BIG_TAG}run: s -> { aggregate: c }`;
 const BIG_FLAG = `##! ${properties(60_000)}\n${MODEL}`;
 
-/** A model of many small annotations, far longer in all than the limit. */
+/** A tag nested `n` braces deep. */
+const nested = (n: number) => `a{`.repeat(n) + "}".repeat(n);
+/**
+ * A hundred 7 KB tags, each of braces nested to the depth bound: each tag
+ * passes the length and depth bounds, the request is far over its total.
+ */
+const NESTED_TAGS = Array.from(
+   { length: 100 },
+   () => `# ${`${nested(MAX_ANNOTATION_DEPTH)} `.repeat(140)}\n`,
+).join("");
+const NESTED_QUERY = `${NESTED_TAGS}run: s -> { aggregate: c }`;
+const NESTED_FLAGS = `${NESTED_TAGS.replace(/^# /gm, "##! ")}${MODEL}`;
+
+/** A model of many small annotations, much longer than one tag's bound. */
 const MANY_SMALL = Array.from(
    { length: 400 },
    (_, i) => `# label="Field ${i}" ${properties(8)}
@@ -64,7 +81,12 @@ source: s${i} is duckdb.sql("select ${i} as a") extend {
 `,
 ).join("");
 
-async function refusedFast(run: () => Promise<unknown>): Promise<Error> {
+const ok = (text: string) => annotationLimitProblem([text]) === undefined;
+
+async function refusedFast(
+   run: () => Promise<unknown>,
+   says: string,
+): Promise<void> {
    const started = performance.now();
    const error = await run().then(
       () => new Error("expected a refusal"),
@@ -72,51 +94,79 @@ async function refusedFast(run: () => Promise<unknown>): Promise<Error> {
    );
    expect(performance.now() - started).toBeLessThan(FAST_MS);
    expect(error).toBeInstanceOf(BadRequestError);
-   expect(error.message).toContain(`${MAX_ANNOTATION_CHARS} characters`);
-   return error;
+   expect(error.message).toContain(says);
 }
 
-describe("annotationsWithinLimit", () => {
+const LONG = `${MAX_ANNOTATION_CHARS} characters`;
+const TOTAL = `${MAX_ANNOTATION_CHARS_TOTAL} characters`;
+
+describe("annotationLimitProblem", () => {
    it("refuses one long line note, and accepts one at the limit", () => {
       const at = `# x="${"a".repeat(MAX_ANNOTATION_CHARS - 7)}"\n`;
       expect(at.length).toBe(MAX_ANNOTATION_CHARS);
-      expect(annotationsWithinLimit(`${at}${MODEL}`)).toBe(true);
-      expect(annotationsWithinLimit(`#${at}${MODEL}`)).toBe(false);
+      expect(ok(`${at}${MODEL}`)).toBe(true);
+      expect(annotationLimitProblem([`#${at}${MODEL}`])).toContain(LONG);
    });
 
    it("measures a block note whole, though each of its lines is short", () => {
       const body = Array.from({ length: 2_000 }, (_, i) => `k${i}=${i}`);
-      expect(annotationsWithinLimit(`#|\n${body.join("\n")}\n|#\n`)).toBe(
-         false,
-      );
+      expect(ok(`#|\n${body.join("\n")}\n|#\n`)).toBe(false);
       // A closer at a column other than its opener's does not close the
       // block, so it cannot split one long block into short pieces.
       const split = body.map((line, i) => (i % 50 ? line : `  |#`));
-      expect(annotationsWithinLimit(`#|\n${split.join("\n")}\n|#\n`)).toBe(
-         false,
-      );
+      expect(ok(`#|\n${split.join("\n")}\n|#\n`)).toBe(false);
       // An opener hidden in a string is no opener; the real one is measured.
       const hidden = `run: duckdb.sql("select '#|' as a") -> { select: * }\n`;
-      expect(
-         annotationsWithinLimit(`${hidden}#|\n${body.join("\n")}\n|#\n`),
-      ).toBe(false);
+      expect(ok(`${hidden}#|\n${body.join("\n")}\n|#\n`)).toBe(false);
    });
 
-   it("accepts prose of any length, which is read as text, never parsed as a tag", () => {
-      const prose = "A long paragraph of report prose. ".repeat(1_000);
+   it("refuses tags that add up past the request's total, across texts", () => {
+      const tag = `# ${properties(700)}\n`;
+      const count = Math.ceil(MAX_ANNOTATION_CHARS_TOTAL / tag.length);
+      expect(ok(tag.repeat(count - 1))).toBe(true);
+      expect(annotationLimitProblem([tag.repeat(count)])).toContain(TOTAL);
+      // An overlay's files are one request.
+      const half = tag.repeat(Math.ceil(count / 2));
+      expect(ok(half)).toBe(true);
+      expect(annotationLimitProblem([half, half])).toContain(TOTAL);
+   });
+
+   it("refuses a tag nested past the depth bound, however short", () => {
+      expect(ok(`# ${nested(MAX_ANNOTATION_DEPTH)}\n${MODEL}`)).toBe(true);
       expect(
-         annotationsWithinLimit(`##|(markdown) intro\n${prose}\n|##\n`),
-      ).toBe(true);
-      expect(annotationsWithinLimit(`#(doc) ${prose}\n${MODEL}`)).toBe(true);
-      expect(annotationsWithinLimit(`#" ${prose}\n${MODEL}`)).toBe(true);
+         annotationLimitProblem([
+            `# ${nested(MAX_ANNOTATION_DEPTH + 1)}\n${MODEL}`,
+         ]),
+      ).toContain(`${MAX_ANNOTATION_DEPTH} deep`);
+      expect(
+         annotationLimitProblem([`# a=${"[".repeat(40)}\n${MODEL}`]),
+      ).toContain(`${MAX_ANNOTATION_DEPTH} deep`);
+   });
+
+   it("accepts prose under its own bound, outside the tag total, and refuses one over it", () => {
+      const prose = "A long paragraph of report prose. ".repeat(3_000);
+      expect(prose.length).toBeGreaterThan(MAX_ANNOTATION_CHARS_TOTAL);
+      expect(ok(`##|(markdown) intro\n${prose}\n|##\n`)).toBe(true);
+      expect(ok(`#(doc) ${prose}\n${MODEL}`)).toBe(true);
+      expect(ok(`#" ${prose}\n${MODEL}`)).toBe(true);
+      const over = "x".repeat(MAX_PROSE_NOTE_CHARS);
+      for (const text of [
+         `##|(markdown) intro\n${over}\n|##\n`,
+         `#(doc) ${over}\n${MODEL}`,
+         `#" ${over}\n${MODEL}`,
+      ]) {
+         expect(annotationLimitProblem([text])).toContain(
+            `${MAX_PROSE_NOTE_CHARS} characters`,
+         );
+      }
    });
 
    it("accepts a large model of many small annotations", () => {
       expect(MANY_SMALL.length).toBeGreaterThan(10 * MAX_ANNOTATION_CHARS);
-      expect(annotationsWithinLimit(MANY_SMALL)).toBe(true);
+      expect(ok(MANY_SMALL)).toBe(true);
    });
 
-   it("accepts every Malloy file in the repository", () => {
+   it("accepts every Malloy file in the repository, and each package's files together", () => {
       const root = path.resolve(__dirname, "../../../..");
       const files = execFileSync(
          "git",
@@ -126,24 +176,32 @@ describe("annotationsWithinLimit", () => {
          .split("\0")
          .filter((f) => f.endsWith(".malloy") || f.endsWith(".malloynb"));
       expect(files.length).toBeGreaterThan(100);
-      const refused = files.filter(
-         (f) =>
-            !annotationsWithinLimit(
-               fsSync.readFileSync(path.join(root, f), "utf8"),
-            ),
-      );
+      const byDir = new Map<string, string[]>();
+      const refused: string[] = [];
+      for (const f of files) {
+         const text = fsSync.readFileSync(path.join(root, f), "utf8");
+         if (!ok(text)) refused.push(f);
+         const dir = f.split("/").slice(0, 2).join("/");
+         byDir.set(dir, [...(byDir.get(dir) ?? []), text]);
+      }
       expect(refused).toEqual([]);
+      const examples = [...byDir].filter(([dir]) =>
+         dir.startsWith("examples/"),
+      );
+      expect(examples.length).toBeGreaterThan(2);
+      for (const [dir, texts] of examples) {
+         expect([dir, annotationLimitProblem(texts)]).toEqual([dir, undefined]);
+      }
    });
 
    it("over-measures without Malloy's lexer, never under", () => {
       setMalloyParserLoaderForTest(() => null);
       try {
          const block = `#|\n${"k=1\n".repeat(MAX_ANNOTATION_CHARS / 4)}|#\n`;
-         expect(annotationsWithinLimit(`${block}${MODEL}`)).toBe(false);
-         expect(annotationsWithinLimit(`#${"a".repeat(9000)}\n`)).toBe(false);
-         expect(annotationsWithinLimit(`# a=1\n${MODEL.repeat(1_000)}`)).toBe(
-            true,
-         );
+         expect(ok(`${block}${MODEL}`)).toBe(false);
+         expect(ok(`#${"a".repeat(9000)}\n`)).toBe(false);
+         expect(ok(NESTED_TAGS)).toBe(false);
+         expect(ok(`# a=1\n${MODEL.repeat(1_000)}`)).toBe(true);
       } finally {
          setMalloyParserLoaderForTest();
       }
@@ -152,7 +210,9 @@ describe("annotationsWithinLimit", () => {
    it("is fast on a megabyte of annotation", () => {
       const text = `# ${properties(100_000)}\n`;
       const started = performance.now();
-      expect(() => assertAnnotationsWithinLimit(text)).toThrow(BadRequestError);
+      expect(() => assertAnnotationsWithinLimits([text])).toThrow(
+         BadRequestError,
+      );
       expect(performance.now() - started).toBeLessThan(FAST_MS);
    });
 });
@@ -192,20 +252,46 @@ describe("routes that take caller Malloy text", () => {
       );
 
    it("refuses an oversized annotation at every compile scope", async () => {
-      await refusedFast(() => compile(BIG_QUERY, "append"));
-      await refusedFast(() => compile(BIG_FLAG, "file"));
-      await refusedFast(() => compile(`${BIG_TAG}${MODEL}`, "file"));
-      await refusedFast(() => compile(BIG_FLAG, "package"));
+      await refusedFast(() => compile(BIG_QUERY, "append"), LONG);
+      await refusedFast(() => compile(BIG_FLAG, "file"), LONG);
+      await refusedFast(() => compile(`${BIG_TAG}${MODEL}`, "file"), LONG);
+      await refusedFast(() => compile(BIG_FLAG, "package"), LONG);
    });
 
-   it("refuses one in a `files` overlay", async () => {
-      await refusedFast(() =>
-         compile(undefined, "package", [
-            { path: "extra.malloy", content: BIG_FLAG },
-         ]),
+   it("refuses a hundred nested tags at every compile scope", async () => {
+      await refusedFast(() => compile(NESTED_QUERY, "append"), TOTAL);
+      await refusedFast(() => compile(NESTED_FLAGS, "file"), TOTAL);
+      await refusedFast(() => compile(`${NESTED_TAGS}${MODEL}`, "file"), TOTAL);
+      await refusedFast(() => compile(NESTED_FLAGS, "package"), TOTAL);
+      await refusedFast(
+         () => compile(`${NESTED_TAGS}${MODEL}`, "package"),
+         TOTAL,
       );
-      await refusedFast(() =>
-         compile(undefined, "file", [{ path: "m.malloy", content: BIG_FLAG }]),
+   });
+
+   it("refuses one in a `files` overlay, and counts the overlay's files together", async () => {
+      await refusedFast(
+         () =>
+            compile(undefined, "package", [
+               { path: "extra.malloy", content: BIG_FLAG },
+            ]),
+         LONG,
+      );
+      await refusedFast(
+         () =>
+            compile(undefined, "file", [
+               { path: "m.malloy", content: BIG_FLAG },
+            ]),
+         LONG,
+      );
+      const half = NESTED_TAGS.slice(0, NESTED_TAGS.length / 2);
+      await refusedFast(
+         () =>
+            compile(undefined, "package", [
+               { path: "a.malloy", content: `${half}${MODEL}` },
+               { path: "b.malloy", content: `${half}${MODEL}` },
+            ]),
+         TOTAL,
       );
    });
 
@@ -230,19 +316,22 @@ describe("routes that take caller Malloy text", () => {
          } as unknown as EnvironmentStore),
          new QuerySlots(),
       );
-      const started = performance.now();
-      const result = await handler!({
-         environmentName: "env",
-         packageName: "pkg",
-         modelPath: "m.malloy",
-         source: BIG_FLAG,
-         scope: "file",
-      });
-      expect(performance.now() - started).toBeLessThan(FAST_MS);
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain(
-         `${MAX_ANNOTATION_CHARS} characters`,
-      );
+      for (const [source, says] of [
+         [BIG_FLAG, LONG],
+         [NESTED_FLAGS, TOTAL],
+      ]) {
+         const started = performance.now();
+         const result = await handler!({
+            environmentName: "env",
+            packageName: "pkg",
+            modelPath: "m.malloy",
+            source,
+            scope: "file",
+         });
+         expect(performance.now() - started).toBeLessThan(FAST_MS);
+         expect(result.isError).toBe(true);
+         expect(JSON.stringify(result.content)).toContain(says);
+      }
    });
 
    it("refuses one in a query's text or names, before the model is looked up", async () => {
@@ -261,15 +350,23 @@ describe("routes that take caller Malloy text", () => {
          identity: {},
       };
       const options = { ...REST_QUERY_OPTIONS, shape: "full" as const };
-      await refusedFast(() =>
-         useCase.run({ ...command, query: BIG_QUERY }, options, (o) => o),
+      await refusedFast(
+         () => useCase.run({ ...command, query: BIG_QUERY }, options, (o) => o),
+         LONG,
       );
-      await refusedFast(() =>
-         useCase.run(
-            { ...command, sourceName: `s\n${BIG_TAG}`, queryName: "v" },
-            options,
-            (o) => o,
-         ),
+      await refusedFast(
+         () =>
+            useCase.run({ ...command, query: NESTED_QUERY }, options, (o) => o),
+         TOTAL,
+      );
+      await refusedFast(
+         () =>
+            useCase.run(
+               { ...command, sourceName: `s\n${BIG_TAG}`, queryName: "v" },
+               options,
+               (o) => o,
+            ),
+         LONG,
       );
    });
 
@@ -282,10 +379,17 @@ describe("routes that take caller Malloy text", () => {
             },
          }),
       );
-      await refusedFast(() =>
-         controller.putReportSource("env", "pkg", "r.malloy", {
-            source: `## artifact { layout="grid" }\n${BIG_TAG}${MODEL}`,
-         }),
-      );
+      for (const [body, says] of [
+         [BIG_TAG, LONG],
+         [NESTED_TAGS, TOTAL],
+      ]) {
+         await refusedFast(
+            () =>
+               controller.putReportSource("env", "pkg", "r.malloy", {
+                  source: `## artifact { layout="grid" }\n${body}${MODEL}`,
+               }),
+            says,
+         );
+      }
    });
 });
