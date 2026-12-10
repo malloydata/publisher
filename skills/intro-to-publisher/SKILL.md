@@ -31,7 +31,7 @@ A facilitator says the same lines in the room, so use these words when you offer
 | Step | The line | Skills | Board task |
 |---|---|---|---|
 | 1 | "Run the intro to Publisher." | malloy-getting-started | `setup` |
-| 2 | "Build me a data app on this data." | malloy-modeling (and what it routes to), malloy-html-data-apps, malloy-reports | `build-app` |
+| 2 | "Build me a data app on this data." | malloy-modeling (and what it routes to), malloy-queries, malloy-html-data-apps, malloy-reports | `build-app` |
 | 3 | "How was this built?" | malloy-modeling | `how-built` |
 | 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
@@ -42,8 +42,12 @@ A facilitator says the same lines in the room, so use these words when you offer
 Everything through step 5 is built live, from scratch, on the person's own data. Load nothing
 pre-made at the start. Steps 6 and 7 are Lab 2: they switch to the pre-built example and its recorded runs (see "Rules that hold throughout").
 
-**End every step by offering the next one in its line**, for example: "Next: decide who sees
-what?" Then stop. The person says yes, says the line, or asks something else.
+**End every step with a checkpoint, then offer the next step as a choice.** The checkpoint is
+two or three lines: what happened, and why it matters (what the data showed, which skill's rule
+made a decision, what the model can now answer). Then ask with the question tool, never as typed
+text: the next step's line as the recommended option, "Ask something else first" as another.
+Lab 1's last checkpoint (after step 5) is the lab's summary: what the person built, in four or
+five lines, ending on the app opened as two different people side by side.
 
 ## How to conduct
 
@@ -109,7 +113,8 @@ what?" Then stop. The person says yes, says the line, or asks something else.
 - **Update the board.** At the start and end of each task, write
   `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`:
   `{"current": "<task>", "done": ["<task>", ...], "note": "<one line>"}`, with the task ids from
-  the table above. While you offer the next step and wait for a yes, `current` is that next
+  the table above, exactly as written there (`setup`, `build-app`, `how-built`, `ask`,
+  `who-sees-what`, `check-with-agent`, `make-fast`); any other id is not a step. While you offer the next step and wait for a yes, `current` is that next
   step's id and `note` says it is waiting. The board reads everything else from Publisher: it
   expects no particular source, field or given name, and links into the Console for the rest.
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
@@ -161,6 +166,19 @@ The Console shows it, so keep the message to two or three lines, with no tables:
   one of its measures, from the person's files, with the file's full path, and say in a sentence
   what each part does.
 - Then answer what they ask, from the model.
+
+## Step 2: name what you built
+
+When the app is built, name it by its title (for example "Winter birds at feeders") and give its
+full address, so the person can tell it from the board.
+
+## Step 4: answers that grow the model
+
+- When a question needs something the model lacks and you add a view or measure, say why that
+  matters: it lives in the model now, so the next question or person gets it without asking.
+- List the assumptions an answer made (a definition, a threshold, a list typed into the query)
+  and ask with the question tool whether to harden any into the model. Record what stays an
+  assumption in `modeling-notes.md`.
 
 ## Step 5: who sees what, the links
 

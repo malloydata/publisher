@@ -193,6 +193,9 @@ switcher. Look at: the Console's package page, your app, the board.
 
 ## Lab 2: switch to the pre-built example
 
+**This lab is a recording.** The runs below happened on December 9, 2026, on the example model.
+Nothing in this lab changes or reruns anything live: you read what the runs found.
+
 Say "Switch to the example." (or "Check it with an agent." or "Make it fast.": either switches first). The agent loads two packages into your running Publisher, beside
 yours, with no restart:
 
