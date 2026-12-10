@@ -187,26 +187,6 @@ gets unwieldy.
 - **An edit keeps the file's own layout**: change only the lines the request needs, and never reindent or rewrap a line you weren't asked to change, so the diff shows the change and nothing else.
 - **Never write a threshold, tier boundary, or bucket cutoff you chose yourself.** Every boundary in a `pick` expression or filtered measure is user-supplied, distribution-derived (query `min`/`p25`/`p50`/`p75`/`p95` first and show the evidence; Malloy has no `percentile` function, so use the two-stage query in `skill:malloy-discover` § Example Queries; see `skill:malloy-define` § Data-driven proposals), or explicitly flagged as an assumption in its `#(doc)`. A hardcoded cutoff nobody confirmed is a business decision shipped as fact.
 
-## A share of a total
-
-A share is a ratio against a total, and `all()` computes the total. Group by the thing being measured, so each row is one subject's share. "The share of checklists in each season that reported each bird":
-
-```malloy
-#(doc) Share of each season's checklists that reported each species. To show one species, filter after this view runs, not with where: (see below).
-view: reporting_rate_by_season is {
-  group_by: season, species_name
-  aggregate:
-    checklist_count
-    reporting_rate is checklist_count / all(checklist_count, season)
-}
-```
-
-For a share within each state, write `all(checklist_count, state_province)` and group by `state_province`.
-
-- **Write `all()` or `exclude()` with field names in a view or a query, not in a source-level `measure:`.** In a source-level measure, Malloy drops the field names and divides by the grand total. Tested on Malloy 0.0.442: the view above gives Pine Siskin 18.4% in 2020-21, while the same expression as a source measure gives 4.8%, and the SQL divides by `OVER ()`. `exclude(checklist_count, species_name)` fails the same way. A bare `all(x)` is the grand total either way.
-- **An ordinary `where:` on the subject shrinks the total.** `where: species_name = 'Pine Siskin'` removes rows before `all()` runs, so every season answers 100%. Filter in a later stage instead: `run: observations -> reporting_rate_by_season -> { where: species_name = 'Pine Siskin'; select: * }`. A view or measure whose answer changes when someone adds an ordinary `where:` must say so in its `#(doc)`.
-- **Never choose the subject with a given.** `given: BIRD :: string` with `checklist_count { where: species.common_name = $BIRD } / nullif(checklist_count, 0)` answers only when the caller sets `BIRD`. A caller who filters to the bird with `where:` gets 100%, with no error. A given is for who is asking and for a report's filter widgets.
-
 ## Parameterizing sources with `given:` (preferred)
 
 Native Malloy **`given:` parameters** are runtime values a model reads in its own logic; callers supply them at query time. `#(filter)` is deprecated: never add one. Enable givens with `##! experimental.givens` at the top of the model.
@@ -215,7 +195,7 @@ Native Malloy **`given:` parameters** are runtime values a model reads in its ow
 
 - a row-level gate: `#(authorize)`, `#(access_filter)`, a `#(secure)` given, `$GROUPS`;
 - a value every query must supply (the no-default row in the table below);
-- a parameter a measure, dimension or view is defined with, but never the subject a measure counts (see § A share of a total);
+- a parameter a measure, dimension or view is defined with;
 - scoping the author means to apply to every consumer of the source: chat, MCP and every report.
 
 **A filter a reader picks on a dashboard or notebook is not modeling.** Manufacturer, a date range, region, a "major recalls only" toggle: don't add it to a source. Leave the source unfiltered, and let the report declare the given and bind it on its tiles (`skill:malloy-reports`). A model-level `where:` applies to every read of the source, chat and every other report included, and a report cannot take it over, because binding is per declaration, not per name. The report builder shows such a filter but cannot remove or reconfigure it.
