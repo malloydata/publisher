@@ -176,6 +176,8 @@ diff, then a sentence on what it does), with the file's full path:
 | What | Address or file |
 |---|---|
 | The optimization app | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch |
+| How a question is answered and improved (start step 6 here) | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question |
+| How a stored table works (start step 7 here) | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table |
 | Quality: every question, measurement and edit | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/quality |
 | The kept quality edit, with its reruns | http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/candidate/261209191328_67b9e8_c2 |
 | Its code, and the flaw it undoes | `examples/feederwatch-evals/recorded-run/edits/quality-candidate-c2-kept.diff`, `examples/feederwatch-evals/recorded-run/edits/quality-planted-flaw.diff` |

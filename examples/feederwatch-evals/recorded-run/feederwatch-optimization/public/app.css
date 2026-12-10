@@ -176,3 +176,33 @@
 /* An Overview section: what it is measured on, now, and what was kept, as three short lines. */
 .loop-facts { margin: 0 0 10px; }
 .misses td { vertical-align: top; }
+
+/* Latency: one before-and-after pair per candidate, oldest first. Each pair opens its candidate. */
+.lpairs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 14px; }
+.lpair { padding: 10px 14px; border-left: 3px solid var(--text-soft); background: var(--hover); border-radius: 4px; }
+.lpair--kept { border-left-color: var(--accent); }
+.lpair__head { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.lpair__at { color: var(--text-muted); font-size: 13px; }
+.lpair__why { margin: 0 0 6px; font-size: 13px; color: var(--body); max-width: 96ch; }
+.lpair__row { display: grid; grid-template-columns: 9em 1fr 11em; gap: 10px; align-items: center; padding: 3px 0; color: inherit; text-decoration: none; }
+.lpair__row:hover .lpair__name { text-decoration: underline; }
+.lpair__name { font-size: 13px; color: var(--text-strong); }
+.lpair__nums { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.lpair__bars { display: grid; gap: 3px; }
+.pbar { display: block; height: 8px; background: var(--surface); border-radius: 3px; overflow: hidden; }
+.pbar i { display: block; height: 100%; border-radius: 3px; }
+.pbar--before i { background: var(--text-soft); }
+.pbar--after i { background: var(--accent); }
+
+/* The two "How it works" pages: a figure, then numbered steps, each with this package's example under it. */
+.explainer__figure { margin: 12px 0 4px; }
+.explainer__figure img { display: block; width: 100%; max-width: 960px; height: auto; background: #fff; border-radius: 6px; }
+.life { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+.life__step { margin: 0; }
+.life__say { margin: 0 0 4px; max-width: 86ch; }
+.life__example { margin: 0 0 0 18px; padding: 6px 12px; border-left: 2px solid var(--text-soft); font-size: 14px; }
+.life__head { margin: 26px 0 4px; }
+.life__label { margin: 6px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.life__quote { margin: 0; font-size: 15px; }
+.life__doc { margin: 2px 0 6px; padding: 6px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; }
+.life__code { margin: 2px 0 6px; padding: 8px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; font-size: 13px; overflow-x: auto; }
