@@ -4739,7 +4739,7 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+        "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
         "reason": "DUCKDB_STREAM_STALLED"
       },
       "headers": {
@@ -4749,15 +4749,16 @@
       "logs": []
     },
     "mcp": {
-      "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+      "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
       "suggestions": [
-        "Retry the same query. It is fine as written: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one."
+        "Retry the same query: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+        "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off."
       ],
       "reason": "DUCKDB_STREAM_STALLED",
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

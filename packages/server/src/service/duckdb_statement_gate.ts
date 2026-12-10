@@ -68,6 +68,7 @@ import {
    instanceOfHandle,
    isOnAbandonedDuckDBInstance,
 } from "./duckdb_hard_close";
+import { DUCKDB_FATAL_ERROR } from "./duckdb_fatal";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 import { gateRequested, nativeCall } from "./statement_timing";
 
@@ -160,6 +161,11 @@ async function nextChunk<T>(
    try {
       await fetching;
    } catch (error) {
+      // A fatal error stays itself, so the hard close sees it and its crash
+      // policy, not a retry, answers.
+      if (error instanceof Error && DUCKDB_FATAL_ERROR.test(error.message)) {
+         throw error;
+      }
       throw new DuckDBStreamStalledError(stallMs, { cause: error });
    }
    // DuckDB ends an interrupted stream with an empty chunk, not an error; the

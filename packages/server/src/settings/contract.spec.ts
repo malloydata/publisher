@@ -1781,6 +1781,16 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "-1" },
          expect: fails("PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS"),
       },
+      {
+         name: "the longest timer",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "2147483647" },
+         expect: value(2_147_483_647),
+      },
+      {
+         name: "past the longest timer, which would fire at once",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "2147483648" },
+         expect: fails("PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS"),
+      },
    ],
    "duckdb.bulkDeallocationFlushThreshold": [
       { name: "unset is 64MB", expect: value("64MB") },

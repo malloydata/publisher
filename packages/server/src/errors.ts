@@ -123,7 +123,7 @@ export type ErrorReason =
    // reason); retry shortly.
    | "CONNECTION_REPLACING"
    // 503: a DuckDB stream returned no rows for duckdb.streamStallTimeoutMs, so
-   // its statement was interrupted; the query is fine, retry it.
+   // its statement was interrupted; retry it, and raise the bound if it repeats.
    | "DUCKDB_STREAM_STALLED"
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
@@ -2603,7 +2603,7 @@ export class DuckDBStreamStalledError extends ServiceUnavailableError {
 
    constructor(stalledMs: number, options?: ErrorOptions) {
       super(
-         `A DuckDB stream returned no rows for ${Math.round(stalledMs / 1000)} s, so its statement was interrupted. The query is fine as written; retry it.`,
+         `A DuckDB stream returned no rows for ${Math.round(stalledMs / 1000)} s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.`,
          options,
       );
       this.name = "DuckDBStreamStalledError";
@@ -3941,7 +3941,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Retry the same query. It is fine as written: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+            "Retry the same query: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+            "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off.",
          ],
       },
    },

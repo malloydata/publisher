@@ -182,6 +182,44 @@ describe("a DuckDB stream whose fetch stalls", () => {
       expect(probe.interrupts()).toBe(0);
    });
 
+   it("passes a fatal error its interrupted fetch answers through unchanged, for the hard close to judge", async () => {
+      withStallMs("200");
+      const own = new DuckDBConnection({
+         name: "fatal-after-stall",
+         databasePath: ":memory:",
+         workingDirectory: dir,
+      });
+      try {
+         await own.runSQL("SELECT 1");
+         const native = handleOf(own) as unknown as Native;
+         const { stream, interrupt } = native;
+         let interrupted!: () => void;
+         const onInterrupt = new Promise<void>((r) => (interrupted = r));
+         native.interrupt = () => {
+            interrupted();
+            interrupt.call(native);
+         };
+         native.stream = async (sql) => {
+            native.stream = stream;
+            const result = await stream.call(native, sql);
+            result.fetchChunk = async () => {
+               await onInterrupt;
+               throw new Error("INTERNAL Error: injected after the stall");
+            };
+            return result;
+         };
+         const failure = await drain(own, "SELECT i FROM range(10) r(i)").catch(
+            (e: unknown) => e,
+         );
+         expect(failure).not.toBeInstanceOf(DuckDBStreamStalledError);
+         expect(String(failure)).toContain(
+            "INTERNAL Error: injected after the stall",
+         );
+      } finally {
+         await own.close();
+      }
+   });
+
    it("is off at 0", async () => {
       withStallMs("0");
       const probe = holdFirstFetch(connection, { ms: 300 });
@@ -200,7 +238,7 @@ describe("a DuckDB stream whose fetch stalls", () => {
       expect(errorReason(error)).toBe("DUCKDB_STREAM_STALLED");
       expect(classifyBuildError(error)).toBe(true);
       expect(error.message).toBe(
-         "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. The query is fine as written; retry it.",
+         "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
       );
    });
 });

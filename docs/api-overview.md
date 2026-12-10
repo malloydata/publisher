@@ -226,7 +226,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `CONNECTION_CRASHED_BY_QUERY`     | 400                | The request crashed its connection's DuckDB engine. Do not resend it. |
 | `CONNECTION_SETUP_CRASHED`        | 424                | The connection's own setup crashes its DuckDB engine. |
 | `CONNECTION_REPLACING`            | 503                | The connection's DuckDB instance is being replaced, or its DuckLake catalog is gone from it. `Retry-After: 5`. |
-| `DUCKDB_STREAM_STALLED`           | 503                | A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its statement was interrupted; the connection serves the next one. `Retry-After: 5`; retry the query as is. |
+| `DUCKDB_STREAM_STALLED`           | 503                | A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its statement was interrupted; the connection serves the next one. `Retry-After: 5`; retry, and if it repeats ask the operator to raise the bound. |
 | `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
 | `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
 | `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
