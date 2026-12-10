@@ -35,7 +35,7 @@
  * fail-closed deny.
  */
 
-import type { VersionContract } from "../service/inputs/contract";
+import type { CheckFile, VersionContract } from "../service/inputs/contract";
 import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
@@ -148,6 +148,14 @@ export interface LoadInputsRequest {
     * (docs/inputs.md, §8).
     */
    contract?: VersionContract;
+   /** The check file of the contract's declared inputs, written on the main thread. */
+   checkFile?: CheckFile;
+   /**
+    * `INPUT_CHECK_MODE`: under `observe`, an input whose live schema changed
+    * since capture compiles live, as before contracts; under `enforce`,
+    * every input the contract holds compiles against it.
+    */
+   mode?: "observe" | "enforce";
 }
 
 /** What a load returns about a version's input contracts. */

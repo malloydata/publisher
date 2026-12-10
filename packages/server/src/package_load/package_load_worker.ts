@@ -179,6 +179,7 @@ import {
 } from "../service/governance/ir/column_reads";
 import { buildContract } from "../service/inputs/contract";
 import { getDialect } from "@malloydata/malloy";
+import { errorCodeOf } from "../error_code";
 import { ContractSchemas } from "../service/inputs/contract_schemas";
 import {
    checkDeclaredPrecision,
@@ -188,13 +189,10 @@ import {
    type FindingDraft,
    type LiveRelation,
 } from "../service/inputs/binding_check";
-import {
-   typeText,
-   type InputContract,
-   type VersionContract,
+import type {
+   InputContract,
+   VersionContract,
 } from "../service/inputs/contract";
-import { identifier, stringLiteral } from "../service/malloy_text";
-import { typeDeclaration, type ServedColumn } from "../service/materialization";
 import type { UpstreamSchemaReadings } from "../service/materialization/domain/upstream_schemas";
 import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
 // Not the barrel, which would load package_materialization and with it
@@ -362,13 +360,20 @@ class JobInputs {
       for (const [key, schema] of Object.entries(schemas)) {
          const tablePath = requested[key];
          if (tablePath !== undefined) {
-            this.tables.set(inputKey(connectionName, tablePath), schema);
+            // A copy: the compile may annotate the object it was answered.
+            this.tables.set(
+               inputKey(connectionName, tablePath),
+               structuredClone(schema),
+            );
          }
       }
    }
 
    recordSql(connectionName: string, structDef: SQLSourceDef): void {
-      this.sql.set(inputKey(connectionName, structDef.name), structDef);
+      this.sql.set(
+         inputKey(connectionName, structDef.name),
+         structuredClone(structDef),
+      );
    }
 
    table(connectionName: string, tablePath: string): unknown {
@@ -1847,14 +1852,26 @@ async function loadPackage(
    // A load that captures a contract, or checks one, reads its inputs.
    const jobInputs =
       job.inputs?.capture || job.inputs?.contract ? new JobInputs() : undefined;
+   const contractSchemas = job.inputs?.contract
+      ? new ContractSchemas(job.inputs.contract)
+      : undefined;
    const malloyConfig = buildWorkerMalloyConfig(
       job,
       refresh,
       jobInputs,
-      job.inputs?.contract
-         ? new ContractSchemas(job.inputs.contract)
-         : undefined,
+      contractSchemas,
    );
+   // A version with a contract: what its inputs hold now, read before the
+   // compile. In observe mode the compile answers from the contract only an
+   // input whose live schema is the one captured, so a changed input
+   // compiles live, exactly as before contracts (docs/inputs.md, §4).
+   const liveInputs =
+      job.inputs?.contract && contractSchemas
+         ? await readLiveInputs(job, malloyConfig, job.inputs.contract)
+         : undefined;
+   if (contractSchemas && liveInputs && job.inputs?.mode !== "enforce") {
+      contractSchemas.answerOnlyUnchanged(liveInputs);
+   }
 
    const replacementMatchedExisting = job.replacement
       ? modelPaths.includes(job.replacement.modelPath)
@@ -1920,11 +1937,12 @@ async function loadPackage(
    const compileEnd = performance.now();
    const inputs = !jobInputs
       ? undefined
-      : job.inputs?.contract
+      : job.inputs?.contract && liveInputs
         ? await checkInputs(
              job,
              malloyConfig,
              job.inputs.contract,
+             liveInputs,
              jobInputs,
              models,
           )
@@ -2003,19 +2021,144 @@ async function loadPackage(
    };
 }
 
+/** What the binding check read of a contract's inputs, by {@link inputKey}. */
+type LiveInputs = Map<string, LiveRelation>;
+
+/**
+ * Read what each input of `contract` holds now, past every cache and the
+ * contract itself: each table's (and each declared handle's bound path's)
+ * live schema with its catalog's native types, and each `.sql()` source's
+ * live output. Read before the compile, so observe mode can compile a
+ * changed input live (see `loadPackage`). Never throws: an input that cannot
+ * be read carries its error.
+ */
+async function readLiveInputs(
+   job: LoadPackageRequest,
+   malloyConfig: MalloyConfig,
+   contract: VersionContract,
+): Promise<LiveInputs> {
+   const live: LiveInputs = new Map();
+   const proxyOf = async (name: string) =>
+      (await malloyConfig.connections.lookupConnection(
+         name,
+      )) as unknown as ProxyConnection;
+   // The bound path of a table read, and of a declared handle by the runtime
+   // default: its handle read as a table path, canonical in the connection's
+   // dialect as Malloy reads `table()` (a table read's handle is canonical).
+   const tables = contract.inputs.filter(
+      (i) => i.kind === "table" || i.kind === "virtual",
+   );
+   const boundPaths = new Map<string, string>();
+   const byConnection = new Map<string, InputContract[]>();
+   for (const input of tables) {
+      const list = byConnection.get(input.connectionName) ?? [];
+      list.push(input);
+      byConnection.set(input.connectionName, list);
+   }
+   for (const [connectionName, inputs] of byConnection) {
+      const paths = [...new Set(inputs.map((i) => i.handle))];
+      try {
+         const proxy = await proxyOf(connectionName);
+         for (const p of paths) {
+            boundPaths.set(
+               inputKey(connectionName, p),
+               boundPath(proxy.dialectName, p),
+            );
+         }
+         // Keyed as Malloy keys a table's fetch (`<connection>:<path>`), so
+         // a schema the connection caches from this read is the one a
+         // compile would have read.
+         const keyOf = (p: string) =>
+            `${connectionName}:${boundPaths.get(inputKey(connectionName, p))!}`;
+         const read = await proxy.fetchLiveTables(
+            Object.fromEntries(
+               paths.map((p) => [
+                  keyOf(p),
+                  boundPaths.get(inputKey(connectionName, p))!,
+               ]),
+            ),
+         );
+         for (const p of paths) {
+            const key = keyOf(p);
+            live.set(inputKey(connectionName, p), {
+               ...(read.schemas[key] ? { schema: read.schemas[key] } : {}),
+               ...(read.errors[key] ? { error: read.errors[key] } : {}),
+            });
+         }
+      } catch (error) {
+         for (const p of paths) {
+            live.set(inputKey(connectionName, p), { error: errMessage(error) });
+         }
+      }
+   }
+   const bound = (t: InputContract) =>
+      boundPaths.get(inputKey(t.connectionName, t.handle)) ?? t.handle;
+   const readings = await callMain<UpstreamSchemasResponse>((requestId) => {
+      const req: UpstreamSchemasRequest = {
+         type: "upstream-schemas",
+         requestId,
+         jobId: job.requestId,
+         tables: tables.map((t) => ({
+            connectionName: t.connectionName,
+            table: bound(t),
+         })),
+      };
+      port.postMessage(req);
+   })
+      .then((r) => r.readings)
+      .catch(() => ({}) as UpstreamSchemaReadings);
+   for (const t of tables) {
+      const relation = live.get(inputKey(t.connectionName, t.handle));
+      const reading = (
+         readings as Record<string, { columns?: unknown } | undefined>
+      )[
+         upstreamTableKey({ connectionName: t.connectionName, table: bound(t) })
+      ];
+      if (relation && reading && Array.isArray(reading.columns)) {
+         relation.nativeTypes = new Map(
+            (reading.columns as { name: string; nativeType: string }[]).map(
+               (c) => [c.name.toLowerCase(), c.nativeType],
+            ),
+         );
+      }
+   }
+   for (const input of contract.inputs) {
+      if (input.kind !== "sql" || input.selectStr === undefined) continue;
+      try {
+         const proxy = await proxyOf(input.connectionName);
+         const read = await proxy.fetchLiveSql({
+            connection: input.connectionName,
+            selectStr: input.selectStr,
+         } as SQLSourceRequest);
+         live.set(
+            inputKey(input.connectionName, input.handle),
+            read.structDef
+               ? { schema: read.structDef }
+               : { error: read.error ?? "no schema" },
+         );
+      } catch (error) {
+         live.set(inputKey(input.connectionName, input.handle), {
+            error: errMessage(error),
+         });
+      }
+   }
+   return live;
+}
+
 /**
  * The binding check (docs/inputs.md, §4), in observe mode: each input of
- * the version's contract held to what its bound relation holds now. An
- * inferred contract is compared column by column; a declared one is checked
- * by compiling one check file of `source: chk_<n> is <conn>.table(<bound
- * path>)::<T_n>` against the live schemas. Its findings are returned, never
- * thrown: nothing is refused. A check that cannot run is logged and reports
- * nothing.
+ * the version's contract held to what {@link readLiveInputs} read of its
+ * bound relation. An inferred contract is compared column by column; a
+ * declared one is checked by compiling the check file of `source: chk_<n>
+ * is <conn>.table(<bound path>)::<T_n>` against the live schemas. Its
+ * findings are returned, never thrown: nothing is refused. A check that
+ * cannot run is logged and reports nothing.
  */
 async function checkInputs(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
    contract: VersionContract,
+   live: LiveInputs,
    jobInputs: JobInputs,
    models: readonly SerializedModel[],
 ): Promise<NonNullable<LoadPackageResult["inputs"]>> {
@@ -2026,131 +2169,18 @@ async function checkInputs(
          );
          return read ? [...read.sources].sort() : [];
       };
-      const proxyOf = async (name: string) =>
-         (await malloyConfig.connections.lookupConnection(
-            name,
-         )) as unknown as ProxyConnection;
-      // The bound path of a table read, and of a declared handle by the
-      // runtime default: the handle read as a table path.
-      const tables = contract.inputs.filter(
-         (i) => i.kind === "table" || i.kind === "virtual",
-      );
-      const live = new Map<string, LiveRelation>();
-      // Each input's bound path, by the runtime default: its handle read as
-      // a table path, canonical in the connection's dialect as Malloy reads
-      // `table()` (a table read's handle is canonical already).
-      const boundPaths = new Map<string, string>();
-      const byConnection = new Map<string, InputContract[]>();
-      for (const input of tables) {
-         const list = byConnection.get(input.connectionName) ?? [];
-         list.push(input);
-         byConnection.set(input.connectionName, list);
-      }
-      for (const [connectionName, inputs] of byConnection) {
-         const paths = [...new Set(inputs.map((i) => i.handle))];
-         try {
-            const proxy = await proxyOf(connectionName);
-            const read = await proxy.fetchLiveTables(
-               Object.fromEntries(
-                  paths.map((p) => [p, boundPath(proxy.dialectName, p)]),
-               ),
-            );
-            for (const p of paths) {
-               boundPaths.set(
-                  inputKey(connectionName, p),
-                  boundPath(proxy.dialectName, p),
-               );
-            }
-            for (const p of paths) {
-               live.set(inputKey(connectionName, p), {
-                  ...(read.schemas[p] ? { schema: read.schemas[p] } : {}),
-                  ...(read.errors[p] ? { error: read.errors[p] } : {}),
-               });
-            }
-         } catch (error) {
-            for (const p of paths) {
-               live.set(inputKey(connectionName, p), {
-                  error: errMessage(error),
-               });
-            }
-         }
-      }
-      const readings = await callMain<UpstreamSchemasResponse>((requestId) => {
-         const req: UpstreamSchemasRequest = {
-            type: "upstream-schemas",
-            requestId,
-            jobId: job.requestId,
-            tables: tables.map((t) => ({
-               connectionName: t.connectionName,
-               table:
-                  boundPaths.get(inputKey(t.connectionName, t.handle)) ??
-                  t.handle,
-            })),
-         };
-         port.postMessage(req);
-      })
-         .then((r) => r.readings)
-         .catch(() => ({}) as UpstreamSchemaReadings);
-      for (const t of tables) {
-         const relation = live.get(inputKey(t.connectionName, t.handle));
-         const reading = (
-            readings as Record<string, { columns?: unknown } | undefined>
-         )[
-            upstreamTableKey({
-               connectionName: t.connectionName,
-               table: t.handle,
-            })
-         ];
-         if (relation && reading && Array.isArray(reading.columns)) {
-            relation.nativeTypes = new Map(
-               (reading.columns as { name: string; nativeType: string }[]).map(
-                  (c) => [c.name.toLowerCase(), c.nativeType],
-               ),
-            );
-         }
-      }
       const findings: FindingDraft[] = [];
       const declared: InputContract[] = [];
       for (const input of contract.inputs) {
          const sources = sourcesOf(input);
+         const relation =
+            live.get(inputKey(input.connectionName, input.handle)) ?? {};
          if (input.origin === "declared") {
             declared.push(input);
-            findings.push(
-               ...checkDeclaredPrecision(
-                  input,
-                  live.get(inputKey(input.connectionName, input.handle)) ?? {},
-                  sources,
-               ),
-            );
+            findings.push(...checkDeclaredPrecision(input, relation, sources));
             continue;
          }
-         if (input.kind === "sql") {
-            if (input.selectStr === undefined) continue;
-            const proxy = await proxyOf(input.connectionName);
-            const read = await proxy
-               .fetchLiveSql({
-                  connection: input.connectionName,
-                  selectStr: input.selectStr,
-               } as SQLSourceRequest)
-               .catch((error) => ({ error: errMessage(error) }));
-            findings.push(
-               ...checkInferred(
-                  input,
-                  "structDef" in read && read.structDef
-                     ? { schema: read.structDef }
-                     : { error: read.error ?? "no schema" },
-                  sources,
-               ),
-            );
-            continue;
-         }
-         findings.push(
-            ...checkInferred(
-               input,
-               live.get(inputKey(input.connectionName, input.handle)) ?? {},
-               sources,
-            ),
-         );
+         findings.push(...checkInferred(input, relation, sources));
       }
       findings.push(
          ...(await checkDeclared(job, malloyConfig, declared, sourcesOf)),
@@ -2161,7 +2191,7 @@ async function checkInputs(
    } catch (error) {
       logger.warn("The binding check did not run", {
          packageName: job.packageName,
-         error: errMessage(error),
+         code: errorCodeOf(error),
          models: models.length,
       });
       return {};
@@ -2190,37 +2220,19 @@ async function checkDeclared(
    declared: readonly InputContract[],
    sourcesOf: (input: InputContract) => string[],
 ): Promise<FindingDraft[]> {
-   if (declared.length === 0) return [];
-   const header = ["##! experimental.virtual_source"];
-   const lines: string[] = [...header];
+   const checkFile = job.inputs?.checkFile;
+   if (declared.length === 0 || !checkFile) return [];
    const sourceLine = new Map<number, InputContract>();
-   declared.forEach((input, n) => {
-      const fields = ((input.schema as { fields?: unknown } | undefined)
-         ?.fields ?? []) as Parameters<typeof typeText>[0][];
-      const columns: ServedColumn[] = fields.flatMap((f): ServedColumn[] => {
-         if (typeof f.name !== "string") return [];
-         if (f.type === "sql native" && typeof f.rawType === "string") {
-            return [
-               { name: f.name, type: f.rawType, sqlNative: true as const },
-            ];
-         }
-         const text = typeText(f);
-         return text === undefined
-            ? []
-            : [{ name: f.name, type: "", declaredType: text }];
-      });
-      lines.push(
-         ...typeDeclaration({ typeName: `chk_${n}_type`, columns }).split("\n"),
+   for (const { line, connectionName, handle } of checkFile.sources) {
+      const input = declared.find(
+         (i) => i.connectionName === connectionName && i.handle === handle,
       );
-      sourceLine.set(lines.length, input);
-      lines.push(
-         `source: ${identifier(`chk_${n}`)} is ${identifier(input.connectionName)}.table(${stringLiteral(input.handle)})::${identifier(`chk_${n}_type`)}`,
-      );
-   });
+      if (input) sourceLine.set(line, input);
+   }
    const url = pathToFileURL(
       path.join(job.packagePath, "__publisher_binding_check__.malloy"),
    );
-   const text = `${lines.join("\n")}\n`;
+   const text = checkFile.text;
    const runtime = new Runtime({
       urlReader: {
          readURL: async (u: URL) => {

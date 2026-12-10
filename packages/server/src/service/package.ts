@@ -3,10 +3,11 @@
 
 import {
    finishFinding,
-   INPUT_CHECK_MODE,
+   inputCheckMode,
    type LoadFinding,
 } from "./inputs/binding_check";
 import type { LoadInputsResult } from "../package_load/protocol";
+import { checkFileOf } from "./inputs/check_file";
 import {
    contractForms,
    inferredContractsOf,
@@ -2007,7 +2008,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ? { inputs: { capture: true } }
                : inputs?.contract
                  ? // Compiled against its stored contract (docs/inputs.md, §8).
-                   { inputs: { contract: inputs.contract } }
+                   {
+                      inputs: {
+                         contract: inputs.contract,
+                         mode: inputCheckMode(),
+                         ...(checkFileOf(inputs.contract)
+                            ? { checkFile: checkFileOf(inputs.contract) }
+                            : {}),
+                      },
+                   }
                  : {}),
             adoptExtracts: true,
          }),
@@ -2191,7 +2200,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          logger.warn("A published version's inputs do not match its contract", {
             packageName,
             versionId,
-            mode: INPUT_CHECK_MODE,
+            mode: inputCheckMode(),
             codes: [...new Set(pkg.inputFindings.map((f) => f.code))],
          });
       }

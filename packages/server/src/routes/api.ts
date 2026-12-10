@@ -630,18 +630,26 @@ function registerPackageRoutes(
       pkg,
       apiRoute((req) => {
          const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.environmentName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
-            {
-               strict: booleanParam(req, "strict"),
-               contractLocation: requestContractLocation(
-                  req.query.contractLocation,
-               ),
-            },
+         // A reload's input-contract requests (docs/inputs.md, §2), passed
+         // only when asked for.
+         const strict = booleanParam(req, "strict");
+         const contractLocation = requestContractLocation(
+            req.query.contractLocation,
          );
+         return strict || contractLocation
+            ? packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+                 { strict, contractLocation },
+              )
+            : packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+              );
       }),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.

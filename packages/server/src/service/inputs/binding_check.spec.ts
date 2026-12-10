@@ -17,6 +17,7 @@ import {
 import {
    INPUT_CHECK_MODE,
    loadFindingId,
+   setInputCheckModeForTests,
    nativeChange,
    type LoadFinding,
 } from "./binding_check";
@@ -109,7 +110,6 @@ describe("the binding check, observe mode", () => {
          "SELECT 1::BIGINT AS id, 2.5::DECIMAL(18,2) AS amount, 7 AS region",
       );
       await parquet("events", "SELECT 9007199254740993::BIGINT AS n");
-      fs.rmSync(path.join(data, "gone.parquet"));
       try {
          const pkg = await load({ contract });
          const findings = pkg.getInputFindings();
@@ -117,9 +117,6 @@ describe("the binding check, observe mode", () => {
             ["load-type-field-mismatch", "error", ["region"]],
             ["load-type-field-missing", "error", ["rate"]],
             ["load-type-field-widened", "warn", ["id", "amount"]],
-         ]);
-         expect(codes(findings, GONE)).toEqual([
-            ["load-table-missing", "error", undefined],
          ]);
          // The declared type, checked by its check file: s is gone, and a
          // declared number reads a bigint.
@@ -149,9 +146,13 @@ describe("the binding check, observe mode", () => {
                .sort(),
          ).toEqual(["events", "gone", "orders"]);
          // The load's answer carries them on each input's row.
-         const row = pkg.inputsAnswer().inputs?.find((r) => r.handle === GONE);
-         expect(row?.findings?.map((f) => f.code)).toEqual([
-            "load-table-missing",
+         const row = pkg
+            .inputsAnswer()
+            .inputs?.find((r) => r.handle === ORDERS);
+         expect(row?.findings?.map((f) => f.code).sort()).toEqual([
+            "load-type-field-mismatch",
+            "load-type-field-missing",
+            "load-type-field-widened",
          ]);
       } finally {
          await parquet(
@@ -159,6 +160,25 @@ describe("the binding check, observe mode", () => {
             "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
          );
          await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+         await parquet("gone", "SELECT 1 AS k");
+      }
+   });
+});
+
+describe("the binding check, enforced", () => {
+   it("reports a missing table on a version that compiles from its contract", async () => {
+      // Observe mode compiles a changed input live, so a dropped table fails
+      // the compile, as it does today; under enforce the version compiles
+      // from its contract and the check names it.
+      fs.rmSync(path.join(data, "gone.parquet"));
+      setInputCheckModeForTests("enforce");
+      try {
+         const pkg = await load({ contract });
+         expect(codes(pkg.getInputFindings(), GONE)).toEqual([
+            ["load-table-missing", "error", undefined],
+         ]);
+      } finally {
+         setInputCheckModeForTests(undefined);
          await parquet("gone", "SELECT 1 AS k");
       }
    });

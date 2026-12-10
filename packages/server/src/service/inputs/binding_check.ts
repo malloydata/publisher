@@ -37,6 +37,20 @@ import { contractColumnOf } from "./contract";
  */
 export const INPUT_CHECK_MODE: "observe" | "enforce" = "observe";
 
+let modeForTests: "observe" | "enforce" | undefined;
+
+/** The mode a load runs the check in: {@link INPUT_CHECK_MODE}, unless a spec set another. */
+export function inputCheckMode(): "observe" | "enforce" {
+   return modeForTests ?? INPUT_CHECK_MODE;
+}
+
+/** For specs: run loads under `mode` (undefined restores {@link INPUT_CHECK_MODE}). */
+export function setInputCheckModeForTests(
+   mode: "observe" | "enforce" | undefined,
+): void {
+   modeForTests = mode;
+}
+
 /** A contract larger than this many columns warns `load-contract-large`. */
 export const CONTRACT_LARGE_COLUMNS = 5000;
 

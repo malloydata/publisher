@@ -15,6 +15,7 @@ import {
    writeTempPackage,
 } from "../../test_helpers/temp_package";
 import type { PackageLoadInputs } from "./contract";
+import { setInputCheckModeForTests } from "./binding_check";
 
 usePackageLoadPool();
 
@@ -61,7 +62,10 @@ const fieldsOf = (pkg: Package) =>
       }));
 
 describe("model info of a version compiled against its contract", () => {
-   it("is the capture's, after the warehouse changed", async () => {
+   // Under enforce, the mode refusal ships with: in observe mode a changed
+   // input compiles live, as before contracts.
+   it("is the capture's, after the warehouse changed, once the contract is enforced", async () => {
+      setInputCheckModeForTests("enforce");
       const captured = await load();
       const contract = captured.getInputContract()!;
       expect(fieldsOf(captured)).toEqual([
@@ -80,6 +84,7 @@ describe("model info of a version compiled against its contract", () => {
          const notebook = served.getModel("nb.malloynb")!;
          expect(notebook.getNotebookError()).toBeUndefined();
       } finally {
+         setInputCheckModeForTests(undefined);
          fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
       }
    });

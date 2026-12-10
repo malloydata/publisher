@@ -282,13 +282,14 @@ function typeNameFor(handle: string, taken: Set<string>): string {
 
 /** How a contract's input reads, for its header comment. */
 function inputLabel(input: InputContract): string {
+   const connection = identifier(input.connectionName);
    switch (input.kind) {
       case "table":
-         return `${input.connectionName}.table(${stringLiteral(input.handle)})`;
+         return `${connection}.table(${stringLiteral(input.handle)})`;
       case "virtual":
-         return `${input.connectionName}.virtual(${stringLiteral(input.handle)})`;
+         return `${connection}.virtual(${stringLiteral(input.handle)})`;
       case "sql":
-         return `${input.connectionName}.sql(…), its whole output`;
+         return `${connection}.sql(…), its whole output`;
    }
 }
 
@@ -493,4 +494,14 @@ export function decodeContractForms(raw: unknown): VersionContract {
       );
    }
    return decodeContract(raw.machine);
+}
+
+/**
+ * A declared contract's check file (`check_file.ts`), and which
+ * declared input each `source:` line checks.
+ */
+export interface CheckFile {
+   text: string;
+   /** The 0-based line of each input's `source:`, with its connection and handle. */
+   sources: { line: number; connectionName: string; handle: string }[];
 }

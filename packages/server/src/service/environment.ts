@@ -3548,7 +3548,9 @@ export class Environment {
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
-               this.versionInputFindings.delete(`${packageName}@${versionId}`);
+               this.versionInputFindings.delete(
+                  JSON.stringify([packageName, versionId]),
+               );
                // Its contract goes with it.
                void this.contractStore
                   ?.deleteVersionContract(environmentId, packageName, versionId)
@@ -3603,7 +3605,8 @@ export class Environment {
    private contractStore: VersionContractStore | undefined;
    /**
     * Each loaded version's binding-check findings (docs/inputs.md, §4), by
-    * `<package>@<version>`, for `/status` `inputFindings`. Reported only.
+    * `[package, version]` as JSON, for `/status` `inputFindings`. Reported
+    * only.
     */
    private readonly versionInputFindings = new Map<
       string,
@@ -3916,7 +3919,7 @@ export class Environment {
             inputs.location,
          );
          const findings = loaded.getInputFindings();
-         const findingsKey = `${packageName}@${version.versionId}`;
+         const findingsKey = JSON.stringify([packageName, version.versionId]);
          if (findings.length > 0) {
             this.versionInputFindings.set(findingsKey, {
                packageName,

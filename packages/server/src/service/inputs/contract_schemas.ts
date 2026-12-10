@@ -28,21 +28,45 @@ import type { VersionContract } from "./contract";
 export class ContractSchemas {
    private readonly tables = new Map<string, unknown>();
    private readonly sql = new Map<string, unknown>();
+   /** Each input's key, for {@link answerOnlyUnchanged}. */
+   private readonly keyOf = new Map<string, string>();
 
    constructor(contract: VersionContract) {
       for (const input of contract.inputs) {
          if (input.schema === undefined) continue;
+         const key = inputKey(input.connectionName, input.handle);
          if (input.kind === "table") {
-            this.tables.set(
-               inputKey(input.connectionName, input.handle),
-               input.schema,
-            );
+            this.tables.set(key, input.schema);
+            this.keyOf.set(key, key);
          } else if (input.kind === "sql" && input.selectStr !== undefined) {
-            this.sql.set(
-               inputKey(input.connectionName, input.selectStr),
-               input.schema,
-            );
+            const sqlKey = inputKey(input.connectionName, input.selectStr);
+            this.sql.set(sqlKey, input.schema);
+            this.keyOf.set(sqlKey, key);
          }
+      }
+   }
+
+   /**
+    * Observe mode (docs/inputs.md, §4): keep answering only the inputs whose
+    * live schema, as `live` read it by input key, has the fields the contract
+    * captured. A changed or unreadable input is fetched live, as before
+    * contracts, so serving changes nowhere until refusal ships; where nothing
+    * changed, the contract's answer is the live one.
+    */
+   answerOnlyUnchanged(live: ReadonlyMap<string, { schema?: unknown }>): void {
+      const same = (captured: unknown, key: string): boolean => {
+         const now = live.get(this.keyOf.get(key) ?? key)?.schema;
+         return (
+            now !== undefined &&
+            JSON.stringify((now as { fields?: unknown }).fields) ===
+               JSON.stringify((captured as { fields?: unknown }).fields)
+         );
+      };
+      for (const [key, schema] of [...this.tables]) {
+         if (!same(schema, key)) this.tables.delete(key);
+      }
+      for (const [key, schema] of [...this.sql]) {
+         if (!same(schema, key)) this.sql.delete(key);
       }
    }
 
@@ -69,7 +93,8 @@ export class ContractSchemas {
          if (schema === undefined) continue;
          const refused = refusedTarget(dialectName, tablePath, schema);
          if (refused) errors[key] = refused;
-         else schemas[key] = schema;
+         // A copy: the compile may annotate the object it is answered.
+         else schemas[key] = structuredClone(schema);
       }
       return { schemas, errors };
    }
@@ -81,7 +106,7 @@ export class ContractSchemas {
    ): SQLSourceDef | undefined {
       const schema = this.sql.get(inputKey(connectionName, sentence.selectStr));
       if (schema === undefined) return undefined;
-      return schema as SQLSourceDef;
+      return structuredClone(schema) as SQLSourceDef;
    }
 }
 

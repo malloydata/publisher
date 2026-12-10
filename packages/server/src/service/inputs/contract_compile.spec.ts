@@ -14,6 +14,7 @@ import {
    writeTempPackage,
 } from "../../test_helpers/temp_package";
 import type { PackageLoadInputs, VersionContract } from "./contract";
+import { setInputCheckModeForTests } from "./binding_check";
 
 usePackageLoadPool();
 
@@ -75,17 +76,32 @@ describe("a version compiled against its stored contract", () => {
       );
    });
 
-   it("does not fetch the live schema: a column dropped since still compiles", async () => {
+   it("in observe mode, compiles an input that changed since capture live, as before contracts", async () => {
       fs.writeFileSync(
          path.join(temp.dir, "data/orders.csv"),
          "id,region,note\n1,x,a\n",
       );
       try {
-         const fromContract = await load({ contract });
-         expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
-         // Live, the same files no longer compile.
+         // The live compile no longer finds the dropped column: the same
+         // failure a version with no contract has.
+         await expect(load({ contract })).rejects.toThrow(/discount/);
          await expect(load({ capture: false })).rejects.toThrow(/discount/);
       } finally {
+         fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
+      }
+   });
+
+   it("once refusal enforces it, never fetches: a column dropped since still compiles", async () => {
+      fs.writeFileSync(
+         path.join(temp.dir, "data/orders.csv"),
+         "id,region,note\n1,x,a\n",
+      );
+      setInputCheckModeForTests("enforce");
+      try {
+         const fromContract = await load({ contract });
+         expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
+      } finally {
+         setInputCheckModeForTests(undefined);
          fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
       }
    });
