@@ -560,6 +560,74 @@
    // session may call (so onerror's auto-reconnect would loop), and the credentialed
    // cross-origin request is exactly what that surface keeps to a minimum. The resize
    // postMessage below still runs there; it is what Publisher.embed on the host relies on.
+
+   // The package-relative path of a URL this page could have loaded from its package
+   // (`/environments/<env>/packages/<pkg>/app.js` is `public/app.js`), or null.
+   function packagePathOf(href) {
+      var u;
+      try {
+         u = new URL(href, location.href);
+      } catch (_e) {
+         return null;
+      }
+      if (u.origin !== location.origin) return null;
+      if (u.pathname.indexOf(inAppMatch[0]) !== 0) return null;
+      var rest = u.pathname.slice(inAppMatch[0].length);
+      if (rest === "" || rest.charAt(rest.length - 1) === "/") {
+         rest = rest + "index.html";
+      }
+      return "public/" + safeDecode(rest);
+   }
+
+   // The package files this page loaded: its own document, and every script,
+   // stylesheet, image or fetch it made under the package.
+   function loadedPackagePaths() {
+      var hrefs = [location.href];
+      try {
+         var entries = performance.getEntriesByType("resource");
+         for (var i = 0; i < entries.length; i++) hrefs.push(entries[i].name);
+      } catch (_e) {
+         // No resource timing: the document's own elements still count.
+      }
+      var els = document.querySelectorAll
+         ? document.querySelectorAll("script[src], link[href]")
+         : [];
+      for (var j = 0; j < els.length; j++) {
+         hrefs.push(els[j].src || els[j].href);
+      }
+      var paths = {};
+      for (var k = 0; k < hrefs.length; k++) {
+         var p = hrefs[k] && packagePathOf(hrefs[k]);
+         if (p) paths[p] = true;
+      }
+      return paths;
+   }
+
+   // Whether a `changed` event concerns this page. An event with no paths (a server
+   // that predates them) reloads, as before. A model, publisher.json or anything else
+   // outside public/ reloads, since it changes what queries answer. A file in public/
+   // reloads only when this page loaded it, so a JSON file an agent writes for another
+   // page does not throw away this page's filters.
+   function changeConcernsPage(data) {
+      var paths;
+      try {
+         paths = JSON.parse(data).paths;
+      } catch (_e) {
+         return true;
+      }
+      if (!paths || !paths.length || typeof URL === "undefined") return true;
+      var loaded = null;
+      for (var i = 0; i < paths.length; i++) {
+         var p = String(paths[i]);
+         if (p.indexOf("public/") !== 0 || /\.(malloy|malloynb)$/i.test(p)) {
+            return true;
+         }
+         if (!loaded) loaded = loadedPackagePaths();
+         if (loaded[p]) return true;
+      }
+      return false;
+   }
+
    function setUpLiveReload() {
       if (!inAppMatch) return;
       if (!ctx.environment || !ctx.package) return;
@@ -574,8 +642,9 @@
       try {
          var es = new EventSource(url, { withCredentials: true });
          var pending = false;
-         es.addEventListener("changed", function () {
+         es.addEventListener("changed", function (e) {
             if (pending) return;
+            if (!changeConcernsPage(e && e.data)) return;
             pending = true;
             // Tiny debounce to coalesce a flurry of saves
             setTimeout(function () {
