@@ -4831,6 +4831,17 @@ class HistoryAppTest(unittest.TestCase):
         self.assertIn("dataset.run", app)
         self.assertIn("dataset.target", app)
 
+    def test_only_a_recording_says_so(self):
+        """A recording kept to read carries a banner on every page, dated from
+        its rows; a live install never does."""
+        self.build("--new-package")
+        self.assertNotIn("data-recording", (self.copy / "public" / "index.html").read_text())
+        self.build("--recording")
+        self.assertIn(' data-recording="yes">', (self.copy / "public" / "index.html").read_text())
+        self.assertIn("dataset.recording", (self.copy / "public" / "app.js").read_text())
+        self.build()
+        self.assertNotIn("data-recording", (self.copy / "public" / "index.html").read_text())
+
     def test_the_app_is_whole_in_the_copy(self):
         """The page, its own script, words and styles, and the data app kit it
         imports: a page whose kit is missing loads blank."""

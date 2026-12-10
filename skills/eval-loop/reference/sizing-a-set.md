@@ -101,7 +101,7 @@ person's afternoon.
 When a held-out question fails on a pattern that has no working question, the
 loop could not have learned it. The action is to add working questions on that
 pattern. It is never "can't fix". The audit lists each such pattern with that
-fix, and the history app's "Why not 40 of 40" block links each such failure to
+fix, and the history app's "Why not all right" block links each such failure to
 it.
 
 ## Tagging a case

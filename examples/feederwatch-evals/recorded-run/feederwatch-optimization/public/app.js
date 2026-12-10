@@ -38,7 +38,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords,
-  searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, notKeptSentence, BEFORE_LINE } from './words.js'
+  searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -75,6 +75,7 @@ const Q = {
   setAudit: all('set_audits', 'latest'),
   searchModes: all('tool_calls', 'by_mode'),
   runModes: (id) => one('tool_calls', 'by_mode', 'workflow_run_id', id),
+  checkSplits: (id) => one('check_splits', 'in_run', 'workflow_run_id', id),
   // One run, a part at a time: one query joining every table of a run at once took half a minute on a large run.
   run: (id) => [one('workflows', 'run_row', 'workflow_run_id', id), one('measurements', 'in_run', 'workflow_run_id', id), one('checks', 'in_run', 'workflow_run_id', id), one('check_splits', 'in_run', 'workflow_run_id', id),
     one('log_samples', 'in_run', 'workflow_run_id', id), one('flips', 'in_run', 'workflow_run_id', id)],
@@ -515,6 +516,146 @@ const more2 = (page, text) => h('p', { class: 'lead2__say' }, link(page, null, t
 const newestKept = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id && isKept(c)).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
 const editOf = (edits, c) => (c ? arr(edits).find((e) => e.candidate_id === c.candidate_id) || null : null)
 const undoneOf = (edits, e) => (e?.undoes ? arr(edits).find((x) => x.edit_id === e.undoes) || null : null)
+// ---- The lead of a page: one big before-and-after chart and one sentence; the rest folds under More detail ----
+// Everything past the lead, closed until a reader opens it. Its blocks still load (drawTheRest), so the text is whole.
+const detail = (...kids) => h('details', { class: 'detail' }, h('summary', { text: 'More detail' }), ...kids)
+const LEAD = 'Before and after'
+/** Bars, before and after, for each group, on one scale: `max` is the longest bar. A group is { name, before, after, beforeText, afterText }. */
+function baChart(groups, { max = 1, title = null } = {}) {
+  const width = (v) => `${max > 0 && v != null ? Math.max(1, (v / max) * 100) : 0}%`
+  const row = (label, v, text, kind) => h('div', { class: 'ba__row' }, h('span', { class: 'ba__label', text: label }),
+    h('span', { class: 'ba__track' }, h('i', { class: `ba__bar ba__bar--${kind}`, style: { width: width(v) } })), h('span', { class: 'ba__value', text: text ?? 'not recorded' }))
+  return h('div', { class: 'ba' }, title ? h('p', { class: 'ba__title', text: title }) : null,
+    groups.map((g) => h('div', { class: 'ba__group' }, h('p', { class: 'ba__name', text: g.name }), row('Before', g.before, g.beforeText, 'before'), row('After', g.after, g.afterText, 'after'))))
+}
+const SPLIT_LEAD = { dev: 'Working questions', holdout: 'Holdout questions', test: 'Test questions' }
+const mean = (xs) => xs.reduce((n, x) => n + x, 0) / xs.length
+/**
+ * A quality candidate's answers right, before and after, a group a split. Before is the baseline check of its run,
+ * after its own last check, two tries each (check_splits rows). A candidate tried on focus questions only, or one
+ * with no split rows, is one group from its own row.
+ */
+function qualityGroups(c, points, splits) {
+  const own = arr(points).filter((p) => p.candidate_id === c.candidate_id)
+  const after = own.length ? Math.max(...own.map((p) => Number(p.check_n))) : null
+  const base = arr(points).filter((p) => p.workflow_run_id === c.workflow_run_id && p.role === 'baseline' && Number(p.check_n) < after)
+  const before = base.length ? Math.max(...base.map((p) => Number(p.check_n))) : null
+  const side = (check, split) => arr(splits).filter((r) => Number(r.check_n) === check && r.split === split && r.scored > 0)
+  const said = (rs) => `${triesRange(rs[0].passed, rs[1]?.passed)} of ${rs[0].scored}`
+  const groups = isTrue(c.screened_on_focus) || before == null ? [] : Object.keys(SPLIT_LEAD).map((split) => {
+    const b = side(before, split), a = side(after, split)
+    return b.length && a.length ? { split, name: SPLIT_LEAD[split], before: mean(b.map((r) => r.passed / r.scored)), after: mean(a.map((r) => r.passed / r.scored)), beforeText: said(b), afterText: said(a) } : null
+  }).filter(Boolean)
+  if (groups.length || c.base_a == null || c.cand_a == null || !c.out_of) return groups
+  const share = (x, y) => mean([x, y ?? x]) / c.out_of
+  return [{ name: isTrue(c.screened_on_focus) ? 'Its focus questions' : 'Every question', before: share(c.base_a, c.base_b), after: share(c.cand_a, c.cand_b),
+    beforeText: `${triesRange(c.base_a, c.base_b)} of ${c.out_of}`, afterText: `${triesRange(c.cand_a, c.cand_b)} of ${c.out_of}` }]
+}
+/** The quality chart of a candidate, drawn once its run's split rows are in. */
+function qualityFigure(slot, c, points, title = null) {
+  const draw = (splits) => {
+    const groups = qualityGroups(c, points, splits)
+    if (!groups.length) return put(slot, state('Not measured yet.'))
+    put(slot, baChart(groups, { title }), groups.some((g) => g.split === 'dev') && !groups.some((g) => g.split === 'holdout') ? h('p', { class: 'missing', text: 'These runs had no holdout questions.' }) : null)
+  }
+  kitQuery(Q.checkSplits(c.workflow_run_id)).then(draw, () => draw([]))
+}
+/** The latency chart of a pair (latencyPairs): typical query and slowest 5%, before and after, on one scale. */
+function latencyFigure(p, title = null) {
+  const groups = [['Typical query', 'p50'], ['Slowest 5%', 'p95']].map(([name, k]) => ({ name, before: p.before[k], after: p.after[k], beforeText: secs(p.before[k]), afterText: secs(p.after[k]) }))
+  return baChart(groups, { max: Math.max(...groups.flatMap((g) => [g.before, g.after]).filter((v) => v != null)), title })
+}
+/** What a kept quality candidate changed, from its diff: "a fix to one field's description". Null when not stored. */
+const changeWords = (edits, c) => { const e = editOf(edits, c); return e ? keptWhat(e.diff, Boolean(undoneOf(edits, e))) : null }
+const newestOf = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
+/** The pair a page leads with: the newest kept one, else the newest. */
+const leadPair = (cands, pairs) => { const { list } = latencyPairs(cands, pairs); return list.filter((p) => p.kept).at(-1) || list.at(-1) || null }
+function qualityLeadBlock() {
+  return block({
+    kicker: LEAD, span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidates, Q.search, Q.allEdits],
+    what: 'Answers right before and after the newest kept candidate. Each model answered every question twice. Working questions guide each candidate. Holdout questions check that nothing else broke.',
+    headline: ([cands, , edits]) => { const c = newestKept(cands, 'quality') || newestOf(cands, 'quality'); return c ? qualitySentence(c, changeWords(edits, c)) : 'No candidate has been tried yet.' },
+    draw: ([cands, points], body) => {
+      const c = newestKept(cands, 'quality') || newestOf(cands, 'quality')
+      if (!c) return put(body, state(NO_QUALITY))
+      const slot = h('div')
+      put(body, slot, h('p', { class: 'lead2__say' }, link('candidate', c.candidate_id, 'Open this candidate'), '.'))
+      qualityFigure(slot, c, points)
+    },
+  })
+}
+function latencyLeadBlock() {
+  return block({
+    kicker: LEAD, span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidates, Q.allPairs],
+    what: 'Query times before and after the newest kept set of stored tables, replayed on the same server. Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer.',
+    headline: ([cands, pairs]) => latencySentence(leadPair(cands, pairs)) || 'No stored tables have been measured yet.',
+    draw: ([cands, pairs], body) => {
+      const p = leadPair(cands, pairs)
+      if (!p) return put(body, state(NO_REPLAY))
+      put(body, latencyFigure(p), h('p', { class: 'lead2__say' }, link('candidate', p.id, 'Open this candidate'), '.'))
+    },
+  })
+}
+function overviewLeadBlock() {
+  return block({
+    kicker: LEAD, span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.candidates, Q.search, Q.allEdits, Q.allPairs],
+    what: 'The newest kept candidates. Left: answers right, two tries each. Right: query times, replayed on the same server.',
+    headline: ([cands, , , pairs]) => overviewSentence(newestKept(cands, 'quality'), latencyPairs(cands, pairs).list.filter((p) => p.kept).at(-1)),
+    draw: ([cands, points, , pairs], body) => {
+      const c = newestKept(cands, 'quality')
+      const p = latencyPairs(cands, pairs).list.filter((x) => x.kept).at(-1)
+      const left = h('div', { class: 'ba-panel' })
+      if (c) qualityFigure(left, c, points, 'Answers right')
+      else put(left, h('p', { class: 'ba__title', text: 'Answers right' }), state('No quality candidate kept yet.'))
+      const right = h('div', { class: 'ba-panel' }, p ? latencyFigure(p, 'Query time') : [h('p', { class: 'ba__title', text: 'Query time' }), state('No stored tables kept yet.')])
+      put(body, h('div', { class: 'ba-pair' }, left, right),
+        h('p', { class: 'lead2__say' }, link('quality', null, 'Quality'), ' and ', link('latency', null, 'Latency'), ' each show more.'))
+    },
+  })
+}
+/** A candidate's own before and after. */
+function candidateLeadBlock(id) {
+  return block({
+    kicker: LEAD, span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.search, Q.candidateEdits(id), Q.undoneEdits(id), Q.candidatePairs(id)],
+    what: 'This candidate against the model it started from. A quality candidate: answers right, two tries each. A latency candidate: query times, replayed on the same server.',
+    headline: ([[c], , mine, undone, pairs]) => {
+      if (!c) return 'This candidate is not in the history.'
+      if (c.kind === 'latency') return latencySentence(latencyPairs([c], pairs).list[0]) || 'No replay with its tables yet.'
+      const e = arr(mine)[0]
+      return qualitySentence(c, e ? keptWhat(e.diff, arr(undone).some((x) => x.edit_id !== e.edit_id)) : null)
+    },
+    draw: ([[c], points, , , pairs], body) => {
+      if (!c) return put(body, state('This candidate is not in the history this version of the app reads.'))
+      if (c.kind === 'latency') { const p = latencyPairs([c], pairs).list[0]; return put(body, p ? latencyFigure(p) : state('No replay with its tables yet.')) }
+      const slot = h('div')
+      put(body, runCaveat(c.run_caveat), slot)
+      qualityFigure(slot, c, points)
+    },
+  })
+}
+// The Overview's one line for what needs a person: shown only when something does.
+const NEEDS_PAGE = { questions: 'quality', set: 'quality' }
+function needsLine() {
+  const el = h('p', { class: 'needs' })
+  el.hidden = true
+  kitQuery(Q.attention).then((rows) => {
+    const open = arr(rows).filter((r) => r.n > 0)
+    if (!open.length) return
+    const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
+    el.replaceChildren(h('strong', { text: 'Needs a person: ' }), ...open.flatMap((r, i) => [i ? '; ' : '',
+      h('a', { href: store.linkTo(NEEDS_PAGE[r.opens] || r.opens), text: `${r.label} (${r.n})`, onclick: () => pick[r.what] && picked.set(...pick[r.what]) })]), '.')
+    el.hidden = false
+  }, () => {})
+  return el
+}
+/** The banner of a recording (index.html's <html data-recording>), dated from its runs. A live install shows none. */
+function recordingBanner() {
+  if (!document.documentElement.dataset.recording || document.querySelector('.recording')) return
+  const el = h('p', { class: 'recording', role: 'note', text: 'This is a recording; nothing here runs live.' })
+  document.body.prepend(el)
+  whenNamed().then(() => { const said = recordingLine([...names.run.values()].map((r) => r.started_at)); if (said) el.textContent = said })
+}
+
 // The block's kicker becomes a link to its page: the whole section is about what that page shows in full.
 const kickerTo = (body, page) => {
   const k = body.closest('.block')?.querySelector('.kicker')
@@ -531,7 +672,7 @@ const searchFact = (modes) => searchModeLine(arr(modes), runName)?.replace(/^Sea
 function needsPerson(kicker, loops) {
   return block({
     kicker, span: 12, period: false, allowEmpty: true, reserve: 60, queries: () => [Q.attention],
-    what: 'What the runs cannot settle on their own: keys waiting for review, questions with no usable key, checks that came out invalid, runs that stopped early and were not run again, and candidates a run stopped before deciding. Each line says what to do, and opens the page to do it on.',
+    what: 'Things a run cannot settle alone. Each line says what to do and links to where to do it.',
     headline: ([rows]) => { const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop)); return open.length ? [b(plural(open.length, 'thing')), ' to look at.'] : 'Nothing needs a person.' },
     draw: ([rows], body) => {
       const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop))
@@ -544,10 +685,10 @@ function needsPerson(kicker, loops) {
   })
 }
 function overview() {
-  return [targetPicker(), builtAfter(), blocks(
+  return [targetPicker(), builtAfter(), blocks(overviewLeadBlock()), needsLine(), detail(blocks(
     block({
       kicker: 'Quality', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.questions, Q.search, Q.candidates, Q.allEdits, Q.setAudit, Q.searchModes],
-      what: 'How often the agent answers the package’s questions right. Each point is one measurement of the model people use. Answers right is the share the judge marked right. Search found is the share of what the answers needed that the search tool returned. A candidate is one change the loop tried on the model; each is a marked line, labelled with whether it was kept. Hover a point or a line for what it is, and click it to open it.',
+      what: 'Each point is one measurement. Answers right: the share the judge marked right. Search found: the share of needed fields that search returned. A candidate is one change the loop tried; each is a marked line. Click a point or line to open it.',
       draw: ([qs, rows, cands, edits, audits, modes], body) => {
         kickerTo(body, 'quality')
         const kept = newestKept(cands, 'quality')
@@ -562,7 +703,7 @@ function overview() {
     }),
     block({
       kicker: 'Latency', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.trafficSources, Q.latency, Q.candidates, Q.allEdits, Q.allPairs],
-      what: 'How fast the package answers the queries people ran. A latency candidate is a set of faster tables the loop tried. Each one is shown as a pair: the queries replayed without its tables, then with them, on the same server. The typical query is the time half the queries finish within. The slowest 5% is the time one query in twenty takes or exceeds.',
+      what: 'Each latency candidate is a set of stored tables. Its queries ran without the tables, then with them, on the same server. Typical query: half finish within it. Slowest 5%: one in twenty takes this long or longer.',
       draw: ([src, rows, cands, edits, pairs], body) => {
         kickerTo(body, 'latency')
         put(body, loopFacts(measuredOnLatency(trafficOf(src, [])), latencyLead(rows, cands, true), keptLatencyWords(editOf(edits, newestKept(cands, 'latency')))))
@@ -571,7 +712,7 @@ function overview() {
       },
     }),
     needsPerson('Needs a person', ['quality', 'latency', 'both']),
-  ), h('p', { class: 'built' }, 'Every ', link('runs', null, 'run'), ' and every ', link('candidates', null, 'candidate'), ' is also listed on its own page.')]
+  ), h('p', { class: 'built' }, 'See every ', link('runs', null, 'run'), ' or every ', link('candidates', null, 'candidate'), '.'))]
 }
 
 // Where a page's questions came from: each stored source, with how many questions it gave.
@@ -603,11 +744,11 @@ function candidateCards(kind) {
 // ---- Quality: measuring and improving ----
 const QUALITY_TIMELINE = 'Every measurement and candidate'
 function qualityPage() {
-  return [pageHead('Quality', 'How often the agent answers this package’s questions right, and what was changed to make that happen more often.'), glossaryLink(), howLink(LIFE_OF_A_QUESTION, 'How it works: the life of a question'),
-    blocks(
+  return [pageHead('Quality', 'How often the agent answers right.'), blocks(qualityLeadBlock()),
+    detail(glossaryLink(), howLink(LIFE_OF_A_QUESTION, 'How it works: the life of a question'), blocks(
       block({
         kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents, Q.setAudit, Q.searchModes],
-        what: 'The questions every quality measurement answers, where they came from, and their keys. Only selected questions are measured. A question can be scored once its key is verified. The set audit checks, before each quality run, that the groups fit the set’s size and that every pattern a holdout question has also has working questions.',
+        what: 'The questions each measurement answers, and where they came from. A question is scored once its key is checked. Before each run, an audit checks the groups fit the set’s size.',
         headline: ([qs, , audits]) => (qs.length ? (arr(audits)[0]?.label || setLine(setCounts(qs))) : 'This package has no questions yet.'),
         draw: ([qs, events, audits, modes], body) => {
           if (!qs.length) return put(body, state('No question is stored for this package. A sample-logs run adds the questions people asked.'))
@@ -636,7 +777,7 @@ function qualityPage() {
       questionsTable(),
       block({
         kicker: '2. The score over time', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.search, Q.candidates, Q.story, Q.allEdits],
-        what: 'Each point is one measurement of the model people use: answers right, and the share of what they needed that search returned. Each candidate is marked on the chart and listed below in time order, with whether it was kept and why.',
+        what: 'Each point is one measurement. Each candidate is marked on the chart, then listed below in time order.',
         headline: ([rows, cands]) => qualityLead(rows, cands) || NO_QUALITY,
         draw: ([rows, cands, story, edits], body) => {
           qualityTrend(body, rows, cands, edits)
@@ -651,7 +792,7 @@ function qualityPage() {
       }),
       block({
         kicker: 'Why not all of them', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates, Q.setAudit],
-        what: 'For the newest measurement, each question it did not get right: its split, what went wrong (the judge’s reason), who owns the fix, and whether the loop can act on it. Holdout and test questions are never targeted, by design.',
+        what: 'Each question the newest measurement got wrong: what went wrong, who fixes it, and whether the loop can. The loop never targets holdout questions.',
         headline: ([rows, cands]) => { const p = trendPoints(rows, cands).at(-1); return !p ? NO_QUALITY : p.passed < p.scored ? `${whyNotTitle(p.scored)}: ${plural(p.scored - p.passed, 'question')} not right.` : `${p.passed} of ${p.scored}: every question right.` },
         draw: ([rows, cands, audits], body) => {
           const p = trendPoints(rows, cands).at(-1)
@@ -701,15 +842,15 @@ function qualityPage() {
       }),
       candidateCards('quality'),
       needsPerson('4. Needs a person', ['quality', 'both']),
-    )]
+    ))]
 }
 
 // ---- Latency: measuring and improving ----
 // What the database did for a replay: its time, and its bytes when the database reported them.
 const bytesSentence = (t) => (t.bytes_recorded ? `The database read ${bytes(t.bytes_weighted)} for a day of the workload.` : '')
 function latencyPage() {
-  return [pageHead('Latency', 'How fast this package answers the queries people run, and what was changed to make it faster.'), glossaryLink(), howLink(LIFE_OF_A_TABLE, 'How it works: the life of a stored table'),
-    blocks(
+  return [pageHead('Latency', 'How fast the queries people run come back.'), blocks(latencyLeadBlock()),
+    detail(glossaryLink(), howLink(LIFE_OF_A_TABLE, 'How it works: the life of a stored table'), blocks(
       block({
         kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.latestTimings, Q.trafficSources, Q.windows],
         what: 'The queries people ran, which each replay times: the ones the server’s log held, each with how often it ran. A replay runs each one cold, so no cached result makes it look fast.',
@@ -768,7 +909,7 @@ function latencyPage() {
       }),
       block({
         kicker: '2. Before and after each candidate', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates, Q.allPairs],
-        what: 'Each candidate (a set of faster tables) as a pair: the workload replayed without its tables, then with them, on the same server. A query the workload runs ten times counts ten times. Every replay and candidate is listed below in time order.',
+        what: 'Each candidate’s queries, without its tables and then with them, on the same server. A query run ten times counts ten times.',
         headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
         draw: ([rows, cands, pairs], body) => {
           pairChart(body, cands, pairs, rows)
@@ -804,7 +945,7 @@ function latencyPage() {
       }),
       queryTimes(LATEST),
       needsPerson('4. Needs a person', ['latency', 'both']),
-    )]
+    ))]
 }
 // ---- How it works: the life of a question, and the life of a stored table ----
 // Two pages a person reads once, to learn what the loop does. The steps are the same for every package; the example
@@ -1097,7 +1238,7 @@ function runsTable({ kicker, limit = null }) {
   })
 }
 const KIND_WORDS = { measure_quality: 'Measured quality', improve_quality: 'Improved quality', measure_latency: 'Measured latency', improve_latency: 'Improved latency' }
-const runsPage = () => [pageHead('Runs', 'Every run on this package, newest first. A run is one request, start to finish. Open one for its story: what it was asked, what it measured, what it tried, and why it ended as it did.'), blocks(runsTable({ kicker: RUNS }))]
+const runsPage = () => [pageHead('Runs', 'A run is one request, start to finish. Newest first.'), blocks(runsTable({ kicker: RUNS }))]
 
 // ---- One run ----
 // Which model a pair of tries measured, in words.
@@ -1337,7 +1478,7 @@ const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: c
 const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Candidate', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2, on the questions its tries answered)' }, { key: 'why', label: 'Why' }, { key: 'pr', label: 'Pull request' }]
 function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
-  return [pageHead('Candidates', 'Every candidate tried on this package, each listed once. A quality candidate is kept only by the keep rule. A latency candidate is proposed with its prediction, then confirmed by a replay once a person publishes it, refused if that replay changed an answer, or left undecided if the replay settled nothing (the latest replay decides). Open one for what it changed and the evidence.'),
+  return [pageHead('Candidates', 'A candidate is one change the loop tried. Open one to see what it changed and why it was kept or not.'),
     blocks(tableBlock({
       kicker: CANDIDATES, queries: () => [Q.candidates, Q.story, Q.candidateCounts], open: { entity: 'candidate', key: 'candidate_id' },
       cut: ([rows, , counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
@@ -1368,7 +1509,8 @@ function candidatePage(s) {
   const row = (rs) => rs[0][0]
   return [
     head({ crumbs: () => { const wf = names.candidate.get(id)?.workflow_run_id; return [['candidates', null, 'Candidates'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => candidateName(id) }),
-    blocks(
+    blocks(candidateLeadBlock(id)),
+    detail(blocks(
       block({
         kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.builtTables(id)],
         what: 'The candidate’s story in one line, then what it changed in the model’s files (added lines in green, removed in red; a long diff opens closed), then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with 3 tries a side (5 for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when net is above 0 and no holdout question that always passed fails with it. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept candidate asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.',
@@ -1387,8 +1529,7 @@ function candidatePage(s) {
           const st = candidateStory(id, rs[3])
           // Only the latest confirm's queries explain a refusal; an older confirm may have been fixed since.
           const refused = c.status === 'answers_changed' ? refusalLines(arr(rs[4]).filter((p) => !c.confirm_run_id || p.candidate_run_id === c.confirm_run_id)) : []
-          put(body, runCaveat(c.run_caveat),
-            c.kind === 'latency' ? h('p', { class: 'lead2__say' }, 'Jump to ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(body, 'what-changed') }, text: 'what changed' }), ' or ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(body, 'what-was-built') }, text: 'what was built' }), '.') : null,
+          put(body, c.kind === 'latency' ? h('p', { class: 'lead2__say' }, 'Jump to ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(body, 'what-changed') }, text: 'what changed' }), ' or ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); jumpTo(body, 'what-was-built') }, text: 'what was built' }), '.') : null,
             editParts(c, rs[5], rs[6]),
             c.kind === 'latency' ? builtPart(rs[7], arr(rs[5])[0]) : null,
             refused.length ? part(refused.length === 1 ? 'The query it was refused for' : `The ${refused.length} queries it was refused for`, h('ul', { class: 'story' }, refused.map((x) => h('li', { text: x })))) : null,
@@ -1465,7 +1606,7 @@ function candidatePage(s) {
           { key: 'missed', label: 'Missed by' }, { key: 'coverage', label: 'Forecast · what happened' }]), { open: (r) => ['query', r.query_id] })) : null)
         },
       }),
-    ),
+    )),
   ]
 }
 // Where a run ran: each place its measurements say they ran (this machine, a host), else where the run says it ran.
@@ -2082,6 +2223,7 @@ function draw() {
     ],
     footer: 'Times are UTC. Readable by modelers only: this app shows every answer key.',
   })
+  recordingBanner()
   drawTheRest()
 }
 

@@ -3017,7 +3017,7 @@ def place_files(copy: pathlib.Path, db: str) -> None:
         note.write_text(TRUTH_NOTE)
 
 
-def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) -> str:
+def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, recording: bool = False) -> str:
     """The app into <copy>/public: the template's own files and the data app
     kit it is built on (copied whole from the malloy-html-data-apps skill,
     never edited). One page, index.html: a console lists every .html file
@@ -3026,7 +3026,9 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) ->
     workflow run this version was built after, and the Overview leads with a
     link to that run's page (no script is added). With `target`, it names
     the target too, so the app shows whose history it is before it has asked
-    the model for anything."""
+    the model for anything. With `recording`, it marks the app as a recording:
+    every page then says so in a banner, dated from the runs' own rows. A
+    live install is never marked."""
     public = copy / "public"
     public.mkdir(parents=True, exist_ok=True)
     if not (KIT / "kit.js").is_file():
@@ -3042,13 +3044,14 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) ->
         raise SystemExit(f"Invalid --run {run!r}: expected a workflow run id.")
     if target and not SAFE_TARGET.match(target):
         raise SystemExit(f"Invalid --target {target!r}: expected a package name (letters, digits, - _ .).")
-    if not (run or target):
+    if not (run or target or recording):
         return "index.html"
     html = (TEMPLATE / "index.html").read_text()
     anchor = '<html lang="en">'
     if anchor not in html:
         raise SystemExit(f"The template's index.html has no {anchor}; the page cannot name the run.")
-    names = (f' data-run="{run}"' if run else "") + (f' data-target="{target}"' if target else "")
+    names = ((f' data-run="{run}"' if run else "") + (f' data-target="{target}"' if target else "")
+             + (' data-recording="yes"' if recording else ""))
     (public / "index.html").write_text(html.replace(anchor, f'<html lang="en"{names}>', 1))
     return f"index.html#/run/{run}" if run else "index.html"
 
@@ -3073,6 +3076,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("history.malloy"))
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the editable copy of the history package: write the whole app there and bump its version")
+    ap.add_argument("--recording", action="store_true",
+                    help="with --package: the copy is a recording kept to read, such as a worked example; every "
+                         "page says that nothing in it runs live")
     ap.add_argument("--run", default=None,
                     help="with --package: the workflow run this version is built after; the Overview links to it")
     ap.add_argument("--publisher", default=None,
@@ -3100,6 +3106,8 @@ def main(argv: list[str]) -> int:
         ap.error("name the tables: --tables FILE with --database, --local DIR, or --csv DIR")
     if not SCHEMA_NAME.match(a.schema):
         raise SystemExit(f"Invalid --schema {a.schema!r}: expected a schema name (lowercase letters, digits, _).")
+    if a.recording and not a.package:
+        raise SystemExit("--recording needs --package: the banner is written into the app's page.")
     if a.run and not a.package:
         raise SystemExit("--run needs --package: the run is named in the app's page.")
     if a.run and not SAFE_RUN.match(a.run):
@@ -3171,7 +3179,7 @@ def main(argv: list[str]) -> int:
     print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
     print("static " + ("yes" if is_static(batches, a.schema) else "no"))
     if a.package:
-        page = place_app(a.package, a.run, a.target)
+        page = place_app(a.package, a.run, a.target, a.recording)
         place_files(a.package, db)
         version = next_version(a.package / "publisher.json", published,
                                new=a.new_package or bool(a.publisher and not published))

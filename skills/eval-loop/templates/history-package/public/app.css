@@ -197,3 +197,26 @@
 .life__quote { margin: 0; font-size: 15px; }
 .life__doc { margin: 2px 0 6px; padding: 6px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; }
 .life__code { margin: 2px 0 6px; padding: 8px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; font-size: 13px; overflow-x: auto; }
+
+/* A recording's banner, at the top of every page: nothing here runs live. */
+.recording { margin: 0; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--rule-strong); color: var(--ink); font-size: 14px; text-align: center; }
+
+/* The lead of a page: one big before-and-after chart. Before is grey, after the accent, on one scale per chart. */
+.ba { margin: 14px 0 0; max-width: 820px; }
+.ba__title { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.ba__group { margin: 0 0 16px; }
+.ba__name { margin: 0 0 6px; font-size: 15px; color: var(--ink); font-weight: 500; }
+.ba__row { display: grid; grid-template-columns: 7ch 1fr 14ch; gap: 12px; align-items: center; margin: 4px 0; }
+.ba__label { font-size: 13px; color: var(--muted); }
+.ba__track { position: relative; height: 26px; background: var(--rule); border-radius: 3px; overflow: hidden; }
+.ba__bar { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+.ba__bar--before { background: var(--muted); }
+.ba__bar--after { background: var(--accent); }
+.ba__value { font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.ba-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 40px; }
+.needs { margin: 14px 0 0; font-size: 14px; color: var(--body); }
+
+/* More detail: everything past the lead, closed until a reader opens it. */
+.detail { margin: 24px 0 0; }
+.detail > summary { cursor: pointer; font-size: 15px; color: var(--ink); padding: 10px 0; border-top: 1px solid var(--rule-strong); }
+.detail[open] > summary { margin-bottom: 8px; }

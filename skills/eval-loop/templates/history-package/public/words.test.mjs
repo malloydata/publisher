@@ -377,7 +377,7 @@ test('the Overview says what each loop is measured on, where it is now, and what
   assert.equal(keptLatencyWords({ diff: tables }), 'Two summary tables. Every answer stayed the same.')
 })
 test('a missed question says what went wrong, who owns the fix, and whether the loop can act on it', () => {
-  assert.equal(whyNotTitle(40), 'Why not 40 of 40')
+  assert.equal(whyNotTitle(40), 'Why not all right')
   const slip = missWords({ split: 'holdout', judge_reason: 'The answer filtered on the wrong season. It dropped 32,000 checklists.', doubted: false })
   assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.' })
   // The sentence that says what differs, not the one that says what matched; "golden" is said as "key".
@@ -736,4 +736,51 @@ test('a candidate that was not kept says why in one plain sentence, not the raw 
     'Not kept: one query, ‘species richness by state province, season = 2023’, was refused, because Publisher couldn’t confirm the stored table kept a filter the source inherits. A later try, Latency try 2: with the base file imported, was kept.')
   assert.equal(notKeptSentence([{ base_ms: 1, candidate_ms: 1, same_rows: true }]), null)
   assert.match(BEFORE_LINE, /compare each pair only with itself/)
+})
+
+test('each page leads with one plain sentence of at most about 25 words', async () => {
+  const { qualitySentence, latencySentence, overviewSentence, recordingLine, LEAD_MAX_WORDS, wordCount } = await import('./words.js')
+  const q = (more) => ({ kind: 'quality', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40, ...more })
+  const pair = (more) => ({ kept: true, label: 'kept: same answers, faster', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
+  assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33–35 to 37 of 40.')
+  assert.equal(qualitySentence(q({ status: 'rejected', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
+  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 0.10 s to 0.01 s, slowest 5% 1.85 s to 0.40 s.')
+  assert.equal(latencySentence(pair({ kept: false, label: 'not kept: a query was refused' })), 'Not kept because a query was refused, though the typical query went from 0.10 s to 0.01 s.')
+  assert.equal(overviewSentence(q({ status: 'kept' }), pair()), 'Answers right went from 33–35 to 37 of 40, and the typical query from 0.10 s to 0.01 s.')
+  assert.equal(overviewSentence(null, pair()), 'The typical query went from 0.10 s to 0.01 s.')
+  assert.equal(overviewSentence(null, null), 'No candidate has been kept yet.')
+  // Every shape a lead takes, at its longest: one sentence, short.
+  const leads = [
+    ...['kept', 'rejected', 'key_read', 'open', 'inconclusive'].map((status) => qualitySentence(q({ status, screened_on_focus: true }), 'a change to two sources’ descriptions')),
+    qualitySentence(q({ status: 'kept', base_a: null })),
+    ...['not kept: a query was refused', 'not kept: an answer changed', 'tried, not decided yet'].map((label) => latencySentence(pair({ kept: false, label, before: { p50: 12345, p95: 123456 } }))),
+    latencySentence(pair({ before: { p50: 12345, p95: 123456 } })),
+    overviewSentence(q({ status: 'kept', screened_on_focus: true }), pair({ before: { p50: 12345, p95: 123456 } })),
+    recordingLine(['2026-12-08T23:00:00Z', '2026-12-09T07:00:00Z']),
+  ]
+  for (const t of leads) {
+    assert.ok(wordCount(t) <= LEAD_MAX_WORDS, `${wordCount(t)} words: ${t}`)
+    assert.equal(t.split(/(?<=[.!?]) /).length, 1, `one sentence: ${t}`)
+  }
+})
+test('a recording says so, dated from its runs; a live install says nothing', async () => {
+  const { recordingLine } = await import('./words.js')
+  assert.equal(recordingLine(['2026-12-09T07:24:12.000Z', '2026-12-09T19:13:28.000Z']), 'This is a recording of runs on Dec 9; nothing here runs live.')
+  assert.equal(recordingLine(['2026-12-09T07:00:00Z', '2026-12-08T23:00:00Z', null]), 'This is a recording of runs from Dec 8 to Dec 9; nothing here runs live.')
+  assert.equal(recordingLine([]), null)
+  assert.equal(recordingLine(undefined), null)
+  // The banner is drawn only for a page the build step marked (history_model.py --recording).
+  const { readFileSync } = await import('node:fs')
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
+  assert.match(app, /if \(!document\.documentElement\.dataset\.recording/)
+})
+test('every page past its lead folds under More detail', async () => {
+  const { readFileSync } = await import('node:fs')
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
+  for (const [page, lead] of [['overview', 'overviewLeadBlock'], ['qualityPage', 'qualityLeadBlock'], ['latencyPage', 'latencyLeadBlock'], ['candidatePage', 'candidateLeadBlock']]) {
+    const body = app.slice(app.indexOf(`function ${page}(`))
+    const first = body.indexOf('blocks(')
+    assert.ok(body.slice(first, first + 40).includes(lead), `${page} leads with ${lead}`)
+    assert.ok(body.indexOf('detail(') > first && body.indexOf('detail(') < body.indexOf('\n}\n'), `${page} folds the rest under More detail`)
+  }
 })

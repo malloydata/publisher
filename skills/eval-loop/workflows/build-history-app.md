@@ -84,7 +84,9 @@ run begins.
    `<W>` is this workflow run's id (`state.json`'s `workflow`); leave
    `--run` out when this workflow runs on its own. `--schema <name>` builds
    the same package over another schema's keyed tables, such as a copy of
-   the app over made-up rows; it then reads no batch table. It writes the model
+   the app over made-up rows; it then reads no batch table. `--recording` marks
+   a copy kept only to read, such as a worked example: every page then says
+   it is a recording and nothing runs live. Never pass it for a live install. It writes the model
    (`history.malloy`), puts the app in `public/` (the template's page,
    script, words and styles, and in `public/kit/` the data app kit they are
    built on, copied whole from the `malloy-html-data-apps` skill),
