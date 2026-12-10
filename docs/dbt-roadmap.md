@@ -526,8 +526,12 @@ shape.
 
 ### The `virtual_source` assumption
 
-**This is an assumption about Malloy that has to hold, and part of it does not hold today.** The
-offline compile and the tests both rest on it. What the compiler does, read from Malloy's `TypedSource`
+**This assumption applies only to literal `conn.virtual()` handles.** Hermetic tests over
+`conn.table()` do not rest on it: a test fixture is a binding for a `conn.table()` handle, resolved
+first in a test run and compiled through the contract-backed connection
+([inputs §3](inputs.md#the-resolution-order), [§8](inputs.md#8-how-publisher-builds-it)). For a
+literal `virtual()` handle it is an assumption about Malloy that has to hold, and part of it does
+not hold today. What the compiler does, read from Malloy's `TypedSource`
 (checked against 0.0.442, the version main pins) and probed on DuckDB with
 the example above:
 
@@ -546,7 +550,7 @@ the example above:
   runs the query against them. Publisher already supplies a map for served copies
   (`buildVirtualMap` in `packages/server/src/service/materialization/serve/bindings.ts`).
 
-So the hermetic form of a binding is
+So the literal virtual form of a binding is
 `shop.virtual('model.jaffle_shop.orders')::orders_shape`. The importer emits both halves: the shape,
 with no producer on it, and the source, which reads `shop.virtual('<unique_id>')::<shape>` and
 carries `#(dbt) unique_id`, which `dbt check` diffs against the manifest. The handle is the
@@ -581,8 +585,8 @@ environment binding of a handle the package's `#(dbt)` provides is a load error,
 Binding by `unique_id` is Publisher's mapping, from handle to relation, not Malloy's; Malloy only
 needs the handle to be an opaque string, which it is (the probe used `model.jaffle_shop.orders`).
 The order follows from all this: P2 writes plain `conn.table()` bindings; P4's pins add the
-`conn.table()::shape` form, which compiles behind the flag; and the virtual form, the offline compile and the tests come once the four
-hold.
+`conn.table()::shape` form, which compiles behind the flag; and the literal virtual form comes once
+the four hold. Tests over `conn.table()` handles wait on none of them.
 
 ### Who fills a shape
 
@@ -726,8 +730,8 @@ connection, except an experimental local mode on two platforms.
   which tests touched dialect-specific expressions.
 - **Contracts are optional in dbt.** Without `contract: enforced`, the shape is checked against a
   `catalog.json` snapshot, and `dbt check` warns and nudges towards contracts.
-- **`virtual_source` is experimental Malloy,** and the hermetic form depends on the assumption
-  [above](#the-virtual_source-assumption).
+- **`virtual_source` is experimental Malloy,** and the literal `virtual()` form depends on the
+  assumption [above](#the-virtual_source-assumption); hermetic tests over `conn.table()` do not.
 - **Semantics still map separately.** A shape covers columns; metrics and entities still map
   through `generated/`, as [the importer](#the-importer) describes.
 
@@ -831,10 +835,10 @@ example does not.
 **Later:** S10 (its own design item, and the precondition for per-version isolation), then S12
 (eject to dbt), and SV3. `malloy-pub test`'s fixture and data runs (the testing design's T1 and
 T2) are hermetic over plain `conn.table()` sources, by swapping the connection, and wait on nothing
-here. Only the offline compile against
-[declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and the testing design's
-T3 wait on the [`virtual_source` assumption](#the-virtual_source-assumption), which also bears on
-S10.
+here. Only literal `virtual()` handles, in the offline compile against
+[declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and in the testing
+design's T3, wait on the [`virtual_source` assumption](#the-virtual_source-assumption), which also
+bears on S10.
 
 ## Beyond P5: moving the seam
 

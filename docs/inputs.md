@@ -563,9 +563,12 @@ A declared `table('t')::T` compiles against `T`. The same connection answers
 `fetchSchemaForSQLStruct` for a `.sql()` source from its whole-output contract. For a handle bound
 to a target other than its own path, it answers with the bound target's path, so the compiled SQL
 reads the target, and the rebind recompiles the version
-([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). That the compiled SQL follows the
-path the schema answer names is **unprobed: to be confirmed by a probe** (P4). If it does not hold,
-a rebind to a different target needs a Malloy ask ([§9](#9-decided-and-open), Decision 2). Authoring paths (`compile_model`, a
+([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). **Probed and confirmed on Malloy
+0.0.442:** the answered definition's `tablePath` drives the `FROM`, and the `connection` in the
+answer decides which connection runs the query. A rebind to another connection is refused by Malloy
+inside a join; a re-path on the same connection through a join works. Malloy does not validate the
+answered path, so Publisher validates it before answering ([§9](#9-decided-and-open), item 22).
+Authoring paths (`compile_model`, a
 newly written `table()`) keep fetching live. For a literal `conn.virtual()` handle, the output is
 still the `virtualMap` Malloy compiles with, built from the binding record for each compile.
 
@@ -703,6 +706,11 @@ Decided:
 20. **Gate collation:** [§4](#4-the-binding-check), "The collation rule".
 21. **A rebind to a different target is treated like a republish:**
     [§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish).
+22. **Re-pointing a handle through the schema answer works** (probed and confirmed on Malloy
+    0.0.442, formerly open): the answered `tablePath` drives the `FROM`, the answer's `connection`
+    runs the query, a rebind to another connection is refused by Malloy inside a join (a
+    same-connection re-path through a join works), and Publisher validates the answered path
+    itself, since Malloy does not: [§8](#8-how-publisher-builds-it).
 
 Open:
 
@@ -711,12 +719,9 @@ Open:
    short, configurable delay and check again before refusing, so a table a deploy drops and
    recreates is not refused in between; (c) delay only on a re-check or a sweep, never on a
    publish. The collation rule takes no delay under any option.
-2. **Decision 2 (open, for the maintainers): re-pointing a handle through the schema answer.**
-   [§8](#8-how-publisher-builds-it) assumes that answering a handle's schema with another path
-   re-points the compiled SQL to that path. It is unprobed. Options: (a) a probe confirms it, and
-   P4 stands as written; (b) it does not hold, and a rebind to a different target waits on a Malloy
-   ask to compile a table read against a supplied path; (c) it does not hold, and a rebind uses
-   `virtualMap` for every handle, which waits on Malloy ask 5.
+
+Decision 2, re-pointing a handle through the schema answer, was probed and confirmed; it is decided
+item 22.
 
 Pending elsewhere: freshness and schedule keys on providers, and which checks subscribe to "new
 data arrived", wait for the annotation pass ([freshness](freshness.md)). A host's sweep cadence and caps are the host's.
@@ -805,7 +810,7 @@ sized yet.
 | P1 | **The governance fix:** a handle case in `relationReads` | — | S |
 | P2 | **Column reads** from `expandedFieldUsage`; the exported surface after `accept:` and `except:`; gates compiled as a synthetic `where:`; opaque reads widen; `.sql()` whole-output contracts | P1 | M |
 | P3 | **Inferred contracts:** captured at publish and per draft checkpoint, with native types; `contracts.malloy` and the machine form; `inferredContracts` on publish and the dry run; `inputs` on the publish answer | P2 | M |
-| P4 | **The contract-backed connection:** `fetchSchemaForTables` and `fetchSchemaForSQLStruct` from the stored contract on every load of a served version; a handle bound elsewhere answered with the target's path, which is unprobed: to be confirmed by a probe here, and if it does not hold it needs a Malloy ask ([§9](#9-decided-and-open), Decision 2) | P3 | M |
+| P4 | **The contract-backed connection:** `fetchSchemaForTables` and `fetchSchemaForSQLStruct` from the stored contract on every load of a served version; a handle bound elsewhere answered with the target's path (probed and confirmed on Malloy 0.0.442; Publisher validates the answered path, [§9](#9-decided-and-open) item 22) | P3 | M |
 | P5 | **Model info** through the contract-backed connection | P4 | S |
 | P6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones (each `T` emitted through `serve/served_copy.ts` `typeDeclaration`, which exists on main, extended to emit `sql native` columns), the codes, `detail.contractOrigin` | P4 | M |
 | P7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | P1, P6 | M |
