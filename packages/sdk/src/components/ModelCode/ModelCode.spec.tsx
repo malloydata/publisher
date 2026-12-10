@@ -119,4 +119,31 @@ describe("ModelCode", () => {
          (await screen.findByTestId("model-code-withheld")).textContent,
       ).toContain("names a source the package does not publish");
    });
+
+   it("links every import on a line", async () => {
+      answer = () =>
+         Promise.resolve({
+            data: { sourceText: 'import "a.malloy"; import "b.malloy"\n' },
+         });
+      render(
+         <ModelCode
+            resourceUri={URI}
+            importHref={(path) => `/env/pkg/${path}?view=code`}
+         />,
+         { wrapper: serverWrapper },
+      );
+      await waitFor(() =>
+         expect(screen.getByTestId("model-code").dataset.highlighted).toBe(
+            "true",
+         ),
+      );
+      await waitFor(() =>
+         expect(screen.getAllByTestId("model-code-import")).toHaveLength(2),
+      );
+      expect(
+         screen
+            .getAllByTestId("model-code-import")
+            .map((link) => link.getAttribute("href")),
+      ).toEqual(["/env/pkg/a.malloy?view=code", "/env/pkg/b.malloy?view=code"]);
+   });
 });

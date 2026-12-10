@@ -65,6 +65,16 @@ describe("importLinks", () => {
       expect(lines[2].slice(28, 62)).toBe("models/../shared/checklists.malloy");
    });
 
+   it("links two imports on one line", () => {
+      const text = 'import "a.malloy"; import "b.malloy"\n';
+      expect(importLinks(parseModelText(malloy, text), "index.malloy")).toEqual(
+         [
+            { line: 0, start: 8, end: 16, target: "a.malloy" },
+            { line: 0, start: 27, end: 35, target: "b.malloy" },
+         ],
+      );
+   });
+
    it("is empty before the text is parsed", () => {
       expect(importLinks(undefined, "index.malloy")).toEqual([]);
    });
@@ -99,7 +109,7 @@ describe("segmentLine", () => {
    ];
 
    it("carries the link's characters as their own runs, the text unchanged", () => {
-      const out = segmentLine(tokens, { start: 8, end: 19, href: "/to" });
+      const out = segmentLine(tokens, [{ start: 8, end: 19, href: "/to" }]);
       expect(out.map((s) => s.content).join("")).toBe(
          tokens.map((t) => t.content).join(""),
       );
@@ -116,7 +126,7 @@ describe("segmentLine", () => {
    });
 
    it("splits a link that spans tokens", () => {
-      const out = segmentLine(tokens, { start: 3, end: 9, href: "/to" });
+      const out = segmentLine(tokens, [{ start: 3, end: 9, href: "/to" }]);
       expect(out.filter((s) => s.href).map((s) => s.content)).toEqual([
          "ort ",
          '"b',
@@ -125,5 +135,23 @@ describe("segmentLine", () => {
 
    it("is the tokens as they are without a link", () => {
       expect(segmentLine(tokens)).toEqual(tokens);
+   });
+
+   it("keeps every link on a line, not only the last", () => {
+      const line = 'import "a.malloy"; import "b.malloy"';
+      const out = segmentLine(
+         [{ content: line }],
+         [
+            { start: 8, end: 16, href: "/a" },
+            { start: 27, end: 35, href: "/b" },
+         ],
+      );
+      expect(out.map((s) => s.content).join("")).toBe(line);
+      expect(out.filter((s) => s.href).map((s) => [s.content, s.href])).toEqual(
+         [
+            ["a.malloy", "/a"],
+            ["b.malloy", "/b"],
+         ],
+      );
    });
 });

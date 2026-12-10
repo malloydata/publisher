@@ -152,12 +152,15 @@ function CodeLines({
    const links = useMemo(() => {
       const byLine = new Map<
          number,
-         { start: number; end: number; href: string }
+         { start: number; end: number; href: string }[]
       >();
       if (!importHref) return byLine;
       for (const link of importLinks(parsed, modelPath)) {
          const href = importHref(link.target);
-         if (href) byLine.set(link.line, { ...link, href });
+         if (!href) continue;
+         const onLine = byLine.get(link.line) ?? [];
+         onLine.push({ ...link, href });
+         byLine.set(link.line, onLine);
       }
       return byLine;
    }, [parsed, modelPath, importHref]);

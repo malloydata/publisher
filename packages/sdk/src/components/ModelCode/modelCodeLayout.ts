@@ -103,30 +103,38 @@ export interface LineSegment extends HighlightedToken {
 }
 
 /**
- * A line's tokens with the characters [start, end) of `link` carried as one
- * linked run, splitting the tokens that straddle its edges. The text is
- * unchanged: joining the segments' content gives the line back.
+ * A line's tokens with each link's characters [start, end) carried as linked
+ * runs, splitting the tokens that straddle a link's edges. The text is
+ * unchanged: joining the segments' content gives the line back. The links
+ * must not overlap.
  */
 export function segmentLine(
    tokens: readonly HighlightedToken[],
-   link?: { start: number; end: number; href: string },
+   links: readonly { start: number; end: number; href: string }[] = [],
 ): LineSegment[] {
-   if (!link) return [...tokens];
+   if (links.length === 0) return [...tokens];
+   const sorted = [...links].sort((a, b) => a.start - b.start);
    const out: LineSegment[] = [];
    let at = 0;
    for (const token of tokens) {
       const from = at;
       const to = at + token.content.length;
       at = to;
-      const cuts = [from, Math.max(from, Math.min(to, link.start))];
-      cuts.push(Math.max(cuts[1], Math.min(to, link.end)), to);
-      for (let i = 0; i < 3; i++) {
+      // Cut the token at every link edge inside it; each piece is linked
+      // when it falls inside a link.
+      const cuts = [from, to];
+      for (const link of sorted)
+         for (const edge of [link.start, link.end])
+            if (edge > from && edge < to) cuts.push(edge);
+      cuts.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < cuts.length; i++) {
          const [a, b] = [cuts[i], cuts[i + 1]];
          if (a >= b) continue;
+         const link = sorted.find((l) => l.start <= a && b <= l.end);
          out.push({
             ...token,
             content: token.content.slice(a - from, b - from),
-            ...(i === 1 ? { href: link.href } : {}),
+            ...(link ? { href: link.href } : {}),
          });
       }
    }
