@@ -22,7 +22,8 @@
  */
 
 import { ParseUtil } from "@malloydata/malloy-tag";
-import type { LogMessage } from "@malloydata/malloy";
+import { type LogMessage, malloyToQuery } from "@malloydata/malloy";
+import { queryToMalloy } from "@malloydata/malloy-interfaces";
 import {
    isNameCode,
    isSpaceCode,
@@ -207,6 +208,19 @@ function namesOutside(
  */
 export function extractRunViewCall(query?: string): RunViewCall | undefined {
    if (!query) return undefined;
+   const plain = plainCall(query);
+   if (plain) {
+      return plain.source === undefined
+         ? undefined
+         : {
+              source: plain.source,
+              view: plain.name,
+              refined: false,
+              laterStages: 0,
+              otherNames: new Set([RUN]),
+           };
+   }
+   // MALLOY-GAP(unfiled): parse-only API (Parse.statements) for refined run forms
    const tokens = tokenize(stripMalloyCommentsAndLiterals(query));
    let start = -1;
    for (let k = 0; k + 1 < tokens.count; k++) {
@@ -297,6 +311,24 @@ export interface RunQueryCall {
  */
 export function extractRunQueryCall(query?: string): RunQueryCall | undefined {
    if (!query) return undefined;
+   const plain = plainCall(query);
+   if (plain) {
+      // `run: s -> v` reads here as a call of `s` with one later stage.
+      return plain.source === undefined
+         ? {
+              query: plain.name,
+              refined: false,
+              laterStages: 0,
+              otherNames: new Set([RUN]),
+           }
+         : {
+              query: plain.source,
+              refined: false,
+              laterStages: 1,
+              otherNames: new Set([RUN, plain.name]),
+           };
+   }
+   // MALLOY-GAP(unfiled): parse-only API (Parse.statements) for refined run forms
    const tokens = tokenize(stripMalloyCommentsAndLiterals(query));
    let start = -1;
    for (let k = 0; k + 1 < tokens.count; k++) {
@@ -347,6 +379,54 @@ export function extractRunQueryCall(query?: string): RunQueryCall | undefined {
       laterStages,
       otherNames: namesOutside(tokens, start, start),
    };
+}
+
+/** The `run` keyword as Malloy prints it. */
+const RUN = "run";
+
+/**
+ * The call a text makes when Malloy's own parser (`malloyToQuery`) reads it as
+ * one plain `run: q` (no `source`) or `run: s -> v` (`name` is the view), or
+ * undefined when it reads anything else. Only a text that is exactly what
+ * `queryToMalloy` prints for that call is taken: no annotation, comment, `;`,
+ * parentheses, other spelling of `run:` or optional quoting. On every such
+ * text the lexer readers below answer the same (query_text_calls.spec.ts
+ * pins it over a corpus); the rest falls through to them.
+ */
+function plainCall(
+   text: string,
+): { source?: string; name: string } | undefined {
+   try {
+      const { query, logs } = malloyToQuery(text);
+      if (
+         !query ||
+         query.annotations !== undefined ||
+         logs?.some((log) => log.severity === "error")
+      ) {
+         return undefined;
+      }
+      const definition = query.definition;
+      const bare = (reference: {
+         path?: string[];
+         parameters?: unknown[];
+      }): boolean =>
+         reference.path === undefined && reference.parameters === undefined;
+      let call: { source?: string; name: string } | undefined;
+      if (definition.kind === "query_reference" && bare(definition)) {
+         call = { name: definition.name };
+      } else if (
+         definition.kind === "arrow" &&
+         definition.source.kind === "source_reference" &&
+         definition.view.kind === "view_reference" &&
+         bare(definition.source) &&
+         bare(definition.view)
+      ) {
+         call = { source: definition.source.name, name: definition.view.name };
+      }
+      return call && queryToMalloy(query) === text ? call : undefined;
+   } catch {
+      return undefined;
+   }
 }
 
 /** A compiled object's location in its file: zero-based lines and UTF-16 columns. */
