@@ -102,6 +102,7 @@ function routeReads(file: string): number {
 const KEPT: Record<string, number> = {
    // Not a note: a database's "not authorized" error text, and
    // credential-redaction patterns.
+   "errors.ts": 1,
    "redaction.ts": 1,
    "service/materialization/serve/leg.ts": 1,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
