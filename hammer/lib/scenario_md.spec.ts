@@ -435,6 +435,7 @@ run: daily -> { select: total }
       );
       expect(refused.steps[0]).toMatchObject({
          kind: "orchestratedBuild",
+         refused: true,
          cites: "nope",
       });
    });
