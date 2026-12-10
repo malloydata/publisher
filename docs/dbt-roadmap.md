@@ -385,10 +385,10 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   logical reference. It always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a plain `conn.table()` source in P2, a `conn.table()::T` source in P4, and
   a `conn.virtual('<unique_id>')::T` source in the virtual form, where the handle is the
-  `unique_id`. It never sits on the type, because a type names no producer. `#(column) type="…"`
-  on a type's field is a constraint every provider of that type must meet, written by the type's
-  author or by `dbt import` (P4 adds `type=` to `#(column)`'s closed key set, which holds only
-  `compare=` today); dbt `meta.malloy.access` carries access from dbt.
+  `unique_id`. It never sits on the type, because a type names no producer. A type's fields carry
+  Malloy types only: there is no `#(column) type=`, and `dbt import` writes none
+  ([inputs](inputs.md#9-decided-and-open), item 4); dbt `meta.malloy.access` carries access from
+  dbt.
 - **API:** `Package.dbt { manifestHash, dbtVersion }`, `/status`'s `dbt.manifestHash`,
   `POST …/packages/{pkg}/table-changes`, and the serve-verdict reason `upstream_rebuilding`.
 - **Codes:**
@@ -493,11 +493,14 @@ This section applies the [inputs](inputs.md) rule to dbt: the shape is an interf
 over it is the injection point, and `#(dbt)` is the provider tag on that source. Under the
 proposal, P4's binding file holds the shape and one source over it; P2's is the plain source alone.
 In both, the source names its dbt node with `#(dbt) unique_id`, and the shape names no producer, so
-a fixture, a dbt model or an ingested table can each implement it. Each column's physical type rides
-on the shape's field as `#(column) type="…"`, a constraint every provider must meet. Both names are in [the names](#the-names). Today
-`#(column)` has a closed key set, `compare=` alone: since 0.19.1 any other key, `type=` included,
-fails the load as `column-unknown-key`. So P4 opens `type=` in that key set, as S1 closes `dbt`'s,
-and the binding below does not load until it does. The compiler carries a shape field's
+a fixture, a dbt model or an ingested table can each implement it. The shape's fields carry Malloy
+types only. A physical type (a bigint, a `decimal(10,2)`) has no place in the shape until Malloy
+can declare it in a `type:`
+([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
+[malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)); `#(column)` keeps
+only `compare=`, so `dbt import` writes no `#(column) type=`, and until then an integer id that may
+exceed 2^53 or an exact money amount is declared `string`
+([inputs](inputs.md#9-decided-and-open), items 4 and 5). The compiler carries a shape field's
 annotations onto the source's column (probed). Because `#(dbt) unique_id` sits on the source, the
 model itself leads from each source to its dbt node, and S4, S10 and `dbt check` read it there.
 (An earlier draft put the tag on the shape. A shape's own tag does not carry onto the source, and
@@ -508,10 +511,8 @@ needed a sidecar.)
 // bindings/orders.malloy: P4 form, written by `malloy-pub dbt import`, committed (sketch)
 ##! experimental.virtual_source
 type: orders_shape is {
-  #(column) type="varchar"
   order_id :: string,
-  #(column) type="decimal(10,2)"
-  order_total :: number,
+  order_total :: string,   // an exact money amount, a string until Malloy declares decimals
   ordered_at :: timestamp
 }
 
@@ -534,7 +535,7 @@ the example above:
   error. It then refuses a column the shape declares and the table lacks
   (`user-type-field-missing`) or types differently (`user-type-type-mismatch`), and marks the table
   columns the shape omits `internal`. So the form above compiles behind the flag and pins the
-  columns (once P4 admits `#(column) type=`, it also loads), but it does not compile offline. A
+  columns, and it loads, but it does not compile offline. A
   file that imports `orders` and extends it compiles without the flag.
 - **`conn.virtual('h')::T` compiles from the shape alone.** A virtual source takes its columns from
   the shape, and the model compiles with no table. Turning a query into SQL needs a `virtualMap`
@@ -579,8 +580,7 @@ environment binding of a handle the package's `#(dbt)` provides is a load error,
 Binding by `unique_id` is Publisher's mapping, from handle to relation, not Malloy's; Malloy only
 needs the handle to be an opaque string, which it is (the probe used `model.jaffle_shop.orders`).
 The order follows from all this: P2 writes plain `conn.table()` bindings; P4's pins add the
-`conn.table()::shape` form, which compiles behind the flag and loads once P4 opens
-`#(column) type=`; and the virtual form, the offline compile and the tests come once the four
+`conn.table()::shape` form, which compiles behind the flag; and the virtual form, the offline compile and the tests come once the four
 hold.
 
 ### Who fills a shape
@@ -600,8 +600,9 @@ tag named for binding would clash with [materialization](materialization.md), wh
 "bound table" mean a stored table serving a materialized source. The `bindings/` directory keeps its
 name from [the names](#the-names); it holds dbt bindings, never stored tables.
 
-A column's physical type has one producer-neutral name, `#(column) type="…"`, with one mapping per
-dialect (numeric scale, collation, unconstrained numerics) that should be shared with the rules for
+A column's physical type is not declared in the model until Malloy can declare number kinds and
+decimal precision in a `type:` itself; then the type carries it, with one mapping per dialect
+(numeric scale, collation, unconstrained numerics) that should be shared with the rules for
 [stored column types](materialization.md#stored-column-types-follow-the-model-not-the-warehouse).
 
 A sync stream is planned, not built: `#(ingest)` is a reserved route today. Its connector (a dlt
@@ -634,10 +635,12 @@ settle it. Ownership is one package per sync, decided by the ownership marks on 
 commits, so a stream that drifts from the type fails that run and never lands in the table readers
 see.
 
-**Ingest and `#(column) type=`** (decided). The type steers dlt. An ingest passes the type's
-declared columns and types to dlt as column hints, so the table is created in the declared types
-from the first run; a field the type declares `string` lands as a string. Ingestion writes no
-`#(column) type=` of its own. Two guards keep the hints honest:
+**Ingest and the type** (decided). The type steers dlt. An ingest passes the type's declared
+columns and Malloy types to dlt as column hints, so the table is created in the declared types from
+the first run; a field the type declares `string` lands as a string. The mapping is `number` to
+`double`, `string` to `text`, `boolean` to `bool`, `date` to `date`, `timestamp` to `timestamp`
+and `timestamptz` to `timestamp with time zone`, with the integer and decimal kinds once Malloy has
+them ([inputs](inputs.md#9-decided-and-open), item 2). There is no `#(column) type=`. Two guards keep the hints honest:
 
 - **A type mismatch stops the run.** The sync sets dlt's schema contract to `data_type: "freeze"`,
   so a value that does not fit a hinted column fails the run, instead of dlt creating a variant
@@ -648,14 +651,14 @@ from the first run; a field the type declares `string` lands as a string. Ingest
 Hinting only where dlt's own type is wider was rejected: the table's types would then depend on the
 first batch.
 
-**Ingest and integer ids** (decided). The load refuses a field declared `number` over a bigint,
-which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
-Until Malloy carries integers exactly, an integer id from an ingest that may exceed 2^53 is
-declared `string`, as `order_id` is above, and with the column hints it lands as a string. A
-string loses nothing for an id, which is compared and joined, never added, and a silently wrong id
-is the worst kind of wrong answer. The cost: switching back once Malloy is fixed is a column-type
-change, so the table needs a rebuild or a migration, and until then a join to an integer id needs
-a cast.
+**Ingest, integer ids and money** (decided). The load refuses a field declared `number` over a
+bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
+Until Malloy carries integers and decimals exactly, an integer id that may exceed 2^53, and a
+money amount that must stay exact, are declared `string`, as `order_id` is above, and with the
+column hints they land as strings. A string loses nothing for an id, which is compared and joined,
+never added, and a silently wrong id or amount is the worst kind of wrong answer. The cost: switching back once Malloy is fixed is a column-type
+change, so the table needs a rebuild or a migration, and until then a join to an integer id, or
+arithmetic on an amount, needs a cast.
 
 ### The binding checks
 
@@ -871,7 +874,8 @@ P4 follows. The Snowflake track follows P2b.
   docs state the lag.
 
 **P4, drift with column pins.** `malloy-pub dbt import` already writes `bindings/`, one binding
-source per selected model; P4 adds column pins to them, and `malloy-pub dbt check` becomes a full
+source per selected model; P4 adds column pins to them, in Malloy types only (no `#(column) type=`
+until Malloy can declare number kinds and decimal precision in a `type:`), and `malloy-pub dbt check` becomes a full
 regenerate-and-diff drift gate, so schema drift stays a reviewable file diff, reported with the
 `dbt-*` drift codes. The proposed form of a pin, for sign-off, is a
 [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) per binding in the `conn.table()` form, which

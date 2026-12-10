@@ -21,7 +21,7 @@ lists them is `…/inputs` ([one read](#7-one-read)).
 
 | Piece | Malloy | Is | Is not |
 | --- | --- | --- | --- |
-| **Interface** | `type: OrdersT is { … }` | fields and their types. It may carry constraints every implementation must meet (`#(column) type=`, `compare=`) | never names a producer, a connection, a table or a refresh policy |
+| **Interface** | `type: OrdersT is { … }` | fields and their Malloy types, which every implementation must meet. A field may carry `#(column) compare=` | never names a producer, a connection, a table or a refresh policy |
 | **Handle** | the string in `conn.virtual('<handle>')` | a logical name on a connection, resolved by [the order below](#3-one-resolution-order). Only the last step reads it as a table path | |
 | **Injection point** | `source: orders is lake.virtual('shop.orders')::OrdersT` | a source that needs an implementation of `OrdersT`, named `shop.orders` on `lake` | |
 | **Provider** | a fixture, `#(ingest)`, `#(dbt)`, `#(extract) into=`, an environment binding | something that supplies a relation for a handle | |
@@ -32,21 +32,21 @@ lists them is `…/inputs` ([one read](#7-one-read)).
 which providers and readers both import. A contracts package shared across packages would be a
 cross-package reference, which is on ice.
 
-**A constraint on the type binds every provider.** `#(column) type="decimal(10,2)"` on a type's
-field is written by the type's author, or by `malloy-pub dbt import`, never by a provider. Every
-provider must meet it: the load checks a dbt relation against it, and ingest and extracts check
-their staged rows against it before they commit ([§5](#5-one-contract-check-one-code-family)). A
-provider whose own types differ (an origin's types, say) fails that check; it does not widen the
-type. An ingest goes further: it passes the type's columns and types to dlt as column hints, so the
-table is created in the declared types from its first run ([§9](#9-decided-and-open), item 2).
+**The type binds every provider, in Malloy types alone.** The load checks a dbt relation against
+the type, and ingest and extracts check their staged rows against it before they commit
+([§5](#5-one-contract-check-one-code-family)). A provider whose own types differ fails that check;
+it does not widen the type. An ingest goes further: it passes the type's columns and types to dlt
+as column hints, so the table is created in the declared types from its first run
+([§9](#9-decided-and-open), item 2). A type declares no physical type: Malloy's `type:` is logical
+(`number`), and there is no `#(column) type=` (item 4).
 
 ```malloy
 // contracts/orders.malloy
 ##! experimental.virtual_source
 type: OrdersT is {
   order_id :: string,
-  #(column) type="decimal(10,2)"
   order_total :: number,
+  quantity :: number,
   ordered_at :: timestamp,
   region :: string
 }
@@ -214,8 +214,11 @@ Decided:
    publish fails and shows as stale in `/status` `loadErrors`, as every failed reload does. The fix is
    to remove the environment binding or drop the package's provider.
 2. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
-   column hints, so the table is created in the declared types from the first run, and a field
-   declared `string` lands as a string. Two guards: the sync sets dlt's schema contract to
+   column hints, from Malloy types alone, so the table is created in the declared types from the
+   first run, and a field declared `string` lands as a string. The mapping: `number` to `double`,
+   `string` to `text`, `boolean` to `bool`, `date` to `date`, `timestamp` to `timestamp`,
+   `timestamptz` to `timestamp with time zone`, and the integer and decimal kinds once Malloy has
+   them. Two guards: the sync sets dlt's schema contract to
    `data_type: "freeze"`, so a value that does not fit a hinted column fails the run rather than
    landing in a variant column (`amount__v_text`); and the check before commit still runs, for a
    declared column the source never sent and for nullability. Hinting only where dlt's own type is
@@ -224,11 +227,21 @@ Decided:
    resolution step and no spelling exists for one. A contracts package shared across packages waits
    with them.
 
-4. **Integer ids from an ingest are declared `string`** until Malloy carries integers exactly, when
-   they may exceed 2^53. With the column hints above, they land as strings. A string loses nothing
-   for an id, which is compared and joined, never added, and a silently wrong id is the worst kind
-   of wrong answer. The cost: when Malloy is fixed, switching back is a column-type change, so the
-   table needs a rebuild or a migration; until then a join to an integer id needs a cast.
+4. **No `#(column) type=` until Malloy declares number kinds.** Malloy's `type:` and casts are
+   logical (`number`), so a physical-type tag would be a Publisher side channel standing in for
+   Malloy. `#(column)` keeps only `compare=`, and `type=` stays `column-unknown-key`, as it is
+   today, until Malloy can declare a bigint in a `type:`
+   ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)) and read and
+   declare DECIMAL precision and scale
+   ([malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). Then the declared
+   `type:` carries the kind, and no tag is needed. Neither a provider nor `dbt import` writes one.
+5. **In a type an ingest lands, integer ids and exact money amounts are declared `string`** until
+   then: an integer id that may exceed 2^53, and a money amount that must stay exact. With the
+   column hints above, they land as strings. (A type over a relation another provider made must
+   match that relation's columns; this rule is for tables an ingest creates.) A string loses nothing for an id, which is compared and joined, never added, and a
+   silently wrong id or amount is the worst kind of wrong answer. The cost: when Malloy is fixed,
+   switching back is a column-type change, so the table needs a rebuild or a migration; until then
+   a join to an integer id needs a cast, and arithmetic on an amount needs one too.
 
 No design item is open. Pending elsewhere: freshness and schedule keys on providers, and which
 checks subscribe to "new data arrived", wait for the annotation pass.
