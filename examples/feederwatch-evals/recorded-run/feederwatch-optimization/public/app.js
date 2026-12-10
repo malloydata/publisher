@@ -2107,7 +2107,7 @@ function queryPage(s) {
             const over = opts.filter((o) => o.simulation_id === opts[0]?.simulation_id && src && String(o.source || '').split(',').includes(src)).map(optionRow)
             put(body, missing('The simulations of this package are older ones: they stored how many queries a set of tables covers, not which ones, so no query’s predicted time under each set of tables is known.'))
             if (!over.length) return put(body, state(opts.length ? `No set of tables of the newest simulation builds a table over ${src || 'this query’s source'}, so nothing was predicted to make this query faster.` : 'No set of tables has been simulated for this package yet. An improve-latency run scores sets of tables before it writes one.'))
-            return put(body, h('div', { class: 'sets of tables' }, part(`Sets of tables over ${src}, the source it reads (one of them may not cover this query)`, plainTable(over, [{ label: 'Tables', cell: (o) => o.option }, { label: 'What it builds', cell: (o) => o.builds }, { label: 'Queries it covers', cell: (o) => o.covered, num: true },
+            return put(body, h('div', { class: 'options' }, part(`Sets of tables over ${src}, the source it reads (one of them may not cover this query)`, plainTable(over, [{ label: 'Tables', cell: (o) => o.option }, { label: 'What it builds', cell: (o) => o.builds }, { label: 'Queries it covers', cell: (o) => o.covered, num: true },
               { label: 'Typical query of the workload (p50), before → after', cell: (o) => o.p50 }, { label: 'Build time, against the budget', cell: (o) => o.build }, { label: 'Refreshed', cell: (o) => o.refreshed }, { label: 'Chosen or not, and why', cell: (o) => o.outcome }], { open: (o) => ['option', o.key], limit: 10 }))))
           }
           const mark = (o) => (isTrue(o.chosen) ? [o.option, ' ', tone('✓ chosen', 'good')] : o.option)
@@ -2115,7 +2115,7 @@ function queryPage(s) {
           const covering = mine.filter((o) => isTrue(o.covered)).sort((a, z) => a.predicted_ms - z.predicted_ms)
           const not = mine.filter((o) => !isTrue(o.covered))
           const builds = (o) => `${spaced(o.option_kind)}${o.option_source ? ` over ${spaced(o.option_source)}` : ''}`
-          body.classList.add('sets of tables')
+          body.classList.add('options')
           put(body, h('p', { class: 'lead2__say', text: `From the simulation of ${when(mine[0].simulated_at)}: ${plural(mine.length, 'set of tables')}, ${covering.length} with a table that answers this query.` }),
             part('Sets of tables that cover it: its predicted time with each', covering.length ? plainTable(covering, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'This query, now → predicted', cell: (o) => secsChange(o.before_ms, o.predicted_ms) ?? '' },
               { label: 'Answered by', cell: (o) => (o.stored_table ? `Stored table ${o.stored_table}` : 'One of its tables') }, { label: 'Build time, against the budget', cell: (o) => buildWords(o) ?? '' }, { label: 'Refreshed', cell: (o) => cadence(o) ?? '' }, { label: 'Chosen or not, and why', cell: outcome }],

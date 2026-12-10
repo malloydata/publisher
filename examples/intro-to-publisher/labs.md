@@ -227,7 +227,7 @@ It opens both apps in new tabs:
 - the optimization app:
   http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch
 
-What was recorded, and how, is in `examples/feederwatch-evals/recorded-run/README.md`. The agent links each page it talks about (the kept edit's page, the speed change's page with its build and each query before and after) and shows the code of each kept change in the chat.
+What was recorded, and how, is in `examples/feederwatch-evals/README.md`. The agent links each page it talks about (the kept edit's page, the speed change's page with its build and each query before and after) and shows the code of each kept change in the chat.
 
 ## Step 6: "Check it with an agent."
 
@@ -246,14 +246,14 @@ Skills: eval-report. Look at: the optimization app, Quality.
 
 **Goal:** see how Publisher picks what to store so the slowest queries get fast.
 
-- The recorded traffic is the queries real use sent the example model. The loop read it, found the
-  slow ones, and proposed tables to store; a second run checked the stored tables against live.
-- The agent walks you through the Latency page: which queries were slow, what it proposed to
-  store, and what the check found.
-- It shows you the code that was kept, a small diff: annotations that tell Publisher what to
-  store, such as `#(materialize)` on a source and `#(rollup)` on a measure.
-  No query and no app changed: Publisher serves the same questions from the stored tables. It says plainly when something was refused or not kept, and
-  why.
+- This run used a bigger dataset than yours: every FeederWatch season since 1988-89, 45 million
+  counts, behind a ten-tile dashboard that took about half a minute to fill.
+- The loop replayed the queries a team runs each day, found the slow ones, forecast which tables
+  to store, built them, and replayed again to prove the same rows came back faster.
+- The agent walks you through it: the dashboard before and after, and the code that was kept
+  (`examples/feederwatch-evals/latency/slow-to-fast.diff`): a few annotations that tell
+  Publisher what to store, such as `#(materialize)` on a source and `#(rollup)` on a measure. No
+  query and no dashboard changed.
 
 Skills: malloy-materialization. Look at: the optimization app, Latency.
 

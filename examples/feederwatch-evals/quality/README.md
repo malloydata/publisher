@@ -88,10 +88,10 @@ fix learned on a working question can be seen to carry over:
 set, and `R begin` runs it before every quality run. It passes with no gap. Parity, which compares
 the groups' pass rates, runs once a baseline is measured.
 
-**Earlier runs used the earlier set.** The runs in `../recorded-run/` answered the first 40
-questions, split 26 dev, 7 holdout and 7 test, and their keep decisions were made on that split.
-They keep those decisions, and they were not rescored onto the 35 new questions, which they never
-answered.
+**Earlier runs used the earlier set.** Runs before the one in `../recorded-run/` answered the
+first 40 questions, split 26 dev, 7 holdout and 7 test, and their keep decisions were made on that
+split. They keep those decisions, and they were not rescored onto the 35 new questions, which they
+never answered. They are in git history.
 
 ## Conventions the keys assume
 

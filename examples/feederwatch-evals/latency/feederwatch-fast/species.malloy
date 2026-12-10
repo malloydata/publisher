@@ -1,0 +1,41 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+##! experimental.access_modifiers
+
+#(doc) FeederWatch species list: one row per species code FeederWatch accepts, including taxa below and above the species level (subspecies groups, domestic types, hybrids, slashes such as "Downy/Hairy Woodpecker", and "sp." entries such as "sparrow sp.").
+source: species is duckdb.table('data/species.parquet')
+include {
+  public:
+    #(doc) Species code, such as "norcar" for Northern Cardinal. The code does not say whether an entry is a full species; the English name does.
+    species_code
+
+  internal: *
+}
+extend {
+  primary_key: species_code
+
+  dimension:
+    #(index)
+    #(doc) The species' English common name, such as "Northern Cardinal".
+    common_name is american_english_name
+
+    #(doc) The species' scientific (Latin) name, such as "Cardinalis cardinalis".
+    latin_name is scientific_name
+
+    #(doc) The full species this code counts as: its own code for a species, the parent species for a subspecies group or domestic type, and empty for a hybrid ("(hybrid)" in the name), a slash between species ("/" in the name) or a "sp." entry. This is this model's definition of a species, not a rule in the data: a hybrid or a "sp." could reasonably count. Species richness counts distinct values of it.
+    species_level_code is
+      pick alt_full_spp_code when alt_full_spp_code is not null
+      pick null when american_english_name ~ r'/|\(hybrid\)| sp\.'
+      else species_code
+
+    #(doc) A rough bird group taken from the last word of the English name, such as "Sparrow", "Warbler" or "Woodpecker". Hybrids, slashes and "sp." entries take whatever their last word is.
+    bird_group is regexp_extract(american_english_name, r'([A-Za-z]+)$')
+
+    #(doc) True for hawks, eagles, falcons, owls and other birds of prey, matched on the English name.
+    is_raptor is american_english_name ~ r'(?i)(hawk|eagle|falcon|owl|kite|harrier|osprey|kestrel|merlin|goshawk|vulture)'
+
+  measure:
+    #(doc) Number of species codes in the list.
+    species_code_count is count()
+}

@@ -3,4 +3,7 @@
 # report package) stays out.
 */runs/
 run-package-*/
-# recorded-run/ is the one exception: a single run kept as a worked example (its README says why).
+# recorded-run/ is the one exception: recorded runs kept as a worked example (README.md says why).
+# Its run records are committed with it; the transcripts in artifacts/ stay out.
+!recorded-run/runs/
+recorded-run/runs/**/artifacts/

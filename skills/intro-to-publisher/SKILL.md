@@ -219,11 +219,16 @@ after. Leave out older runs, voided tries and anything else in the app unless th
 - Take the numbers from the Overview's "Before and after" section, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ , and say them as it
   says them. Never quote a number from memory or from this file.
 - Take each run's and change's page from the table in
-  `examples/feederwatch-evals/recorded-run/README.md` ("Each page below is that address plus the
+  `examples/feederwatch-evals/README.md` ("Each page below is that address plus the
   part after `#`"), and give it as the full address above plus that part.
-- Show the code of the change in the chat: its diff from
-  `examples/feederwatch-evals/recorded-run/edits/` (the README names it), then one sentence on
-  what it does.
+- Show the code of the change in the chat, then one sentence on what it does: the quality
+  change is in `examples/feederwatch-evals/recorded-run/edits/`, the speed change is
+  `examples/feederwatch-evals/latency/slow-to-fast.diff`.
+- Step 7's run is on a bigger dataset than the person's: every FeederWatch season since 1988-89
+  (45 million counts), as a slow dashboard package and the same package made fast
+  (`examples/feederwatch-evals/latency/`, whose README tells the run). Say so. Never run
+  `fetch.sh --all` or load those packages unless the person asks: their data is a separate,
+  larger download that replaces the example's data.
 - If the change was not kept, say why in one sentence, in the words the app uses, and move on.
 
 ## Rules that hold throughout
@@ -244,8 +249,8 @@ after. Leave out older runs, voided tries and anything else in the app unless th
   "Lab 2"), check each load answered 200, and show the optimization app on the board. Never run an evaluation or
   an optimization loop. Read the numbers you report from the optimization app's pages (or the rows
   its package serves), never from memory or this file, and say plainly when an edit or a table was
-  not kept, and why. Show the code of each kept change from `recorded-run/edits/` (labs.md, steps 6
-  and 7) and say in a sentence what it does. `recorded-run/README.md` says what was recorded.
+  not kept, and why. Show the code of each kept change (labs.md, steps 6 and 7) and say in a sentence what it does.
+  `examples/feederwatch-evals/README.md` says what was recorded.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
 - At the end, list what was built with the page to open for each, then stop the background server
   you started.

@@ -1,7 +1,0 @@
-option,domain,serving,freshness_hours,tail_ms,staleness_hours,refreshes_per_day,p95_ms,p95_basis,queries,runs_per_day,slowest_tile,slowest_tile_ms,slowest_report,report_load_ms,report_tiles,report_load_basis,option_usd_per_day,price_basis,meets,why_not,closest,chosen
-candidate,checklists,warehouse,24.0,1000.0,24.0,1.0,6,measured,3,25.0,,,,,,,,list_price,yes,,no,no
-candidate,observations,warehouse,24.0,1000.0,24.0,1.0,853.0,forecast,12,54.0,,,,,,,,list_price,yes,,no,no
-candidate,sites,warehouse,24.0,1000.0,,,17.0,measured,3,25.0,,,,,,,,list_price,yes,,no,no
-baseline,checklists,warehouse,24.0,1000.0,,,2116.0,measured,3,25.0,,,,,,,,list_price,no,"domain checklists: its slowest 5% of runs take 2.12 s (p95), over tail_ms 1 s",no,no
-baseline,observations,warehouse,24.0,1000.0,,,853.0,measured,12,54.0,,,,,,,,list_price,yes,,no,no
-baseline,sites,warehouse,24.0,1000.0,,,17.0,measured,3,25.0,,,,,,,,list_price,yes,,no,no

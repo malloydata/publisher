@@ -1,0 +1,78 @@
+key,edit_id,candidate_id,workflow_run_id,target,kind,at,base_commit,commit,branch,pr_url,undoes,caveat,files,added,removed,diff,diff_bytes,truncated
+261210054255_5b8717_c1,261210054255_5b8717_c1,261210054255_5b8717_c1,261210054255_5b8717,feederwatch,candidate,2026-12-10T06:17:46+00:00,f13d68905e79058fec4fce095d5e6eb7ae28c0be,7518a050ea78e23b299da7f28106457bfba8cedd,fast,,,,"feederwatch-dashboard/dashboard.malloy,feederwatch-dashboard/feederwatch.malloy,feederwatch-dashboard/index.malloy",12,0,"diff --git a/feederwatch-dashboard/dashboard.malloy b/feederwatch-dashboard/dashboard.malloy
+index bb0a850..0ed7327 100644
+--- a/feederwatch-dashboard/dashboard.malloy
++++ b/feederwatch-dashboard/dashboard.malloy
+@@ -12,3 +12,6 @@
+ 
+ import { observations, checklists } from ""feederwatch.malloy""
+ import { sites } from ""sites.malloy""
++// Imported so Publisher can find where observations_base declares the `where:` that
++// observations and checklists inherit, which a stored table on them must prove. Not exported.
++import ""observations_base.malloy""
+diff --git a/feederwatch-dashboard/feederwatch.malloy b/feederwatch-dashboard/feederwatch.malloy
+index 77a02b5..0a1c36e 100644
+--- a/feederwatch-dashboard/feederwatch.malloy
++++ b/feederwatch-dashboard/feederwatch.malloy
+@@ -28,6 +28,7 @@ source: observations is observations_base extend {
+   join_one: sites on LOC_ID = sites.loc_id and PROJ_PERIOD_ID = sites.proj_period_id
+ 
+   measure:
++    #(rollup) grain=[""season"", ""species.species_level_code"", ""state_province""] freshness.window=""24h""
+     #(doc) Species richness: the number of distinct full species reported. Subspecies groups and domestic types count as their parent species; hybrids, slashes and ""sp."" entries are not counted. That definition is this model's choice.
+     species_richness is count(species.species_level_code)
+ 
+@@ -61,6 +62,7 @@ source: observations is observations_base extend {
+     limit: 25
+   }
+ 
++  #(materialize) freshness.window=""24h""
+   #(doc) Birds of prey by season and country: checklists that reported one and the share of all checklists.
+   view: raptor_seasons is {
+     group_by: season, country
+@@ -73,6 +75,7 @@ source: observations is observations_base extend {
+   // The dashboard's tiles (dashboard.malloy). Views, so a report calls them by name,
+   // and a stored copy of one (#(materialize) on the view) answers that call.
+ 
++  #(materialize) freshness.window=""24h""
+   #(doc) Each season: birds counted, checklists, species and sites.
+   view: season_summary is {
+     group_by: season
+@@ -80,6 +83,7 @@ source: observations is observations_base extend {
+     order_by: season
+   }
+ 
++  #(materialize) freshness.window=""24h""
+   #(doc) Each decade: checklists, birds counted and species.
+   view: decade_summary is {
+     group_by: decade
+@@ -103,6 +107,7 @@ source: observations is observations_base extend {
+     limit: 15
+   }
+ 
++  #(materialize) freshness.window=""24h""
+   #(doc) The fifty one-degree map cells with the most checklists, all seasons.
+   view: busiest_map_cells is {
+     group_by: grid_cell
+@@ -123,6 +128,7 @@ source: observations is observations_base extend {
+   }
+ }
+ 
++#(materialize) freshness.window=""24h""
+ #(doc) FeederWatch checklists: one row per checklist, which is one two-day count at one site, built from the valid observations. A checklist that reported no birds, or whose every row is unvalidated, is not here (about 11,000 of 982,000). Use for questions about checklists themselves, such as how many species or birds one checklist recorded, or how many checklists passed a threshold.
+ source: checklists is (
+   observations -> {
+diff --git a/feederwatch-dashboard/index.malloy b/feederwatch-dashboard/index.malloy
+index 8bbf405..2c9c1e2 100644
+--- a/feederwatch-dashboard/index.malloy
++++ b/feederwatch-dashboard/index.malloy
+@@ -9,5 +9,8 @@
+ import ""species.malloy""
+ import ""sites.malloy""
+ import ""feederwatch.malloy""
++// Imported so Publisher can find where observations_base declares the `where:` that
++// observations and checklists inherit, which a stored table on them must prove. Not exported.
++import ""observations_base.malloy""
+ 
+ export { observations, checklists, species, sites }
+",3679,false
