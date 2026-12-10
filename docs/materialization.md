@@ -1388,9 +1388,18 @@ from its own tag.
   fallback, since a rollup only accelerates. None is retried live for a bad given or a cancelled query.
 
 > **Design note: this changes in 0.24.0.** This section describes today's behaviour. Under the
-> proposed [freshness](freshness.md) design (Decision 6), `stale_ok` is retired: it is read as
-> `refuse` past the freshness bound, with a load warning (code name pending) telling the author to
-> write `refuse`, and within the bound the table serves, marked stale, as before.
+> proposed [freshness](freshness.md) design (Decision 6) and [inputs §5](inputs.md#5-serving-and-refusal):
+>
+> - **The default `live` no longer answers live past the window.** The table serves, marked stale,
+>   until its freshness bound (`freshness.max`); only then does a warehouse-backed source under
+>   `live` answer live, and only with a healthy upstream.
+> - **The live answers on an altered upstream and on `READ_FAILED` change** per inputs §5: a table
+>   that still satisfies its source's contract keeps serving within its bound, and one that does
+>   not is unbound, the source then answering live or being refused by that rule.
+> - **`stale_ok` is retired.** It is read as `refuse` past the bound, with a load warning (code name
+>   pending) telling the author to write `refuse`; within the bound the table serves stale anyway.
+>
+> What a table with a window and no bound does is open ([freshness](freshness.md), Decision 12).
 
 Each key resolves on its own, most specific first: the source's own declaration, then the model
 file's (`## freshness.window="…"`, or inside `## materialization { … }`), then `materialization.freshness`

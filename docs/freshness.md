@@ -128,7 +128,8 @@ already Publisher's [one grammar](materialization.md#freshness-a-window-and-a-fa
 
 ## 5. Open decisions
 
-Each is open, for the maintainers. Options are listed without a recommendation.
+Each is open, for the maintainers, except Decision 6, which is decided. Options are listed
+without a recommendation.
 
 **Decision 1 (open, for the maintainers): one name for the window and the bound across annotations.**
 Today a stored table has a window and a fallback, and an extract has a window and a max; inputs
@@ -221,8 +222,16 @@ down takes the earlier time. Options:
 `freshness.max` on stored tables, and rules 1 to 3, 6 to 8, 10 and 11 are adopted, in whole or in
 part, and under which names.
 
+**Decision 12 (open, for the maintainers): a stored table with no bound: does stale serving end?**
+A stored table may declare a `freshness.window` and no `freshness.max`. Past the window it serves
+marked stale, and with no bound nothing ends that. Options:
+(a) a default bound derived from the window (a multiple of it, say);
+(b) no end: the table serves stale until a rebuild lands;
+(c) a package-level default bound that applies when a table declares none.
+
 ## 6. Pending names
 
 Every name in §4 is pending: `refresh.cron`, `refresh.on`, `refresh.check`, `refresh.paused`,
 `refresh.mode`, `freshness.max` on stored tables, and the skip reasons `no_new_data`, `paused`,
-`upstream_late`, `inside_window` and `test_failed`.
+`upstream_late`, `inside_window` and `test_failed`. So is the code of the 0.24.0 load warning for a
+retired `stale_ok` (Decision 6). `refuse` itself is signed off.
