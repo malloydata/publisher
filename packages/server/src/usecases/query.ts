@@ -6,10 +6,10 @@
  * share: one fixed sequence, so the two transports cannot drift on the steps
  * that decide what runs and what is recorded.
  *
- *   withAccessRecord → request shape (query_target.ts) → metadata parse →
- *   resolve the model
+ *   withAccessRecord → metadata parse → resolve the model
  *   (with the transport's early refusal and eager compile) →
- *   audit.version → query-metadata input → concurrency slot → runModelQuery
+ *   audit.version → request shape (query_target.ts) → query-metadata input →
+ *   concurrency slot → runModelQuery
  *
  * What each transport decides for itself is an explicit option
  * ({@link QueryTransportOptions}): how a missing model is found and worded,
@@ -296,14 +296,6 @@ export class QueryUseCase {
          // arrived (MCP types them; REST does not): a non-string here is
          // the caller's mistake, refused as a 400 inside the record.
          assertOptionalStrings(command);
-         // One rule for what the request runs, on every transport: a 400
-         // naming a stray or missing field, before anything is resolved,
-         // counted as a rejected query.
-         countedQueryTarget(command, {
-            modelPath: command.modelPath,
-            packageName: command.packageName,
-            environment: command.environmentName,
-         });
 
          let requestMetadata: QueryMetadata | undefined;
          let queryClass: QueryClass | undefined;
@@ -322,6 +314,17 @@ export class QueryUseCase {
          const version = pkg.getVersionId();
          if (version) audit.version = version;
          if (!model) throw options.modelNotFound(command);
+         // One rule for what the request runs, on every transport: a 400
+         // naming a stray or missing field, counted as a rejected query of
+         // the model it reached. Only once the model resolves: a path that
+         // names no served model answers its 404 and adds no series to the
+         // query histogram, and the names below are the ones it resolved by
+         // (looked up as given, never normalized).
+         countedQueryTarget(command, {
+            modelPath: command.modelPath,
+            packageName: command.packageName,
+            environment: command.environmentName,
+         });
 
          let querySlot: QuerySlotHandle | null = null;
          try {

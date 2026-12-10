@@ -258,12 +258,12 @@ describe("QueryUseCase", () => {
       expect(ignored().bypassAuthorize).toBe(false);
    });
 
-   it("refuses ad-hoc text sent with a sourceName as a 400 naming it, before resolving", async () => {
-      const resolveModel = sinon.stub().rejects(new Error("not reached"));
+   it("refuses ad-hoc text sent with a sourceName as a 400 naming it, before the model runs", async () => {
+      const run = sinon.spy(model, "runQuery");
       const err = await useCaseOver()
          .run(
             { ...COMMAND, queryName: undefined, query: "run: s -> v" },
-            { ...REST, resolveModel },
+            REST,
             (o) => o,
          )
          .catch((e: unknown) => e);
@@ -271,7 +271,7 @@ describe("QueryUseCase", () => {
       expect((err as Error).message).toContain(
          "`sourceName` cannot be sent with `query`",
       );
-      expect(resolveModel.called).toBe(false);
+      expect(run.called).toBe(false);
       // Refused as malformed, so not recorded as an ad-hoc request.
       expect(records()[0]).toMatchObject({
          status: 400,
@@ -302,6 +302,35 @@ describe("QueryUseCase", () => {
                "malloy.environment": "env",
             },
          ]);
+      } finally {
+         await metrics.shutdown();
+         resetInstrumentsForTesting();
+      }
+   });
+
+   it("records no sample for a malformed request to a model or package that does not resolve", async () => {
+      const metrics = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         // Malformed (`query` beside a view's names), and sent to a made-up
+         // model in a served package, then to a made-up package.
+         const malformed = { ...COMMAND, query: "run: s -> v" };
+         await useCaseOver()
+            .run({ ...malformed, modelPath: "made-up.malloy" }, REST, (o) => o)
+            .catch(() => undefined);
+         await useCaseOver()
+            .run(
+               { ...malformed, packageName: "made-up" },
+               {
+                  ...REST,
+                  resolveModel: sinon.stub().rejects(new Error("no package")),
+               },
+               (o) => o,
+            )
+            .catch(() => undefined);
+         expect(
+            await metrics.collectAttributes("malloy_model_query_duration"),
+         ).toEqual([]);
       } finally {
          await metrics.shutdown();
          resetInstrumentsForTesting();

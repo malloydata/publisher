@@ -8,4 +8,6 @@ BREAKING: ad-hoc Malloy text sent with a `sourceName` answers 400 on MCP too
 
 The access record of such a refused request now says `adHoc: false`: only a well-formed ad-hoc request is recorded as ad hoc.
 
+The shape is checked once the model resolves, on both transports, as REST already did: a malformed request to a model, package or environment that does not exist answers its 404 first. MCP used to refuse the arguments before looking the model up.
+
 **Who is affected:** an agent or MCP client that sends `sourceName` beside `query`, and anything that matched the old REST message (`Invalid query request. (Query AND !sourceName) OR …`) or MCP's old messages (`Either 'query' or both 'sourceName' and 'queryName' must be provided`, `Cannot provide both 'query' and 'queryName'`). **What to do:** send `query` without `sourceName` or `queryName`; to run a view by name, send `sourceName` and `queryName` without `query`. Match on the 400 (MCP `InvalidParams`), not on the text. See [docs/upgrading-to-0.24.md](https://github.com/malloydata/publisher/blob/main/docs/upgrading-to-0.24.md).
