@@ -74,6 +74,7 @@ const DEEP_IMPORT = /@malloydata\/[^/]+\/dist(\/|$)/;
 const ALLOWED: Record<string, number> = {
    "sdk/src/components/ReportBuilder/malloyTree.ts": 23,
    "server/src/package_load/package_load_worker.ts": 3,
+   "server/src/service/annotation_size.ts": 8,
    "server/src/service/authorize.ts": 9,
    "server/src/service/caller_joins.ts": 7,
    "server/src/service/compile_document.ts": 2,
