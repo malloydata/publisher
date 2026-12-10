@@ -117,6 +117,24 @@ export function ignoredByWatch(
    return !MODEL_EXTS.has(ext) && !ASSET_EXTS.has(ext) && !servesFile(filePath);
 }
 
+/** One announced change: the absolute path, the kind, and the path inside its package. */
+export interface WatchedChange {
+   path: string;
+   kind: "add" | "change" | "unlink";
+   /** Relative to the package root, `/`-separated: `public/app.js`, `sales.malloy`. */
+   packagePath: string;
+}
+
+/**
+ * The data of the live-reload `changed` event for one announced change:
+ * `{"paths":["public/app.js"]}`. The data-app runtime reloads a page only
+ * when a path is the model's or a file the page loaded; a runtime that
+ * predates the data reloads on any `changed`, as it always did.
+ */
+export function liveReloadEventData(change: WatchedChange): string {
+   return JSON.stringify({ paths: [change.packagePath] });
+}
+
 export class WatchModeController {
    watchingPath: string | null;
    watchingEnvironmentName: string | null;
@@ -126,7 +144,7 @@ export class WatchModeController {
    private setupChain: Promise<void> | null = null;
    /**
     * Per-package change bus, event name `<environmentName>/<packageName>`,
-    * feeding the SSE live-reload endpoint. Emits `{ path, kind }`.
+    * feeding the SSE live-reload endpoint. Emits a {@link WatchedChange}.
     */
    public events = new EventEmitter();
 
@@ -314,10 +332,15 @@ export class WatchModeController {
                const recompiled = await reloadPackage(pkgName);
                if (!recompiled) return;
             }
-            this.events.emit(`${watchName}/${pkgName}`, {
+            const change: WatchedChange = {
                path: filePath,
                kind,
-            });
+               packagePath: path
+                  .relative(path.join(watchPath, pkgName), filePath)
+                  .split(path.sep)
+                  .join("/"),
+            };
+            this.events.emit(`${watchName}/${pkgName}`, change);
          };
       this.watcher.on("add", onEvent("add"));
       this.watcher.on("change", onEvent("change"));
