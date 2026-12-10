@@ -106,10 +106,13 @@ export async function extractCheckedModel(
          ? malloyGivens.map((given) => malloyGivenToApi(given as MalloyGiven))
          : undefined;
 
+   // The model's `##` notes at every level of its import lineage.
+   const modelNotes = compiled.modelAnnotations.texts();
    const extracted = extractSourcesFromModelDef(
       modelDef,
       givens,
       onFilterParseError,
+      modelNotes,
    );
    const { sources, authorizeMap, authorizeOwnNotes } = extracted;
    // Now that each source's EFFECTIVE gate is known, say which givens each
@@ -126,7 +129,9 @@ export async function extractCheckedModel(
       extractQueriesFromModelDef(modelDef);
 
    // A retired route marker (e.g. `#(partition)`) is enforced by nothing.
-   assertNoRetiredRouteMarkers(collectRetiredRouteMarkers(modelDef));
+   assertNoRetiredRouteMarkers(
+      collectRetiredRouteMarkers(modelDef, modelNotes),
+   );
    // A misplaced `#(authorize)` (on a `query:` or a field) is enforced by
    // nothing and would fail OPEN.
    assertNoMisplacedAuthorizeAnnotations([

@@ -86,6 +86,15 @@ export function modelAnnotations(modelDef: ModelDef): AnnotationsDef {
 }
 
 /**
+ * The texts of a model's `##` notes at every level of its import lineage,
+ * what `Model.modelAnnotations.texts()` returns. Read that getter where a
+ * compiled `Model` is in hand; this serves a bare `ModelDef`.
+ */
+export function modelNoteTexts(modelDef: ModelDef): string[] {
+   return annotationTexts(modelAnnotations(modelDef)) ?? [];
+}
+
+/**
  * Shared fold behind {@link modelAnnotations} and {@link ownModelAnnotations} —
  * the two differ only in which nodes they admit.
  */
@@ -93,6 +102,7 @@ function foldModelAnnotations(
    modelDef: ModelDef,
    admits: (id: string) => boolean,
 ): AnnotationsDef {
+   // MALLOY-GAP(unfiled): getModelAnnotations export
    const registry = modelDef.modelAnnotations ?? {};
    const visited = new Set<string>();
    const order: string[] = [];

@@ -27,7 +27,7 @@ import { ModelCompilationError } from "../errors";
 import { logger } from "../logger";
 import {
    annotationTexts,
-   modelAnnotations,
+   modelNoteTexts,
    type AnnotationNote,
    type AnnotationsDef,
 } from "./annotations";
@@ -999,18 +999,20 @@ export function assertNoFanoutFieldPath(
  * Checks own notes and, via {@link reachesRetiredRouteTagBelow}, the rest of
  * a source's IR, plus top-level `query:` statements and the model's file-level
  * annotations (the same positions `assertNoMisplacedAuthorizeAnnotations`
- * covers for `#(authorize)`).
+ * covers for `#(authorize)`). `modelNotes` are the model's `##` note texts
+ * at every level of its import lineage, as `extractSourcesFromModelDef`
+ * takes them.
  */
 export function collectRetiredRouteMarkers(
    modelDef: ModelDef | undefined,
+   modelNotes?: readonly string[],
 ): string[] {
    const found: string[] = [];
    if (!modelDef) return found;
 
-   const fileMatch = containsRetiredRouteTag(
-      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
-      annotationTexts(modelAnnotations(modelDef)) ?? [],
-   );
+   const fileMatch = containsRetiredRouteTag([
+      ...(modelNotes ?? modelNoteTexts(modelDef)),
+   ]);
    if (fileMatch) {
       found.push(
          `the model itself declares a retired \`##(${fileMatch})\` annotation`,
