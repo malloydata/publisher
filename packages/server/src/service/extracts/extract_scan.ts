@@ -1142,26 +1142,37 @@ function windowOfNotes(
    }
 }
 
-/** The `#(extract)` tag on a definition's notes, as Malloy merges the route. */
 /**
- * The first typed `query_metadata` value an `#(extract)` note of `def`
- * writes, as the near-miss scan reads it (old_key_forms.ts): its 0-based
- * line in the file and the value to write in its place.
+ * The typed `query_metadata.<property>` value in effect on `def`'s
+ * `#(extract)` notes, the one `message` (the declaration's finding) names:
+ * the last that sets it, as the near-miss scan reads it (old_key_forms.ts),
+ * with its 0-based line in the file and the value to write in its place.
  */
 function typedQueryMetadataForm(
    def: Pick<Definition, "blockNotes" | "notes">,
+   message: string,
 ): { line: number; rewrite: string } | undefined {
+   const property = /`query_metadata\.([^`]+)`/.exec(message)?.[1];
+   if (property === undefined) return undefined;
+   const names = (written: string) =>
+      written.startsWith(`query_metadata.${property}=`) ||
+      written.startsWith(`query_metadata.${property}.`);
+   let found: { line: number; rewrite: string } | undefined;
    for (const note of [...def.blockNotes, ...def.notes]) {
       if (routeOfNote(note.text.trimStart()) !== EXTRACT_ROUTE) continue;
-      const form = oldKeyForms({
+      for (const form of oldKeyForms({
          route: EXTRACT_ROUTE,
          payload: payloadOfNote(note.text),
-      }).find((f) => f.code === QUERY_METADATA_INVALID_CODE);
-      if (form) return { line: note.line + form.line, rewrite: form.rewrite };
+      })) {
+         if (form.code === QUERY_METADATA_INVALID_CODE && names(form.written)) {
+            found = { line: note.line + form.line, rewrite: form.rewrite };
+         }
+      }
    }
-   return undefined;
+   return found;
 }
 
+/** The `#(extract)` tag on a definition's notes, as Malloy merges the route. */
 function extractTag(
    file: ParsedFile,
    def: Definition,
@@ -2666,7 +2677,7 @@ function declarationsOf(
             // `#(materialize)` (old_key_forms.ts).
             const typed =
                code === QUERY_METADATA_INVALID_CODE && !rewrite
-                  ? typedQueryMetadataForm(def)
+                  ? typedQueryMetadataForm(def, message)
                   : undefined;
             if (!typed) {
                declarationFinding(code, q, message);

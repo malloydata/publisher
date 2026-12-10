@@ -207,6 +207,34 @@ describe("a query_metadata value that is not a string", () => {
       });
    });
 
+   it("names the property in effect on #(extract), at its own line, across notes and within one", async () => {
+      for (const [notes, line] of [
+         [
+            '#(extract) into="credible.orders" query_metadata.cost_center=42\n#(extract) query_metadata.cost_center="ok" query_metadata.dept=@true',
+            1,
+         ],
+         [
+            '#(extract) into="credible.orders" query_metadata.cost_center=42 query_metadata.cost_center="ok" query_metadata.dept=@true',
+            0,
+         ],
+      ] as const) {
+         const s = await scan(notes);
+         expect([
+            notes,
+            s.findings.map((f) => [f.code, f.line, f.message]),
+         ]).toEqual([
+            notes,
+            [
+               [
+                  "query-metadata-invalid",
+                  line,
+                  '#(extract) on orders: `query_metadata.dept` must be a plain name with a string value; write `query_metadata.dept="true"`',
+               ],
+            ],
+         ]);
+      }
+   });
+
    it("refuses a storage= declaration rewritten to an extract the same way", async () => {
       for (const note of [
          '#(materialize) storage="lake" query_metadata.cost_center=42',
