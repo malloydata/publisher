@@ -144,8 +144,10 @@ and what an agent is told can be tested, not only tables.
 
    It gives hermetic tests, the same test run against several implementations (`on="both"`), and
    a contract check of every binding against the shape
-   ([below](#declared-shapes-and-what-malloy-does-today)). The first phase gets there by a cruder route, the connection swap
-   ([3.2](#32-fixtures-the-hermetic-mechanism)); declared shapes (T3) are the target.
+   ([below](#declared-shapes-and-what-malloy-does-today)). The first phase gets there with
+   `conn.table()` handles: each fixture is a binding, compiled through the contract-backed
+   connection ([3.2](#32-fixtures-the-hermetic-mechanism)); declared shapes (T3) add an interface
+   the author writes.
 3. **One declaration, several checks.** A declared shape (a Malloy `type:`) is what the model
    compiles against, what fixtures are checked against, and what the warehouse relation is checked
    against.
@@ -261,9 +263,12 @@ the rows it returns, not the queries it sent.
 A fixture is a test-scope provider ([inputs](inputs.md#providers)):
 it is named for the handle it provides, `<connection>.<handle>`, and in a test run it comes before
 every other provider. It is never set on a request against a production environment. In T1, before
-declared shapes, the handle of a `conn.table('x')` source is its table path `x`, and a test run
-replaces each connection the package reads with a **fixture connection**: an in-process DuckDB
-connection of the same name whose tables are loaded from fixture files.
+declared shapes, the handle of a `conn.table('x')` source is its table path `x`. A test run
+loads the fixture files into a **fixture connection**, an in-process DuckDB connection, and binds
+each fixture's handle to its table there: the contract-backed connection answers the handle's
+schema with the fixture table's path and connection, so the compiled SQL reads the fixture
+([inputs §8](inputs.md#8-how-publisher-builds-it), and §9 item 22). Fixtures are all or nothing
+per tested source ([below](#32-fixtures-the-hermetic-mechanism)).
 
 ```
 tests/
@@ -328,24 +333,20 @@ revenue.test.malloy
 - **Extract readers.** A reader of an extract (`credible.table('orders')`) compiles to the extract's
   destination, so its fixture is named for the destination (`credible.orders.csv`).
 
-**The first phase needs no new Malloy syntax.** The swap happens at the connection layer: a source
-written `shop.table('orders')` compiles against whatever connection is registered as `shop`, so a
-DuckDB connection of that name holding an `orders` table stands in for the warehouse. Two limits come
-with it. Malloy then writes DuckDB SQL, so a warehouse-specific function or a `shop.sql(…)` source
-may not compile or may answer differently (the dbt roadmap's
-[connection swap and dialect fidelity](dbt-roadmap.md#limits)); and every compile under this form
-still reads the fixture tables' columns, so it is hermetic but does not prove the model against a
-declared shape. Declared shapes (T3) add that.
+**The first phase needs no new Malloy syntax.** A source written `shop.table('orders')` keeps its
+text; in a test run its handle `orders` is bound to the fixture table, and the source compiles
+against the version's stored contract through the contract-backed connection, so the fixture is
+checked against the same contract as the warehouse table (a mismatch is a `load-*` finding). This
+is injection, not a connection swap: each handle is bound on its own, within the all-or-nothing
+rule per tested source. One limit comes with it. The fixture connection is DuckDB, so Malloy writes
+DuckDB SQL for the source, and a warehouse-specific function or a `shop.sql(…)` source may not
+compile or may answer differently (the dbt roadmap's [dialect fidelity](dbt-roadmap.md#limits));
+rebinding across dialects is unprobed ([inputs](inputs.md#appendix-d-publisher-work-and-malloy-asks),
+I15).
 
-The connection swap is the stepping stone, not the target. It is closer to monkeypatching a global,
-or to a service locator, than to injection: the model still names a concrete relation, and the test
-replaces what that name resolves to everywhere at once. That works with no new syntax, but it
-replaces the whole connection rather than one source, so a test cannot put fixtures under `orders`
-and the warehouse under `customers`; it compiles against whatever columns the fixture files happen
-to have, so a fixture that drifts from the warehouse still passes; and nothing states what the model
-needs, so there is no interface to check either side against. The virtual form fixes all three: the
-model depends on the shape, each handle is bound on its own, and every binding, fixture or
-warehouse, is checked against the same shape.
+Declared shapes (T3) add what an inferred contract cannot: an interface the author writes and
+reviews, which both sides are checked against, and an offline compile. The literal virtual form
+(`conn.virtual('h')::T`) is needed only where a handle is not a table path.
 
 A fixture run reads no stored table: nothing is bound, so a `#(materialize)` source, a persisted
 view or query and a `#(rollup)` answer live over the fixtures. A stored table equals live by
@@ -410,10 +411,11 @@ reads the same code and has the same findings):
   `order_total` is reported as `column-unknown-key` on `orders.order_total` (probed), which is why
   row 1 writes no such tag.
 
-So the offline compile check, fixtures checked against a shape, and generated rows wait for the
-virtual form and the work the dbt roadmap lists for it (a policy for the experimental flag in
-generated files, merging handles into every `virtualMap` Publisher builds, the load worker's
-contract check, and the connection swap). The `conn.table()::T` form gives column pins sooner, with a
+So the offline compile check, fixtures checked against a declared shape, and generated rows wait
+for declared shapes; a fixture is already checked against the stored contract before then. Literal
+`virtual()` handles also wait on the work the dbt roadmap lists for them (a policy for the
+experimental flag in generated files, merging handles into every `virtualMap` Publisher builds, the
+load worker's contract check, and a fixture on another connection). The `conn.table()::T` form gives column pins sooner, with a
 warehouse at compile time.
 
 ### 3.3 Writing a test
@@ -908,9 +910,9 @@ The rest land later:
 Only T1's load checks on the route need the hosted scan; its fixture connection and runner do not,
 so T1b can ship as soon as the runner exists, without waiting on the scan. T1 and T2 alone reach
 parity with dbt's unit and data tests, and are hermetic over the
-`conn.table()` form, by the connection swap. T3 is what turns that swap into real injection: the
-model depends on a declared shape, each source's binding is chosen on its own, and each binding is
-checked against the shape. It also makes the compile offline and ties testing to the dbt binding.
+`conn.table()` form: each fixture is a binding, compiled through the contract-backed connection and
+checked against the stored contract. T3 adds a declared shape the model depends on, so each binding
+is checked against an interface the author wrote. It also makes the compile offline and ties testing to the dbt binding.
 The `#(test)` notes and fixture sets written in T1 carry over unchanged; the sources move to the
 virtual form, and a fixture set becomes what a handle is bound to instead of what a connection is
 replaced by.

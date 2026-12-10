@@ -578,10 +578,10 @@ environment binding of a handle the package's `#(dbt)` provides is a load error,
   with the shape at load, in the load worker
   ([inputs](inputs.md#4-the-binding-check)), or a drifted relation fails at query
   time instead.
-- **A connection swap in tests.** Fixtures live on the duckdb sandbox, while `shop` is a warehouse
-  connection, so a test compiles the model with `shop` mapped to a DuckDB connection, and Malloy
-  writes DuckDB SQL. Whether a model compiles unchanged under that swap is the dialect-fidelity
-  limit below.
+- **A fixture on another connection.** Fixtures live on the duckdb sandbox, while `shop` is a
+  warehouse connection, so a test maps the handle to a DuckDB table, and Malloy writes DuckDB SQL.
+  Whether a model compiles unchanged across that change of dialect is the dialect-fidelity limit
+  below, and unprobed ([inputs](inputs.md#appendix-d-publisher-work-and-malloy-asks), I15).
 
 Binding by `unique_id` is Publisher's mapping, from handle to relation, not Malloy's; Malloy only
 needs the handle to be an opaque string, which it is (the probe used `model.jaffle_shop.orders`).
@@ -835,8 +835,9 @@ example does not.
 
 **Later:** S10 (its own design item, and the precondition for per-version isolation), then S12
 (eject to dbt), and SV3. `malloy-pub test`'s fixture and data runs (the testing design's T1 and
-T2) are hermetic over plain `conn.table()` sources, by swapping the connection, and wait on nothing
-here. Only literal `virtual()` handles, in the offline compile against
+T2) are hermetic over plain `conn.table()` sources: a fixture is a binding for the handle, compiled
+through the contract-backed connection ([inputs](inputs.md#the-resolution-order)). A fixture of
+another dialect than the source's depends on the dialect-rebind probe, inputs' I15. Only literal `virtual()` handles, in the offline compile against
 [declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and in the testing
 design's T3, wait on the [`virtual_source` assumption](#the-virtual_source-assumption), which also
 bears on S10.
