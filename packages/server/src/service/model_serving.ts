@@ -787,7 +787,10 @@ export class ModelServing {
     * What `request` runs, or the 400 naming its stray or missing field,
     * counted as a rejected query.
     */
-   private targetOf(request: QueryRequest, startTime: number): QueryTarget {
+   targetOf(
+      request: QueryRequest,
+      startTime: number = performance.now(),
+   ): QueryTarget {
       try {
          return queryTargetOf(request);
       } catch (error) {

@@ -3575,8 +3575,9 @@ export class Model {
       request: QueryRequest,
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
-      // A malformed request is refused before any target is read from it.
-      const target = queryTargetOf(request);
+      // A malformed request is refused, and counted as rejected, before any
+      // target is read from it.
+      const target = this.serving.targetOf(request);
       // A call of an extract's view target answers from its stored copy,
       // never live (extracts/extract_reroot_query.ts). A refusal naming the
       // target waits for the boundary and the gates, so a caller they deny
