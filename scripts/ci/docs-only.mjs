@@ -12,10 +12,14 @@
 // read by tests (the skills bundle, the scaffolder's templates), so it always
 // runs them.
 
-/** Markdown a spec reads or a generator writes: a change to one runs the suites. */
+/**
+ * Markdown a spec reads or a generator writes: a change to one runs the suites.
+ * checked-docs.spec.ts fails when a spec reads one that is missing here.
+ */
 export const CHECKED_DOCS = new Set([
   "README.md", // create-malloy-package pinned_command.spec.ts
   "docs/annotation-reference.md", // annotation_reference.spec.ts
+  "docs/api-overview.md", // errors_mapping.snapshot.spec.ts
   "docs/configuration.md", // settings/reference.spec.ts
   "docs/extracts.md", // extracts_contract.spec.ts
   "docs/materialization.md", // dialect_evidence.spec.ts

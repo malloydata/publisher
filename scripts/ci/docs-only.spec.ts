@@ -26,6 +26,7 @@ describe("isDocPath", () => {
     "README.md",
     "docs/configuration.md",
     "docs/annotation-reference.md",
+    "docs/api-overview.md",
     "docs/extracts.md",
     "docs/materialization.md",
     // Markdown that ships or that tests read.
@@ -56,6 +57,12 @@ describe("isDocsOnly", () => {
 
   it("is false when any file is not documentation", () => {
     expect(isDocsOnly("M\tdocs/deployment.md\nM\tpackages/server/src/server.ts\n")).toBe(false);
+  });
+
+  it("is false for an edit to a doc a spec reads", () => {
+    // errors_mapping.snapshot.spec.ts checks the reason table in it.
+    expect(isDocsOnly("M\tdocs/api-overview.md\n")).toBe(false);
+    expect(isDocsOnly("M\tdocs/deployment.md\nM\tdocs/api-overview.md\n")).toBe(false);
   });
 
   it("is false for a deleted doc, which docLinks.spec.ts may still name", () => {

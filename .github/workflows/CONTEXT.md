@@ -162,7 +162,8 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   every file is `.coderabbit.yaml` or a Markdown file at the top level or under `docs/`,
   `changelog/`, `.changeset/` or `.github/`, added or modified. A deleted or renamed doc, Markdown
   under `skills/`, `packages/` or `examples/`, and the docs a spec reads (`CHECKED_DOCS`: the root
-  `README.md` and four under `docs/`) all run the suites. The diff is from the pull request's base
+  `README.md` and five under `docs/`) all run the suites. `scripts/ci/checked-docs.spec.ts` fails
+  when a spec reads a top-level or `docs/` Markdown file that `CHECKED_DOCS` leaves out. The diff is from the pull request's base
   (the merge's first parent, as the `Release` check reads it) or the queue's `base_sha`. In the
   queue that base is `main` or, when entries are queued ahead, the entry ahead, so the diff holds
   only this entry's changes. The skip relies on the queue's ALLGREEN grouping (the `main-2`
@@ -178,9 +179,10 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
   and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
   name, which any token with `checks: write` could post. Each workflow names only jobs that test:
-  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting` and `Docker smoke test`, and
-  `app-playwright.yml` the shards. `npx test`, `bun-direct test` and the two gates also pass on the
-  skip path, so they prove nothing for reuse.
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `Docker smoke test`,
+  `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
+  `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
+  `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
 
 When it skips:
 
@@ -207,7 +209,8 @@ an unfetchable head, no run of the workflow at the head, a job missing or not gr
 closed. A push to `main` always runs
 everything. Another workflow behind a required check reuses the gate the same way, naming the jobs
 that test in the action's `checks` input. A new required check needs the same treatment, and
-a new spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`.
+a new spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`
+(`checked-docs.spec.ts` fails until it does).
 
 The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
 queued ahead and the PR itself, before it merges. So every workflow behind a required check
