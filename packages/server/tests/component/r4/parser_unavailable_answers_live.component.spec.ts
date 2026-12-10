@@ -10,7 +10,8 @@
  * caller. With the parser loaded, the same query answers from the rollup.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { PackageLoadPool } from "../../../src/package_load/package_load_pool";
 import { setMalloyParserModuleForTest } from "../../../src/service/malloy_adapter/parse_tree";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
@@ -49,6 +50,7 @@ function servedBy(o: Outcome | undefined): string {
 for (const parser of ["loaded", "unavailable"] as const) {
    describe(`a rollup read through an include, with Malloy's parser ${parser}`, () => {
       let restore: () => void;
+      let shipped: ReturnType<typeof spyOn> | undefined;
       let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
       let fixture: LoadedFixture | undefined;
       let live: Outcome | undefined;
@@ -60,6 +62,20 @@ for (const parser of ["loaded", "unavailable"] as const) {
             setMalloyParserModuleForTest(() => {
                throw new Error("Cannot find module './lang/run-malloy-parser'");
             });
+            // The load worker reads each file's parents with the same
+            // parser, so it ships none either.
+            const load = PackageLoadPool.prototype.loadPackage;
+            shipped = spyOn(
+               PackageLoadPool.prototype,
+               "loadPackage",
+            ).mockImplementation(async function (
+               this: PackageLoadPool,
+               ...args: Parameters<PackageLoadPool["loadPackage"]>
+            ) {
+               const outcome = await load.apply(this, args);
+               for (const m of outcome.models) delete m.declaredParents;
+               return outcome;
+            });
          }
          await freshLoadPool();
          loader = await loadFixture(FILES);
@@ -70,6 +86,7 @@ for (const parser of ["loaded", "unavailable"] as const) {
 
       afterAll(async () => {
          setMalloyParserModuleForTest();
+         shipped?.mockRestore();
          await fixture?.dispose();
          await loader?.dispose().catch(() => {});
          restore?.();

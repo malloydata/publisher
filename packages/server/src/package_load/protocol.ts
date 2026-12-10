@@ -38,6 +38,7 @@
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type { PhysicalTableRead } from "../service/physical_table_reads";
+import type { DeclaredParentsWire } from "../service/malloy_adapter/declared_parents";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -123,8 +124,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * `LoadPackageResult.refused`.
  *
  * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: `SerializedModel.declaredParents`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 18;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -383,6 +386,15 @@ export interface SerializedModel {
     * not compile.
     */
    physicalTableReads?: PhysicalTableRead[];
+   /**
+    * The parent each source the model file declares names
+    * (`<name> is <base> extend { … }`), read from the file's parse tree here
+    * so the main thread never parses a model file for it
+    * (service/malloy_adapter/declared_parents.ts). Absent when the model did
+    * not compile or the reader could not read the file: the main thread then
+    * reads it from the text.
+    */
+   declaredParents?: DeclaredParentsWire;
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";

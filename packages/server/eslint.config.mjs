@@ -238,9 +238,11 @@ const TEXT_MAY_IMPORT = (m) =>
    m === "service/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
    m === "service/malloy_lexer_core" ||
-   // Malloy's own parse tree of a file, shared with the extract scan: where
+   // Malloy's own parse tree of a file, shared with the extract scan, and the
+   // declared-parent reader over it, shared with the load worker: where
    // text/declared_parent.ts reads a declaration's parent.
    m === "service/malloy_adapter/parse_tree" ||
+   m === "service/malloy_adapter/declared_parents" ||
    // The one sourceID reader, a leaf that imports nothing.
    m === "service/source_id";
 // What the read walkers lean on besides domain/ and governance/ir: the
@@ -304,7 +306,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, malloy_adapter/parse_tree.ts and source_id.ts",
+         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, malloy_adapter/parse_tree.ts, malloy_adapter/declared_parents.ts and source_id.ts",
    },
    {
       id: "R11",

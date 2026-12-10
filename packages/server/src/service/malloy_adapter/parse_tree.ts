@@ -4,7 +4,7 @@
 /**
  * One Malloy file's parse tree, as Malloy's own translator parses it: its
  * tokens, its tree, and how to read both. The extract scan and the
- * declared-parent reader (materialization/text/declared_parent.ts) read files
+ * declared-parent reader (malloy_adapter/declared_parents.ts) read files
  * through it, so there is one parser setup.
  *
  * Malloy has no public parse-only API, so this is the one adapter that reads

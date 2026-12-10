@@ -21,6 +21,7 @@ import { recordServedCopyOutcome } from "../materialization_metrics";
 import type { QueryServingHost } from "./query_serving";
 import { makeLegs, PersistedQueryServe } from "./materialization/serve/leg";
 import { SourceMap } from "./materialization/text/source_map";
+import { recordDeclaredParents } from "./malloy_adapter/declared_parents";
 import {
    ModelServing,
    settledCompileError,
@@ -1186,6 +1187,9 @@ export class Model {
          | undefined;
       model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
       model.physicalReads = data.physicalTableReads;
+      if (modelDef && data.declaredParents) {
+         recordDeclaredParents(modelDef, data.declaredParents);
+      }
       return model;
    }
 

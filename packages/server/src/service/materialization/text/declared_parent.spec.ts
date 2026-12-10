@@ -9,13 +9,14 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { malloyRuleNames, parseFile } from "../../malloy_adapter/parse_tree";
 import {
    DECLARED_PARENT_RULES,
    DECLARED_PARENT_TOKENS,
-   declaredParentID,
-   declaredParentOf,
-} from "./declared_parent";
+   declaredParentsWire,
+   recordDeclaredParents,
+} from "../../malloy_adapter/declared_parents";
+import { malloyRuleNames, parseFile } from "../../malloy_adapter/parse_tree";
+import { declaredParentID, declaredParentOf } from "./declared_parent";
 import { testFileURL, testSourceID } from "../../../test_helpers/test_file_url";
 
 const URL_ = testFileURL("pkg", "m.malloy");
@@ -104,5 +105,43 @@ describe("declaredParentID", () => {
    it("resolves nothing in another file's compile, which may hold a namesake", () => {
       const other = { ...model, modelID: testFileURL("pkg", "index.malloy") };
       expect(declaredParentID(`a14@${URL_}`, text, [other])).toBeUndefined();
+   });
+
+   it("reads the parent the load worker recorded on the declaring model, not the file's text", () => {
+      const recorded = { ...model };
+      recordDeclaredParents(recorded, declaredParentsWire(TEXT, URL_)!);
+      // No text: the main thread has nothing to parse, and needs nothing.
+      const noText = () => undefined;
+      expect(declaredParentID(`a14@${URL_}`, noText, [recorded])).toEqual({
+         name: "t",
+         hop: "include",
+         arguments: false,
+         sourceID: trips,
+      });
+      // What the worker recorded is the answer: a file it read no parent
+      // in is not parsed again on the main thread.
+      const none = { ...model };
+      recordDeclaredParents(none, []);
+      expect(declaredParentID(`a14@${URL_}`, text, [none])).toBeUndefined();
+      // Without a record, no text reads no parent, as before.
+      expect(declaredParentID(`a14@${URL_}`, noText, [model])).toBeUndefined();
+   });
+
+   it("ships each declaration's parent, a duplicate as none, and nothing for text that does not parse", () => {
+      const wire = new Map(
+         declaredParentsWire(
+            "source: a is b extend { }\nsource: c is d\nsource: c is e",
+            URL_,
+         ),
+      );
+      expect(wire.get("a")).toEqual({
+         name: "b",
+         hop: "extend",
+         arguments: false,
+      });
+      expect(wire.get("c")).toBeNull();
+      expect(
+         declaredParentsWire("source: a is base include {", URL_),
+      ).toBeUndefined();
    });
 });
