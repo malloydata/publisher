@@ -75,13 +75,16 @@ jobs:
       - id: gate
         uses: ./.github/actions/test-gate
         with:
-          # The jobs that test. `npx test`, `bun-direct test` and the
-          # `Platform: (ubuntu-latest)` gate also pass on the skip path, so they
-          # prove nothing for reuse and are not named.
+          # The jobs that test. In a run that tested, `npx test` and
+          # `bun-direct test` are runtime_test, so they are named too. The
+          # `Platform: (ubuntu-latest)` gate also passes on the skip path, so it
+          # proves nothing for reuse and is not named.
           checks: |
             Typecheck
             Lint and check formatting
             Docker smoke test
+            npx test
+            bun-direct test
             Cross Platform Tests / Linux: server component (1/3)
             Cross Platform Tests / Linux: server component (2/3)
             Cross Platform Tests / Linux: server component (3/3)

@@ -6,8 +6,10 @@
 # scripts/ci/test-gate.mjs: a documentation-only change skips on a pull request
 # and in the merge queue; in the merge queue only, a commit whose content is
 # exactly the queued pull request's head reuses this workflow's newest
-# `pull_request` run at that head, when every named job passed in it. Any event but `pull_request` and `merge_group` runs
-# everything, and so does anything the script cannot resolve.
+# `pull_request` run at that head, when that run tested the head's own tree
+# (its "Tested the head's own tree" step succeeded) and every named job passed
+# in it. Any event but `pull_request` and `merge_group` runs everything, and so
+# does anything the script cannot resolve.
 #
 # The scripts run as the target branch has them (the merge's first parent on a
 # pull request, `main` in the queue), never as the change under review or an
@@ -84,17 +86,21 @@ runs:
             exit 0
             ;;
         esac
-        # Run the gate as the base has it, never as the change under review has
-        # it: a pull request that edits the gate cannot use the edit to skip its
-        # own tests. A base without the gate runs everything.
+        # Run the gate as gate_rev has it (the target branch), never as the
+        # change under review or an entry queued ahead has it: an edit to the
+        # gate cannot skip its own tests. A gate_rev without the gate, or one
+        # that cannot be read, runs everything.
         gate="$RUNNER_TEMP/test-gate"
         mkdir -p "$gate"
         # An empty revision would make `git show :path` read the index, the
         # change's own copy.
-        if [ -z "$base" ] || [ -z "$gate_rev" ] ||
-           ! git show "$gate_rev:scripts/ci/test-gate.mjs" > "$gate/test-gate.mjs" 2>/dev/null ||
+        if [ -z "$base" ] || [ -z "$gate_rev" ]; then
+          printf 'skip=false\nreason=%s\n' "no base or gate_rev for $EVENT; everything runs" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if ! git show "$gate_rev:scripts/ci/test-gate.mjs" > "$gate/test-gate.mjs" 2>/dev/null ||
            ! git show "$gate_rev:scripts/ci/docs-only.mjs" > "$gate/docs-only.mjs" 2>/dev/null; then
-          printf 'skip=false\nreason=%s\n' "the base has no test gate yet; everything runs" >> "$GITHUB_OUTPUT"
+          printf 'skip=false\nreason=%s\n' "no test gate at gate_rev $gate_rev (not fetched, or it has none yet); everything runs" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         PR_BASE="$base" node "$gate/test-gate.mjs"

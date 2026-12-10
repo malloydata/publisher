@@ -20,8 +20,10 @@
 //   are read through the Actions API, not from check runs by name, which any
 //   token with `checks: write` could post.
 //
-// The action runs this file as the base has it, not as the change under review
-// has it, so an edit to it takes effect only once it has merged.
+// The action runs this file as the target branch has it (its `gate_rev`: the
+// merge's first parent on a pull request, `main` itself in the queue), not as
+// the change under review or an entry queued ahead has it, so an edit to it
+// takes effect only once it has merged.
 //
 // Anything it cannot resolve (no pull request number, a head it cannot fetch,
 // no run of this workflow at the head, a job that is missing or not green, an
