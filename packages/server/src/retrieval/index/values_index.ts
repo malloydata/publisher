@@ -202,7 +202,8 @@ export interface IndexValueRequest {
    packageName: string;
    modelPath: string;
    source: string;
-   dimension: string;
+   /** The dimension's name, or its path through a join (`["species", "species_name"]`). */
+   dimension: string | readonly string[];
    /** Most values to read; one more is asked for to learn whether there are more. */
    limit: number;
    timeoutMs: number;
@@ -739,7 +740,9 @@ function readable(
    packageName: string | undefined,
 ): { ok: true } | { ok: false; reason: string } {
    if (!node.indexed) return { ok: false, reason: "not tagged #(index)" };
-   if (node.joinPath) return { ok: false, reason: "a field of a join" };
+   // A joined copy (`joinPath`) is read through the source that holds it, so
+   // only that source's gate decides: the joined source's own gate does not
+   // fire on a query that enters through a join (docs/authorize.md).
    const owner = catalog.sources.get(node.sourceKey);
    const unlisted = owner?.partitionKey
       ?.map((p) => p.given)
@@ -911,7 +914,12 @@ export async function buildValueIndex(args: {
                   packageName: args.read!.packageName,
                   modelPath: node.modelPaths[0],
                   source: node.source,
-                  dimension: node.name,
+                  dimension: node.joinPath
+                     ? [
+                          ...node.joinPath.split("."),
+                          node.name.slice(node.joinPath.length + 1),
+                       ]
+                     : node.name,
                   limit: args.cap,
                   timeoutMs: VALUE_READ_TIMEOUT_MS,
                   ...(givens ? { givens } : {}),
