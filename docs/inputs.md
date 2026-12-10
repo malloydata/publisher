@@ -12,7 +12,7 @@ between a test, a dev environment and production. This is dependency injection, 
 adapters: depend on an abstraction, and supply the concrete thing at the boundary.
 
 **A word on "binding".** In this page "binding" is prose only: the act of resolving an injection
-point to a relation. No code, route or event uses the word. Publisher's `Binding` type and
+point to a relation. No code, route or event this page introduces uses the word. Publisher's `Binding` type and
 [materialization](materialization.md)'s "bound table" already own it, and mean a stored table
 serving a materialized source. What a package version reads is its **inputs**, and the read that
 lists them is `…/inputs` ([one read](#7-one-read)).
@@ -78,8 +78,9 @@ sits on the query that produces it.
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request |
 | **Identity default** | nothing | the handle, read as a table path | last resort only | nobody: it applies by rule |
 
-**Handle rules.** A handle is unique per connection within its scope. Handles that begin with the
-prefix Publisher reserves for served copies are reserved at every step: an author's handle with that
+**Handle rules.** A handle is unique per connection within its scope. This design introduces a
+reserved prefix for served copies (on main, a served copy's handle is a bare content digest), and
+handles that begin with it are reserved at every step: an author's handle with that
 prefix is refused, and a served copy's handle never goes through the resolution order. An extract
 handle is one identifier: `into="credible.shop.orders"` is not an extract target, because a
 schema-qualified name reads the database's own schema.
@@ -216,17 +217,17 @@ Decided:
 2. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
    column hints, from Malloy types alone, so the table is created in the declared types from the
    first run, and a field declared `string` lands as a string. The mapping: `number` to `double`,
-   `string` to `text`, `boolean` to `bool`, `date` to `date`, `timestamp` to `timestamp`,
-   `timestamptz` to `timestamp with time zone`, and the integer and decimal kinds once Malloy has
+   `string` to `text`, `boolean` to `bool`, `date` to `date`, `timestamp` to `timestamp` with the
+   `timezone` hint false, `timestamptz` to `timestamp` with the `timezone` hint true (dlt's
+   default), and the integer and decimal kinds once Malloy has
    them. Two guards: the sync sets dlt's schema contract to
    `data_type: "freeze"`, so a value that does not fit a hinted column fails the run rather than
-   landing in a variant column (`amount__v_text`); and the check before commit still runs, for a
+   landing in a variant column (`created_at__v_text`); and the check before commit still runs, for a
    declared column the source never sent and for nullability. Hinting only where dlt's own type is
    wider was rejected, because the table's types would then depend on the first batch.
 3. **Cross-package references are on ice.** No reader resolves another package's provider, so no
    resolution step and no spelling exists for one. A contracts package shared across packages waits
    with them.
-
 4. **No `#(column) type=` until Malloy declares number kinds.** Malloy's `type:` and casts are
    logical (`number`), so a physical-type tag would be a Publisher side channel standing in for
    Malloy. `#(column)` keeps only `compare=`, and `type=` stays `column-unknown-key`, as it is
@@ -238,8 +239,8 @@ Decided:
 5. **In a type an ingest lands, integer ids and exact money amounts are declared `string`** until
    then: an integer id that may exceed 2^53, and a money amount that must stay exact. With the
    column hints above, they land as strings. (A type over a relation another provider made must
-   match that relation's columns; this rule is for tables an ingest creates.) A string loses nothing for an id, which is compared and joined, never added, and a
-   silently wrong id or amount is the worst kind of wrong answer. The cost: when Malloy is fixed,
+   match that relation's columns; this rule is for tables an ingest creates.) A string loses
+   nothing for an id, which is compared and joined, never added, and a silently wrong id or amount is the worst kind of wrong answer. The cost: when Malloy is fixed,
    switching back is a column-type change, so the table needs a rebuild or a migration; until then
    a join to an integer id needs a cast, and arithmetic on an amount needs one too.
 

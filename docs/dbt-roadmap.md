@@ -149,7 +149,7 @@ so, a hosted control plane.
 | SCD2 snapshots                                                                      | The incremental machinery (watermark ledger, stable physical naming, transactional in-place advance, retry discipline) is most of the write path. But the shipped modes can't hold history (`merge` overwrites the prior value; a no-key refresh replaces the range it re-reads), and the cache lifecycle discards accumulated observations. The lifecycle footing exists: stored tables keyed by content address, an ownership mark on every database table a build writes, and a reclaim that never drops a table at an author's `name=` (outside `scope: "version"`) and lists every table it keeps                                                                                                                                                                                                                                                                    | Open · a write path and lifecycle exemptions         |
 | Staging query shapes (`UNION ALL`, correlated date explosion, non-linear pipelines) | `connection.sql()` sources are already persistable, so staging SQL can be lifted verbatim                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Open · bridged; closed only by language work         |
 | Feature-flag DAG pruning, dispatch hooks, templating                                | Givens cover value substitution; per-tenant variance requires an external build step today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Open · package variants                              |
-| Macros and packages (reuse across projects and tenants)                             | npm-style package dependencies for Malloy packages are being scoped; override sources (a package declares a typed default (a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests)), and a consumer rebinds it) follow; expression-level macros are language work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Open · package dependencies and override sources     |
+| Macros and packages (reuse across projects and tenants)                             | npm-style package dependencies for Malloy packages and override sources (a package declares a typed default (a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests)), and a consumer rebinds it) are on ice with every cross-package reference ([variance](#variance-per-tenant-compilation)); expression-level macros are language work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Open · package dependencies and override sources     |
 
 The remaining gap is four things: governance (tests, contracts, seeds), state (SCD2), staging
 expressiveness, and variance. That is why the decomposition guide keeps staging, snapshots and tests
@@ -618,7 +618,7 @@ off a list.
 ##! experimental.virtual_source
 type: OrdersT is {
   order_id :: string,
-  amount :: number,
+  amount :: string,
   status :: string,
   created_at :: timestamp
 }
@@ -638,12 +638,13 @@ see.
 columns and Malloy types to dlt as column hints, so the table is created in the declared types from
 the first run; a field the type declares `string` lands as a string. The mapping is `number` to
 `double`, `string` to `text`, `boolean` to `bool`, `date` to `date`, `timestamp` to `timestamp`
-and `timestamptz` to `timestamp with time zone`, with the integer and decimal kinds once Malloy has
+with the `timezone` hint false, and `timestamptz` to `timestamp` with the `timezone` hint true
+(dlt's default), with the integer and decimal kinds once Malloy has
 them ([inputs](inputs.md#9-decided-and-open), item 2). There is no `#(column) type=`. Two guards keep the hints honest:
 
 - **A type mismatch stops the run.** The sync sets dlt's schema contract to `data_type: "freeze"`,
   so a value that does not fit a hinted column fails the run, instead of dlt creating a variant
-  column beside it (`amount__v_text`).
+  column beside it (`created_at__v_text`).
 - **The check before commit still runs.** It catches what hints cannot: a declared column the
   source never sent, and nullability.
 
@@ -653,7 +654,7 @@ first batch.
 **Ingest, integer ids and money** (decided). The load refuses a field declared `number` over a
 bigint, which `number` cannot hold exactly ([inputs](inputs.md#5-one-contract-check-one-code-family)).
 Until Malloy carries integers and decimals exactly, an integer id that may exceed 2^53, and a
-money amount that must stay exact, are declared `string`, as `order_id` is above, and with the
+money amount that must stay exact, are declared `string`, as `order_id` and `amount` are above, and with the
 column hints they land as strings (this is for tables an ingest creates; a dbt relation's
 columns are dbt's). A string loses nothing for an id, which is compared and joined,
 never added, and a silently wrong id or amount is the worst kind of wrong answer. The cost: switching back once Malloy is fixed is a column-type
