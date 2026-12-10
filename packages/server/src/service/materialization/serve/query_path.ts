@@ -787,6 +787,14 @@ function databaseRollupDecisions(
                   undefined,
                   declinedOf(own),
                );
+            } else if (
+               rollupDecision.code === "rollup_access_unproven" &&
+               rollupDecision.members !== undefined
+            ) {
+               // Governance refused the one rollup that answered (its own
+               // member decline, above); another was never tried, so it
+               // is not named, as when that rollup's answer is used.
+               continue;
             } else {
                skip(
                   t,

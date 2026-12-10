@@ -22,6 +22,7 @@ import {
    type ServedCopyTable,
 } from "./query_path";
 import { sourceChain } from "../text/source_map";
+import { type RoutedAnswer, unprovenAnswer } from "./leg";
 
 /**
  * The report with every `origin`, and each candidate's name, set aside: the
@@ -732,6 +733,47 @@ describe("buildQueryPath", () => {
          outcome: "skipped",
          reason: "MISSING_FIELD",
       });
+   });
+
+   it("names only the rollup governance could not prove ACCESS_UNPROVEN, never a fresh rollup the leg did not try", () => {
+      // Two fresh rollups of `orders`; the leg answered from the first, and
+      // governance refused that answer while it allowed live's.
+      const byRegion = planned("orders_by_region", "rollup");
+      const byDay = planned("orders_by_day", "rollup");
+      const rollupOf = (name: string) => ({
+         rollupSourceName: name,
+         baseSourceName: "orders",
+         baseSourceID: "orders@file:///m.malloy",
+         variant: true,
+      });
+      const live = unprovenAnswer({
+         leg: "rollup",
+         considered: [{ kind: "rollup", outcome: "used" }],
+         answer: { rollupMember: "orders_by_region" },
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      } as unknown as RoutedAnswer);
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([byRegion, byDay], {
+               id_orders_by_region: "r_t",
+               id_orders_by_day: "d_t",
+            }),
+            rollups: [rollupOf("orders_by_region"), rollupOf("orders_by_day")],
+            considered: live.considered,
+         }),
+      );
+      expect(report.servedBy).toEqual({ kind: "live" });
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_orders_by_region",
+            kind: "rollup",
+            outcome: "skipped",
+            reason: "ACCESS_UNPROVEN",
+            declineCode: "rollup_access_unproven",
+         },
+      ]);
    });
 
    it("reports a run-time served copy failure without its error text", () => {
