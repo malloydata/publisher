@@ -2599,7 +2599,7 @@ export class DuckDBStreamStalledError extends ServiceUnavailableError {
       return "duckdb_stream_stalled";
    }
 
-   readonly retryAfterSeconds = 1;
+   readonly retryAfterSeconds = 5;
 
    constructor(stalledMs: number, options?: ErrorOptions) {
       super(

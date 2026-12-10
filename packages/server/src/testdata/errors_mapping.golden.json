@@ -4743,7 +4743,7 @@
         "reason": "DUCKDB_STREAM_STALLED"
       },
       "headers": {
-        "Retry-After": "1"
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []

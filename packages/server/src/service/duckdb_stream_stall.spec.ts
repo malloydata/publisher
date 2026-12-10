@@ -15,7 +15,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { DuckDBStreamStalledError, errorMapping, errorReason } from "../errors";
+import {
+   DuckDBStreamStalledError,
+   errorReason,
+   internalErrorToHttpError,
+} from "../errors";
 import { classifyBuildError } from "./materialization/run/build_failure_class";
 import { handleOf } from "../test_helpers/duckdb_fatal_fake";
 import { installSettings } from "../test_helpers/settings_env";
@@ -62,6 +66,33 @@ function holdFirstFetch(
       return result;
    };
    return { interrupts: () => interrupts };
+}
+
+/** Make every fetch of the next stream `connection` opens take `ms` before it fetches. */
+function slowEveryFetch(
+   connection: DuckDBConnection,
+   ms: number,
+): { interrupts: () => number; fetches: () => number } {
+   const native = handleOf(connection) as unknown as Native;
+   const { stream, interrupt } = native;
+   let interrupts = 0;
+   let fetches = 0;
+   native.interrupt = () => {
+      interrupts++;
+      interrupt.call(native);
+   };
+   native.stream = async (sql) => {
+      native.stream = stream;
+      const result = await stream.call(native, sql);
+      const fetchChunk = result.fetchChunk.bind(result);
+      result.fetchChunk = async () => {
+         fetches++;
+         await new Promise((r) => setTimeout(r, ms));
+         return fetchChunk();
+      };
+      return result;
+   };
+   return { interrupts: () => interrupts, fetches: () => fetches };
 }
 
 async function drain(connection: DuckDBConnection, sql: string) {
@@ -138,6 +169,19 @@ describe("a DuckDB stream whose fetch stalls", () => {
       expect(probe.interrupts()).toBe(0);
    });
 
+   it("times each fetch on its own, so a slow stream that keeps returning rows runs past the bound", async () => {
+      withStallMs("400");
+      const probe = slowEveryFetch(connection, 150);
+      const started = Date.now();
+      // Five chunks of 2048 rows and the empty end: six fetches of 150 ms.
+      expect(await drain(connection, "SELECT i FROM range(10240) r(i)")).toBe(
+         10240,
+      );
+      expect(Date.now() - started).toBeGreaterThan(400);
+      expect(probe.fetches()).toBeGreaterThan(3);
+      expect(probe.interrupts()).toBe(0);
+   });
+
    it("is off at 0", async () => {
       withStallMs("0");
       const probe = holdFirstFetch(connection, { ms: 300 });
@@ -149,8 +193,10 @@ describe("a DuckDB stream whose fetch stalls", () => {
 
    it("answers a 503 DUCKDB_STREAM_STALLED with Retry-After, which a build retries", () => {
       const error = new DuckDBStreamStalledError(600_000);
-      const mapping = errorMapping(error);
-      expect(mapping.status).toBe(503);
+      const answer = internalErrorToHttpError(error, { log: false });
+      expect(answer.status).toBe(503);
+      expect(answer.headers).toEqual({ "Retry-After": "5" });
+      expect(answer.json.reason).toBe("DUCKDB_STREAM_STALLED");
       expect(errorReason(error)).toBe("DUCKDB_STREAM_STALLED");
       expect(classifyBuildError(error)).toBe(true);
       expect(error.message).toBe(

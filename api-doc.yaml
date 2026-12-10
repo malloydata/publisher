@@ -12002,7 +12002,7 @@ components:
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
 
-            DUCKDB_STREAM_STALLED, on a 503 with `Retry-After: 1`, means a
+            DUCKDB_STREAM_STALLED, on a 503 with `Retry-After: 5`, means a
             DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`,
             so its statement was interrupted and its connection serves the
             next one. The query is fine; retry it.
