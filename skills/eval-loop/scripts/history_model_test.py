@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Tests for history_model.py's SQL, run in the DuckDB CLI over rows
+record.py writes. Most of the model's tests live in record_test.py, beside
+the verbs that write the rows."""
+import contextlib
+import io
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import history_model  # noqa: E402
+import record  # noqa: E402
+
+
+class CandidateStatus(unittest.TestCase):
+    def test_a_reopened_candidates_last_activity_is_its_reopening(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        cid, wf = "t_2612040721_c1", "t_2612040721"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf,
+                                                "target": "t", "kind": "quality", "title": "x"}])
+            for i, (ev, day) in enumerate([("open", "01"), ("rejected", "02"), ("reopened", "03")]):
+                record.write(d, "candidate_event", f"{cid}_{i}", [{
+                    "candidate_id": cid, "workflow_run_id": wf, "target": "t",
+                    "at": f"2026-12-{day}T09:00:00+00:00", "event": ev, "reason": ""}])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, "t")["candidate_status"]
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
+                            f"select status, strftime(last_event_at::timestamptz at time zone 'UTC', '%d') "
+                            f"from ({body})"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # It reads as open again, and was last active when it was reopened.
+        self.assertEqual(r.stdout.strip(), "open,03")
+
+
+if __name__ == "__main__":
+    unittest.main()

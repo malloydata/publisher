@@ -346,7 +346,7 @@ CANDIDATE_STATUS = """with ro as (
     -- a reopened candidate is read from the events after its last reopening
     -- (and its `open`), so it reads as open until it is decided again
     ce as (
-      select e.* from ({candidate_event}) e left join ro using (candidate_id)
+      select e.*, ro.reopened_at from ({candidate_event}) e left join ro using (candidate_id)
       where e.event <> 'reopened' and (ro.reopened_at is null or e."at" >= ro.reopened_at or e.event = 'open')),
     ev as (
       select candidate_id,
@@ -360,7 +360,8 @@ CANDIDATE_STATUS = """with ro as (
         max(nullif(pr_url, '')) as pr_url,
         arg_max(nullif(version, ''), "at") filter (where nullif(version, '') is not null) as version,
         arg_max(nullif(reason, ''), "at") filter (where event = 'rejected') as rejected_because,
-        max("at") as last_event_at
+        -- the reopening is activity too, though its row is not read above
+        greatest(max("at"), coalesce(max(reopened_at), max("at"))) as last_event_at
       from ce group by candidate_id),
     -- the questions a candidate screened on `focus` answered: its effect is
     -- counted on those alone, on the base and with it, so both sides are the
