@@ -9,10 +9,17 @@
  * persisted query shares its base's table.
  *
  * Malloy issue: malloydata/malloy#3324.
- * When this fails (Malloy reports a non-persistable `#@ persist`, or lets a
- * host turn native persistence off for one compile), delete
- * `materialization/text/persist_blanking.ts` and the blanked-overlay plumbing
- * in `generated_files.ts`.
+ * When Malloy only starts reporting the ignored annotation (the `log` or
+ * `unbuildable` below changes), update this pin and delete nothing: Publisher
+ * blanks the author's `#@` lines so that Malloy's native persistence does not
+ * substitute stored tables inside the compiles Publisher generates, which a
+ * warning does not change. Delete `materialization/text/persist_blanking.ts`
+ * and the blanked-overlay plumbing in `generated_files.ts` only when Malloy
+ * offers a per-compile switch that turns native persistence off, and every
+ * compile that blanks today uses it: every caller of `GeneratedFiles.blanked`
+ * (the persisted-view, persist and rollup compiles, the rollup and
+ * declaring-file serve variants, and extract binding). The last test pins the
+ * substitution that blanking prevents.
  */
 
 import {
@@ -27,6 +34,18 @@ import { testFileURL } from "../test_helpers/test_file_url";
 const conn = new DuckDBConnection("duckdb", ":memory:");
 afterAll(() => conn.close());
 
+function runtimeOver(model: string): Runtime {
+   return new Runtime({
+      urlReader: new InMemoryURLReader(
+         new Map([[testFileURL("m.malloy"), model]]),
+      ),
+      connections: new FixedConnectionMap(
+         new Map([["duckdb", conn]]),
+         "duckdb",
+      ),
+   });
+}
+
 async function plan(base: string) {
    const model = `##! experimental.persistence
 source: base is ${base}
@@ -37,15 +56,7 @@ source: q is base -> { group_by: n }
 #@ persist name=q_ext
 source: q2 is q extend { where: n > 0 }
 `;
-   const runtime = new Runtime({
-      urlReader: new InMemoryURLReader(
-         new Map([[testFileURL("m.malloy"), model]]),
-      ),
-      connections: new FixedConnectionMap(
-         new Map([["duckdb", conn]]),
-         "duckdb",
-      ),
-   });
+   const runtime = runtimeOver(model);
    const loaded = await runtime
       .loadModel(new URL(testFileURL("m.malloy")))
       .getModel();
@@ -78,5 +89,26 @@ describe("F3: #@ persist on a table-shaped source", () => {
          log: [],
          unbuildable: [],
       });
+   });
+
+   it("substitutes a built table for a persisted source when the manifest has one", async () => {
+      const runtime = runtimeOver(`##! experimental.persistence
+#@ persist name=q
+source: q is duckdb.sql("select 1 as n") -> { group_by: n }
+`);
+      const materializer = runtime.loadModel(new URL(testFileURL("m.malloy")));
+      const targets = await runtime.getBuildTargets(
+         await materializer.getModel(),
+      );
+      const [target] = targets.connections.flatMap((c) => c.targets);
+      const sql = await materializer
+         .loadQuery("run: q -> { group_by: n }")
+         .getSQL({
+            buildManifest: {
+               entries: { [target.buildId]: { tableName: "built_q" } },
+               strict: false,
+            },
+         });
+      expect(sql).toContain("built_q");
    });
 });
