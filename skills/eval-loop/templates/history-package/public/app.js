@@ -16,7 +16,8 @@
 //   #/latency             the rules; the workload; latency over time with every change of tables; each change's
 //                         forecast and measured result; where the time goes; targets by source; the traffic
 //                                                             -> measurement, query, candidate
-//   Reached by links: #/runs (every run), #/candidates (every candidate), #/glossary (the words).
+//   Reached by links: #/runs (every run), #/candidates (every candidate), #/glossary (the words), and the two
+//   "How it works" pages, #/life-of-a-question and #/life-of-a-stored-table, each filled with an example from the rows.
 //   Old addresses still open: #/set and #/questions open Quality; #/use and #/domains open Latency.
 //   #/run/<id>            one run: what search found, its story, timeline, checks, candidates, measurements, flips
 //   #/measurement/<id>    one eval run or replay: rates per split, every answer or query, issues
@@ -36,7 +37,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
-  aimedAtLine, repeatedRound } from './words.js'
+  aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -476,30 +477,33 @@ function qualityTrend(body, rows, cands, edits = []) {
     format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality', edits)),
     tip: (x) => [cap(qualityPointWhat(x, planted.has(x.workflow_run_id))), ...qualityPointCounts(x)] })
 }
-// Latency over time. The two lines are the served model: each replay that is not part of a candidate's test, and the
-// confirm of a kept candidate, which is what is served after it. A candidate's test is drawn as dots beside them, not
-// as a step in the line: its replay with the tables (a lone dot, when it was not kept) and the published model
-// replayed on the same server beside it (a hollow dot).
-function latencyTrend(body, rows, cands) {
-  const pts = arr(rows).filter(usable)
-  if (!pts.length) return put(body, state(NO_REPLAY))
-  const lat = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
-  const keptConfirm = new Set(lat.filter(isKept).map((c) => c.confirm_run_id).filter(Boolean))
-  const tried = new Set(lat.filter((c) => !isKept(c)).map((c) => c.confirm_run_id).filter(Boolean))
-  const beside = new Set(lat.map((c) => c.side_baseline_run_id).filter(Boolean))
-  const served = (x) => keptConfirm.has(x.run_id) || (!tried.has(x.run_id) && !beside.has(x.run_id))
-  const only = (test, f) => (x) => (test(x) ? f(x) : null)
-  const role = (x) => (beside.has(x.run_id) ? 'the published model, replayed beside a candidate on the same server' : tried.has(x.run_id) ? 'a candidate’s tables, not kept' : keptConfirm.has(x.run_id) ? 'the served model, with the kept tables' : 'the served model')
-  trendChart(body, pts, { value: only(served, (x) => x.p50_ms), name: 'Typical query', also: { name: 'Slowest 5%', value: only(served, (x) => x.p95_ms) }, format: secs,
-    page: (x) => ['measurement', x.run_id], what: 'replay', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'latency')),
-    extra: [
-      { name: 'Without the candidate, typical', value: only((x) => beside.has(x.run_id), (x) => x.p50_ms), color: '--accent', line: false, hollow: true, r: 4, tip: false, gaps: false },
-      { name: 'Without the candidate, slowest 5%', value: only((x) => beside.has(x.run_id), (x) => x.p95_ms), color: '--text-soft', line: false, hollow: true, r: 4, tip: false, gaps: false },
-      { name: 'Candidate not kept, typical', value: only((x) => tried.has(x.run_id), (x) => x.p50_ms), color: '--accent', line: false, r: 4, tip: false, gaps: false },
-      { name: 'Candidate not kept, slowest 5%', value: only((x) => tried.has(x.run_id), (x) => x.p95_ms), color: '--text-soft', line: false, r: 4, tip: false, gaps: false }],
-    key: [['Typical query', 'the blue line: half the queries finish within this time', 'accent'], ['Slowest 5%', 'the grey line: one query in twenty takes this long or longer', 'soft'],
-      ...(beside.size ? [['Hollow dot', 'the published model replayed beside a candidate, on the same server', 'hollow']] : []), ...(tried.size ? [['Lone dot', 'a candidate’s tables that were not kept', 'dot']] : [])],
-    tip: (x) => [cap(role(x)), `Typical query ${secs(x.p50_ms)}`, `Slowest 5% ${secs(x.p95_ms)}`, x.queries ? `${plural(x.queries, 'query', 'queries')} timed` : null].filter(Boolean) })
+// Latency, one before-and-after pair per candidate, oldest first. Only a pair is a fair comparison: the published
+// model and the candidate's tables, replayed on the same server, one after the other. A line between replays of an
+// unchanged model would draw an improvement that never happened, so there is none. A replay no pair holds (an
+// overnight baseline, say) is a note under the pairs, with its times, and is compared with nothing.
+function pairChart(body, cands, pairRows, replays) {
+  const { list, waiting } = latencyPairs(cands, pairRows)
+  const alone = unpairedReplays(replays, cands)
+  if (!list.length) put(body, state(waiting ? `${plural(waiting, 'candidate')} tried, and no replay with its tables yet. A pair appears once a candidate’s tables are built and replayed beside the published model.` : NO_REPLAY))
+  else {
+    const top = (k) => Math.max(1, ...list.flatMap((p) => [p.before[k], p.after[k]]).filter((v) => v != null))
+    const max = { p50: top('p50'), p95: top('p95') }
+    const bar1 = (v, m, cls) => h('span', { class: `pbar pbar--${cls}`, 'aria-hidden': 'true' }, h('i', { style: { width: `${v == null ? 0 : Math.max(1, (v / m) * 100)}%` } }))
+    const row = (p, name, k) => h('a', { class: 'lpair__row', href: store.linkTo('candidate', p.id), 'aria-label': `${name}: before ${secs(p.before[k])}, after ${secs(p.after[k])}` },
+      h('span', { class: 'lpair__name', text: name }), h('span', { class: 'lpair__bars' }, bar1(p.before[k], max[k], 'before'), bar1(p.after[k], max[k], 'after')),
+      h('span', { class: 'lpair__nums', text: `${secs(p.before[k]) ?? 'not recorded'} → ${secs(p.after[k]) ?? 'not recorded'}` }))
+    put(body, h('p', { class: 'trend-key' }, h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--soft' }), h('strong', { text: 'Before' }), ': the published model, replayed on the same server'),
+      h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--accent' }), h('strong', { text: 'After' }), ': with the candidate’s tables'),
+      h('span', { class: 'trend-key__item', text: 'Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer. Click a pair to open its candidate.' })),
+    h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
+      h('p', { class: 'lpair__head' }, h('span', { class: 'lpair__at', text: when(p.at) }), link('candidate', p.id, p.title), ' ', tone(p.label, p.kept ? 'good' : 'bad')),
+      p.reason ? h('p', { class: 'lpair__why', text: cap(p.reason) }) : null,
+      p.sameServer ? null : h('p', { class: 'missing', text: baselineLine('earlier') }),
+      row(p, 'Typical query', 'p50'), row(p, 'Slowest 5%', 'p95')))),
+    waiting ? h('p', { class: 'missing', text: `${plural(waiting, 'more candidate')} ${waiting === 1 ? 'has' : 'have'} no replay with its tables yet.` }) : null)
+  }
+  if (alone.length) put(body, h('p', { class: 'missing' }, 'Measured on its own, not beside a candidate: ', alone.map((m, i) => [i ? '; ' : '', link('measurement', m.run_id, measurementName(m.run_id)), `, typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}`]),
+    '. It ran in a server session of its own, so it is compared with nothing here: the same model can run faster or slower in another session.'))
 }
 const more2 = (page, text) => h('p', { class: 'lead2__say' }, link(page, null, text))
 
@@ -546,17 +550,17 @@ function overview() {
         qualityTrend(body, rows, cands, edits)
         const last = trendPoints(rows, cands).at(-1)
         put(body, last && last.passed < last.scored ? more2('quality', `${whyNotTitle(last.scored)}: each question it missed, and who owns the fix`) : null,
-          more2('quality', 'See every question, measurement and candidate on the Quality page'))
+          more2('quality', 'See every question, measurement and candidate on the Quality page'), more2(LIFE_OF_A_QUESTION, 'How it works: the life of a question'))
       },
     }),
     block({
-      kicker: 'Latency', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.trafficSources, Q.latency, Q.candidates, Q.allEdits],
-      what: 'How fast the package answers the queries people ran. Each point is one replay of those queries. The typical query is the time half the queries finish within. The slowest 5% is the time one query in twenty takes or exceeds. A latency candidate is a set of faster tables the loop tried; each is a marked line, labelled with whether it was kept. Hover a point or a line for what it is, and click it to open it.',
-      draw: ([src, rows, cands, edits], body) => {
+      kicker: 'Latency', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.trafficSources, Q.latency, Q.candidates, Q.allEdits, Q.allPairs],
+      what: 'How fast the package answers the queries people ran. A latency candidate is a set of faster tables the loop tried. Each one is shown as a pair: the queries replayed without its tables, then with them, on the same server. The typical query is the time half the queries finish within. The slowest 5% is the time one query in twenty takes or exceeds.',
+      draw: ([src, rows, cands, edits, pairs], body) => {
         kickerTo(body, 'latency')
         put(body, loopFacts(measuredOnLatency(trafficOf(src, [])), latencyLead(rows, cands, true), keptLatencyWords(editOf(edits, newestKept(cands, 'latency')))))
-        latencyTrend(body, rows, cands)
-        put(body, more2('latency', 'See the queries, every replay and every candidate on the Latency page'))
+        pairChart(body, cands, pairs, rows)
+        put(body, more2('latency', 'See the queries, every replay and every candidate on the Latency page'), more2(LIFE_OF_A_TABLE, 'How it works: the life of a stored table'))
       },
     }),
     needsPerson('Needs a person', ['quality', 'latency', 'both']),
@@ -592,7 +596,7 @@ function candidateCards(kind) {
 // ---- Quality: measuring and improving ----
 const QUALITY_TIMELINE = 'Every measurement and candidate'
 function qualityPage() {
-  return [pageHead('Quality', 'How often the agent answers this package’s questions right, and what was changed to make that happen more often.'), glossaryLink(),
+  return [pageHead('Quality', 'How often the agent answers this package’s questions right, and what was changed to make that happen more often.'), glossaryLink(), howLink(LIFE_OF_A_QUESTION, 'How it works: the life of a question'),
     blocks(
       block({
         kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents],
@@ -690,7 +694,7 @@ function qualityPage() {
 // What the database did for a replay: its time, and its bytes when the database reported them.
 const bytesSentence = (t) => (t.bytes_recorded ? `The database read ${bytes(t.bytes_weighted)} for a day of the workload.` : '')
 function latencyPage() {
-  return [pageHead('Latency', 'How fast this package answers the queries people run, and what was changed to make it faster.'), glossaryLink(),
+  return [pageHead('Latency', 'How fast this package answers the queries people run, and what was changed to make it faster.'), glossaryLink(), howLink(LIFE_OF_A_TABLE, 'How it works: the life of a stored table'),
     blocks(
       block({
         kicker: '1. What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.latestTimings, Q.trafficSources, Q.windows],
@@ -749,11 +753,11 @@ function latencyPage() {
         },
       }),
       block({
-        kicker: '2. The score over time', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates],
-        what: 'Each point is one replay of the workload. A query the workload runs ten times counts ten times. Each candidate (a set of faster tables) is marked on the chart and listed below in time order.',
+        kicker: '2. Before and after each candidate', span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.latency, Q.candidates, Q.allPairs],
+        what: 'Each candidate (a set of faster tables) as a pair: the workload replayed without its tables, then with them, on the same server. A query the workload runs ten times counts ten times. Every replay and candidate is listed below in time order.',
         headline: ([rows, cands]) => latencyLead(rows, cands) || NO_REPLAY,
-        draw: ([rows, cands], body) => {
-          latencyTrend(body, rows, cands)
+        draw: ([rows, cands, pairs], body) => {
+          pairChart(body, cands, pairs, rows)
           const reps = arr(rows)
           const t = reps.filter(usable).at(-1)
           if (t) {
@@ -788,6 +792,272 @@ function latencyPage() {
       needsPerson('4. Needs a person', ['latency', 'both']),
     )]
 }
+// ---- How it works: the life of a question, and the life of a stored table ----
+// Two pages a person reads once, to learn what the loop does. The steps are the same for every package; the example
+// under each step is read from this package's own record, so it is always a real question or a real table.
+const LIFE_OF_A_QUESTION = 'life-of-a-question'
+const LIFE_OF_A_TABLE = 'life-of-a-stored-table'
+const howLink = (page, text) => h('p', { class: 'built' }, link(page, null, text))
+// The two diagrams, boxes and arrows on white, kept here rather than as files: every file under the skill is listed
+// in its get_skill reply, and that reply is at its size limit. The same SVGs are the slides' diagrams.
+const FIGURES = {
+  'life-of-a-question': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-labelledby="t d">
+<title id="t">Life of a question</title><desc id="d">A question goes to the agent, which sends search targets to get_context. get_context searches the model's docs and names and returns sources with their fields. The agent runs a query, and the answer is judged against a verified key. The loop records each answer, diagnoses failures, edits the model as a candidate, and keeps the edit only if the keep rule passes.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3b3a36"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2563eb"/></marker></defs>
+<rect width="1600" height="900" fill="#ffffff"/>
+<style>text{font-family:Helvetica,Arial,sans-serif;fill:#21201c}.h{font-size:46px;font-weight:700}.k{font-size:22px;font-weight:700;fill:#5a5852;letter-spacing:2px}.b{font-size:25px}.n{font-size:22px;font-weight:700;fill:#2563eb}.l{font-size:24px;fill:#2563eb;font-weight:700}</style>
+<text class="h" x="800.0" y="72" text-anchor="middle">Life of a question</text>
+<text class="k" x="800.0" y="145" text-anchor="middle">ONE QUESTION</text>
+<text class="k" x="800.0" y="590" text-anchor="middle">HOW THE LOOP IMPROVES IT</text>
+<rect x="19.5" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="33.5" y="195">1</text>
+<text class="b" x="132.5" y="250.0" text-anchor="middle">A person</text>
+<text class="b" x="132.5" y="280.0" text-anchor="middle">asks a</text>
+<text class="b" x="132.5" y="310.0" text-anchor="middle">question</text>
+<rect x="286.5" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="300.5" y="195">2</text>
+<text class="b" x="399.5" y="235.0" text-anchor="middle">The agent</text>
+<text class="b" x="399.5" y="265.0" text-anchor="middle">sends one</text>
+<text class="b" x="399.5" y="295.0" text-anchor="middle">search target</text>
+<text class="b" x="399.5" y="325.0" text-anchor="middle">per concept</text>
+<line x1="248.5" y1="260.0" x2="281.5" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="553.5" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="567.5" y="195">3</text>
+<text class="b" x="666.5" y="250.0" text-anchor="middle">get_context</text>
+<text class="b" x="666.5" y="280.0" text-anchor="middle">searches the</text>
+<text class="b" x="666.5" y="310.0" text-anchor="middle">docs and names</text>
+<line x1="515.5" y1="260.0" x2="548.5" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="820.5" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="834.5" y="195">4</text>
+<text class="b" x="933.5" y="250.0" text-anchor="middle">It returns</text>
+<text class="b" x="933.5" y="280.0" text-anchor="middle">sources, with</text>
+<text class="b" x="933.5" y="310.0" text-anchor="middle">their fields</text>
+<line x1="782.5" y1="260.0" x2="815.5" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="1087.5" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="1101.5" y="195">5</text>
+<text class="b" x="1200.5" y="250.0" text-anchor="middle">The agent runs</text>
+<text class="b" x="1200.5" y="280.0" text-anchor="middle">a query with</text>
+<text class="b" x="1200.5" y="310.0" text-anchor="middle">execute_query</text>
+<line x1="1049.5" y1="260.0" x2="1082.5" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="1354.5" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="1368.5" y="195">6</text>
+<text class="b" x="1467.5" y="235.0" text-anchor="middle">The answer</text>
+<text class="b" x="1467.5" y="265.0" text-anchor="middle">is judged</text>
+<text class="b" x="1467.5" y="295.0" text-anchor="middle">against a</text>
+<text class="b" x="1467.5" y="325.0" text-anchor="middle">verified key</text>
+<line x1="1316.5" y1="260.0" x2="1349.5" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="110.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="124.0" y="640">A</text>
+<text class="b" x="260.0" y="695.0" text-anchor="middle">Record searches,</text>
+<text class="b" x="260.0" y="725.0" text-anchor="middle">results, query</text>
+<text class="b" x="260.0" y="755.0" text-anchor="middle">and verdict</text>
+<rect x="470.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="484.0" y="640">B</text>
+<text class="b" x="620.0" y="695.0" text-anchor="middle">Diagnose</text>
+<text class="b" x="620.0" y="725.0" text-anchor="middle">failures, group</text>
+<text class="b" x="620.0" y="755.0" text-anchor="middle">them by cause</text>
+<line x1="413.0" y1="705.0" x2="465.0" y2="705.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="830.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="844.0" y="640">C</text>
+<text class="b" x="980.0" y="695.0" text-anchor="middle">A candidate</text>
+<text class="b" x="980.0" y="725.0" text-anchor="middle">edits the model</text>
+<text class="b" x="980.0" y="755.0" text-anchor="middle">(a pull request)</text>
+<line x1="773.0" y1="705.0" x2="825.0" y2="705.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="1190.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="1204.0" y="640">D</text>
+<text class="b" x="1340.0" y="695.0" text-anchor="middle">The keep rule</text>
+<text class="b" x="1340.0" y="725.0" text-anchor="middle">compares before</text>
+<text class="b" x="1340.0" y="755.0" text-anchor="middle">and after</text>
+<line x1="1133.0" y1="705.0" x2="1185.0" y2="705.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<path d="M1467.5 355 V485 H260.0 V605" fill="none" stroke="#3b3a36" stroke-width="3" stroke-dasharray="10 8" marker-end="url(#a)"/>
+<path d="M1490.0 705.0 H1570 V410 H666.5 V360" fill="none" stroke="#2563eb" stroke-width="3" marker-end="url(#b)"/>
+<text class="l" x="684.5" y="396">Kept: the next search reads the better docs</text>
+</svg>`,
+  'life-of-a-stored-table': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-labelledby="t d">
+<title id="t">Life of a stored table</title><desc id="d">An annotation asks for a stored table. Publisher plans and builds it. A query that matches it is answered from the table, and any other query runs live. The table is rebuilt to stay fresh, and every row filter must be provable. The loop measures the workload from the logs, simulates sets of tables, builds the best one, replays the workload with and without it on the same server, and keeps it only if every answer is unchanged.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3b3a36"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2563eb"/></marker></defs>
+<rect width="1600" height="900" fill="#ffffff"/>
+<style>text{font-family:Helvetica,Arial,sans-serif;fill:#21201c}.h{font-size:46px;font-weight:700}.k{font-size:22px;font-weight:700;fill:#5a5852;letter-spacing:2px}.b{font-size:25px}.n{font-size:22px;font-weight:700;fill:#2563eb}.l{font-size:24px;fill:#2563eb;font-weight:700}</style>
+<text class="h" x="800.0" y="72" text-anchor="middle">Life of a stored table</text>
+<text class="k" x="800.0" y="145" text-anchor="middle">ONE TABLE</text>
+<text class="k" x="800.0" y="590" text-anchor="middle">HOW THE LOOP IMPROVES IT</text>
+<rect x="153.0" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="167.0" y="195">1</text>
+<text class="b" x="266.0" y="250.0" text-anchor="middle">An annotation</text>
+<text class="b" x="266.0" y="280.0" text-anchor="middle">asks for a</text>
+<text class="b" x="266.0" y="310.0" text-anchor="middle">stored table</text>
+<rect x="420.0" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="434.0" y="195">2</text>
+<text class="b" x="533.0" y="250.0" text-anchor="middle">Publisher</text>
+<text class="b" x="533.0" y="280.0" text-anchor="middle">plans the build,</text>
+<text class="b" x="533.0" y="310.0" text-anchor="middle">then builds it</text>
+<line x1="382.0" y1="260.0" x2="415.0" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="687.0" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="701.0" y="195">3</text>
+<text class="b" x="800.0" y="235.0" text-anchor="middle">A matching</text>
+<text class="b" x="800.0" y="265.0" text-anchor="middle">query reads</text>
+<text class="b" x="800.0" y="295.0" text-anchor="middle">the table; others</text>
+<text class="b" x="800.0" y="325.0" text-anchor="middle">run live</text>
+<line x1="649.0" y1="260.0" x2="682.0" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="954.0" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="968.0" y="195">4</text>
+<text class="b" x="1067.0" y="265.0" text-anchor="middle">It is rebuilt</text>
+<text class="b" x="1067.0" y="295.0" text-anchor="middle">to stay fresh</text>
+<line x1="916.0" y1="260.0" x2="949.0" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="1221.0" y="165" width="226" height="190" rx="14" fill="#eef3fd" stroke="#2563eb" stroke-width="3"/>
+<text class="n" x="1235.0" y="195">5</text>
+<text class="b" x="1334.0" y="250.0" text-anchor="middle">Every row</text>
+<text class="b" x="1334.0" y="280.0" text-anchor="middle">filter must</text>
+<text class="b" x="1334.0" y="310.0" text-anchor="middle">be provable</text>
+<line x1="1183.0" y1="260.0" x2="1216.0" y2="260.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="110.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="124.0" y="640">A</text>
+<text class="b" x="260.0" y="695.0" text-anchor="middle">Measure the</text>
+<text class="b" x="260.0" y="725.0" text-anchor="middle">workload</text>
+<text class="b" x="260.0" y="755.0" text-anchor="middle">from the logs</text>
+<rect x="470.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="484.0" y="640">B</text>
+<text class="b" x="620.0" y="710.0" text-anchor="middle">Simulate sets</text>
+<text class="b" x="620.0" y="740.0" text-anchor="middle">of tables</text>
+<line x1="413.0" y1="705.0" x2="465.0" y2="705.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="830.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="844.0" y="640">C</text>
+<text class="b" x="980.0" y="680.0" text-anchor="middle">Build the best;</text>
+<text class="b" x="980.0" y="710.0" text-anchor="middle">replay with and</text>
+<text class="b" x="980.0" y="740.0" text-anchor="middle">without it on</text>
+<text class="b" x="980.0" y="770.0" text-anchor="middle">the same server</text>
+<line x1="773.0" y1="705.0" x2="825.0" y2="705.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<rect x="1190.0" y="610" width="300" height="190" rx="14" fill="#f4f3ef" stroke="#6b6963" stroke-width="3"/>
+<text class="n" x="1204.0" y="640">D</text>
+<text class="b" x="1340.0" y="695.0" text-anchor="middle">Keep it only if</text>
+<text class="b" x="1340.0" y="725.0" text-anchor="middle">every answer</text>
+<text class="b" x="1340.0" y="755.0" text-anchor="middle">is unchanged</text>
+<line x1="1133.0" y1="705.0" x2="1185.0" y2="705.0" stroke="#3b3a36" stroke-width="3" marker-end="url(#a)"/>
+<path d="M1334.0 355 V485 H260.0 V605" fill="none" stroke="#3b3a36" stroke-width="3" stroke-dasharray="10 8" marker-end="url(#a)"/>
+<path d="M1490.0 705.0 H1570 V410 H266.0 V360" fill="none" stroke="#2563eb" stroke-width="3" marker-end="url(#b)"/>
+<text class="l" x="284.0" y="396">Kept: the annotations ship with the model</text>
+</svg>`,
+}
+const figure = (name, alt) => h('figure', { class: 'explainer__figure' }, h('img', { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(FIGURES[name])}`, alt }))
+const step = (n, say, ...example) => h('li', { class: 'life__step' }, h('p', { class: 'life__say' }, h('strong', { text: `${n}. ` }), say), example.flat().filter(Boolean).length ? h('div', { class: 'life__example' }, example) : null)
+const codeBlock = (text) => h('pre', { class: 'life__code', text: String(text ?? '').trim() || '(not recorded)' })
+const labelled = (label, ...kids) => h('div', { class: 'life__pair' }, h('p', { class: 'life__label', text: label }), kids)
+const asList = (items) => h('ul', { class: 'story' }, items.map((t) => h('li', {}, t)))
+
+/** What each search target brought back, best first: the names search returned, the ones the key needs marked. */
+function searchedFor(targets, hits) {
+  const ts = arr(targets).filter((t) => t.search_text || t.target_type)
+  if (!ts.length) return missing('No search target was recorded for this answer.')
+  return asList(ts.map((t) => {
+    const got = arr(hits).filter((x) => x.seq === t.seq && x.target_index === t.target_index).sort((x, y) => x.source_rank - y.source_rank || x.entity_rank_in_target - y.entity_rank_in_target)
+    const names = got.slice(0, 5).map((x, i) => [i ? ', ' : '', isTrue(x.is_required) ? h('strong', { text: entityName(x.entity_id) }) : entityName(x.entity_id)])
+    return [`${t.target_type || 'any'}: “${t.search_text || '(every one of the type)'}” → `, got.length ? names : 'nothing came back', got.length > 5 ? `, and ${got.length - 5} more` : '']
+  }))
+}
+function questionLifePage() {
+  return [pageHead('Life of a question', 'How it works: one question, from a person to a verdict, and how the loop makes the next answer better. The example comes from this package’s own record.'),
+    figure('life-of-a-question', 'A question goes to the agent, which sends search targets to get_context; get_context searches the model’s docs and names and returns sources with their fields; the agent runs a query with execute_query; the answer is judged against a verified key. The loop records each step, diagnoses failures, edits the model, and keeps the edit only if the keep rule passes.'),
+    blocks(block({
+      kicker: 'How it works', span: 12, period: false, allowEmpty: true, reserve: 600, headline: null, queries: () => [Q.candidates, Q.allEdits],
+      what: 'The six steps every question goes through, with a real question from this package under each: a target question of the newest kept quality candidate, answered once before it and once with it.',
+      draw: ([cands, edits], body) => {
+        const c = newestKept(cands, 'quality')
+        const steps = h('ol', { class: 'life' })
+        const loop = h('div')
+        put(body, steps, h('h3', { class: 'life__head', text: 'How the loop improves it' }), loop)
+        const draw = (ex = {}) => {
+          const { q, before, after, b = {}, a = {}, doc = { removed: [], added: [] }, mode } = ex
+          const bothTargets = (k) => [before ? labelled('Before the change', searchedFor(b.targets, b.hits)) : null, after ? labelled('With the change', searchedFor(a.targets, a.hits)) : null][k]
+          steps.replaceChildren(
+            step(1, 'A person asks a question.', q ? h('p', { class: 'life__quote' }, '“', link('question', q.qid, q.question || questionText(q.qid)), '”') : null),
+            step(2, ['The agent breaks it into the measures and dimensions it needs. It sends one search target per concept to ', h('code', { text: 'get_context' }), '.'], bothTargets(0), bothTargets(1)),
+            step(3, [h('code', { text: 'get_context' }), ' searches the model’s ', h('code', { text: '#(doc)' }), ' text and the names of its sources and fields. With no embedding API key set, it matches words. With one set, it also matches by meaning, and a reranker orders the results.'], mode !== undefined ? h('p', { text: retrievalWords(mode) }) : null),
+            step(4, 'It returns the matching sources, with their measures and dimensions. Names in bold are ones the answer’s key needs.',
+              doc.removed.length || doc.added.length ? [doc.removed.map((d) => labelled('The doc search read before the change', h('blockquote', { class: 'life__doc', text: d }))), doc.added.map((d) => labelled('The doc it read with the change', h('blockquote', { class: 'life__doc', text: d })))] : null),
+            step(5, ['The agent writes a query and runs it with ', h('code', { text: 'execute_query' }), '.'], b.one ? labelled('Before the change', codeBlock(b.one.final_query)) : null, a.one ? labelled('With the change', codeBlock(a.one.final_query)) : null),
+            step(6, 'The answer is judged against a verified key: the right answer, found by two queries that agree.',
+              b.one ? labelled('Before the change', h('p', {}, h('strong', { text: cap(verdictWord(b.one.verdict)) }), b.one.judge_reason ? `. ${b.one.judge_reason}` : '', ' ', link('answer', before.key, 'Open this answer'), '.')) : null,
+              a.one ? labelled('With the change', h('p', {}, h('strong', { text: cap(verdictWord(a.one.verdict)) }), a.one.judge_reason ? `. ${a.one.judge_reason}` : '', ' ', link('answer', after.key, 'Open this answer'), '.')) : null))
+          const edit = editOf(edits, c)
+          loop.replaceChildren(h('ol', { class: 'life' },
+            step(1, 'Every question’s search phrases, search results, final query and verdict are recorded.', before && after ? h('p', {}, 'For this question: ', link('answer', before.key, 'the answer before'), ' and ', link('answer', after.key, 'the answer with the change'), '.') : null),
+            step(2, 'Failures are diagnosed and grouped by cause.', c ? h('p', {}, 'The diagnosis is on ', link('run', c.workflow_run_id, runName(c.workflow_run_id)), '.') : null),
+            step(3, 'A candidate edits the model. Here, that is its diff. In real use, it is a pull request a person reviews.', c ? [h('p', {}, link('candidate', c.candidate_id, c.title || candidateName(c.candidate_id))), edit ? editView(edit, c) : missing('Its change to the model’s files was not stored.')] : null),
+            step(4, 'The keep rule compares before and after, question by question. A candidate is kept only when the questions it targets pass more often, and no question that always passed starts to fail.', ex.evidence ? plainTable(ex.evidence, [{ label: 'Question', cell: (r) => link('question', r.qid, r.question || questionText(r.qid)) }, { label: 'Why it was checked', cell: (r) => ROLE_WORDS[r.role] || r.role },
+              { label: 'Failed before', cell: (r) => `${r.base_failed} of ${r.base_attempts}`, num: true }, { label: 'Failed with it', cell: (r) => `${r.candidate_failed} of ${r.candidate_attempts}`, num: true }]) : null)))
+        }
+        draw()
+        if (!c) return put(body, missing('No quality candidate has been kept yet, so there is no example. The steps are the same for every question.'))
+        Promise.all([kitQuery(Q.evidence(c.candidate_id)), kitQuery(Q.candidateRuns(c.candidate_id))]).then(([ev, runs]) => {
+          const q = exampleTarget(ev)
+          const evidence = arr(ev).filter((r) => r.is_target || r.regression)
+          if (!q) return draw({ evidence })
+          const doc = docChange(editOf(edits, c)?.diff)
+          return kitQuery(Q.questionAnswers(q.qid)).then((answers) => {
+            const { before, after } = beforeAfter(answers, runs)
+            const side = (x) => (x ? Promise.all([kitQuery(Q.searchTargets(x.key)), kitQuery(Q.searchHits(x.key)), kitQuery(Q.answer(x.key)), kitQuery(Q.toolCalls(x.key))]).then(([targets, hits, one, calls]) => ({ targets, hits, one: arr(one)[0], calls })) : Promise.resolve({}))
+            return Promise.all([side(before), side(after)]).then(([b, a]) => {
+              const call = [...arr(a.calls), ...arr(b.calls)].find((x) => x.tool === 'get_context' && x.retrieval_mode) || null
+              draw({ q, before, after, b, a, doc, evidence, mode: call ? call.retrieval_mode : null })
+            })
+          })
+        }).catch(() => put(body, missing('The example could not be read.')))
+      },
+    }))]
+}
+
+function tableLifePage() {
+  return [pageHead('Life of a stored table', 'How it works: how a stored table makes queries faster without changing an answer, and how the loop decides which tables to keep. The example comes from this package’s own record.'),
+    figure('life-of-a-stored-table', 'An annotation asks for a table; Publisher plans and builds it; a query that matches it is answered from the table and any other runs live; the table is rebuilt to stay fresh; every row filter must be provable. The loop measures the workload, simulates sets of tables, builds the best, replays with and without them on the same server, and keeps them only if every answer is unchanged.'),
+    blocks(block({
+      kicker: 'How it works', span: 12, period: false, allowEmpty: true, reserve: 600, headline: null, queries: () => [Q.candidates, Q.allEdits, Q.allPairs, Q.options, Q.latestTimings],
+      what: 'The five steps of a stored table, with this package’s newest kept set of tables under each, and a set that was not kept where it shows why.',
+      draw: ([cands, edits, pairs, opts, timings], body) => {
+        const lat = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
+        const c = newestKept(cands, 'latency') || lat.filter((x) => x.confirm_run_id).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
+        const notKept = lat.filter((x) => x.status === 'answers_changed').sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
+        const edit = editOf(edits, c)
+        const notes = tableAnnotations(edit?.diff)
+        const mine = arr(pairs).filter((p) => c && p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))
+        const steps = h('ol', { class: 'life' })
+        const loop = h('ol', { class: 'life' })
+        put(body, steps, h('h3', { class: 'life__head', text: 'How the loop improves it' }), loop)
+        const draw = (builds = []) => {
+          // Which table answered a query: each build names the queries its replay answered from it.
+          const tableName = new Map(arr(builds).flatMap((x) => { const w = builtTableWords(x, notes); return w.queries.map((q) => [q, w.what]) }))
+          const served = mine.filter((p) => p.candidate_table_id).sort((x, y) => (y.times_run ?? 0) - (x.times_run ?? 0))
+          const live = mine.filter((p) => !p.candidate_table_id && !p.candidate_error)
+          const refusal = notKept ? refusalLines(arr(pairs).filter((p) => p.candidate_id === notKept.candidate_id && (!notKept.confirm_run_id || p.candidate_run_id === notKept.confirm_run_id)))[0] : null
+          const fix = notKept && c && c.candidate_id !== notKept.candidate_id ? linesOnlyIn(edit?.diff, editOf(edits, notKept)?.diff) : []
+          const queryText = (p) => String(p.query_text || p.query_id).replace(/\s+/g, ' ').trim()
+          steps.replaceChildren(
+            step(1, [h('code', { text: '#(materialize)' }), ' on a source asks for a stored copy of it. ', h('code', { text: '#(rollup)' }), ' on a measure asks for a table of it already added up by a few fields.'],
+              notes.length ? asList(notes.map((n) => [h('code', { text: n.line }), ` on ${n.field ? `${n.source}.${n.field}` : n.source}, in ${n.file}`])) : c ? missing('Its change to the model’s files was not stored.') : null),
+            step(2, 'Publisher plans the build, then builds each table.', arr(builds).length ? plainTable(arr(builds).map((x) => ({ x, w: builtTableWords(x, notes) })), [{ label: 'Table', cell: (r) => r.w.what }, { label: 'Build time', cell: (r) => r.w.took, num: true }, { label: 'Rows', cell: (r) => r.w.rows, num: true }, { label: 'Size', cell: (r) => r.w.size, num: true }]) : null),
+            step(3, 'A query that matches a table is answered from it. Any other query runs live, against the database.', served.length ? [plainTable(served, [{ label: 'Query answered from a table', cell: (p) => link('query', p.query_id, queryText(p)) }, { label: 'Table', cell: (p) => tableName.get(p.query_id) || 'a stored table' },
+              { label: 'Runs a day', cell: (p) => p.times_run ?? '', num: true }, { label: 'Before → after', cell: (p) => secsChange(p.base_ms, p.candidate_ms) || '', num: true }]), h('p', { text: `${plural(live.length, 'other query', 'other queries')} ran live, as before.` })] : null),
+            step(4, 'Freshness: a stored table is as old as its last build.', c ? asList(freshnessWords(notes, builds)) : null),
+            step(5, 'Row filters must be provable. A table may answer a query only when Publisher can see, in the files the package publishes, every row filter (a where:) the source applies. When it cannot, it refuses the query rather than answer from a table that might hold other rows.',
+              notKept ? [h('p', {}, link('candidate', notKept.candidate_id, notKept.title || candidateName(notKept.candidate_id)), ' was not kept. ', refusal ? cap(refusal) : '')] : null,
+              fix.length ? [h('p', { text: 'The kept candidate built the same kind of tables and added these lines, which let Publisher see the filter:' }), codeBlock(fix.map((l) => l.text).join('\n'))] : null))
+          const opt = tablesOf(opts, c)
+          const scored = opt ? arr(opts).filter((o) => o.simulation_id === opt.simulation_id && o.option !== 'baseline') : []
+          const t = arr(timings)
+          loop.replaceChildren(
+            step(1, 'It measures the workload: the queries people ran, from the server’s logs.', t.length ? h('p', { text: workloadLine({ queries: t.length, runs: total(t, 'times_run') }) }) : null),
+            step(2, 'It simulates candidate sets of tables, and forecasts each one’s time.', opt ? h('p', {}, `${plural(scored.length, 'set', 'sets')} of tables scored; it chose `, link('option', opt.key, optionName(opt.key)), '.') : null),
+            step(3, 'It builds the best one.', arr(builds).length ? h('p', { text: `${plural(builds.length, 'table')} built, in ${secs(total(builds, 'build_ms'))} together.` }) : null),
+            step(4, 'It replays the workload with and without the tables, on the same server.', c && c.confirm_p50_ms != null ? [h('p', { text: `Typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}; slowest 5% ${secsChange(c.baseline_p95_ms, c.confirm_p95_ms)}.` }), h('p', { class: 'missing', text: baselineLine(c.baseline_basis) })] : null),
+            step(5, 'It keeps them only if every answer is unchanged.', c ? h('p', {}, link('candidate', c.candidate_id, c.title || candidateName(c.candidate_id)), ': ', tone(markWords(c), isKept(c) ? 'good' : 'bad'), '.') : null,
+              c && edit ? more('Its diff', editView(edit, c)) : null))
+        }
+        draw()
+        if (!c) return put(body, missing('No set of tables has been replayed yet, so there is no example. The steps are the same for every package.'))
+        kitQuery(Q.builtTables(c.candidate_id)).then((builds) => draw(builds), () => put(body, missing('Its built tables could not be read.')))
+      },
+    }))]
+}
+
 const glossaryLink = () => h('p', { class: 'built' }, link('glossary', null, 'What the words mean'))
 
 // ---- Runs ----
@@ -957,7 +1227,7 @@ function timelineRow(r, { why = null, inside = null } = {}) {
  */
 function timeline(rows, run, story) {
   const cands = new Map(arr(run?.candidates).filter((c) => c.candidate_id).map((c) => [c.candidate_id, c]))
-  const why = (r) => (r.what === 'candidate' && r.status === 'rejected' && cands.has(r.opens_id) ? rejectedWhy(cands.get(r.opens_id), candidateStory(r.opens_id, story), regressed).replace(/^Rejected: /, '').replace(/\.$/, '') : null)
+  const why = (r) => (r.what === 'candidate' && r.status === 'rejected' && cands.has(r.opens_id) ? rejectedWhy(cands.get(r.opens_id), candidateStory(r.opens_id, story), regressed).replace(/^Not kept: /, '').replace(/\.$/, '') : null)
   const unnamed = rows.filter((r) => isTrue(r.unnamed))
   const items = groupTries(rows.filter((r) => !isTrue(r.unnamed))).map((x) => {
     if (x.row) return timelineRow(x.row, { why: why(x.row) })
@@ -1030,7 +1300,7 @@ function helped(c) {
 // The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
 const ROLE_WORDS = { target: 'Target', unstable: 'Unstable target (an earlier keep rule)', regression: 'Regression', held: 'Held for repair', set_aside: 'Set aside: its question or key changed', other: 'Failed with the candidate' }
 const MOVED_WORDS = { gained: 'Gained', lost: 'Lost', same: 'Same' }
-const RESULT_WORDS = { kept: 'Kept', rejected: 'Rejected', more_runs: 'More runs needed', inconclusive: 'Inconclusive' }
+const RESULT_WORDS = { kept: 'Kept', rejected: 'Tried, not kept', more_runs: 'More runs needed', inconclusive: 'Inconclusive' }
 const regressed = (r) => `“${r.question || r.qid}” (passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} before, failed ${r.candidate_failed} of ${r.candidate_attempts} with it)`
 // Why a candidate ended as it did, in one sentence.
 function candidateWhy(c, st) {
@@ -1040,7 +1310,7 @@ function candidateWhy(c, st) {
   if (c.status === 'inconclusive') return 'Inconclusive: its targets passed more often with it, but had fewer tries than the keep rule needs.'
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
-  if (c.status === 'answers_changed') return 'Refused: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
+  if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest confirm replay settled nothing, so it is neither confirmed nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
   // Any other end (void, say) is said in the model's words, never as kept.
@@ -1056,7 +1326,7 @@ function candidatesPage() {
       cut: ([rows, , counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
       rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No candidate has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
-      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Rejected', test: is('rejected') },
+      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Tried, not kept', test: is('rejected') },
         { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
       columns: [...CANDIDATE_COLUMNS, { key: 'run', label: 'Run' }],
     }))]
@@ -1120,7 +1390,7 @@ function candidatePage(s) {
             part('Its life', h('ol', { class: 'timeline timeline--dated' }, rs[1].map((e) => h('li', {}, h('span', { class: 'timeline__at', text: when(e.at) }),
               h('span', { class: 'timeline__label' }, EVENT_WORDS[e.event] || e.event, e.event === 'predicted' && METRIC_WORDS[e.metric] && secsChange(e.before, e.after) ? h('span', { class: 'timeline__detail', text: ` · ${METRIC_WORDS[e.metric] || ''}${secsChange(e.before, e.after)} (${BASIS_WORDS[e.basis] || e.basis})` }) : null,
                 e.event === 'undecided' && e.undecided_words ? h('span', { class: 'timeline__detail', text: `: ${e.undecided_words}` }) : null,
-                e.event === 'rejected' ? h('span', { class: 'timeline__detail', text: ` · ${rejectedWhy(c, st, regressed).replace(/^Rejected[:;] /, '').replace(/\.$/, '')}` }) : null, e.pr_url ? [' · ', ext(e.pr_url, e.pr_url)] : null, e.version ? ` · version ${e.version}` : ''),
+                e.event === 'rejected' ? h('span', { class: 'timeline__detail', text: ` · ${rejectedWhy(c, st, regressed).replace(/^Not kept[:;] /, '').replace(/\.$/, '')}` }) : null, e.pr_url ? [' · ', ext(e.pr_url, e.pr_url)] : null, e.version ? ` · version ${e.version}` : ''),
               h('span', { class: 'timeline__status' }))), c.undecided ? h('li', {}, h('span', { class: 'timeline__at' }), h('span', { class: 'timeline__label', text: cap(candidateStatus(c)) }), h('span', { class: 'timeline__status' })) : null)))
         },
       }),
@@ -1194,8 +1464,8 @@ function runPlaces(w) {
 const hostWords = (t) => (!t.measured_host ? 'Not recorded' : isLocalHost(t.measured_host) ? `This machine${t.measured_environment ? ` (${t.measured_environment})` : ''}`
   : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
-const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Rejected', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
-  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Refused: the replay of the published version changed an answer',
+const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Tried, not kept', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
+  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Tried, not kept: an answer changed in the replay of the published version',
   undecided: 'Undecided by a replay of the published version' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.
@@ -1786,6 +2056,7 @@ function draw() {
       page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),
       // Reached by links, not tabs.
       page('runs', 'Runs', runsPage, { lists: 'run', hidden: true }), page('candidates', 'Candidates', candidatesPage, { lists: 'candidate', hidden: true }), page('glossary', 'What the words mean', glossaryPage, { hidden: true }),
+      page(LIFE_OF_A_QUESTION, 'Life of a question', questionLifePage, { hidden: true }), page(LIFE_OF_A_TABLE, 'Life of a stored table', tableLifePage, { hidden: true }),
       // The old pages' addresses, still linked from older replies: each opens the page that holds it now.
       page('set', 'Quality', qualityPage, { hidden: true }), page('questions', 'Quality', qualityPage, { hidden: true }), page('use', 'Latency', latencyPage, { hidden: true }), page('domains', 'Latency', latencyPage, { hidden: true }),
       page('run', 'Run', runPage, { entity: 'run' }), page('measurement', 'Measurement', measurementPage, { entity: 'measurement' }), page('answer', 'Answer', answerPage, { entity: 'answer' }),

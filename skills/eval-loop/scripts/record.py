@@ -207,12 +207,13 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
                 "retried": "failed once, then passed when it was run again",
-                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "rejected",
+                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept",
                 "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
-                "answers_changed": "refused: its confirm replay changed an answer",
-                "undecided": "undecided", "key_read": "void: an agent of its run read a held-out answer key"}
+                "answers_changed": "tried, not kept: an answer changed with its tables",
+                "undecided": "undecided",
+                "key_read": "not measured: the run was voided, because an agent of it read a held-out answer key"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
 # shows after the status: "stopped: the logs could not be read". A code that
 # is not here is stored too and shown with its underscores as spaces, so a
@@ -2661,8 +2662,9 @@ def priced_with(a):
 
 def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
     """One `build` row per table the replayed package had built, from its
-    newest materialization (publisher_rest.materialization_state). A table
-    that reported no build time is `unknown`, never `built`."""
+    newest materialization (publisher_rest.materialization_state), with its
+    rows and stored bytes when the build or a stats read of the table gave
+    them. A table that reported no build time is `unknown`, never `built`."""
     verdicts: dict[str, list[str]] = {}
     for v in mat.get("serveVerdicts") or []:
         verdicts.setdefault(str(v.get("source")), []).append(v.get("verdict"))
@@ -2679,7 +2681,10 @@ def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
             "candidate_id": cid or None, "source": b.get("source"), "kind": b.get("origin"),
             "table_id": b.get("tableId"), "physical_table": b.get("table"),
             "storage_destination": b.get("storage"), "ended_at": b.get("builtAt"),
+            # Rows and bytes stored: the build's own report, else the stats
+            # route's read of the built table (publisher_rest.table_size).
             "build_ms": b.get("buildMs"), "rows": b.get("rows"), "scanned_bytes": b.get("scannedBytes"),
+            "stored_bytes": b.get("storedBytes"),
             "status": "failed" if b.get("error") else "built" if b.get("buildMs") is not None else "unknown",
             "error": clip("build", "error", b.get("error"), one_line=True),
             # A verdict is per source: one only when the source has one table.

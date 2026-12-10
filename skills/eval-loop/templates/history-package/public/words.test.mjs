@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -200,18 +200,18 @@ test('what a run found is one plain sentence', () => {
 test('why a candidate was rejected is said from the keep rule’s evidence', () => {
   const c = { rejected_because: 'targets_fixed', rejected_because_words: 'its targets did not pass more often with it' }
   // Failed 1 of 8 before and 1 of 8 with it: the keep rule needs the targets to pass more often.
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8 }, regressions: [] }), 'Rejected: its target passed no more often with it than before (1 of 8 tries failed before and 1 of 8 with it).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Rejected: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Rejected: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8 }, regressions: [] }), 'Not kept: its target passed no more often with it than before (1 of 8 tries failed before and 1 of 8 with it).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Not kept: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Not kept: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
   assert.equal(rejectedWhy({ rejected_because: 'no_regression', rejected_because_words: 'a question that passed on the base failed on the candidate' }, { targets: null, regressions: [{ qid: 'q1', question: 'How many?' }] }),
-    'Rejected: 1 question that passed every try before failed with it: How many?.')
+    'Not kept: 1 question that passed every try before failed with it: How many?.')
   // A reason with no stored evidence takes the model's words; two reasons are both said.
   assert.equal(rejectedWhy({ rejected_because: 'targets_fixed,one_change', rejected_because_words: 'a target still failed on the candidate; something besides the model changed between the runs' }, { targets: null, regressions: [] }),
-    'Rejected: a target still failed on the candidate. Also, something besides the model changed between the runs.')
+    'Not kept: a target still failed on the candidate. Also, something besides the model changed between the runs.')
   // The rule that rejected it leads; a doubted key is said after it, whatever order they were stored in.
   assert.equal(rejectedWhy({ rejected_because: 'doubted_golden,targets_fixed', rejected_because_words: 'the judge doubted a key; a target still failed on the candidate' }, { targets: null, regressions: [] }),
-    'Rejected: a target still failed on the candidate. Also, the judge doubted a key.')
-  assert.equal(rejectedWhy({}, null), 'Rejected; no reason was recorded.')
+    'Not kept: a target still failed on the candidate. Also, the judge doubted a key.')
+  assert.equal(rejectedWhy({}, null), 'Not kept; no reason was recorded.')
 })
 test('a try measured in parts is one measurement, with its parts inside', () => {
   const m = (run_id, check_n, side, part, parts, extra = {}) => ({ run_id, check_n, side, part, parts, ...extra })
@@ -296,7 +296,7 @@ test('a kept candidate names what it gained and lost, and the explanation when t
 
 test('a candidate rejected on the score says what it gained and lost', () => {
   assert.equal(rejectedWhy({ rejected_because: 'score_rises', rejected_because_words: 'x' }, { targets: null, regressions: [], score: { gained: 2, lost: 4, net: -2 } }),
-    'Rejected: the dev questions did not pass more often with it: it gained 2, lost 4, net -2.')
+    'Not kept: the dev questions did not pass more often with it: it gained 2, lost 4, net -2.')
 })
 test('the gates a candidate went past read as words', () => {
   assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one run; a target whose key the judge doubted')
@@ -408,6 +408,34 @@ test('no string the app shows uses a retired word', async () => {
       assert.equal(hit, undefined, `${file} shows "${word}"; say "${use}" instead: ${hit}`)
     }
   }
+})
+// A candidate's status is said the way its mark on a chart says it: "tried, not kept", "not measured: the run was
+// voided", "kept". Never a stored state's name ("Rejected", "Void", "Refused"): not in the app's own strings, and not
+// in the labels the model reads from record.py's STATUS_LABEL or writes into a run's timeline.
+test('a candidate status never reads Rejected, Void or Refused', async () => {
+  const { readFileSync } = await import('node:fs')
+  const banned = /\b(rejected|void|refused)\b/i
+  const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+  // record.py's STATUS_LABEL: the label of every step and candidate status.
+  const block = read('../../../scripts/record.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
+  assert.ok(block, 'record.py has a STATUS_LABEL')
+  const labels = [...block.matchAll(/"([a-z_]+)": "([^"]*)"/g)].map((m) => [m[1], m[2]])
+  assert.ok(labels.length > 10)
+  for (const [code, label] of labels) assert.doesNotMatch(label, banned, `STATUS_LABEL["${code}"] = "${label}"`)
+  assert.deepEqual(Object.fromEntries(labels.filter(([c]) => ['kept', 'rejected', 'key_read'].includes(c))),
+    { kept: 'kept', rejected: 'tried, not kept', key_read: 'not measured: the run was voided, because an agent of it read a held-out answer key' })
+  // history_model.py's run timeline: "Candidate 1 tried, not kept".
+  const timeline = read('../../../scripts/history_model.py').match(/'Candidate ' \|\|[\s\S]*?else e\.event end\)/)?.[0]
+  assert.ok(timeline, 'history_model.py writes a candidate line into the run timeline')
+  for (const m of timeline.matchAll(/then '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
+  // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
+  for (const file of ['app.js', 'words.js']) {
+    const shown = [...read(file).replace(/\/\/.*$/gm, '').matchAll(/'([^'\n]*)'|`([^`]*)`/g)].map((m) => m[1] ?? m[2])
+    const hit = shown.find((t) => /\b(Rejected|Void|Voided|Refused)\b/.test(t))
+    assert.equal(hit, undefined, `${file} shows "${hit}"`)
+  }
+  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Candidate tried, not kept')
+  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Candidate not measured: its run was voided')
 })
 test('the rules are read from the recorded run, and a value not recorded is left out', () => {
   const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
@@ -523,8 +551,8 @@ test('the Latency page leads with the newest confirmed change, and a refused one
   assert.equal(leadChange([refused, newerTry]).candidate_id, 'w4_c1')
   assert.equal(leadChange([edit]), null)
   assert.equal(refusedShort(0), null)
-  assert.equal(refusedShort(1), 'Refused: one query broke once its tables existed. Open it for the error.')
-  assert.equal(refusedShort(2), 'Refused: 2 queries broke once its tables existed. Open it for the error.')
+  assert.equal(refusedShort(1), 'Not kept: one query broke once its tables existed. Open it for the error.')
+  assert.equal(refusedShort(2), 'Not kept: 2 queries broke once its tables existed. Open it for the error.')
 })
 
 test('a kept or confirmed change leads the headline only when it came after the newest measurement', () => {
@@ -622,4 +650,47 @@ test('a built table is said in words, matched to the annotation in the diff, and
   assert.equal(rollup.at, 'not recorded')
   assert.equal(rollup.answered, 'No query in its replay was answered from it.')
   assert.equal(builtTableWords({ kind: 'persist', source: 'sites' }, []).annotation, 'not recorded')
+})
+
+// The latency chart is one before-and-after pair per candidate, never a line through replays of an unchanged model.
+test('latency is a before-and-after pair per candidate, in order, and a replay no pair holds is set apart', () => {
+  const refused = { kind: 'latency', candidate_id: 'c1', title: 'Candidate 1', status: 'answers_changed', last_event_at: '2026-12-09T16:05:29Z', baseline_basis: 'same_run',
+    baseline_p50_ms: 63, baseline_p95_ms: 844, confirm_p50_ms: 13, confirm_p95_ms: 333, confirm_run_id: 'l-2', side_baseline_run_id: 'l-3' }
+  const kept = { kind: 'latency', candidate_id: 'c2', title: 'Candidate 2', status: 'confirmed', last_event_at: '2026-12-09T19:10:09Z', baseline_basis: 'same_run',
+    baseline_p50_ms: '98', baseline_p95_ms: '1849', confirm_p50_ms: '11', confirm_p95_ms: '400', confirm_run_id: 'l-4', side_baseline_run_id: 'l-5' }
+  const waiting = { kind: 'latency', candidate_id: 'c3', status: 'predicted', last_event_at: '2026-12-09T20:00:00Z' }
+  const pairs = [{ candidate_id: 'c1', candidate_run_id: 'l-2', query_text: 'run: x -> by_state', base_ms: 86, candidate_error: 'HTTP 403: Access denied' },
+    { candidate_id: 'c1', candidate_run_id: 'l-2', query_text: 'run: x -> other', base_ms: 7, candidate_ms: 9, same_rows: true }]
+  const { list, waiting: n } = latencyPairs([kept, waiting, refused, { kind: 'quality', candidate_id: 'q1' }], pairs)
+  // Oldest first; numbers stored as text are read as numbers.
+  assert.deepEqual(list.map((p) => [p.id, p.label, p.kept]), [['c1', 'not kept: a query was refused', false], ['c2', 'kept: same answers, faster', true]])
+  assert.deepEqual([list[1].before, list[1].after], [{ p50: 98, p95: 1849 }, { p50: 11, p95: 400 }])
+  assert.match(list[0].reason, /^“run: x -> by_state” ran on the base and failed with the new tables/)
+  assert.equal(list[1].reason, null)
+  assert.ok(list.every((p) => p.sameServer))
+  assert.equal(n, 1)
+  // A changed answer, not a refusal, says so; a before from another session is not a same-server pair.
+  const changed = latencyPairs([{ ...refused, baseline_basis: 'earlier' }], [{ candidate_id: 'c1', candidate_run_id: 'l-2', query_text: 'q', base_ms: 1, candidate_ms: 1, same_rows: false }]).list[0]
+  assert.equal(changed.label, 'not kept: an answer changed')
+  assert.equal(changed.sameServer, false)
+  // The overnight baseline is in no pair: it is the one replay set apart. An unusable replay is not shown at all.
+  const replays = ['l-1', 'l-2', 'l-3', 'l-4', 'l-5'].map((run_id) => ({ run_id, usable_replay: true })).concat([{ run_id: 'l-6', usable_replay: false }])
+  assert.deepEqual(unpairedReplays(replays, [refused, kept]).map((m) => m.run_id), ['l-1'])
+  assert.deepEqual(latencyPairs([], []), { list: [], waiting: 0 })
+})
+test('the How it works pages take their example from the rows', () => {
+  const ev = [{ qid: 'a', is_target: true, base_failed: 4, base_attempts: 5, candidate_failed: 0, candidate_attempts: 5 },
+    { qid: 'b', is_target: true, base_failed: 5, base_attempts: 5, candidate_failed: 0, candidate_attempts: 5 },
+    { qid: 'c', is_target: false, base_failed: 5, base_attempts: 5, candidate_failed: 0, candidate_attempts: 5 }]
+  assert.equal(exampleTarget(ev).qid, 'b')
+  assert.equal(exampleTarget([{ qid: 'x', is_target: true, base_failed: 1, base_attempts: 2, candidate_failed: 1, candidate_attempts: 2 }]), null)
+  const runs = [{ run_id: 'r1', role: 'baseline', started_at: '2026-12-09T01:00:00Z' }, { run_id: 'r2', role: 'candidate', started_at: '2026-12-09T02:00:00Z' }]
+  const answers = [{ key: 'k2', run_id: 'r2', outcome: 'right' }, { key: 'k1', run_id: 'r1', outcome: 'wrong' }, { key: 'k0', run_id: 'elsewhere', outcome: 'wrong' }]
+  assert.deepEqual(Object.fromEntries(Object.entries(beforeAfter(answers, runs)).map(([k, v]) => [k, v?.key])), { before: 'k1', after: 'k2' })
+  const diff = 'diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n@@ -1,2 +1,3 @@\n-  #(doc) Old words.\n+  #(doc) New words.\n+import "base.malloy"\n   x is 1\n'
+  assert.deepEqual(docChange(diff), { removed: ['Old words.'], added: ['New words.'] })
+  const other = 'diff --git a/m.malloy b/m.malloy\n@@ -1 +1 @@\n+  #(doc) New words.\n'
+  assert.deepEqual(linesOnlyIn(diff, other).map((l) => l.text), ['import "base.malloy"'])
+  assert.deepEqual(freshnessWords([{ line: '#(materialize) freshness.window="24h"' }], [{ refresh: null }]),
+    ['Each annotation says how old its table may get: 24h.', 'No schedule was recorded here: these tables were built when a build was run on demand, and stay as they are until the next build.'])
 })

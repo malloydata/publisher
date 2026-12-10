@@ -262,8 +262,10 @@ Each query counted as often as it ran:
 The app compares this change with that base replay, so its numbers are like for like. The
 change is `confirmed`: a person can now publish it.
 
-Two notes on the first confirm's record. It is compared, in the app, with the overnight baseline; the
-side-by-side base replay is its own measurement in the same run. The run's last step reads
+Two notes on the first confirm's record. The app's latency chart shows each candidate as a pair:
+the base replayed beside it, then the candidate, on the same server. The overnight baseline ran in
+another server session, so the chart shows it as a separate note and compares it with nothing.
+The run's last step reads
 stopped, `key_audit_failed`: `R end` ran before the conducting agent's transcript held its mark.
 The audit, run on that transcript afterwards, found 0 reads of a held-out key.
 
@@ -304,6 +306,13 @@ So the loop was run again from a fresh agent session. That second run is the one
 above. The voided run stays in the record, shown as void.
 
 ## Left out, and why
+
+- **Rows and size of the built tables.** The app's "What was built" table says "not recorded" for
+  both. Neither build's manifest reported them, and the recorder did not yet read the table
+  afterwards. It does now: after a replay, it reads each built table's rows and bytes from
+  Publisher's table stats route. The two recorded builds could not be filled in later: no
+  DuckDB file under the run's folder holds either table (the model server's `publisher.db` has
+  none, and the package folder has no database file), so they did not outlive the servers.
 
 - **Transcripts** (the `message` table, 14 MB). The app's per-answer transcript block is empty
   here. Verdicts, final queries, answers, judges' reasons and search results are all kept.

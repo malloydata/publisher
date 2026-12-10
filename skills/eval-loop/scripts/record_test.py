@@ -1755,7 +1755,8 @@ class LatencyTest(Base):
     def test_a_replay_writes_one_build_row_per_table_and_an_unknown_time_stays_null(self):
         self.fake.replay_meta = {"materialization": {
             "builds": [{"source": "orders", "origin": "rollup", "table": "s.orders_by_day", "tableId": "t1",
-                        "rows": 30, "buildMs": 50, "scannedBytes": 4000, "builtAt": "2026-12-01T10:00:00Z"},
+                        "rows": 30, "buildMs": 50, "scannedBytes": 4000, "storedBytes": 2048,
+                        "builtAt": "2026-12-01T10:00:00Z"},
                        {"source": "orders", "origin": "rollup", "table": "s.orders_by_month", "tableId": "t2",
                         "rows": 1, "buildMs": None, "scannedBytes": None},
                        {"source": "users", "origin": "persist", "error": "boom"}],
@@ -1767,10 +1768,11 @@ class LatencyTest(Base):
         rows = {r["physical_table"] or r["source"]: r for r in self.rows("opt_build__")}
         self.assertEqual(len(rows), 3)
         day, month, users = rows["s.orders_by_day"], rows["s.orders_by_month"], rows["users"]
-        self.assertEqual((day["status"], day["build_ms"], day["rows"], day["recorded_from"]),
-                         ("built", "50", "30", "replay"))
+        self.assertEqual((day["status"], day["build_ms"], day["rows"], day["stored_bytes"], day["recorded_from"]),
+                         ("built", "50", "30", "2048", "replay"))
         # Not reported: null, and `unknown`, never 0 and never `built`.
-        self.assertEqual((month["status"], month["build_ms"], month["scanned_bytes"]), ("unknown", "", ""))
+        self.assertEqual((month["status"], month["build_ms"], month["scanned_bytes"], month["stored_bytes"]),
+                         ("unknown", "", "", ""))
         self.assertEqual((users["status"], users["error"], users["serving_state"]),
                          ("failed", "boom", "awaiting_build"))
         # Two tables of one source: a verdict per source names neither.

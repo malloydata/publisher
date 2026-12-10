@@ -366,6 +366,14 @@ def materialization_state(base: str, environment: str, package: str,
                 # would otherwise report the candidate's tables as its own.
                 planned = {*out["persistSources"], *out.get("refusedSources", [])}
                 builds = [b for b in builds if b.get("source") in planned]
+            for b in builds:
+                if b.get("error") or not b.get("table") or not b.get("connection"):
+                    continue
+                if b.get("rows") is None or b.get("storedBytes") is None:
+                    size = table_size(base, environment, package, b["connection"], b["table"], version)
+                    if b.get("rows") is None and size.get("rows") is not None:
+                        b["rows"] = size["rows"]
+                    b["storedBytes"] = size.get("bytes")
             if builds:
                 out["builds"] = builds
     except Exception:                                   # noqa: BLE001
@@ -388,6 +396,31 @@ def materialization_state(base: str, environment: str, package: str,
         out["bound"] = (out.get("manifestBindingStatus") == "bound"
                         or bool(out.get("storageServeBindings")))
     return out
+
+
+def table_size(base: str, environment: str, package: str, connection: str, table: str,
+               version: str | None = None) -> dict[str, Any]:
+    """A built table's `rows` and `bytes`, from the package's table stats
+    route (`GET …/packages/{pkg}/connections/{conn}/schemas/{schema}/tables/
+    {table}/stats`). One metadata read: on DuckDB it counts the table, on a
+    warehouse it reads the catalog. A row count the route gives only as an
+    estimate (`rowCountBand`) is left out: a stored row count is exact or
+    absent. `{}` when the route cannot say, the table is gone, or the server
+    is older than the route. Never raises. A table named `schema.table` is
+    read in that schema; a bare name in `main`."""
+    schema, _, name = str(table).rpartition(".")
+    path = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/{urllib.parse.quote(package)}"
+            f"/connections/{urllib.parse.quote(connection)}/schemas/{urllib.parse.quote(schema or 'main')}"
+            f"/tables/{urllib.parse.quote(name)}/stats{version_query(version)}")
+    try:
+        st = get_json(base, path)
+    except Exception:                                   # noqa: BLE001
+        return {}
+    if not isinstance(st, dict) or st.get("status") != "answered":
+        return {}
+    rows = st.get("rowCount") if not st.get("rowCountBand") else None
+    return {k: v for k, v in (("rows", rows), ("bytes", st.get("bytes")))
+            if isinstance(v, int) and not isinstance(v, bool)}
 
 
 def extract_states(base: str, environment: str, package: str) -> list[dict[str, Any]] | None:
@@ -442,9 +475,11 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
     read, which is the recurring cost of keeping the source materialized).
     Each is null when the server did not report it: a reused table was not
     built again, and DuckDB reports no bytes. Null is not zero. The server
-    reports no size on disk, so rows is the only size here. Each row names
-    its table (`table`, the physicalTableName, and `tableId`): two tables
-    of one source are two rows.
+    reports no size on disk in the manifest: `materialization_state` reads
+    each built table's rows and bytes from the table stats route when the
+    manifest left them out (`table_size`). Each row names its table
+    (`table`, the physicalTableName, and `tableId`) and its `connection`:
+    two tables of one source are two rows.
     """
     entries = (manifest or {}).get("entries") if isinstance(manifest, dict) else None
     out = []
@@ -467,6 +502,7 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
                     "table": e.get("physicalTableName"),
                     "tableId": e.get("materializedTableId"),
                     "storage": e.get("storageDestinationName") or e.get("destination"),
+                    "connection": e.get("connectionName"),
                     **({"generation": ex.get("generation"), "target": ex.get("target")} if ex else {}),
                     "rows": e.get("rowCount"),
                     "buildMs": e.get("buildDurationMs"),

@@ -372,7 +372,7 @@ export function keptLatencyLine(c) {
   return `Confirmed ${c.title || c.candidate_id}: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, each against a replay without it on the same server.`
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
-export const refusedShort = (n) => (n ? `Refused: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
+export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
 export const isScored = (q) => ['verified', 'repaired'].includes(q?.key_status)
 /**
  * The line for questions whose key an agent repaired and no person has reviewed yet. They are scored, and they count
@@ -584,7 +584,7 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
     }
     return words[i] || code.replace(/_/g, ' ')
   })
-  return said.length ? `Rejected: ${said.join('. Also, ')}.` : 'Rejected; no reason was recorded.'
+  return said.length ? `Not kept: ${said.join('. Also, ')}.` : 'Not kept; no reason was recorded.'
 }
 
 const signed = (n) => (n > 0 ? `+${n}` : String(n))
@@ -1026,4 +1026,93 @@ export function builtTableWords(b, notes = []) {
     answered: !b.queries_answered ? 'No query in its replay was answered from it.' : `${plural(Number(b.queries_answered), 'query', 'queries')} in its replay`,
     queries: String(b.query_ids || '').split(',').filter(Boolean),
   }
+}
+
+// ---- Latency: one before-and-after pair per candidate ----
+const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v))
+/**
+ * Each latency candidate whose tables were replayed, oldest first, as a before-and-after pair: the typical query
+ * (p50) and the slowest 5% (p95), before and after. `before` is the published model replayed beside it on the same
+ * server (`sameServer`), else the earlier baseline. `kept` and `label` say what became of it in the chart's words;
+ * `reason` is the first query that explains a candidate not kept. `pairs` are query_pairs rows. A candidate with no
+ * replay of its tables has no pair: `waiting` counts them.
+ */
+export function latencyPairs(cands, pairs = []) {
+  const lat = (cands || []).filter((c) => c?.kind === 'latency' && c.candidate_id)
+  const measured = lat.filter((c) => num(c.confirm_p50_ms) !== null && num(c.baseline_p50_ms) !== null)
+    .sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at))
+  const list = measured.map((c) => {
+    const kept = KEPT_STATUSES.includes(c.status)
+    const mine = (pairs || []).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))
+    const refused = mine.find((p) => p.candidate_error && !p.base_error)
+    const lines = refusalLines(mine)
+    const label = kept ? 'kept: same answers, faster'
+      : c.status === 'answers_changed' ? `not kept: ${refused ? 'a query was refused' : 'an answer changed'}`
+      : c.status === 'rejected' ? 'tried, not kept' : 'tried, not decided yet'
+    return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, reason: kept ? null : lines[0] || null,
+      sameServer: c.baseline_basis === 'same_run' || c.baseline_basis === 'beside',
+      before: { p50: num(c.baseline_p50_ms), p95: num(c.baseline_p95_ms) }, after: { p50: num(c.confirm_p50_ms), p95: num(c.confirm_p95_ms) } }
+  })
+  return { list, waiting: lat.length - measured.length }
+}
+/**
+ * The replays no pair holds, such as an overnight baseline: each ran in a server session of its own, so its times are
+ * not compared with a pair's. `replays` are latency_trend rows; only usable ones count.
+ */
+export function unpairedReplays(replays, cands) {
+  const paired = new Set((cands || []).flatMap((c) => [c.confirm_run_id, c.side_baseline_run_id]).filter(Boolean))
+  return (replays || []).filter((m) => isTrue(m.usable_replay) && !paired.has(m.run_id))
+}
+
+// ---- The two "How it works" pages ----
+/** The target question a kept quality candidate fixed most: the most failed tries it took away. Null when none gained. */
+export function exampleTarget(evidence) {
+  const gain = (r) => (num(r.base_failed) ?? 0) / Math.max(1, num(r.base_attempts) ?? 1) - (num(r.candidate_failed) ?? 0) / Math.max(1, num(r.candidate_attempts) ?? 1)
+  return (evidence || []).filter((r) => isTrue(r.is_target) && gain(r) > 0).sort((x, y) => gain(y) - gain(x) || String(x.qid).localeCompare(String(y.qid)))[0] || null
+}
+/**
+ * One wrong answer from before a candidate and one right answer with it, for the same question. `answers` are the
+ * question's answers (answers -> by_run); `runs` are the candidate's runs (candidate_runs -> of_candidate). Each is
+ * the earliest of its kind. Null where none was recorded.
+ */
+export function beforeAfter(answers, runs) {
+  const at = new Map((runs || []).map((r) => [r.run_id, r]))
+  const pick = (role, outcome) => (answers || []).filter((a) => at.get(a.run_id)?.role === role && a.outcome === outcome)
+    .sort((x, y) => new Date(at.get(x.run_id).started_at) - new Date(at.get(y.run_id).started_at))[0] || null
+  return { before: pick('baseline', 'wrong'), after: pick('candidate', 'right') }
+}
+/** The `#(doc)` lines a change took out and put in: { removed, added }, each the doc's text without its tag. */
+export function docChange(diff) {
+  const out = { removed: [], added: [] }
+  for (const f of diffFiles(diff)) for (const l of f.lines) {
+    const m = /^[+-]\s*#\(doc\)\s*(.*)$/.exec(l.text)
+    if (m && l.kind === 'add') out.added.push(m[1])
+    else if (m && l.kind === 'del') out.removed.push(m[1])
+  }
+  return out
+}
+/** The lines one change adds that another does not: what a kept candidate did that a refused one with the same tables lacked. */
+export function linesOnlyIn(diff, other) {
+  const added = (d) => diffFiles(d).flatMap((f) => f.lines.filter((l) => l.kind === 'add').map((l) => ({ path: f.path, text: l.text.slice(1) })))
+  const theirs = new Set(added(other).map((l) => l.text.trim()))
+  return added(diff).filter((l) => l.text.trim() && !theirs.has(l.text.trim()))
+}
+/** How search matched, said as configuration: the tool call's `retrieval_mode`. */
+export function retrievalWords(mode) {
+  if (mode === 'semantic') return 'This run had an embedding API key set, so search matched by meaning as well as by words, and a reranker ordered the results.'
+  if (mode === 'indexing') return 'This run had an embedding API key set, but its index was still being built, so this search matched words in the docs and names.'
+  if (mode === 'lexical') return 'This search matched words in the docs and names.'
+  return 'The run did not record that search matched by meaning: with no embedding API key, search matches words in the docs and names.'
+}
+/** An entity id from search ("measure:observations:species_richness") as a name: "observations.species_richness". */
+export const entityName = (id) => { const [, src, name] = String(id || '').split(':'); return name ? (src && !String(name).startsWith(`${src}.`) ? `${src}.${name}` : name) : String(id || '') }
+/**
+ * How a stored table stays fresh, said only from what was recorded: the `freshness.window` its annotation sets, and
+ * the build rows' `refresh`. With no refresh recorded, the tables were built when a person ran a build.
+ */
+export function freshnessWords(notes, builds) {
+  const windows = [...new Set((notes || []).map((n) => /freshness\.window="([^"]+)"/.exec(n.line)?.[1]).filter(Boolean))]
+  const refresh = [...new Set((builds || []).map((b) => b.refresh).filter((r) => r && r !== 'none'))]
+  return [windows.length ? `Each annotation says how old its table may get: ${windows.join(', ')}.` : 'No annotation set how old its table may get.',
+    refresh.length ? `It is rebuilt ${refresh.join(', ')}.` : 'No schedule was recorded here: these tables were built when a build was run on demand, and stay as they are until the next build.']
 }

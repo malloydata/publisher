@@ -1138,13 +1138,13 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     union all
     select e.workflow_run_id, e."at", null, 'candidate', e.candidate_id || ' ' || e.event, null,
       'Candidate ' || coalesce(c.n::varchar, '?') || ' ' || (case e.event
-          when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'rejected'
+          when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'tried, not kept'
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
           when 'merged' then 'merged' when 'published' then 'published'
           when 'confirmed' then 'confirmed by a replay'
-          when 'answers_changed' then 'refused: its confirm replay changed an answer'
-          when 'key_read' then 'void: an agent of its run read a held-out answer key'
+          when 'answers_changed' then 'tried, not kept: an answer changed with its tables'
+          when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
           else e.event end),
       case e.event when 'open' then c.title when 'rejected' then {reason_words}

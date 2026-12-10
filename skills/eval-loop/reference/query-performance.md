@@ -70,9 +70,11 @@ query times, with the baseline's beside it, and `summary.json` holds it as
 `build`. Read the two together: 3 seconds saved across the stored queries for
 a 40 second build each night is a trade, not a win. A measure the server did
 not report is null, never zero: a table that was reused was not built again,
-and DuckDB reports no bytes. The server reports no size on disk, so rows is
-the only size, and a table built beside its source in local DuckDB reports no
-rows either: measured, such a build reported its 4 ms and nothing else.
+and DuckDB reports no bytes. A build's manifest reports no size on disk, and
+a table built beside its source in local DuckDB reports no rows either. So
+after a replay, each built table's rows and bytes are read once from the
+package's table stats route (`publisher_rest.table_size`). A value it cannot
+give stays null.
 
 Which table answered a query is in its path report, not in `servedFrom`:
 `servedFrom` names only the tier (`database`, `extract`, `live_fallback`), and
