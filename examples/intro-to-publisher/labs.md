@@ -18,9 +18,9 @@ The tour has two labs.
 - **Lab 1, steps 1 to 5: your own model, built live.** You build a data app first, then see how it
   was built, ask it questions and decide who sees what. There is no answer key: your decisions are
   the model's decisions.
-- **Lab 2, steps 6 and 7: the pre-built example.** Checking a model with an agent and making it
-  fast take a long time and real money to run, so these steps switch to a finished example model
-  and its recorded runs. Nothing runs live; you read what the runs found.
+- **Lab 2, step 6: a walkthrough.** We switch to a ready-made app and model, and walk through a
+  real optimization we ran on it: an agent checked its answers and a change made them better, and
+  stored tables made its slowest dashboard fast. It is a recording; nothing reruns live.
 
 If you fall behind in Lab 1, the agent can load the finished example beside your package so you
 can look at it. Your own package is never touched.
@@ -98,19 +98,13 @@ Skills: malloy-getting-started.
 
 ### The board
 
-The board is a presenter the agent drives. Each time it points you at a page, the board shows
-that Publisher page in a frame, under one line on why it matters, with the tour's steps in a
-column beside it.
+The board shows Publisher's own pages: a thin bar of the tour's steps across the top, and below
+it the page the agent is pointing at, under one line on why it matters. The explanation is in the
+chat. You can click around inside the page; "Back to this step's page" returns to the page the
+agent showed, and "Open in new tab" opens what you are looking at in its own tab. The agent also
+gives every page's address in the chat.
 
-- **The steps**: each task, to do, now or done, as the agent goes. Under them, **Earlier** lists
-  the pages shown before; click one to look again.
-- **The checkpoint**: at the end of each step, and of each lab, a card above the page says what
-  happened and why it matters.
-- **Clicking around**: you can click inside the page. "Back to this step's page" returns to the
-  page the agent showed, and "Open in new tab" opens what you are looking at in its own tab. The
-  agent also gives every page's address in the chat.
-
-A save that does not compile shows a red banner.
+A save that does not compile shows a red banner, if it is still failing a few seconds later.
 
 ## If you're behind
 
@@ -133,7 +127,7 @@ you on your own model, and say what it did.
 **Goal:** you are clicking your own app: an overview, then a state, then a species. Building a
 real model and a real app takes the agent a while (usually 10 to 15 minutes); it tells
 you when the model is done and when the app is. The app's first load reads 11 million rows and
-can take a minute; later loads are faster, and step 7 makes them fast.
+can take a minute; later loads are faster.
 
 - The agent profiles the data and builds a first model without stopping to ask. For each
   business choice the data raises, such as whether to keep rows FeederWatch has not validated, it
@@ -201,19 +195,20 @@ the person's login.
 Skills: malloy-model, its access-control section; malloy-html-data-apps for the app's persona
 switcher. Look at: the Console's package page, your app, the board.
 
-## Lab 2: switch to the pre-built example
+## Step 6 (Lab 2): "Walk through a real optimization."
 
-**This lab is a recording.** The runs below happened on December 9, 2026, on the example model.
-Nothing in this lab changes or reruns anything live: you read what the runs found.
+**Goal:** see how Publisher makes a model's answers better and its queries faster, on a real run.
 
-Say "Switch to the example." (or "Check it with an agent." or "Make it fast.": either switches first). The agent loads two packages into your running Publisher, beside
-yours, with no restart:
+In Lab 2 we switch to a ready-made app and model, and walk through a real optimization we ran on
+it. It is a recording, made on December 9, 2026: nothing in it reruns live, and nothing changes
+your own package. Running it live takes a long time and real money, which is why it is recorded.
+
+The agent loads two packages into your running Publisher, beside yours, with no restart:
 
 - `feederwatch-reference`: the finished example model, `examples/feederwatch`, and its own
   drill-down app (the command is under "If you're behind").
-- `feederwatch-optimization`, in its own environment `recordings`: the recorded quality and speed
-  runs over that model, and the optimization app that shows them. The agent runs, from the
-  clone's root:
+- `feederwatch-optimization`, in its own environment `recordings`: the recorded runs and the
+  optimization app that shows them. The agent runs, from the clone's root:
 
 ```bash
 curl -s -X POST localhost:4000/api/v0/environments \
@@ -223,46 +218,29 @@ curl -s -X POST localhost:4000/api/v0/environments/recordings/packages \
   -d "{\"name\":\"feederwatch-optimization\",\"location\":\"$PWD/examples/feederwatch-evals/recorded-run/feederwatch-optimization\"}"
 ```
 
-It opens both apps in new tabs:
+Then it walks you through three stops, on the board:
 
-- the example's app: http://localhost:4000/environments/default/packages/feederwatch-reference/
-- the optimization app:
-  http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch
+1. **Quality.** How a question is answered, scored and improved (http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question), the
+   score before and after on the Overview, and the one change that was kept, with its code: a
+   better field description.
+2. **Speed.** How a stored table makes a query fast (http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table), then the
+   Latency page: a ten-tile dashboard over every FeederWatch season since 1988-89 went from about
+   half a minute to under two seconds, with every answer unchanged. Its code is
+   `examples/feederwatch-evals/latency/slow-to-fast.diff`: a few annotations that tell Publisher
+   what to store.
+3. **The record.** Each run's page in the app. In real use, each kept change would be a pull
+   request a person reviews.
 
-What was recorded, and how, is in `examples/feederwatch-evals/README.md`. The agent links each page it talks about (the kept edit's page, the speed change's page with its build and each query before and after) and shows the code of each kept change in the chat.
+What was recorded, and how, is in `examples/feederwatch-evals/README.md`.
 
-## Step 6: "Check it with an agent."
-
-**Goal:** see how Publisher measures whether an agent answers questions about a model correctly,
-and how a change is kept only when it helps.
-
-- An agent answered every question in the eval set (`examples/feederwatch-evals/quality`), each
-  with a verified answer, and each answer was scored.
-- The loop tried one change to the model and measured again. A change is kept only when it helps.
-- The agent walks you through it in three parts: the score before, the change it tried (with its
-  code, a small diff), and the score after. The app's Overview leads with the same numbers.
-
-Skills: eval-report. Look at: the optimization app, Quality.
-
-## Step 7: "Make it fast."
-
-**Goal:** see how Publisher picks what to store so the slowest queries get fast.
-
-- This run used a bigger dataset than yours: every FeederWatch season since 1988-89, 45 million
-  counts, behind a ten-tile dashboard that took about half a minute to fill.
-- The loop replayed the queries a team runs each day, found the slow ones, forecast which tables
-  to store, built them, and replayed again to prove the same rows came back faster.
-- The agent walks you through it: the dashboard before and after, and the code that was kept
-  (`examples/feederwatch-evals/latency/slow-to-fast.diff`): a few annotations that tell
-  Publisher what to store, such as `#(materialize)` on a source and `#(rollup)` on a measure. No
-  query and no dashboard changed.
-
-Skills: malloy-materialization. Look at: the optimization app, Latency.
+Skills: eval-report, malloy-materialization. Look at: the optimization app.
 
 ## Wrap up
 
 Say "Review it and wrap up." The agent reviews your model, lists what you built and the page to
-open for each, then stops the server. Your package stays in `work/` for next time. Ask "Publish
+open for each, and leaves the server running so the links work, saying how to stop it and how to
+start it again (`npm start` in `examples/intro-to-publisher/work/`). Your package stays in `work/`
+for next time. Ask "Publish
 version 1.0" first if you want a frozen copy (malloy-publish).
 
 ## Credit

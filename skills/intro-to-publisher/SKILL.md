@@ -35,22 +35,22 @@ A facilitator says the same lines in the room, so use these words when you offer
 | 3 | "How was this built?" | malloy-modeling | `how-built` |
 | 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
-| 6 | "Check it with an agent." (Lab 2) | eval-report | `check-with-agent` |
-| 7 | "Make it fast." (Lab 2) | malloy-materialization | `make-fast` |
+| 6 | "Walk through a real optimization." (Lab 2) | eval-report, malloy-materialization | `optimization` |
 | end | "Review it and wrap up." | malloy-review | none |
 
 Everything through step 5 is built live, from scratch, on the person's own data. Load nothing
-pre-made at the start. Steps 6 and 7 are Lab 2: they switch to the pre-built example and its recorded runs (see "Rules that hold throughout").
+pre-made at the start. Step 6 is Lab 2: a walkthrough of a ready-made example and a real optimization recorded on it (see "Lab 2").
 
-**End every step with a checkpoint, then offer the next step as a choice.** The checkpoint is
-two or three lines: what happened, and why it matters (what the data showed, which skill's rule
-made a decision, what the model can now answer). Take them from the "Worth your eyes" list at
-the top of `modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added,
-Open question), and write them as the board's `summary`. Then ask with the question tool, never as typed
-text: the next step's line as the recommended option, "Ask something else first" as another.
-Lab 1's last checkpoint (after step 5) is the lab's summary: what the person built, in four or
-five lines, ending on the app opened as two different people side by side. Write each checkpoint,
-and each lab's summary, into the board's `summary` too (see "Update the board").
+**Start every step with a header line, and end it with a checkpoint and a choice.** The first
+message of a step starts with a bold line, for example **Step 3 of 6 · How was this built?**, so the
+person sees where one step ends and the next begins. The checkpoint, in the chat, is two or three
+lines: what happened, and why it matters (what the data showed, which skill's rule made a
+decision, what the model can now answer). Take them from the "Worth your eyes" list at the top of
+`modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added, Open
+question). Then ask with the question tool, never as typed text: the next step's line as the
+recommended option, "Ask something else first" as another. Lab 1's last checkpoint (after step
+5) is the lab's summary: what the person built, in four or five lines, ending on the app opened as
+two different people side by side. The chat carries the story; the board stays visual.
 
 ## How to conduct
 
@@ -68,14 +68,19 @@ and each lab's summary, into the board's `summary` too (see "Update the board").
   the person clicking their own app. Of malloy-modeling's workflow, step 2 needs only discover,
   build base sources, build joined sources (malloy-model, malloy-document,
   malloy-gotchas-modeling) and a published `index.malloy`; curating comes in step 5, and review
-  at the wrap-up. Read malloy-html-data-apps once the model compiles, not before.
+  at the wrap-up. Read malloy-gotchas-modeling and malloy-queries before your first query of the
+  data: its columns include reserved words such as `Year`, `Month` and `Day`. Read
+  malloy-html-data-apps once the model compiles, not before.
+- **Save in an order where every save compiles.** The server recompiles on each save, and a save
+  that does not compile shows a red banner. Add new sources first, then change `index.malloy` to
+  export them, then remove the old ones.
   The person waits through step 2, so tell them in one line when each half is done. Step 3 says
   where those defaults are recorded, and the person can ask to change any of them at any point.
 - **Explain the data before the numbers.** The person does not know FeederWatch. As step 2
   starts, before you build anything, send a short message of its own: what a checklist, a count,
   a site and a season are, in the words of "What the data is" in `labs.md`, in four or five
   lines, and that the build takes several minutes. Then build without waiting for a reply, and
-  write the board's `summary` when the model is done and again when the app is. Where the host
+  tell them in one line when the model is done and again when the app is. Where the host
   cannot send a message mid-turn, put the explanation at the top of the step's hand-over. The app's first page
   says the same in a sentence or two, so a reader who did not hear you can read it there.
 - **Say where to look: Publisher's own pages only.** A Console page, named exactly, the board, a
@@ -101,8 +106,7 @@ and each lab's summary, into the board's `summary` too (see "Update the board").
   `reference/verification-harness.md`: Playwright if it is installed, otherwise the person's
   installed Chrome in headless mode over the DevTools protocol.
   Never open a browser window the person sees for a check, and never use a browser tool that
-  opens one. Give each check at most 60 seconds, then say what it found. Before a check, write
-  the board's `summary` so the person sees what is happening. Without a headless browser, skip
+  opens one. Give each check at most 60 seconds, then say what it found. Before a check, tell the person in one line what you are checking. Without a headless browser, skip
   the check and ask the person to look at the page. Never ask the person to install anything for
   a check.
 - **Talk about their data, never about the tour.** Never speak of the tour as a thing that wants
@@ -119,28 +123,22 @@ and each lab's summary, into the board's `summary` too (see "Update the board").
 - **Examples are for ideas, not specs.** `examples/feederwatch/QUESTIONS.md` and the app in
   `examples/feederwatch/public/` show what is possible. Do not copy them into the person's
   package.
-- **Update the board.** The board is a presenter you drive: it shows a Publisher page in a frame
-  under a one-line caption, with the steps beside it. Drive it by writing
+- **Update the board.** The board is a presenter you drive: a thin bar of the steps across the
+  top, and below it a Publisher page in a frame under a one-line caption. Drive it by writing
   `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`; the board re-reads it
   within a second of each save. Write the whole file each time:
   ```json
-  {"current": "<task>", "done": ["<task>", ...], "note": "<one line>",
-   "show": {"url": "<full address>", "why": "<one line>", "rev": 1},
-   "summary": "<checkpoint text>"}
+  {"current": "<task>", "done": ["<task>", ...],
+   "show": {"url": "<full address>", "why": "<one line>", "rev": 1}}
   ```
-  - `current`, `done`, `note`: write them at the start and end of each task, with the task ids from
-    the table above, exactly as written there (`setup`, `build-app`, `how-built`, `ask`,
-    `who-sees-what`, `check-with-agent`, `make-fast`); any other id is not a step. While you
-    offer the next step and wait for a yes, `current` is that next step's id and `note` says it
-    is waiting.
-  - `show`: each time you point the person at a page, set `url` to its full address from the
-    table above (or the Lab 2 table) and `why` to one line on why it matters now. The board frames
-    only pages on this server; it links any other.
-  - `rev`: a framed Console page does not reload on its own. After a save that changes the page
-    being shown, such as a new measure on the model page, add 1 to `rev` so the board reloads it.
-  - `summary`: at each step's checkpoint and at each lab's end, the same text you say in the chat:
-    what happened, and why it matters. Drop the key when the next step starts.
-  The board expects no particular source, field or given name.
+  - `current`, `done`: the task ids in the table above, exactly as written there (`setup`,
+    `build-app`, `how-built`, `ask`, `who-sees-what`, `optimization`); any other id is not a step.
+    While you offer the next step and wait for a yes, `current` is that next step's id.
+  - `show`: the Publisher page to show (a full address from the table under "Say where to look"),
+    and in `why` one line on why it matters now. Never show the board itself. Bump `rev` after a
+    save that changes the page shown, so the frame reloads. The checkpoint goes in the chat, not
+    on the board.
+
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
   a finished example, not a key: their definitions may differ. It overwrites nothing. You can
@@ -218,34 +216,39 @@ full address, so the person can tell it from the board.
 Ask one question with the question tool: "Use the usual setup? Analysts see only their state,
 coordinators see everything, and nobody sees exact home locations." (recommended) or "Let me
 choose". Ask about the people, rows and fields one by one only after "Let me choose". When the app
-opens as different people, name its persona picker and where it is (top right, "Viewing as"),
+opens as different people, name its persona picker ("Viewing as"),
 in the board's caption and in your message.
 
 When you report what each person may see, link the model page of every source you name
 (`…/index.malloy?source=<source>`) and the app as each person (the app's persona picker sets it
 in the address), so the person can check every row of your table themselves.
 
-## Lab 2: one story, with links and code
+## Lab 2: walk through a real optimization
 
-Tell one story per step: what was measured, the one change that was tried, and what was measured
-after. Leave out older runs, voided tries and anything else in the app unless the person asks.
+Lab 2 is a walkthrough, not hands-on. Open it with one line: "In Lab 2 we switch to a ready-made
+app and model, and walk through a real optimization we ran on it." Say it is a recording, made on
+December 9, and that nothing in it reruns live. Load `feederwatch-reference` (labs.md, "If you're
+behind") and the recording (labs.md, "Lab 2"), check each load answered 200, and show the
+optimization app on the board. Never run an evaluation or an optimization loop, and never apply
+a change to the person's own package.
 
-- Start each step on its explainer page: http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question (step 6) and
-  http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table (step 7).
-- Take the numbers from the Overview's "Before and after" section, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ , and say them as it
-  says them. Never quote a number from memory or from this file.
-- Take each run's and change's page from the table in
-  `examples/feederwatch-evals/README.md` ("Each page below is that address plus the
-  part after `#`"), and give it as the full address above plus that part.
-- Show the code of the change in the chat, then one sentence on what it does: the quality
-  change is in `examples/feederwatch-evals/recorded-run/edits/`, the speed change is
-  `examples/feederwatch-evals/latency/slow-to-fast.diff`.
-- Step 7's run is on a bigger dataset than the person's: every FeederWatch season since 1988-89
-  (45 million counts), as a slow dashboard package and the same package made fast
-  (`examples/feederwatch-evals/latency/`, whose README tells the run). Say so. Never run
-  `fetch.sh --all` or load those packages unless the person asks: their data is a separate,
-  larger download that replaces the example's data.
-- If the change was not kept, say why in one sentence, in the words the app uses, and move on.
+Walk through it in three stops, one message each, each ending with "Next stop?" as a choice:
+
+1. **Quality.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ . Say the "Before and
+   after" numbers as the app says them, then show the kept change's code from
+   `examples/feederwatch-evals/recorded-run/edits/` with one sentence on what it does.
+2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run
+   used a bigger dataset than the person's: every FeederWatch season since 1988-89, 45 million
+   counts, behind a ten-tile dashboard. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
+   with one sentence on what it does. Never run `fetch.sh --all` or load the slow and fast
+   packages unless the person asks.
+3. **The record.** Show the runs' pages from the table in `examples/feederwatch-evals/README.md`
+   ("Each page below is that address plus the part after `#`"), as full addresses, and say that in
+   real use each kept change would be a pull request a person reviews.
+
+Tell one story: the score before, the change kept, the score after. Leave out older runs, voided
+tries and anything else in the app unless the person asks. If a change was not kept, say why in
+one sentence, in the words the app uses, and move on.
 
 ## Rules that hold throughout
 
@@ -255,18 +258,11 @@ after. Leave out older runs, voided tries and anything else in the app unless th
   that the rules enforce a policy only behind a gateway that authenticates people.
 - Step 4 teaches the search in `get_context`, which only the Malloy tools have. If they are
   missing, ask the person to reconnect `/mcp` first, and do not answer it over REST.
-- **Lab 2 (steps 6 and 7) switches to the pre-built example.** Step 5 ends by offering "Next: switch
-  to the example and check it with an agent?" Whenever the person asks for step 6 or 7, by "Switch
-  to the example", "Check it with an agent", "Make it fast" or a yes to either offer, and the
-  example is not loaded yet, switch first: never run step 6 or 7 on their own package. Say plainly
-  that Lab 2 is a recording of runs made on December 9 and that nothing in it changes or reruns
-  live, then say in one sentence why: a live evaluation or speed loop takes a long time and real
-  money. Load `feederwatch- reference` (labs.md, "If you're behind") and the recording (labs.md,
-  "Lab 2"), check each load answered 200, and show the optimization app on the board. Never run an evaluation or
-  an optimization loop. Read the numbers you report from the optimization app's pages (or the rows
-  its package serves), never from memory or this file, and say plainly when an edit or a table was
-  not kept, and why. Show the code of each kept change (labs.md, steps 6 and 7) and say in a sentence what it does.
-  `examples/feederwatch-evals/README.md` says what was recorded.
+- **Lab 2 is step 6, a walkthrough of the pre-built example** (see "Lab 2"). Step 5 ends by
+  offering "Next: walk through a real optimization?" Whatever the person says to start Lab 2
+  ("Switch to the example", "Check it with an agent", "Make it fast", or a yes), switch first:
+  never run Lab 2 on their own package.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
-- At the end, list what was built with the page to open for each, then stop the background server
-  you started.
+- At the end, list what was built with the page to open for each, and leave the server running so
+  the links work. Above the list, say how to stop it (stop the background task, or `Ctrl-C` in its
+  terminal) and how to start it again later (`npm start` in `examples/intro-to-publisher/work/`).
