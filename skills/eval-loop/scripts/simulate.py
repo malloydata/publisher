@@ -1459,7 +1459,8 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             annotation = f"#(materialize)\nquery: {ident} is {body}"
             target = obj.get("target_model") or "the model"
             note = (f"add the named query {ident} with #(materialize) to {target}, "
-                    + (f"add {ident} to its export list (a materialized query {target} does not "
+                    + (f"above its `export {{ }}` line (a name is exported only after it is "
+                       f"defined), add {ident} to that list (a materialized query {target} does not "
                        f"export is unreachable and never built), "
                        if obj.get("target_exports") else "")
                     + f"and rewrite the caller of {r['qid']} to `run: {ident}`")

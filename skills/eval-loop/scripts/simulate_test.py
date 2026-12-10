@@ -2272,7 +2272,8 @@ class StoredResults(unittest.TestCase):
         q = "run: observations -> { group_by: season; aggregate: checklist_count }"
         [t] = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [],
                                  {**self.obj, "target_exports": True}, ad_hoc=True)
-        self.assertIn("add stored_dash_season to its export list", t["change"])
+        self.assertIn("above its `export { }` line", t["change"])
+        self.assertIn("add stored_dash_season to that list", t["change"])
 
     def test_a_stored_result_over_an_inherited_where_is_predicted_refused(self):
         # FeederWatch: a stored `observations -> {...}` was refused 403
