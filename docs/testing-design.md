@@ -127,8 +127,8 @@ and what an agent is told can be tested, not only tables.
    depends on the shape `OrdersT`, an interface, not on a warehouse relation. The shape names no
    producer; a provider's tag (`#(dbt)`, `#(ingest)`) sits on the injection point, the source. One
    resolver chooses the relation for each handle in the order [inputs](inputs.md#3-one-resolution-order)
-   sets (a test fixture first, then the package's own provider, a named provider in another package,
-   the environment's bindings, and last the handle read as a table path), and that choice injects
+   sets (a test fixture first, then the package's own provider, the environment's bindings, and last
+   the handle read as a table path), and that choice injects
    the implementation: a fixture table in a unit
    test, generated rows in a property test, a captured sample, a pull request's schema, or the
    production relation when serving. The model never changes between them. This is dependency
@@ -318,9 +318,7 @@ revenue.test.malloy
   binding that fails at load reports the shared `load-*` codes
   ([inputs](inputs.md#5-one-contract-check-one-code-family)).
 - **Extract readers.** A reader of an extract (`credible.table('orders')`) compiles to the extract's
-  destination, so its fixture is named for the destination (`credible.orders.csv`). Under the
-  proposed handle read ([extracts](extracts.md)), the handle is the target, so the file name is the
-  same.
+  destination, so its fixture is named for the destination (`credible.orders.csv`).
 
 **The first phase needs no new Malloy syntax.** The swap happens at the connection layer: a source
 written `shop.table('orders')` compiles against whatever connection is registered as `shop`, so a
@@ -888,7 +886,7 @@ The rest land later:
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
 | **T2 data runs and surfacing** | `on="data"` through the serve path, run as `run_as=` says, with default givens from `publisher.json` and the request (D6); the run identity; `test-runs` (v1), its run-all form, and MCP `run_tests`; the results read, `test-results`, per package version, with `affects` reserved; `test-failed` and `test-not-run` as package warnings, and on `get_context` for reader-facing results only (D5); `test-not-applicable` in the run's detail and the results read, never a warning (D7); per-test overrides in `publisher.json` (D4); tests in the access record; the results channel for hosted deployments | T1; open questions 6 and 8 | nothing: new warning codes only |
 | **T2b the build gate** | an `error`-severity data test on an extract's or a stored table's output runs after the build and before the bind; a failure keeps the previous generation serving and reports `test-failed` with the build's refusal (D8) | T2; the extract and stored-table build path (on main) | nothing: a build that fails its tests is refused as a build is today, and the serving table stays |
-| **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so each source's implementation is injected on its own; the resolver, with all five steps of [inputs](inputs.md#3-one-resolution-order) (test fixture, the package's own provider, a named provider in another package, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §5](inputs.md#5-one-contract-check-one-code-family)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
+| **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so each source's implementation is injected on its own; the resolver, with all four steps of [inputs](inputs.md#3-one-resolution-order) (test fixture, the package's own provider, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §5](inputs.md#5-one-contract-check-one-code-family)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
 | **T6 CI selection** | content-addressed results, `--select changed`, pull-request-schema data tests with deferral, `--warehouse`; watch-mode reruns of the tests a save changed, `--last-failed`, `--shard i/n` | T1, T2; the dbt roadmap's S10; watch mode (exists) | nothing |
@@ -1035,8 +1033,7 @@ are decided.
    source is `x`, so the name covers `conn.table()` sources, extract destinations and `.table()`
    readers now, and `virtual()` handles at T3 with no rename. The connection is the part before the
    first dot; the rest is the handle as written, dots included, so a multi-part name needs no
-   escaping. The dbt roadmap matches. Still open: how a file name spells the `/` of a
-   cross-package handle (`'<package>/<handle>'`).
+   escaping. The dbt roadmap matches.
 
 10. **A near miss of `#(test)`: warn or fail?** Today `#(tests)` warns (`annotation-near-miss`), as a
     near miss of any non-materialization route does.
@@ -1235,8 +1232,7 @@ still a proposal.
   ([above](#appendix-consistency-across-dbt-extracts-and-testing)), so the
   threshold answer (open question 1) lands in one place.
 - **Extracts, built on main:** no rename. Running an extract's target answers from its copy, so a
-  test can run it directly. Proposed in #2063: `into=` names a package-scoped handle that another
-  package may read through `virtual()`, once a snapshot-pinned relation exists.
+  test can run it directly.
 
 ### The one loop
 
