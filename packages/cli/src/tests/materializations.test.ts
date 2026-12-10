@@ -468,6 +468,31 @@ describe("Materialization Commands", () => {
     );
   });
 
+  test("a run whose build and manifest load both failed exits 1, not 2", async () => {
+    const client = hiddenClient(
+      [],
+      0,
+      {},
+      manifestOf(["e-orders"], { "e-returns": {} }),
+    ) as unknown as { getMaterialization: unknown };
+    client.getMaterialization = mock(() =>
+      Promise.resolve({
+        id: "m1",
+        status: "MANIFEST_FILE_READY",
+        metadata: { autoLoad: "failed", autoLoadError: "does not compile" },
+        manifest: manifestOf(["e-orders"], { "e-returns": {} }),
+      }),
+    );
+    const { code, text } = await runWarnings(
+      client as unknown as PublisherClient,
+    );
+    expect(code).toBe(1);
+    expect(text).toContain("built but not served: does not compile");
+    expect(text).toContain(
+      "Materialization m1 built, but 1 item off the package's published surface failed to build.",
+    );
+  });
+
   test("a run with failures exits 1 on a server with no summary", async () => {
     const client = hiddenClient(
       [],

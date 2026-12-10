@@ -411,16 +411,16 @@ export async function materialize(
 
   if (successStatuses.includes(current.status)) {
     // Built, but its manifest did not load into the package: queries are not
-    // answered from the new tables. Not a failure of the build, so its own
-    // exit code, distinct from 1.
+    // answered from the new tables. Reported after the build failures below,
+    // because a failed build is exit 1 even when the load failed too.
     const metadata = (current.metadata ?? {}) as Record<string, unknown>;
-    if (metadata.autoLoad === "failed") {
+    const loadFailed = metadata.autoLoad === "failed";
+    if (loadFailed) {
       logWarning(
         `Materialization ${id} built but not served: ${String(
           metadata.autoLoadError ?? current.error ?? "the manifest load failed",
         )}`,
       );
-      return BUILT_NOT_SERVED_EXIT_CODE;
     }
     // The run settled, but sources in it failed to build, named or off the
     // published surface (counted, never named): a failed build, exit 1. The
@@ -467,6 +467,9 @@ export async function materialize(
         return 1;
       }
     }
+    // Only the load failed: not a failure of the build, so its own exit
+    // code, distinct from 1.
+    if (loadFailed) return BUILT_NOT_SERVED_EXIT_CODE;
     // Built and loaded, but an item it built answers live for a reason that
     // is not by design: the same exit.
     const builtLive = builtButNotServed(
