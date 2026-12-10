@@ -24,7 +24,7 @@ database is put back, those sources serve again, with no republish and no reload
 | Change after publish | Today | Under this design |
 | --- | --- | --- |
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
-| A column changes type | adopted silently | detected by the next check, and refused |
+| A column changes type | adopted silently | detected by the next check and refused; a widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
 | The column comes back | a republish | the source serves again on the next passing check |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
@@ -44,7 +44,7 @@ version reads is its **inputs**, and the read that lists them is `…/inputs` ([
 | **Binding record** | one row per `{version, handle}`: provider, target, reason and time |
 | **Refusal provider** | a provider that is not a table. A handle bound to it answers "refused, with this finding", and no statement reaches the warehouse |
 | **Drift** | a bound table that no longer satisfies its binding contract |
-| **Stored table** | a table Publisher builds for a source: a `#(materialize)` table, an extract or a rollup |
+| **Stored table or extract** | a table Publisher builds for a source: a `#(materialize)` table or a rollup, or an extract's generation. [Extracts](extracts.md) keeps "stored table" for the first two; this page says "stored table or extract" where it means all three |
 | **Curated package** | a package with an `index.malloy`, whose exports are the only sources readers see |
 | **Served copy** | a stored table Publisher serves in place of its source, bound under a reserved handle |
 | **Degraded** | an accepted version with at least one refused source, still serving the rest |
@@ -84,11 +84,13 @@ One handle's life, in time order:
 ```
 publish, then load ──▶ bound ──check fails──▶ refused ──check passes──▶ bound (no reload)
                          │
-                         ├─ built table, rebuild fails, within its freshness bound ──▶ stale
-                         │      stale ──rebuild succeeds──▶ bound;  stale ──past the bound──▶ refused
+                         ├─ built table past its freshness bound ──▶ refused (load-table-expired)
                          ├─ an environment admin rebinds it ──▶ bound to the new target (recompile)
                          └─ republish ──▶ a new version, with a new contract
 ```
+
+Staleness is not a handle state: a built table served past its window is marked stale on the
+serve verdict, and its handle stays bound.
 
 ## 2. Contracts
 
@@ -301,17 +303,17 @@ with `load-table-expired`. The freshness keys follow the annotation pass.
 - **At query time:** a warehouse rejection ("column does not exist") makes Publisher re-check the
   handles the query read, rate-limited per handle.
 
-**A periodic check, standalone.** A crontab that re-checks refused handles every 15 minutes, and
-gate collations every hour. `V` is the version's URL, ending in `…/versions/<v>`:
+**A periodic check, standalone (proposed: the `…/checks` route does not exist on main).** A crontab
+that re-checks refused handles every 15 minutes, and gate collations every hour:
 
 ```
-V=http://localhost:4000/<the version's path>
+V=http://localhost:4000/api/v0/environments/<env>/packages/<pkg>/versions/<v>
 */15 * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"refused"}'
 0    * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"gates"}'
 ```
 
-Keep it on the same host as Publisher, or behind the gateway: like every route, the re-check is
-unauthenticated.
+In this design the re-check route is unauthenticated, like every Publisher route, so it belongs
+behind the gateway.
 
 **The residual, plainly.** Checks read the catalog on a cadence. Between them, a column whose type
 changed may serve wrong values, and a dropped column fails at the warehouse rather than as a
@@ -323,8 +325,7 @@ connection routes, collation probes, the upstream `DESCRIBE` of a build, the row
 **The collation rule.** A column a gate compares must have a deterministic collation, or the gate
 could fail open. A column without one refuses that source at once, `load-gate-collation-unsafe`,
 on every load and re-check, whatever it was at publish, with no confirming delay. The rule needs no
-stored baseline. Publisher reads collation per warehouse: per column on Postgres and Snowflake, and
-from the dataset's catalog on BigQuery. A catalog it cannot read is `load-table-unreadable`, not a
+stored baseline. Publisher reads collation per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read is `load-table-unreadable`, not a
 collation change.
 
 **Strict loads.** Every load path takes `strict`: `POST …/packages?strict=`,
@@ -347,8 +348,9 @@ never becomes one.
 **The finding shape.** Each finding follows the [check format](check-format.md) and carries `id`,
 `scope`, `cause`, `code`, `severity`, `message`, `why`, `fix`, `location`, `phase`, `detectedAt` and
 operator-only `detail`. `message` uses model names; physical names go in `detail`, with
-`detail.provider` and, on every `load-*` finding, `detail.contractOrigin` (`declared` or
-`inferred`). Malloy's message goes in `why` as written. For a contract finding the subject is the
+`detail.provider` and, on every finding about one input's contract, `detail.contractOrigin`
+(`declared` or `inferred`). A finding with no single contract (`load-nothing-servable`,
+`load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in `why` as written. For a contract finding the subject is the
 source and the handle is `detail.virtualName`, so a rebind to another broken table keeps the same
 `id`. The `id` hash has a published test vector. Every code is in
 [Appendix A](#appendix-a-codes-and-warnings).
@@ -380,7 +382,7 @@ rather than refusing a handle.
 
 **The 409.** A query that reaches a refused source answers **409 `SOURCE_REFUSED`** (or
 `MODEL_REFUSED` for a refused model file), with the finding, its `why` and its `fix`, and MCP advice
-as `EXTRACT_UNAVAILABLE` gives today. Neither 409 is retried on another replica.
+as the `extract_unavailable` error kind gives today. Neither 409 is retried on another replica.
 
 **The invariant: no statement reaches the warehouse.** Routing and governance still generate SQL,
 and the refusal is checked after the access boundary and the gates and before the query runs. So a
@@ -423,7 +425,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
 | A column outside the contract changes, or a column is added | nothing |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
-| A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe` (Postgres only) |
+| A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe`, at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
 | A grant is revoked, or a table is no longer visible to the connection | the handles read through it are refused; if that is every part, the version is degraded, serving nothing |
 | The database is briefly unreachable | retried; never refused for an outage alone |
 | The upstream of a stored table breaks | the source keeps answering from its stored table, by [§5](#5-serving-and-refusal)'s rule; rebuilds fail |
@@ -599,7 +601,8 @@ Decided:
 14. **Codes.** A table past its source's freshness bound is `load-table-expired` (an error). Under
     an inferred contract a widened column warns `load-type-field-widened`; a narrowing change or a
     change of kind is `load-type-field-mismatch`. A refused source answers `409 SOURCE_REFUSED`.
-    Every `load-*` finding carries `detail.contractOrigin` (`declared` or `inferred`).
+    Every finding about one input's contract carries `detail.contractOrigin` (`declared` or
+    `inferred`); a finding with no single contract omits it.
 15. **The contract is stored twice:** a generated `contracts.malloy` (one `type:` per handle, with
     comments where type text loses a native type) that authors can read and copy, and the machine
     form Publisher compiles against. The machine form goes when #3216 and #3330 land.
@@ -608,13 +611,11 @@ Decided:
 17. **A build checks its origin against the contract before it starts;** a mismatch fails the
     build, never the serving table. An environment rebind runs the binding check before it applies,
     and a binding no version reads warns.
-
 18. **Wide exported sources.** An inferred contract covers the whole exported surface. An author
     narrows it by curation, with `accept:` and `except:`.
 19. **Contract size has no cap.** A load warning, `load-contract-large`, fires above a threshold,
     naming the contract's column and table counts. The threshold is a setting.
-20. **Gate collation is read per warehouse** (per column on Snowflake, from the dataset catalog on
-    BigQuery) and a non-deterministic one refuses at once with `load-gate-collation-unsafe`, with no
+20. **Gate collation is read** per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and a non-deterministic one refuses at once with `load-gate-collation-unsafe`, with no
     confirming delay. An unreadable catalog is `load-table-unreadable`, not a collation change.
 21. **A rebind to a different target is treated like a republish.** The version recompiles; the
     stored tables, rollups and extracts over that handle are invalidated and rebuilt, since their
@@ -629,8 +630,9 @@ data arrived", wait for the annotation pass. A host's sweep cadence and caps are
 
 ## Appendix A: codes and warnings
 
-Every `load-*` finding carries `detail.provider` and `detail.contractOrigin`. A contract finding
-also carries `detail.virtualName`, the handle. Each v1 reason is its code upper-cased.
+Every `load-*` finding carries `detail.provider`. A finding about one input's contract also carries
+`detail.contractOrigin` and `detail.virtualName`, the handle; a finding with no single contract
+(`load-nothing-servable`, `load-curation-refused`, `load-virtual-source-bound-twice`) omits them. Each v1 reason is its code upper-cased.
 
 | Code | Severity | When | Refuses |
 | --- | --- | --- | --- |
@@ -649,9 +651,11 @@ also carries `detail.virtualName`, the handle. Each v1 reason is its code upper-
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warning | an inferred contract is above the size threshold; names its column and table counts | nothing |
 
-Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_REFUSED`, and a
-gate's own 403. Load answers: [§4](#4-the-binding-check). "Contract" and "binding" already name
-other things in Publisher, so neither appears in a code. Provider codes (`ingest-*`, `dbt-*`,
+Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`,
+`409 EXTRACT_EXPIRED` and `409 EXTRACT_REFUSED`, and a gate's own 403. An expired extract keeps
+answering `EXTRACT_EXPIRED`; `load-table-expired`, answered as `SOURCE_REFUSED`, is for a bound table
+past its source's freshness bound. Load answers: [§4](#4-the-binding-check). "Binding" already names
+other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
 `extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
 fixture's own check. A dbt binding reports the `load-*` codes with `detail.provider: "dbt"`.
 
@@ -714,8 +718,8 @@ Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, th
 | 1 | Check a binding against its type, and report a binding that breaks its type as unbuildable from `getBuildTargets` | replaces Publisher's check file |
 | 2 | Compare records and arrays by subset; structured `field`, `declared` and `found` on `user-type-*`; dialect name folding; a case-insensitive `sql native` compare | a field added inside a record stops being drift; findings name the field |
 | 3 | Number kinds, a decimal kind with precision, and optionally nullability in `type:`; no bigint precision loss through `virtual()::T` ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216), [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)) | exact decimals; retires `load-type-field-precision`; contracts written as literal `virtual()::T` text without loss |
-| 4a | Graduate `type:` and `::` on tables | declared contracts without `##! experimental.virtual_source` |
-| 4b | Graduate `virtual()` and `virtualMap` | environment bindings on named handles without the flag |
+| 4 | Graduate `type:` and `::` on tables | declared contracts without `##! experimental.virtual_source` |
+| 5 | Graduate `virtual()` and `virtualMap` | environment bindings on named handles without the flag |
 | 6 | `TableRead { kind: 'virtual', … }` in read sets | Publisher drops its own handle keying |
 | 7 | A stable schema for sampled semi-structured columns (Snowflake `VARIANT`) | such a column compared by shape; until then it is recorded as opaque |
 | 8 | Field usage as public API: read sets and column lineage | column reads without the internal model read; precise contracts for gates and opaque reads |

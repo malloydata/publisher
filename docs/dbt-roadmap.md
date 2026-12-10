@@ -377,7 +377,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   `--dbt <project>`.
 - **The `publisher.json` `dbt` block,** a closed key set: `dbt.project` (path to the dbt project,
   default `dbt`; the artifact paths default from it), `dbt.target`, `dbt.select`, `dbt.exclude`,
-  `dbt.manifest`, `dbt.semanticManifest`, `dbt.catalog`, `dbt.connection`, `dbt.bindings`,
+  `dbt.manifest`, `dbt.semanticManifest`, `dbt.catalog`, `dbt.connection`, `dbt.bindings` (the directory `dbt import` writes binding files to, default `bindings`),
   `dbt.generated` (default `generated`), `dbt.columns`, `dbt.docs`, `dbt.classification.metaKey`,
   `dbt.naming.prefix`, `dbt.naming.overrides`, `dbt.engine` (e.g. `"dbt-core@1.12"`, not `version`,
   which already means the package's semver), and `dbt.schemaMode` (S10). An unknown key warns

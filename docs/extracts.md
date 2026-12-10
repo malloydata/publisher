@@ -50,7 +50,8 @@ the rules below, but it is not the primary model: nothing checks the string agai
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
 `into=` names. The *target* is what `into=` names (`credible.orders`). The *address* is the
-extract's content-addressed name, `<name>__x<16 hex>` ([The table's name](#the-tables-name)). A
+extract's content-addressed name, `<target>__x<hash>`, with the target's table part lower-cased
+([The table's name](#the-tables-name)). A
 *generation* is one build of an address: a full one is the table `<address>__g<N>`, an
 incremental one a DuckLake snapshot on its chain's table. A *generated extract* is one the load
 makes from a retired `storage=` declaration.
@@ -334,9 +335,10 @@ refused too (`upstream_unread`): no build writes an address, so no build reads o
 So when an extract gets a new generation, nothing stored is rebound or rebuilt, because nothing
 stored holds its rows:
 
-- **A refused stored source answers from the extract.** It has no table of its own. Its
-  queries run over the extract's bound generation, never the origin, and its serve verdict is
-  `extract`. Once a newer generation binds, the next query reads it, with no build and no
+- **A source refused as `extract_reader_stored` answers from the extract.** It has no table of
+  its own. Its queries run over the extract's bound generation, never the origin, and its serve
+  verdict is `extract`. (A source refused as `upstream_unread` reports the serve verdict `live`,
+  with reason `refused`.) Once a newer generation binds, the next query reads it, with no build and no
   recompile: a reader compiles to the extract's address, and each statement names the
   generation bound when it runs.
 - **No rebuild is triggered.** Publisher does not rebuild a stored table when an extract it
@@ -350,9 +352,9 @@ The other direction, an extract over another extract or over a stored table, is 
 what it reads ([Chained extracts](#targets-and-running-them), [An extract over a stored
 source](#targets-and-running-them)), but a new upstream starts no build of it either:
 
-- **A standalone run** builds a new generation of every extract it names (by default, every one
-  the package declares and does not refuse) each time it runs, upstreams first. A chained
-  extract reads the upstream generation built in the same run, or else the newest one before it.
+- **A standalone run** over the whole package builds a new generation of every extract the
+  package declares and does not refuse, upstreams first, and a chained extract reads the upstream
+  generation built in the same run.
 - **Under a host**, which extracts build, and when, is the host's choice. Each manifest entry's
   `extract.upstreams` records the upstream generation or stored table its build read, and its
   `dataAsOf` the oldest of theirs, so a host can compare them with what is bound now. Publisher
