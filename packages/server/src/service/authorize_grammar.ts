@@ -52,6 +52,7 @@ import { ParseUtil } from "@malloydata/malloy-tag";
 import { routeOfNote } from "./annotation_reader";
 import { ModelCompilationError } from "../errors";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
+import { renderedGivenTypeIsList } from "./given_type";
 
 /** Every way an `#(authorize)` body is refused by the grammar, named so a
  *  caller can branch on which rule fired. `fanout_path` is raised by
@@ -410,15 +411,14 @@ function parseTerm(
    }
    const given = givenMatch[1];
 
-   // Declared types render as in `malloyGivenToApi`: `number[]`/`string[]`, or
+   // Declared types render as in `renderGivenType`: `number[]`/`string[]`, or
    // bare `array` when the element type could not be rendered. Both list
    // spellings must count, or every `#(secure)` set-valued given refuses `in`
    // and fails the load. A given absent from the map skips the check rather
    // than guessing.
    const declaredType = givenDeclaredTypes.get(given);
    if (declaredType !== undefined) {
-      const isListType =
-         declaredType === "array" || declaredType.endsWith("[]");
+      const isListType = renderedGivenTypeIsList(declaredType);
       if (operator === "=" && isListType) {
          reject(
             sourceName,
