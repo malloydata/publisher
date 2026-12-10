@@ -75,5 +75,7 @@ Codes share one kebab-case namespace with the package warning codes. Compiler an
 codes pass through unchanged. The check's own code is `materialization-summary`, printed as one `note` line per
 materialized item in the text output only, saying whether it is built and how it is served.
 
-**Drift is an `error` in a check and a `warn` as a package warning at serve time,** so it never
-blocks serving on its own.
+**dbt manifest drift (`dbt-*`) is an `error` in a check and a `warn` as a package warning at
+serve time,** so it never blocks serving on its own. Load-time binding drift (`load-*`) is not
+the same: a bound table that no longer satisfies its contract refuses the sources it breaks, as
+[inputs §5](inputs.md#5-serving-and-refusal) says (proposed).
