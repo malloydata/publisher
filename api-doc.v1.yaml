@@ -10264,12 +10264,11 @@ components:
       properties:
         kind:
           type: string
-          enum: [persist, materialize, extract]
+          enum: [materialize, extract]
           description: >-
             What the source is stored as. `materialize` for a
             `BuildPlanEntry` with `kind: materialize` (`#(materialize)`, and
-            `#@ persist` on a source, its synonym; `persist` is not produced
-            for a source since 0.24.0), and `extract` for a
+            `#@ persist` on a source, its synonym), and `extract` for a
             query-shaped source annotated `#(extract) into=` (its entry
             carries `extract`). `extract` also for two sources the plan
             refuses but never answers from the warehouse: an extract refused

@@ -38,11 +38,11 @@ has the detail.
 | Where | 0.23.x | 0.24.0 | PR |
 | --- | --- | --- | --- |
 | v0 `BuildPlanEntry.origin`, v1 `kind`, for a `#@ persist` source | `persist` | `materialize`. `persist` stays in the enums: an extract of a query-shaped source still names it | #2395 |
-| `SourceMaterialization.origin` (v0), `kind` (v1), for a `#@ persist` source | `persist` | `materialize` | #2395 |
+| `SourceMaterialization.origin` (v0), `kind` (v1), for a `#@ persist` source | `persist` | `materialize`; `persist` is removed from the enum | #2395 |
 | The `*-not-built` and `*-invalid` warnings of a `#@ persist` source | `persist-not-built`, `persist-invalid` | `materialize-not-built`, `materialize-invalid` (a raw-text `name=` check still also reports `persist-invalid`) | #2395 |
-| `persist-not-materializable` | Produced | Not produced | #2395 |
+| `persist-not-materializable` (package warning and load-failure code) | Produced | Removed: no server sends it, so it is gone from the spec and docs | #2395 |
 | A `#(materialize)` view or named query refused by a load-time check (a BigQuery `name=` with no dataset, `@env.`, a gate on the source it reads, a connection that cannot hold a table) | `persist-view-not-built`, `persist-query-not-built`, naming the generated build source (`s__v__view`, `q__query`) | `materialize-view-not-built`, `materialize-query-not-built`, naming the view or query as written. A `#@ persist` view or query keeps its `persist-*` code | #2395 |
-| `OmittedSource.reason` for a `#@ persist` source's failed planning | `persist_companion_failed` | `materialize_companion_failed` (`persist_companion_failed` is no longer produced) | #2395 |
+| `OmittedSource.reason` for a `#@ persist` source's failed planning | `persist_companion_failed` | `materialize_companion_failed`; `persist_companion_failed` is removed from the spec, the docs and the `publisher_materialization_plan_omitted_total` metric's `reason` values | #2395 |
 
 ## 3. Operators
 

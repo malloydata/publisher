@@ -12,8 +12,7 @@ SPDX-License-Identifier: MIT
 # `#@ query_metadata` alone claims no table
 
 Any source may carry `#@ query_metadata`; it moves no address and claims no
-table. A table-shaped source with it loads unchanged, never
-`persist-not-materializable`. A query-shaped source with only it gets no table.
+table. A table-shaped source with it loads unchanged and claims no table. A query-shaped source with only it gets no table.
 A `#(materialize)` source with it stays the materialize leg's. An extension of a
 persisted source with only it reads its base's table.
 

@@ -19,9 +19,17 @@ Unchanged:
 **Migration.**
 
 - **Nothing rebuilds on upgrade, and nothing is stricter.** A query-shaped `#@ persist` source stores its query's output, as its table always held it, and is served with its own `extend` run (renames, filters, dimensions) applied at read, as before. Each `#@ persist` source of a chain is built from the warehouse, as its table always was. Its table keeps its content address, so a bound table keeps serving and an incremental source does not seed again. Moving its line to `#(materialize)` rebuilds it once, since `#(materialize)` also stores the `extend` dimensions.
-- **Looser: a table-shaped `#@ persist` source builds.** That is a filtered pass-through, a table with added fields, or an inline join. It used to fail the load as `persist-not-materializable`, which is no longer produced.
+- **Looser: a table-shaped `#@ persist` source builds.** That is a filtered pass-through, a table with added fields, or an inline join. It used to fail the load as `persist-not-materializable`, a code now removed.
 - **Looser: a rollup on a gated extension of a stored source is planned** over the base's table, with its gate applied at read. This matches a `#(materialize)` base.
 - **Stricter, as `#(materialize)` always was: two `#@ persist` sources writing one `name=`** on a connection are refused at load (`materialization-table-collision`). Such a package was already refused at publish.
+
+**[breaking] Three API values no server sends are removed**, following the 0.23.0 rule that the spec lists only values a server produces:
+
+- the `persist-not-materializable` code;
+- the `OmittedSource.reason` `persist_companion_failed` (a failure to plan a `#@ persist` source is `materialize_companion_failed`), also gone from the `publisher_materialization_plan_omitted_total` metric's `reason` values;
+- `persist` in `SourceMaterialization.origin` (v0) and `kind` (v1): a `#@ persist` source reports `materialize`.
+
+`persist` stays in the plan entry's `origin` and `kind`, where an extract of a query-shaped source still names it.
 
 **[fix] A persisted view, named query or rollup over a query-shaped `#(materialize)` source is built over its table.** It was refused as `upstream_table_unusable` ("does not compile") and answered live.
 

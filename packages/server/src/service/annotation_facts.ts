@@ -131,10 +131,12 @@ function materializationOf(
          ? entry.origin === "persist" || entry.origin === undefined
             ? "extract"
             : undefined
-         : entry.origin === "persist" ||
+         : // A `#@ persist` source is `#(materialize)`'s synonym, and an
+           // entry with no origin is a source's.
+           entry.origin === "persist" ||
              entry.origin === "materialize" ||
              entry.origin === undefined
-           ? (entry.origin ?? "persist")
+           ? "materialize"
            : undefined;
       if (origin === undefined) continue;
       return {

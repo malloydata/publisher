@@ -426,7 +426,7 @@ describe("BuildPlan.omittedSources: projection failures", () => {
             omittedSources: [
                { sourceID: "z@f", reason: "rollup_companion_failed" },
                // Another model's walk planned it: not omitted.
-               { sourceID: "ok2", reason: "persist_companion_failed" },
+               { sourceID: "ok2", reason: "persisted_view_companion_failed" },
                { sourceID: "a@f", reason: "materialize_companion_failed" },
                { sourceID: "z@f", reason: "projection_failed" },
             ],

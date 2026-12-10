@@ -7573,9 +7573,6 @@ components:
             `#(agent-hidden)`, `##(filters)`) reports these codes as
             warnings instead;
             docs/annotation-reference.md lists where each route attaches.
-            `persist-not-materializable` is no longer produced (since
-            0.24.0): `#@ persist` on a source is read as `#(materialize)`,
-            which stores a table-shaped source too.
             A note written in a retired spelling of `#(rollup)`,
             `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
             its message naming the exact `#(rollup)` line to write.
@@ -9820,7 +9817,7 @@ components:
       properties:
         origin:
           type: string
-          enum: [persist, materialize, extract]
+          enum: [materialize, extract]
           description: >-
             What the source is stored as. `materialize` for a plan entry
             with `origin: materialize` (`#(materialize)`, and, since 0.24.0,
@@ -9830,9 +9827,9 @@ components:
             refuses but never answers live: an extract refused
             `extract_finding`, whose readers fail closed, and a stored source
             refused `extract_reader_stored` (serve verdict `extract`), which
-            is answered from the extract's copy. `persist` is no longer
-            produced: releases before 0.24.0 sent it for a `#@ persist`
-            source. A later release may add a value.
+            is answered from the extract's copy. Releases before 0.24.0 also
+            sent `persist`, for a `#@ persist` source; it is removed. A later
+            release may add a value.
         refresh:
           type: string
           enum: [full, incremental]
@@ -13251,10 +13248,7 @@ components:
             set aside); `materialize_companion_failed` (the generated
             `#(materialize)` companion did not plan or compile);
             `persisted_view_companion_failed` (the persisted-view companion
-            did not plan or compile); `persist_companion_failed` (planning a
-            model file's `#@ persist` sources failed, so none of the ones it
-            declares were planned; the file's other legs and the package's
-            other files still plan).
+            did not plan or compile).
 
     OmittedFile:
       type: object
