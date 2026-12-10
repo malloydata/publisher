@@ -716,6 +716,9 @@ export function persistColumnsOf(
  * declared class as written, or, when the field declares none but its
  * expression reads a classified field, that class declared, since the column
  * stands in for the expression. A malformed declaration is left as written.
+ * Unlike an extract's copy, a plain copy declared below the class it copies
+ * keeps only its declared class here: a query the stored table answers is
+ * still held to the live compile's classes at query time (`ceilingTargets`).
  */
 export function storedColumnNotes(
    field: unknown,

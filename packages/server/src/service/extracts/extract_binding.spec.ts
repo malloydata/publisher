@@ -1551,10 +1551,15 @@ source: sales_copy is pg.table('main.src_sales') -> {
 
       /**
        * `text`'s re-root, compiled over copies of its extracts' targets
-       * (each a table of `st` and `total`): each output of `source` with
+       * (each a table of `columns`, by default `st` and `total`): each output of `source` with
        * the notes it is read back with, and the source's #(carries) leaks.
        */
-      const copyOf = async (name: string, text: string, source: string) => {
+      const copyOf = async (
+         name: string,
+         text: string,
+         source: string,
+         columns = "'US-NY' AS st, 3::BIGINT AS total",
+      ) => {
          await origin.runSQL(
             "CREATE OR REPLACE TABLE src_obs AS SELECT 'US-NY' AS state, 3::BIGINT AS how_many",
          );
@@ -1562,9 +1567,7 @@ source: sales_copy is pg.table('main.src_sales') -> {
          const binder = mappingBinderFor(name, dir);
          const [file] = await binder.rerootedFiles(await binder.scan());
          const copies = session(`${name}_copies`);
-         await copies.runSQL(
-            `CREATE TABLE ${source} AS SELECT 'US-NY' AS st, 3::BIGINT AS total`,
-         );
+         await copies.runSQL(`CREATE TABLE ${source} AS SELECT ${columns}`);
          try {
             const url = pathToFileURL(path.join(dir, "c.malloy"));
             const runtime = new Runtime({
@@ -1588,11 +1591,12 @@ source: sales_copy is pg.table('main.src_sales') -> {
                   .texts()
                   .map((t) => t.trim()),
             }));
-            const leaks = classificationFindingsBySource(
+            const findings = classificationFindingsBySource(
                "c.malloy",
                (await model.getModel())._modelDef,
-            ).get(source)?.leaks;
-            return { outputs, leaks };
+            );
+            const leaks = findings.get(source)?.leaks;
+            return { outputs, leaks, findings };
          } finally {
             await copies.close();
          }
@@ -1620,7 +1624,7 @@ source: obs_counts is obs -> {
          expect(leaks).toEqual([]);
       });
 
-      it("is one note, the output's own, when it declares a class over the one it inherits", async () => {
+      it("is one note listing the output's own class and the class it copies, when a plain copy declares a class over the one it inherits", async () => {
          const { outputs } = await copyOf(
             "copy_own_class",
             `
@@ -1634,7 +1638,87 @@ source: obs_regions is obs -> {
             "obs_regions",
          );
          expect(outputs).toEqual([
-            { name: "st", notes: ['#(classification) "geo.coarse"'] },
+            { name: "st", notes: ['#(classification) ["geo", "geo.coarse"]'] },
+         ]);
+
+         // A query target's outputs, read directly rather than through a source.
+         const query = await copyOf(
+            "copy_own_class_query",
+            `
+#(extract) into="credible.obs_regions_q"
+query: obs_regions_q is obs -> {
+  group_by:
+    #(classification) "geo.coarse"
+    st
+}
+`,
+            "obs_regions_q",
+         );
+         expect(query.outputs).toEqual([
+            { name: "st", notes: ['#(classification) ["geo", "geo.coarse"]'] },
+         ]);
+      });
+
+      it("is the output's own class alone when a query's output declares one over a computed field, which is not a copy", async () => {
+         const { outputs } = await copyOf(
+            "copy_computed_class",
+            `
+#(extract) into="credible.obs_prefix"
+query: obs_prefix is obs -> {
+  group_by:
+    #(classification) "public"
+    country is substr(st, 1, 2)
+}
+`,
+            "obs_prefix",
+            "'US' AS country",
+         );
+         expect(outputs).toEqual([
+            { name: "country", notes: ['#(classification) "public"'] },
+         ]);
+      });
+
+      it("refuses a #(carries) over the copy of a field declared below the class it copies, as live refuses it", async () => {
+         const text = `
+#(extract) into="credible.obs_public"
+source: obs_public is obs -> {
+  group_by:
+    #(classification) "public"
+    st
+}
+
+#(carries) ["public"]
+source: obs_shared is obs_public extend {}
+`;
+         // The copy's column carries "public" and the "geo" it copies.
+         const { findings } = await copyOf(
+            "copy_downgrade",
+            text,
+            "obs_public",
+         );
+         // Live: the copy still returns a "geo" value, so it leaks.
+         const dir = writePackage("copy_downgrade_live", {
+            "c.malloy": OBS + text,
+         });
+         const live = new Runtime({
+            urlReader: {
+               readURL: async (url) => fs.readFileSync(url, "utf8"),
+            },
+            connections: { lookupConnection: async () => origin },
+         });
+         const liveLeaks = classificationFindingsBySource(
+            "c.malloy",
+            (
+               await live
+                  .loadModel(pathToFileURL(path.join(dir, "c.malloy")))
+                  .getModel()
+            )._modelDef,
+         ).get("obs_shared")?.leaks;
+         expect(liveLeaks).toEqual([
+            "source obs_shared (c.malloy) carries [public] but exposes st, declared public over a plain copy of st (geo). A copy does not de-identify anything: remove the declaration so it keeps its input's class, or derive a new field with a function that does.",
+         ]);
+         expect(findings.get("obs_shared")?.leaks).toEqual([
+            "source obs_shared (c.malloy) carries [public] but exposes st, classified geo public. Remove the field from the source, derive one of a class the source carries and declare it, or add the class to #(carries) if the policy allows it.",
          ]);
       });
 

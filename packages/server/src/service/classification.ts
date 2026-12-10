@@ -171,16 +171,32 @@ export function readDeclaredClassification(
  * declared class keeps the note of the nearest level that declares it, in
  * its place; an inferred one is declared at the end, since the column has no
  * expression to infer it from. A malformed declaration is left as written.
+ *
+ * With `carryCopiedClasses`, a plain copy (`passthrough`) that declares a
+ * class over the classes it copies carries both in that one note: live
+ * still counts the copied classes (a copy cannot de-identify anything), and
+ * a column has no expression left to count them from. An extract's copy
+ * asks for this, since it never answers live and nothing re-checks the
+ * live compile at query time.
  */
 export function copiedColumnNotes(
    notes: readonly string[],
    annotations: AnnotationsDef | undefined,
    classified: FieldClassification | undefined,
+   options: { carryCopiedClasses?: boolean } = {},
 ): string[] {
    if (classified?.malformed !== undefined) return [...notes];
    const isClass = (t: string) => governanceRouteOf(t) === "classification";
    const level = nearestClassificationLevel(annotations);
    if (level && readClassification(level).malformed) return [...notes];
+   const copied =
+      options.carryCopiedClasses &&
+      classified?.passthrough &&
+      classified.dropped.length > 0
+         ? tokenSet([...classified.classifications, ...classified.dropped])
+         : undefined;
+   const classNote = (classes: readonly string[]) =>
+      `#(classification) [${classes.map(annotationValue).join(", ")}]`;
    const trimmed = (t: string) => t.replace(/\n$/, "");
    const declared = level?.find(isClass);
    const own =
@@ -188,15 +204,15 @@ export function copiedColumnNotes(
          ? undefined
          : notes.find((n) => isClass(n) && trimmed(n) === trimmed(declared));
    if (own !== undefined) {
-      return notes.filter((n, i) => !isClass(n) || i === notes.indexOf(own));
+      const at = notes.indexOf(own);
+      return notes
+         .filter((n, i) => !isClass(n) || i === at)
+         .map((n) => (copied && n === own ? classNote(copied) : n));
    }
    const kept = notes.filter((n) => !isClass(n));
-   const classes = classified?.classifications ?? [];
+   const classes = copied ?? classified?.classifications ?? [];
    if (classes.length === 0) return kept;
-   return [
-      ...kept,
-      `#(classification) [${classes.map(annotationValue).join(", ")}]`,
-   ];
+   return [...kept, classNote(classes)];
 }
 
 /**

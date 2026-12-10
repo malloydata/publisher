@@ -5529,6 +5529,7 @@ export class ExtractBinder {
                      new Annotations(f.annotations).texts().filter(carriedNote),
                      f.annotations,
                      lineage.get(f.name),
+                     { carryCopiedClasses: true },
                   ).map(noteSource),
                ]),
             ),
