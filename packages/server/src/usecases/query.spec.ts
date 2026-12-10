@@ -191,6 +191,21 @@ describe("QueryUseCase", () => {
       expect(records()[0].version).toBeUndefined();
    });
 
+   it("refuses a malformed request as malformed before an eager compile fails", async () => {
+      sinon
+         .stub(model, "getCompilationError")
+         .returns(new Error("does not compile"));
+      const err = await useCaseOver("2.0.0")
+         .run(
+            { ...COMMAND, query: "run: s -> v" },
+            { ...REST, eagerCompile: true },
+            (o) => o,
+         )
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidQueryRequestError);
+      expect(records()[0]).toMatchObject({ status: 400, version: "2.0.0" });
+   });
+
    it("eagerCompile surfaces a placeholder's compile error exactly as getModel() throws it", async () => {
       const failure = new ModelCompilationError({
          message: "Error(s) compiling model:\nline 1: 'nope' is not defined",
@@ -294,6 +309,11 @@ describe("QueryUseCase", () => {
          const recorded = await metrics.collectAttributes(
             "malloy_model_query_duration",
          );
+         // One sample, not merely one label set.
+         expect(
+            (await metrics.collectHistogram("malloy_model_query_duration"))
+               .count,
+         ).toBe(1);
          expect(recorded).toEqual([
             {
                "malloy.model.path": "m.malloy",
