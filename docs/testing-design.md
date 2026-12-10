@@ -349,14 +349,11 @@ contract, so the test proves the definition, not the build; checking the build i
 #### Declared shapes, and what Malloy does today
 
 ```malloy
-// bindings/orders.malloy (sketch: #(test) is reserved and unread on main. #(column) type= is
-// decided in the appendix, row 1, but not read yet: on main this note fails the load as
-// column-unknown-key on orders.order_total, the field it carries onto)
+// bindings/orders.malloy (sketch: #(test) is reserved and unread on main)
 ##! experimental.virtual_source
 type: OrdersT is {
   #(test) unique not_null
   order_id :: string,
-  #(column) type="decimal(10,2)"
   order_total :: number,
   ordered_at :: timestamp,
   region :: string
@@ -399,8 +396,9 @@ reads the same code and has the same findings):
 - **A shape field's notes carry onto the source's field,** `#(test)` and `#(column)` included. The
   `#(test) unique not_null` on the shape's `order_id` reads back on the source's `order_id`, so it
   is read as a note on that field, and a shape field needs no placement of its own. Publisher's
-  load check sees the carried note the same way: it reports the `#(column) type=` above as
-  `column-unknown-key` on `orders.order_total`.
+  load check sees a carried note the same way: a `#(column) type="decimal(10,2)"` on the shape's
+  `order_total` is reported as `column-unknown-key` on `orders.order_total` (probed), which is why
+  row 1 writes no such tag.
 
 So the offline compile check, fixtures checked against a shape, and generated rows wait for the
 virtual form and the work the dbt roadmap lists for it (a policy for the experimental flag in
@@ -888,7 +886,7 @@ The rest land later:
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
 | **T2 data runs and surfacing** | `on="data"` through the serve path, run as `run_as=` says, with default givens from `publisher.json` and the request (D6); the run identity; `test-runs` (v1), its run-all form, and MCP `run_tests`; the results read, `test-results`, per package version, with `affects` reserved; `test-failed` and `test-not-run` as package warnings, and on `get_context` for reader-facing results only (D5); `test-not-applicable` in the run's detail and the results read, never a warning (D7); per-test overrides in `publisher.json` (D4); tests in the access record; the results channel for hosted deployments | T1; open questions 6 and 8 | nothing: new warning codes only |
 | **T2b the build gate** | an `error`-severity data test on an extract's or a stored table's output runs after the build and before the bind; a failure keeps the previous generation serving and reports `test-failed` with the build's refusal (D8) | T2; the extract and stored-table build path (on main) | nothing: a build that fails its tests is refused as a build is today, and the serving table stays |
-| **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so each source's implementation is injected on its own; the resolver, with all four steps of [inputs](inputs.md#3-one-resolution-order) (test fixture, the package's own provider, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §5](inputs.md#5-one-contract-check-one-code-family)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
+| **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so each source's implementation is injected on its own; the resolver, with all four steps of [inputs](inputs.md#3-one-resolution-order) (test fixture, the package's own provider, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §5](inputs.md#5-one-contract-check-one-code-family)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
 | **T6 CI selection** | content-addressed results, `--select changed`, pull-request-schema data tests with deferral, `--warehouse`; watch-mode reruns of the tests a save changed, `--last-failed`, `--shard i/n` | T1, T2; the dbt roadmap's S10; watch mode (exists) | nothing |
@@ -1161,7 +1159,7 @@ The edits #2063 takes for rows 1, 2, 4 and 8 are applied there.
 
 | # | Seam | Proposed single answer | What #2063 said before the edits below, and what extracts do on main | Verdict |
 |---|---|---|---|---|
-| 1 | **A column's physical type** (decided) | one producer-neutral constraint on a type's field, `#(column) type="decimal(10,2)"`, written by the type's author or by `dbt import`, never by a provider, with one per-dialect mapping table. Every provider must meet it: the load checks a dbt relation against it, and ingest and extracts check staged rows against it before they commit ([inputs](inputs.md#1-the-pieces)). `#(dbt)` keeps only `unique_id` | #2063: "a column's physical type has one name, `#(dbt) type="…"`", and a managed offering's tag "should reuse it rather than add a second name"; a later draft said ingestion writes no `#(column) type=`. Extracts: no declared physical type; an extract reads its types from the origin and "never falls back to Malloy's own types", and type problems are origin-state findings (`extract-type-unmapped`, `extract-numeric-unconstrained`) with cast fixes. `#(column)` is checked on any field and takes one key, `compare="exact"` | **DISAGREE** with #2063 as it stood, which picked `#(dbt) type=`; decided for `#(column) type=`, applied in #2063. Ingestion writes none and meets any the type declares, applied in #2063. An ingest also passes the type's columns and types to dlt as column hints, with a type mismatch failing the run and the check before commit still running (decided; [inputs](inputs.md#9-open)). No conflict with extracts: `type=` is a new key on the `#(column)` route, so it fails the load as `column-unknown-key` until something reads it. Both agree on one shared per-dialect mapping |
+| 1 | **A column's physical type** (decided) | not declared in the model yet. Malloy's `type:` and casts are logical (`number`), so a physical-type tag would be a Publisher side channel standing in for Malloy. `#(column)` keeps only `compare=`, and `type=` stays `column-unknown-key` until Malloy can declare a bigint in a `type:` ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)) and read and declare DECIMAL precision and scale ([malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)); then the declared `type:` carries the kind. Neither `dbt import` nor a provider writes one. dlt column hints come from Malloy types alone, and in a type an ingest lands, an id that may exceed 2^53 or an exact money amount is declared `string` ([inputs](inputs.md#9-decided-and-open)). `#(dbt)` keeps only `unique_id` | #2063: "a column's physical type has one name, `#(dbt) type="…"`", and a managed offering's tag "should reuse it rather than add a second name"; a later draft of this design chose `#(column) type=`. Extracts: no declared physical type; an extract reads its types from the origin and "never falls back to Malloy's own types", and type problems are origin-state findings (`extract-type-unmapped`, `extract-numeric-unconstrained`) with cast fixes. `#(column)` is checked on any field and takes one key, `compare="exact"` | **DISAGREE** with both `#(dbt) type=` and this design's earlier `#(column) type=`: decided for no tag until Malloy declares number kinds, applied in #2063. AGREE with extracts, which declare no physical type either. The per-dialect mapping is still shared once Malloy carries the kinds |
 | 2 | **Who carries the producer tag** (decided, reversed) | the provider tag sits on the injection point, the source that reads the type: `#(dbt) unique_id=…` or `#(ingest)` on the source, or nothing (a plain relation). A type never names a producer, so two syncs, a dbt model and a fixture can each implement one type ([inputs](inputs.md#1-the-pieces)). Fixtures are never declared in the model; they are test-scope providers named `<connection>.<handle>` | #2063: `#(dbt) unique_id="…"` on the **source**; in the virtual form the `unique_id` is the handle itself (`shop.virtual('model.jaffle_shop.orders')`); its fixtures live in `fixtures/<set>/<shape>.csv` and are named by `#(test) fixtures=`, so (by inference; it does not say so) never in the model. Extracts: `#(extract) into=` annotates a query-shaped target (a named query, a view, or a query-shaped source); running the target answers from its copy, and readers may also write `<connection>.table('<name>')`, with no shape | **AGREE** with #2063's original placement on the source. This row first decided for the shape; that is reversed, because a type that names its producer cannot have a second one. Applied in #2063. Fixtures: #2063 now names them for their handle. Extracts: an extract's producer is a query-shaped target, and its tag stays there |
 | 3 | **The finding shape** | one shape for every family (`dbt-*`, `extract-*`, `ingest-*`, `type-*`, `fixture-*`, `test-*`, `contract-*`, and `load-*` for bindings). A binding checked at load reports `load-virtual-source-unbound`, `load-virtual-source-bound-twice` (a package's provider and an environment binding on one handle, a load error), `load-table-missing`, `load-type-field-missing` or `load-type-field-mismatch` with `detail.provider`, whatever its provider; provider families cover only a provider's own declaration and build failures, and `fixture-*` a fixture's own check ([inputs](inputs.md#5-one-contract-check-one-code-family)) | — | **Done** on main for the format: the [check format](check-format.md) carries `why` and `fix` and maps an `ExtractFinding` onto a problem, with no rename in extracts. The `load-*` family is proposed; #2063 adopts it for dbt in place of `dbt-column-*` at load |
 | 4 | **The static check command** (decided) | one front door, `malloy-pub check`: every static family that applies (dbt drift when a `dbt` block exists, extract declarations, contracts, coverage), offline once shapes are declared. `dbt check` stays the narrow name for the same code path. `malloy-pub test` runs tests. No `lint` | #2063: `malloy-pub dbt check` is "the one check"; `publisher --check` exists (#1934 has merged); contracts "start in `malloy-pub lint`", and the format serves "later `malloy-pub lint`". Extracts: no command; their declaration findings fail the load, so `publisher --check` reports them | **DISAGREE** with #2063 as it stood on `lint`; decided for no `lint`, applied in #2063. AGREE with `dbt check` as the narrow, dbt-only form. The names stand; the check itself runs in the server's check mode, and `malloy-pub` wraps it ([open question 7](#7-open-questions-for-reviewers)) |
@@ -1197,11 +1195,10 @@ Every form above parses on Malloy 0.0.442 with no tag-parse log, read back with
 
 Extracts are built and on main, so a rename there is an API change. Row 1 needs none. An extract
 declares no physical types: it reads them from the origin and refuses what it cannot hold exactly,
-offering a cast as the fix. `#(column)` already takes one key, `compare`; `type=` would be a new key
-on it, not a rename, and until something reads it `type=` fails the load like any key outside the
-route's closed set. The shared piece is the per-dialect mapping (numeric scale, collation,
-unconstrained numerics), which the extract findings already encode and which can be extracted from
-them. Row 1 is decided as `#(column) type=`, and #2063 takes the change.
+offering a cast as the fix. `#(column)` keeps its one key, `compare`, and gains no `type=`. The
+shared piece, once Malloy can declare number kinds and decimal precision, is the per-dialect mapping
+(numeric scale, collation, unconstrained numerics), which the extract findings already encode and
+which can be extracted from them. Row 1 is decided as no tag until then, and #2063 takes the change.
 
 ### Freshness is held
 
@@ -1218,7 +1215,8 @@ This document changes neither of them. Each item says whether it is applied ther
 still a proposal.
 
 - **dbt roadmap (#2063), applied in #2063:**
-  - row 1: `#(column) type=` replaces `#(dbt) type=`, and `#(dbt)` keeps only `unique_id`;
+  - row 1: no physical-type tag (`#(dbt) type=` is gone, and `#(column)` keeps only `compare=`)
+    until Malloy declares number kinds and decimal precision; `#(dbt)` keeps only `unique_id`;
   - row 2: `#(dbt) unique_id` stays on the source, the injection point, in every form, and the
     declared shape names no producer (this reverses the earlier edit that moved it to the shape);
   - row 3: at load a dbt binding reports the `load-*` codes with `detail.provider: "dbt"`, not
