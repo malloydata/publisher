@@ -431,6 +431,58 @@ describe("the query pipeline over a fake leg list", () => {
       }
    });
 
+   it("govern: a bypass request whose routed answer is unproven, answered live, writes one bypass audit line", async () => {
+      const fake = host([]);
+      const auditLines: unknown[] = [];
+      // As the real governor does: the bind writes the bypass audit line
+      // first, unless the request says it was written, then proves the
+      // inherited filters, which refuses the routed compile here.
+      const s = stages({
+         ...fake.host,
+         governor: {
+            ...(fake.host.governor as object),
+            govern: async (
+               r: { bypassAuthorize?: boolean; bypassAlreadyNoted?: boolean },
+               target: { runnable: unknown },
+            ) => {
+               if (r.bypassAuthorize && !r.bypassAlreadyNoted) {
+                  auditLines.push(target.runnable);
+               }
+               if (target.runnable !== prepared.liveRunnable) {
+                  throw AccessDeniedError.forSource("orders");
+               }
+               return {
+                  runnable: target.runnable,
+                  decision: { grafts: [], enforced: [] },
+               };
+            },
+         },
+      } as unknown as ModelServingHost);
+      const routedAnswer: Answer = {
+         leg: "rollup",
+         considered: [{ kind: "rollup", outcome: "used" }],
+         answer: answer({ rollupMember: "orders__rollup_0" }),
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      };
+      const governed = (await s.govern(
+         {
+            ...ctxOf({
+               query: undefined,
+               sourceName: "orders",
+               queryName: "v",
+            }),
+            privileges: { ...NO_PRIVILEGES, bypassAuthorize: true },
+         },
+         admitted,
+         prepared,
+         routedAnswer,
+      )) as unknown as { answer: Answer };
+      expect(governed.answer.leg).toBe("live");
+      expect(auditLines).toHaveLength(1);
+   });
+
    it("govern: a routed answer live refuses too is refused with live's own refusal", async () => {
       const fake = host([]);
       const liveDenial = AccessDeniedError.forSource("orders");

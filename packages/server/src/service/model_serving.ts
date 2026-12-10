@@ -1080,7 +1080,11 @@ export class ModelServing {
          const live = unprovenAnswer(answer);
          let governed: Governed;
          try {
-            governed = await this.governAnswer(ctx, admitted, prepared, live);
+            // The stored attempt's bind already wrote this request's bypass
+            // audit line: the retry must not write a second.
+            governed = await this.governAnswer(ctx, admitted, prepared, live, {
+               bypassAlreadyNoted: true,
+            });
          } catch (liveErr) {
             // Governance vetoed the stored answer the router chose, and the
             // query was refused: the router's own count of that leg, since
@@ -1134,12 +1138,17 @@ export class ModelServing {
       this.host.reportUnprovenAnswer?.({ leg: answer.leg, sourceName });
    }
 
-   /** {@link govern} for one answer: its own request, on its own compile. */
+   /**
+    * {@link govern} for one answer: its own request, on its own compile.
+    * `bypassAlreadyNoted` is set on a live retry, whose bypass an earlier
+    * bind of the same request already audited.
+    */
    private async governAnswer(
       ctx: QueryContext,
       admitted: Admitted,
       prepared: Prepared,
       answer: Answer,
+      options?: { bypassAlreadyNoted?: boolean },
    ): Promise<Governed> {
       const { sourceName, queryName, query, givens } = ctx.request;
       const { bypassAuthorize } = ctx.privileges;
@@ -1185,6 +1194,9 @@ export class ModelServing {
          },
          query: {
             bypassAuthorize,
+            ...(options?.bypassAlreadyNoted
+               ? { bypassAlreadyNoted: true }
+               : {}),
             boundary:
                admitted.boundary === "deferred"
                   ? { compiledSource, query }
@@ -2175,6 +2187,7 @@ function governRequestOf(r: {
    query?: Pick<
       GovernRequest,
       | "bypassAuthorize"
+      | "bypassAlreadyNoted"
       | "boundary"
       | "callerRegion"
       | "callerQueryText"
