@@ -4,9 +4,10 @@
 /**
  * An incremental table the last run did not record is still held to its
  * contract before a delta advances it. Run 1 builds `a` (incremental) and
- * `b`; run 2 is named `b` only, so its record names no `a`; `a` is retyped
+ * `b`; run 2 is named `b` only, and carries `a`'s entry forward unchanged
+ * (a run of named sources writes a whole manifest); `a` is retyped
  * out of band (`numeric(10,1)` to `numeric(10,0)`, still a number) and a row
- * lands. Run 3, standalone, finds `a`'s entry on run 1's record: it reads the
+ * lands. Run 3, standalone, finds `a`'s entry, as run 1 recorded it: it reads the
  * table, finds it moved, and reseeds it rather than advance it, so the delta
  * never writes into the retyped column nor records a contract from it. The
  * served answer equals live's.
@@ -226,11 +227,17 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
 
    afterAll(() => cleanup());
 
-   it("records no entry for `a` in the run of `b` alone", () => {
+   it("carries `a` forward, unchanged, in the run of `b` alone", () => {
       for (const run of Object.values(runs)) {
          expect(run.status).toBe("MANIFEST_FILE_READY");
       }
-      expect(entryNamed(runs.second, "a")).toBeUndefined();
+      // The table run 1 built, at its address.
+      const carried = entryNamed(runs.second, "a");
+      const built = entryNamed(runs.first, "a")!;
+      expect(carried).toMatchObject({
+         physicalTableName: built.physicalTableName,
+         sourceEntityId: built.sourceEntityId,
+      });
       expect(entryNamed(runs.second, "b")).toBeDefined();
    });
 
