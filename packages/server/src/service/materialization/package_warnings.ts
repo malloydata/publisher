@@ -43,7 +43,7 @@ import {
    type MaterializePlan,
 } from "./domain/table_plans";
 import { parseSourceID } from "../source_id";
-import { ACCESS_UNPROVEN_DECLINE } from "./domain/leg_decline";
+import { ACCESS_UNPROVEN_DECLINE } from "./serve/leg";
 import type { Leg } from "./domain/vocabulary";
 import {
    COMPANION_FAILED_REASONS,

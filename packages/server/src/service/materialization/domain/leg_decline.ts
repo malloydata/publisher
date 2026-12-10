@@ -247,18 +247,6 @@ export class LegDecline extends Error {
 }
 
 /**
- * The decline code a leg's answer is skipped with when `govern()` refused it
- * while it allowed live's: `<leg>_access_unproven`, the served copy's
- * `served_copy_access_unproven`.
- */
-export const ACCESS_UNPROVEN_DECLINE = {
-   rollup: "rollup_access_unproven",
-   view: "view_access_unproven",
-   query: "query_access_unproven",
-   served: "served_copy_access_unproven",
-} as const satisfies Record<Leg, LegDeclineCode>;
-
-/**
  * A routed answer `govern()` refused while it allowed live's, as the model
  * reports it to its package: the leg, and the source the query read.
  */

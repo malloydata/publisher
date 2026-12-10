@@ -51,10 +51,7 @@ import {
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
 import { assertSameCompositeMember } from "./composite_member";
-import {
-   ACCESS_UNPROVEN_DECLINE,
-   type UnprovenAnswerReport,
-} from "../domain/leg_decline";
+import type { LegDecline, UnprovenAnswerReport } from "../domain/leg_decline";
 export type { UnprovenAnswerReport };
 import type { RollupVariantServe } from "./rollup_variants";
 import type { ServedCopyServe } from "./served_copy_serve";
@@ -358,6 +355,18 @@ function servedLeg(servedCopy: ServedCopyServe): Leg {
 export function liveFallbackAnswer(answer: RoutedAnswer): Answer {
    return Object.freeze({ ...answer, runFailed: true });
 }
+
+/**
+ * The decline code a leg's answer is skipped with when `govern()` refused it
+ * while it allowed live's: `<leg>_access_unproven`, the served copy's
+ * `served_copy_access_unproven`.
+ */
+export const ACCESS_UNPROVEN_DECLINE = {
+   rollup: "rollup_access_unproven",
+   view: "view_access_unproven",
+   query: "query_access_unproven",
+   served: "served_copy_access_unproven",
+} as const satisfies Record<LegKind, LegDecline["code"]>;
 
 /**
  * The live answer to a query whose routed answer `govern()` refused while it
