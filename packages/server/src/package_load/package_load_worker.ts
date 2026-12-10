@@ -2322,6 +2322,7 @@ async function captureContract(
                     requestId,
                     jobId,
                     tables,
+                    reuse: true,
                  };
                  port.postMessage(req);
               })

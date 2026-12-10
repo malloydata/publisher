@@ -1457,7 +1457,7 @@ export class PackageLoadPool {
                (await ctx.connections.lookupConnection(
                   name,
                )) as unknown as Connection,
-            refresh: ctx.refreshRequestedAt !== undefined,
+            refresh: msg.reuse !== true && ctx.refreshRequestedAt !== undefined,
          });
          reply({
             type: "upstream-schemas-response",
