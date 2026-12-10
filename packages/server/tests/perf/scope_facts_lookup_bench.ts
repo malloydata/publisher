@@ -190,8 +190,8 @@ console.log(
          boundSets: sets.length,
          pairs: pairs.length,
          recordMs: Number(recordMs.toFixed(1)),
-         // Walks beyond each source's first, which every recording takes.
-         repeatWalksTaken: walked,
+         // Walks over a bound pair: not each source's first walk, nor its replay (both in recordMs).
+         boundPairWalksTaken: walked,
          pairsReusingAWalk: reused,
          bySource,
          lookupHits: lookups.hits,
