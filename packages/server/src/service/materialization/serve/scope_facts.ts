@@ -32,13 +32,16 @@
  * does the same descent for each pair of sets and walks only where it stops
  * short.
  *
- * The recording checks the invariant as well as resting on it, two ways:
- * each source's first walk is taken twice and must ask the same questions
- * and read the same (which a walk reading state outside the model fails
- * whatever the bound sets), and a walk whose questions leave the path its
- * answers lead to was not decided by them. Either way that source records
- * nothing, flags included, and read admission walks it live (see
- * {@link RecordedScopeFacts}): never an answer the walk would not give.
+ * The invariant is the requirement: a recorded answer equals the walk's
+ * because the walk is a pure function of the model and its answers. The
+ * recording also looks for a walk that is not, two ways, and catches one
+ * whose difference shows while it records: each source's first walk is
+ * taken twice and must ask the same questions and read the same, and a walk
+ * whose questions leave the path its answers lead to was not decided by
+ * them. Either way that source records nothing, flags included, and read
+ * admission walks it live (see {@link RecordedScopeFacts}). Neither check
+ * proves a walk pure: one whose outside state changes only after these
+ * walks would pass them.
  */
 
 import type { ModelDef } from "@malloydata/malloy";
@@ -402,9 +405,11 @@ export async function recordScopeFacts(
          const first = walk(struct, { stored: empty, rerooted: empty });
          // The same walk again, over the same sets: a walk decided by the
          // model and its answers asks the same questions and reads the
-         // same. One that reads state outside the model shows here whatever
-         // the bound sets, even where its walks never meet on a question
-         // (one bound set), so it is dropped before anything is recorded.
+         // same. One whose outside state differs between the two shows
+         // here, whatever the bound sets, even where its walks never meet
+         // on a question (one bound set), and is dropped before anything is
+         // recorded. A yield first, so the replay is its own task.
+         await yielder.maybeYield();
          const again = walk(struct, { stored: empty, rerooted: empty });
          if (
             !sameQuestions(first.log.asked, again.log.asked) ||

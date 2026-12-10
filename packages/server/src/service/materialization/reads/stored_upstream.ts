@@ -22,11 +22,13 @@ import { createHash } from "crypto";
  * state kept outside the model would break those recorded answers: keep this
  * type as narrow as it is.
  *
- * The recording checks it too: it takes each source's first walk twice and
- * drops a source whose two walks ask or read otherwise, and it keeps each
- * source's walks as a tree of their questions, dropping a source whose
- * walks ask different questions after the same answers. A dropped source
- * records nothing, so read admission walks it live.
+ * The invariant is the requirement; the recording also looks for walks
+ * that break it and catches those whose difference shows while it records.
+ * It takes each source's first walk twice and drops a source whose two
+ * walks ask or read otherwise, and it keeps each source's walks as a tree
+ * of their questions, dropping a source whose walks ask different questions
+ * after the same answers. A dropped source records nothing, so read
+ * admission walks it live. Neither check proves a walk pure.
  */
 export type IdMembership = { has(id: string): boolean };
 
