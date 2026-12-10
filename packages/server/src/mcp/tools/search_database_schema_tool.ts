@@ -129,8 +129,10 @@ export function malloySourceSnippet(
 /**
  * A listed table's identifiers, split where introspection joined them: the
  * listing builds `[<catalog>.]<schema>.<table>`, so the table is everything
- * after the schema, dots included. Undefined when `resource` does not hold
- * `schemaName` at a segment boundary.
+ * after the schema, dots included. Undefined when `resource` holds
+ * `schemaName` at no segment boundary, or at more than one (a catalog and a
+ * schema of one name, `SALES.SALES.ORDERS`, or a schema's name inside the
+ * table's): then the boundaries are not known.
  */
 function identifierSegments(
    resource: string,
@@ -138,12 +140,17 @@ function identifierSegments(
 ): string[] | undefined {
    if (!schemaName) return undefined;
    const marker = `${schemaName}.`;
-   let at = 0;
-   if (!resource.startsWith(marker)) {
-      const found = resource.indexOf(`.${marker}`);
-      if (found < 0) return undefined;
-      at = found + 1;
+   const starts: number[] = [];
+   for (let at = 0; at < resource.length; at++) {
+      if (
+         (at === 0 || resource[at - 1] === ".") &&
+         resource.startsWith(marker, at)
+      ) {
+         starts.push(at);
+      }
    }
+   if (starts.length !== 1) return undefined;
+   const [at] = starts;
    const table = resource.slice(at + marker.length);
    if (!table) return undefined;
    const catalog = at > 0 ? resource.slice(0, at - 1).split(".") : [];

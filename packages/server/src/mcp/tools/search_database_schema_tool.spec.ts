@@ -721,6 +721,24 @@ describe("a table path is pasted as its dialect reads it", () => {
       expect(
          pasteableTablePath("proj.sales.Order.Items", "sales", "standardsql"),
       ).toBe("`proj`.`sales`.`Order.Items`");
+      // A catalog and a schema of one name, or the schema's name inside the
+      // table's, leave the boundaries unknown: no line rather than a wrong one.
+      expect(
+         pasteableTablePath("SALES.SALES.Order Items", "SALES", "snowflake"),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("hive.hive.my-table", "hive", "trino"),
+      ).toBeUndefined();
+      expect(
+         pasteableTablePath("main.Order.main.x y", "main", "duckdb"),
+      ).toBeUndefined();
+      // Bare, they need no boundaries and are written as listed.
+      expect(
+         pasteableTablePath("SALES.SALES.ORDERS", "SALES", "snowflake"),
+      ).toBe("SALES.SALES.ORDERS");
+      expect(pasteableTablePath("hive.hive.orders", "hive", "trino")).toBe(
+         "hive.hive.orders",
+      );
       // A schema the path does not hold leaves the boundaries unknown.
       expect(
          pasteableTablePath("main.Order.Items X", "other", "duckdb"),
