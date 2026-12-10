@@ -20,6 +20,7 @@
 import { MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil } from "@malloydata/malloy-tag";
 import { createRequire } from "module";
+import { logger } from "../../logger";
 
 export interface ParseToken {
    type: number;
@@ -135,35 +136,57 @@ export function idName(file: ParsedFile, node: ParseNode | undefined): string {
    return text.startsWith("`") ? ParseUtil.parseString(text, "`") : text;
 }
 
-let ruleNames: readonly string[] | null | undefined;
+const RUN_MALLOY_PARSER = "@malloydata/malloy/lang/run-malloy-parser";
+
+/** Malloy's parser rule-name table could not be loaded from this Malloy release. */
+export class MalloyParserUnavailableError extends Error {
+   constructor(cause: unknown) {
+      super(
+         `Malloy's parser rule-name table could not be loaded from ${RUN_MALLOY_PARSER}: ${cause instanceof Error ? cause.message : String(cause)}`,
+         { cause },
+      );
+      this.name = "MalloyParserUnavailableError";
+   }
+}
+
+let ruleNames: readonly string[] | MalloyParserUnavailableError | undefined;
 
 /**
  * The parser's rule-name table: a context's `ruleIndex` indexes it. Read off
- * the parser Malloy's own `makeMalloyParser` builds, which is not a public
- * export (authorize.ts reads the same module). Undefined when a release
- * moves it: a reader that needs it then proves nothing.
+ * the parser Malloy's own `makeMalloyParser` builds (authorize.ts reads the
+ * same module). Throws {@link MalloyParserUnavailableError}, logged once, when
+ * a release moves it, so a reader that needs it fails rather than reading
+ * nothing.
  */
-export function malloyRuleNames(): readonly string[] | undefined {
-   if (ruleNames === undefined) {
-      try {
-         const entry = createRequire(import.meta.url).resolve(
-            "@malloydata/malloy",
-         );
-         const loaded = createRequire(entry)("./lang/run-malloy-parser") as {
-            makeMalloyParser?: (code: string) => {
-               parser?: { ruleNames?: unknown };
-            };
+export function malloyRuleNames(): readonly string[] {
+   if (ruleNames === undefined) ruleNames = loadRuleNames();
+   if (ruleNames instanceof MalloyParserUnavailableError) throw ruleNames;
+   return ruleNames;
+}
+
+function loadRuleNames(): readonly string[] | MalloyParserUnavailableError {
+   try {
+      // MALLOY-GAP: the parser is not a public export and the package's
+      // exports map closes its path to a static import, so it is required
+      // relative to Malloy's own entry.
+      const entry = createRequire(import.meta.url).resolve(
+         "@malloydata/malloy",
+      );
+      const loaded = createRequire(entry)("./lang/run-malloy-parser") as {
+         makeMalloyParser?: (code: string) => {
+            parser?: { ruleNames?: unknown };
          };
-         const names = loaded.makeMalloyParser?.("").parser?.ruleNames;
-         ruleNames =
-            Array.isArray(names) && names.every((n) => typeof n === "string")
-               ? (names as string[])
-               : null;
-      } catch {
-         ruleNames = null;
+      };
+      const names = loaded.makeMalloyParser?.("").parser?.ruleNames;
+      if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
+         throw new Error("makeMalloyParser built no rule-name table");
       }
+      return names as string[];
+   } catch (err) {
+      const error = new MalloyParserUnavailableError(err);
+      logger.error(error.message, { module: RUN_MALLOY_PARSER });
+      return error;
    }
-   return ruleNames ?? undefined;
 }
 
 /** A tree node's children: rules and tokens, in order. */
