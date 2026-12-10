@@ -73,7 +73,6 @@ import {
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
    IndexSourceUnbuiltError,
-   InvalidQueryRequestError,
    ModelCompilationError,
    PayloadTooLargeError,
 } from "../errors";
@@ -172,6 +171,7 @@ import { quotedIdentifier } from "./malloy_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
+import { type QueryTarget, queryTargetOf } from "./query_target";
 import {
    readExtractSoFar,
    recordingExtractReads,
@@ -482,6 +482,8 @@ export type ViewCall =
 interface QueryContext {
    readonly audit: QueryAudit;
    readonly request: QueryRequest;
+   /** What the request runs, by the one rule (query_target.ts). */
+   readonly target: QueryTarget;
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
    /**
@@ -567,11 +569,13 @@ export class ModelServing {
       // report: the served copy, the rollup leg or the view leg. The live
       // compile reads none (see the run stage's manifests).
       const servedCopy = this.host.servedCopy();
+      const startTime = performance.now();
       const ctx: QueryContext = {
          audit,
          request,
+         target: this.targetOf(request, startTime),
          privileges,
-         startTime: performance.now(),
+         startTime,
          ...(viewCall ? { viewCall } : {}),
       };
       this.assertCompiled();
@@ -699,8 +703,8 @@ export class ModelServing {
          : this.host.assertQueryBoundaryEarly(sourceName, queryName, query);
       // Text carrying an annotation is left to the forgery rejecter below.
       const callerRegion: CallerRegion | undefined =
-         !sourceName && !queryName && query
-            ? { kind: "query", text: query }
+         ctx.target.kind === "adhoc"
+            ? { kind: "query", text: ctx.target.query }
             : undefined;
       const { earlySource } =
          await this.host.governor.oracle.beforeQueryCompile({
@@ -779,32 +783,38 @@ export class ModelServing {
       assertTimezoneReads(compiled._query, compiled._modelDef, targets);
    }
 
-   /** The text a request runs, or the refusal of a malformed request. */
-   private queryStringOf(ctx: QueryContext): string {
-      const { sourceName, queryName, query, queryMetadataInput } = ctx.request;
-      if (!sourceName && !queryName && query) {
-         return "\n" + query;
-      } else if (queryName && !query) {
-         // NAMES, not Malloy text: quoted so each lexes as one identifier.
-         // Unquoted, a newline would open a second statement (Malloy runs
-         // the LAST `run:`), and getFilters() would miss the raw name and
-         // inject no filter.
-         return `\nrun: ${
-            sourceName ? `${quotedIdentifier(sourceName)} -> ` : ""
-         }${quotedIdentifier(queryName)}`;
+   /**
+    * What `request` runs, or the 400 naming its stray or missing field,
+    * counted as a rejected query.
+    */
+   private targetOf(request: QueryRequest, startTime: number): QueryTarget {
+      try {
+         return queryTargetOf(request);
+      } catch (error) {
+         queryExecutionHistogram().record(
+            performance.now() - startTime,
+            this.queryMetricAttributes({
+               environment: request.queryMetadataInput?.environment,
+               status: "rejected",
+            }),
+         );
+         throw error;
       }
-      const endTime = performance.now();
-      const executionTime = endTime - ctx.startTime;
-      queryExecutionHistogram().record(
-         executionTime,
-         this.queryMetricAttributes({
-            environment: queryMetadataInput?.environment,
-            status: "rejected",
-         }),
-      );
-      throw new InvalidQueryRequestError(
-         "Invalid query request. (Query AND !sourceName) OR (queryName AND sourceName) must be defined.",
-      );
+   }
+
+   /** The text a request runs. */
+   private queryStringOf(ctx: QueryContext): string {
+      const { target } = ctx;
+      if (target.kind === "adhoc") return "\n" + target.query;
+      // NAMES, not Malloy text: quoted so each lexes as one identifier.
+      // Unquoted, a newline would open a second statement (Malloy runs
+      // the LAST `run:`), and getFilters() would miss the raw name and
+      // inject no filter.
+      return `\nrun: ${
+         target.kind === "view"
+            ? `${quotedIdentifier(target.sourceName)} -> `
+            : ""
+      }${quotedIdentifier(target.queryName)}`;
    }
 
    /**
@@ -820,10 +830,10 @@ export class ModelServing {
       filters: FilterDefinition[] | undefined;
       sourceName: string | undefined;
    } {
-      const { sourceName, queryName, query, filterParams } = ctx.request;
+      const { sourceName, filterParams } = ctx.request;
       // Only controls how the protected source is resolved for filter
       // injection; both forms are untrusted and compile restricted.
-      const isAdHocQuery = !sourceName && !queryName && !!query;
+      const { target } = ctx;
       let injectedFilters: FilterDefinition[] | undefined;
       let injectedFilterSourceName: string | undefined;
       if (!ctx.privileges.bypassFilters) {
@@ -831,8 +841,8 @@ export class ModelServing {
             (ctx.viewCall && "source" in ctx.viewCall
                ? ctx.viewCall.source
                : undefined) ??
-            (isAdHocQuery
-               ? this.host.governor.resolveFilterSource(query)
+            (target.kind === "adhoc"
+               ? this.host.governor.resolveFilterSource(target.query)
                : sourceName);
          if (effectiveSource) {
             const filters = this.host.getFilters(effectiveSource);
@@ -1050,7 +1060,7 @@ export class ModelServing {
       prepared: Prepared,
       answer: Answer,
    ): Promise<Governed> {
-      const { sourceName, queryName, query, givens } = ctx.request;
+      const { sourceName, query, givens } = ctx.request;
       const { bypassAuthorize } = ctx.privileges;
       const { liveRunnable, queryString } = prepared;
       const runnable =
@@ -1060,7 +1070,7 @@ export class ModelServing {
       // Counted off the compile in hand, but refused only after every gate, so
       // the count cannot reveal whether a hidden or locked source exists.
       const runCount =
-         !sourceName && !queryName && query
+         ctx.target.kind === "adhoc"
             ? await runStatementCount(runnable)
             : undefined;
 
@@ -1184,11 +1194,11 @@ export class ModelServing {
       prepared: Prepared,
       answer: Answer,
    ): Promise<void> {
-      const { sourceName, queryName, query } = ctx.request;
-      if (!sourceName && !queryName && query && answer.leg === "live") {
+      const { target } = ctx;
+      if (target.kind === "adhoc" && answer.leg === "live") {
          const settled = await settledCompileError(
             prepared.liveRunnable,
-            query,
+            target.query,
             admitted.boundary,
             (text, compileError) =>
                this.host.unqueryableTextRefusal(text, compileError),
@@ -1659,8 +1669,10 @@ export class ModelServing {
          servedCopy: ServedCopyServe;
       },
    ): Promise<ModelQueryResults> {
-      const { audit, request, privileges } = ctx;
-      const { sourceName, queryName, givens, queryMetadataInput } = request;
+      const { audit, request, privileges, target } = ctx;
+      const { sourceName, givens, queryMetadataInput } = request;
+      // A named view on a source; a model-level named query has no source.
+      const view = target.kind === "view" ? target.queryName : undefined;
       // A view target's call re-rooted on its copy is recorded and counted
       // as the caller made it, `source` and `view`, never as the copy.
       const called =
@@ -1757,12 +1769,7 @@ export class ModelServing {
             bypassAuthorize: privileges.bypassAuthorize,
             grafts: decision.grafts,
             rowCount: queryResults.totalRows,
-            // A named view on a source; a model-level named query has no source.
-            ...(called
-               ? { view: called.view }
-               : sourceName && queryName
-                 ? { view: queryName }
-                 : {}),
+            ...(called ? { view: called.view } : view ? { view } : {}),
          });
       } catch (err) {
          logger.debug("Access summary unavailable", {
@@ -1786,7 +1793,7 @@ export class ModelServing {
             // The author's own compile: its names, and no grafted gate filter.
             runnable: prepared.liveRunnable,
             sourceName: governed.compiledSource ?? sourceName,
-            viewName: sourceName && queryName ? queryName : undefined,
+            viewName: view,
             pinned: args.pinned,
             includeHidden: !!privileges.includeHiddenFilesAndSources,
             ...(this.host.persistedViewsEnabled()

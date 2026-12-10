@@ -6,7 +6,8 @@
  * share: one fixed sequence, so the two transports cannot drift on the steps
  * that decide what runs and what is recorded.
  *
- *   withAccessRecord → precondition → metadata parse → resolve the model
+ *   withAccessRecord → request shape (query_target.ts) → metadata parse →
+ *   resolve the model
  *   (with the transport's early refusal and eager compile) →
  *   audit.version → query-metadata input → concurrency slot → runModelQuery
  *
@@ -35,6 +36,7 @@ import type { PackageLookup } from "../service/environment_ports";
 import type { FilterParams } from "../service/filter";
 import type { Model } from "../service/model";
 import type { Package } from "../service/package";
+import { isAdHocRequest, queryTargetOf } from "../service/query_target";
 import {
    buildQueryMetadataInput,
    parseQueryClass,
@@ -108,15 +110,8 @@ export interface QueryTransportOptions {
     * rejection label. Absent: the caller already holds one (REST middleware).
     */
    querySlotLabel?: string;
-   /** Ad-hoc text runs on its own: a source or view name sent beside it is not passed on. */
-   adHocRunsAlone: boolean;
    /** Debug message logged when a connection's query-metadata layers cannot be read. */
    noLayersLogMessage: string;
-   /**
-    * Refused inside the record before anything is resolved (a malformed
-    * argument the transport already detected).
-    */
-   precondition?: Error;
    /**
     * Refuse a notebook as no queryable model, and refuse a missing model
     * while resolving, before the answering version is recorded (MCP).
@@ -198,7 +193,6 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
    honorBypassAuthorize: true,
    // The route's QuerySlots middleware holds the slot for the whole request.
    querySlotLabel: undefined,
-   adHocRunsAlone: false,
    noLayersLogMessage: "No query-metadata layers for connection",
 };
 
@@ -238,7 +232,7 @@ function accessBase({
       ...(typeof sourceName === "string" && sourceName
          ? { requestedSource: sourceName }
          : {}),
-      adHoc: Boolean(query),
+      adHoc: isAdHocRequest({ query, sourceName, queryName }),
       ...identity,
    };
 }
@@ -277,11 +271,13 @@ export class QueryUseCase {
          accessBase(command),
          command.clientSignal,
          async (audit) => {
-            if (options.precondition) throw options.precondition;
             // The transports pass the request body's fields through as they
             // arrived (MCP types them; REST does not): a non-string here is
             // the caller's mistake, refused as a 400 inside the record.
             assertOptionalStrings(command);
+            // One rule for what the request runs, on every transport: a 400
+            // naming a stray or missing field, before anything is resolved.
+            queryTargetOf(command);
 
             let requestMetadata: QueryMetadata | undefined;
             let queryClass: QueryClass | undefined;
@@ -321,21 +317,11 @@ export class QueryUseCase {
                   version,
                   noLayersLogMessage: options.noLayersLogMessage,
                });
-               const target = !options.adHocRunsAlone
-                  ? {
-                       sourceName: command.sourceName,
-                       queryName: command.queryName,
-                       query: command.query,
-                    }
-                  : command.query
-                    ? { query: command.query }
-                    : {
-                         sourceName: command.sourceName,
-                         queryName: command.queryName,
-                      };
                const result = await withStorageRefusalJudged(environment, () =>
                   runModelQuery(audit, pkg, command.modelPath, model, {
-                     ...target,
+                     sourceName: command.sourceName,
+                     queryName: command.queryName,
+                     query: command.query,
                      filterParams: command.filterParams,
                      bypassFilters: command.bypassFilters,
                      givens: command.givens,

@@ -8923,7 +8923,7 @@ components:
       description: "One of two shapes: `query` alone (ad-hoc Malloy compiled in the model's context), or `queryName`
         without `query` (a view when `sourceName` is set, a model-level named query when it is not). `givens` ride on
         either. The server checks the shape, not the schema: both or neither answers 400 `INVALID_REQUEST` naming the
-        field in `details.field`. Every query is `interactive` work; a caller does not set its class."
+        field in `details.field`, and so does a `sourceName` sent beside `query`, on every transport. Every query is `interactive` work; a caller does not set its class."
       properties:
         query:
           type: string

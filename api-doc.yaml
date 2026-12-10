@@ -9943,14 +9943,17 @@ components:
           type: string
           description:
             Query string to execute on the model. If the query parameter is
-            set, the queryName parameter must be empty. It may hold one run
-            statement, after any source or query definitions; text with more
-            than one run statement is a 400, since only the last would run.
+            set, `sourceName` and `queryName` must be empty: ad-hoc text names
+            its own source and view, and a request carrying either beside it
+            is a 400 naming the field. It may hold one run statement, after
+            any source or query definitions; text with more than one run
+            statement is a 400, since only the last would run.
         sourceName:
           type: string
           description: |
             Name of the source in the model to use for queryName, search, and
-            topValue requests.
+            topValue requests. Sent with `query`, or without `queryName`, it is
+            a 400 naming it.
 
             A NAME, not Malloy code: a single source name exactly as the model
             response's `sources` listing returns it. The server quotes it as a

@@ -202,8 +202,7 @@ export function getMalloyErrorDetails(
       } else if (error instanceof InvalidQueryRequestError) {
          refined = true;
          suggestions.unshift(
-            "Suggestion: This error can occur when specifying a view using 'sourceName' and 'queryName'. Try providing the full query string directly in the 'query' parameter instead (e.g., 'query': 'run: your_source_name->your_view_name').",
-            "Suggestion: Also verify you are providing either the 'query' parameter OR the correct combination of 'queryName' (and optionally 'sourceName' for views).",
+            "Suggestion: Send either 'query' alone (e.g., 'query': 'run: your_source_name -> your_view_name'), or 'queryName' with 'sourceName' for a view (or alone for a model-level named query), and no 'query'.",
          );
       } else {
          const matched = matchMalloyErrorText(error.message);

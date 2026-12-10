@@ -20,6 +20,7 @@ import {
 import sinon from "sinon";
 import {
    BadRequestError,
+   InvalidQueryRequestError,
    ModelCompilationError,
    ModelNotFoundError,
 } from "../errors";
@@ -230,24 +231,6 @@ describe("QueryUseCase", () => {
       expect(getModel.called).toBe(false);
    });
 
-   it("throws the precondition inside the record, before resolving", async () => {
-      const resolveModel = sinon.stub().rejects(new Error("not reached"));
-      const err = await useCaseOver()
-         .run(
-            COMMAND,
-            {
-               ...REST,
-               resolveModel,
-               precondition: new BadRequestError("bad args"),
-            },
-            (o) => o,
-         )
-         .catch((e: unknown) => e);
-      expect((err as Error).message).toBe("bad args");
-      expect(resolveModel.called).toBe(false);
-      expect(records()[0]).toMatchObject({ status: 400 });
-   });
-
    it("refuses malformed query metadata as a 400", async () => {
       const err = await useCaseOver()
          .run({ ...COMMAND, queryClass: "nonsense" }, REST, (o) => o)
@@ -273,23 +256,59 @@ describe("QueryUseCase", () => {
       expect(ignored().bypassAuthorize).toBe(false);
    });
 
-   it("runs ad-hoc text alone, still stamping the answering version", async () => {
+   it("refuses ad-hoc text sent with a sourceName as a 400 naming it, before resolving", async () => {
+      const resolveModel = sinon.stub().rejects(new Error("not reached"));
+      const err = await useCaseOver()
+         .run(
+            { ...COMMAND, queryName: undefined, query: "run: s -> v" },
+            { ...REST, resolveModel },
+            (o) => o,
+         )
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidQueryRequestError);
+      expect((err as Error).message).toContain(
+         "`sourceName` cannot be sent with `query`",
+      );
+      expect(resolveModel.called).toBe(false);
+      // Refused as malformed, so not recorded as an ad-hoc request.
+      expect(records()[0]).toMatchObject({
+         status: 400,
+         requestedSource: "s",
+         adHoc: false,
+      });
+   });
+
+   it("refuses ad-hoc text sent with a queryName, and a request naming nothing to run", async () => {
+      for (const command of [
+         { ...COMMAND, sourceName: undefined, query: "run: s -> v" },
+         { ...COMMAND, query: "run: s -> v" },
+         { ...COMMAND, queryName: undefined },
+         { ...COMMAND, sourceName: undefined, queryName: undefined },
+      ]) {
+         const err = await useCaseOver()
+            .run(command, REST, (o) => o)
+            .catch((e: unknown) => e);
+         expect(err).toBeInstanceOf(InvalidQueryRequestError);
+      }
+   });
+
+   it("runs ad-hoc text, stamping the answering version", async () => {
       const args = spyRun();
       await useCaseOver("1.0.0").run(
-         { ...COMMAND, query: "run: s -> { group_by: a }" },
          {
-            ...REST,
-            shape: "compact",
-            adHocRunsAlone: true,
+            ...COMMAND,
+            sourceName: undefined,
+            queryName: undefined,
+            query: "run: s -> { group_by: a }",
          },
+         { ...REST, shape: "compact" },
          (o) => o,
       );
       const seen = args();
-      expect(seen.sourceName).toBeUndefined();
+      expect(seen.query).toBe("run: s -> { group_by: a }");
       expect(seen.shape).toBe("compact");
       expect(seen.metadata?.version).toBe("1.0.0");
-      // The record still names the source the caller sent.
-      expect(records()[0]).toMatchObject({ requestedSource: "s" });
+      expect(records()[0]).toMatchObject({ adHoc: true });
    });
 
    it("takes the slot only when given a label, and holds it through present", async () => {

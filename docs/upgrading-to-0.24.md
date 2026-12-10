@@ -36,6 +36,14 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 
 ## 2. API clients and hosts
 
+### HTTP statuses and request shapes
+
+| Request | 0.23.x | 0.24.0 | PR |
+| --- | --- | --- | --- |
+| MCP `execute_query` with `query` and `sourceName` | Ran the text; `sourceName` silently dropped | `InvalidParams`: `` `sourceName` cannot be sent with `query` ``, as REST | #2423 |
+| A query with `query` and `sourceName` or `queryName`, or with neither `query` nor `queryName` (REST and MCP) | REST 400 `Invalid query request. (Query AND !sourceName) OR …`; MCP `Either 'query' or both …` or `Cannot provide both …` | 400 (MCP `InvalidParams`) with one message on both, naming the stray or missing field | #2423 |
+| The access record of a query refused for its shape | `adHoc: true` whenever `query` was sent | `adHoc: true` only for a well-formed ad-hoc request | #2423 |
+
 ### Response fields
 
 | Field | 0.23.x | 0.24.0 | What to do | PR |
