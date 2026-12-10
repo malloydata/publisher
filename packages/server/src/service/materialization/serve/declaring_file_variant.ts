@@ -117,8 +117,9 @@ export async function compileDeclaringFileVariant(args: {
    /** Appended to the declaring file's path to name its copy. */
    copySuffix: string;
    /**
-    * The file that declares the named query the caller runs: it keeps
-    * reading the overlay, so the query reads the redeclared source.
+    * The file that declares the named query the caller runs: it, and every
+    * file it reads the declaring file through, keep reading the overlay, so
+    * the query reads the redeclared source.
     */
    calledQueryURL?: string;
    /** The query model's URL, beside the author's model. */
@@ -288,11 +289,12 @@ ${extra}`,
  * reads a column the stored table lacks) compiles as the author's model
  * does, and only the query model's run target reads the stored table. The
  * author's model is left alone when it exports a redeclared name: the query
- * model imports that name from it. So is the file declaring the named query
- * the caller runs, which the query model imports that query from; a sibling
- * declaration there that the stored table cannot serve then fails the
- * variant's compile, and the query answers live. Each retargeted file is
- * set in `overlay`; returns their URLs.
+ * model imports that name from it. So is every file on the import path from
+ * the file declaring the named query the caller runs, which the query model
+ * imports that query from; a sibling declaration on that path that the
+ * stored table cannot serve then fails the variant's compile, and the query
+ * answers live. Each retargeted file is set in `overlay`; returns their
+ * URLs.
  */
 async function retargetImporters(args: {
    namesModel: ModelDef;
@@ -309,10 +311,10 @@ async function retargetImporters(args: {
       (namesModel as { exports?: string[] }).exports ?? [],
    );
    const modelHref = overlayKey(pathToFileURL(args.modelFile));
-   const calledQueryHref =
+   const calledQueryPath =
       args.calledQueryURL !== undefined
-         ? overlayKey(args.calledQueryURL)
-         : undefined;
+         ? filesReadFrom(namesModel, args.calledQueryURL)
+         : new Set<string>();
    const retargetedURLs: URL[] = [];
    for (const importer of importersOf(namesModel, declaringURL)) {
       if (
@@ -321,7 +323,7 @@ async function retargetImporters(args: {
       ) {
          continue;
       }
-      if (overlayKey(importer) === calledQueryHref) continue;
+      if (calledQueryPath.has(overlayKey(importer))) continue;
       const text =
          overlay.get(overlayKey(importer)) ??
          (await args.authorFiles.readIfAny(importer.href));
@@ -429,6 +431,50 @@ function importersOf(modelDef: ModelDef, declaringURL: URL): URL[] {
       }
    }
    return [...out.values()];
+}
+
+/**
+ * `url` and every file it imports, directly or through another, as overlay
+ * keys: by the model's own import edges and each file's in its dependency
+ * tree (`{ <file>: { <a file it imports>: { … } } }`). An importer of the
+ * declaring file among them is on the import path from `url` to it.
+ */
+function filesReadFrom(modelDef: ModelDef, url: string): Set<string> {
+   const edges = new Map<string, string[]>();
+   const edge = (from: unknown, to: string) => {
+      if (typeof from !== "string") return;
+      try {
+         const key = overlayKey(from);
+         edges.set(key, [...(edges.get(key) ?? []), overlayKey(to)]);
+      } catch {
+         // Not a URL: no file the overlay holds.
+      }
+   };
+   const def = modelDef as {
+      imports?: { importURL?: unknown; location?: { url?: unknown } }[];
+      dependencies?: unknown;
+   };
+   for (const i of def.imports ?? []) {
+      if (typeof i.importURL === "string") edge(i.location?.url, i.importURL);
+   }
+   const walk = (tree: unknown, depth: number) => {
+      if (!tree || typeof tree !== "object" || depth > 64) return;
+      for (const [from, imported] of Object.entries(tree)) {
+         if (imported && typeof imported === "object") {
+            for (const to of Object.keys(imported)) edge(from, to);
+         }
+         walk(imported, depth + 1);
+      }
+   };
+   walk(def.dependencies, 0);
+   const seen = new Set<string>();
+   const pending = [overlayKey(url)];
+   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      pending.push(...(edges.get(next) ?? []));
+   }
+   return seen;
 }
 
 /**

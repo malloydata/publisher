@@ -55,13 +55,15 @@ const PIPELINE =
 const DASH = `${FLAGS}
 import "trips.malloy"
 query: by_day is ${PIPELINE}`;
-// A re-export chain: an importer that passes `trips` on with a query of its
-// own, and a file importing it with another.
+// A re-export chain, top -> mid -> trips: an intermediate file that passes
+// `trips` on with a query of its own, and a top file importing only it, with
+// another. A query declared at the top reads `trips` through the
+// intermediate file, which must keep reading the rollup too.
 const SHELF = `${FLAGS}
 import "trips.malloy"
 query: by_day_shelf is ${PIPELINE}
 export { trips, by_day_shelf }`;
-const INDEX = `${FLAGS}
+const TOP = `${FLAGS}
 import "shelf.malloy"
 query: by_day_reports is ${PIPELINE}`;
 // Beside the named query, a source over `trips` reading a column the rollup
@@ -98,7 +100,7 @@ describe("a rollup read by a named query declared in an importing file", () => {
             "trips.malloy": trips("rollup_a"),
             "dashboard.malloy": DASH,
             "shelf.malloy": SHELF,
-            "reports.malloy": INDEX,
+            "reports.malloy": TOP,
          },
          { manifest: { name: "pa", description: "fixture" } },
       );
@@ -202,7 +204,7 @@ describe("a rollup read by a named query declared in an importing file", () => {
       }
    }, 120_000);
 
-   it("answers through a re-export chain: a query of the importer's, and the chain's own", async () => {
+   it("answers through a re-export chain, reading the rollup through the intermediate file", async () => {
       const live = (await ask("pa", "reports.malloy", { query: ADHOC })).rows;
       await builtAndTampered("pa", "rollup_a");
       const answers = [
