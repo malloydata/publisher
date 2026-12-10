@@ -74,6 +74,15 @@ const DASH_SIBLING = `${FLAGS}
 import "trips.malloy"
 source: priced is trips extend { dimension: dear is fare > 10 }
 query: by_day is ${PIPELINE}`;
+// A curated index importing the declaring file and, bare, a helper file that
+// declares a named query over `trips`, publishing both.
+const HELPERS = `${FLAGS}
+import "trips.malloy"
+query: deep_q is ${PIPELINE}`;
+const INDEX = `${FLAGS}
+import "trips.malloy"
+import "helpers.malloy"
+export { trips, deep_q }`;
 const ADHOC = `run: ${PIPELINE}`;
 
 const OFFSET = 1000;
@@ -114,9 +123,19 @@ describe("a rollup read by a named query declared in an importing file", () => {
          },
          { manifest: { name: "pb", description: "fixture" } },
       );
+      writePackageFiles(
+         path.join(envPath, "pc"),
+         {
+            "trips.malloy": trips("rollup_c"),
+            "helpers.malloy": HELPERS,
+            "index.malloy": INDEX,
+         },
+         { manifest: { name: "pc", description: "fixture" } },
+      );
       env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
       await env.addPackage("pa");
       await env.addPackage("pb");
+      await env.addPackage("pc");
       service = serviceOverEnvironment(
          () => repo,
          () => env,
@@ -217,6 +236,17 @@ describe("a rollup read by a named query declared in an importing file", () => {
          await ask("pa", "reports.malloy", { query: ADHOC }),
       ];
       for (const answer of answers) {
+         expect(answer.servedBy).toBe("rollup");
+         expect(answer.rows).toEqual(shifted(live));
+      }
+   }, 120_000);
+
+   it("answers a named query in a bare-imported helper file, published by a curated index, from the rollup", async () => {
+      const live = (await ask("pc", "index.malloy", { query: ADHOC })).rows;
+      expect(live).toHaveLength(2);
+      await builtAndTampered("pc", "rollup_c");
+      for (const body of [{ query: "run: deep_q" }, { queryName: "deep_q" }]) {
+         const answer = await ask("pc", "index.malloy", body);
          expect(answer.servedBy).toBe("rollup");
          expect(answer.rows).toEqual(shifted(live));
       }
