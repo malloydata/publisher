@@ -808,17 +808,16 @@ export function buildCatalog(input: CatalogInput): Catalog {
          modelByPath.get(modelPath)?.modelDef,
          name,
       );
-      // Keyed by the name the source is declared with and the file that
-      // defines it, or, when that file is not published (an index.malloy
-      // package), the file serving it here: an export renamed on import
-      // (`orders is internal_orders`) is the source it declares. The parent
-      // is keyed the same way. A key no source has records no edge.
       const id = parseSourceID(compiled?.sourceID);
       const definedIn =
-         (id ? modelPathOfUrl(id.url, modelPaths) : undefined) ?? modelPath;
+         (id && id.name === name
+            ? modelPathOfUrl(id.url, modelPaths)
+            : undefined) ?? modelPath;
+      // The parent is keyed the way the source is: by the file that defines
+      // it, or, when that file is not published (an index.malloy package),
+      // by the file serving it here. A key no source has records no edge.
       const parent = parseSourceID(compiled?.extends);
       return {
-         key: sourceKeyOf(id?.name ?? name, definedIn),
          definedIn,
          extendsKey: parent
             ? sourceKeyOf(
@@ -833,7 +832,8 @@ export function buildCatalog(input: CatalogInput): Catalog {
    const gatedByDefinition = new Set<string>();
    for (const e of input.entities) {
       if (e.kind !== "source") continue;
-      const { key, definedIn, extendsKey } = definitionOf(e.modelPath, e.name);
+      const { definedIn, extendsKey } = definitionOf(e.modelPath, e.name);
+      const key = sourceKeyOf(e.name, definedIn);
       sourceKeyByContext.set(sourceContextKey(e.modelPath, e.name), key);
       const gated =
          input.gatedByContext.get(sourceContextKey(e.modelPath, e.name)) ??
