@@ -475,6 +475,19 @@ class CountRows(unittest.TestCase):
         self.assertEqual((len(sent), again["rows"], again["rows_method"]), (2, 42, "counted (cached)"))
 
 
+    def test_an_answer_with_no_count_is_a_failed_count_and_not_cached(self):
+        cfg = unittest.mock.MagicMock()
+        cfg.get.side_effect = lambda s, k: {"environment": "e", "package": "p"}[k]
+        cache = pathlib.Path(tempfile.mkdtemp()) / "row-counts.json"
+        self.addCleanup(shutil.rmtree, cache.parent, True)
+        t = {"kind": "materialized", "source": "order_items", "grain": []}
+        with unittest.mock.patch("publisher_rest.query", lambda *a, **kw: []):
+            failed = sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [t], cache)
+        self.assertEqual((t["rows"], t.get("rows_count_failed")), (None, True))
+        self.assertIn("no row count", failed[0])
+        self.assertEqual(json.loads(cache.read_text()), {})
+
+
 class HandTables(unittest.TestCase):
     def test_a_table_a_model_change_adds_answers_the_queries_it_names(self):
         t = {"kind": "materialized", "source": "summary", "grain": [], "measures": [],

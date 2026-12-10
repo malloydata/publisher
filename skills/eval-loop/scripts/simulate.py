@@ -3750,18 +3750,25 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
         errs = []
 
         def ask(q: str) -> Any:
+            """The count `q` answers, or None (the reason in `errs`). An
+            answer with no count in it (a body rows_from_result could not
+            read) is a failed count, never a count of None."""
             try:
-                return publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
-                                            cfg.get("model", "package"),
-                                            model_of.get(t["source"]) or "index.malloy", q)
+                got = publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
+                                           cfg.get("model", "package"),
+                                           model_of.get(t["source"]) or "index.malloy", q)
             except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
                 body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
                 errs.append(f"{str(e)[:200]} {body}".strip())
                 return None
+            n = got[0].get("rows__") if got and isinstance(got[0], dict) else None
+            if n is None:
+                errs.append("the answer held no row count")
+            return n
         for q in tries:
             got = ask(q)
             if got is not None:
-                t["rows"] = got[0]["rows__"] if got else None
+                t["rows"] = got
                 t["rows_method"] = "counted"
                 known[key] = t["rows"]
                 break
@@ -3770,8 +3777,7 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
             t["rows_method"] = "not counted (the grain could not be counted)"
             if t["kind"] == "rollup" and grain:
                 # The most groups it can have, said beside it, never as its rows.
-                got = ask(whole)
-                t["rows_at_most"] = got[0]["rows__"] if got else None
+                t["rows_at_most"] = ask(whole)
             failed.append(f"{t['source']} [{', '.join(grain)}]: {errs[0]}"
                           + (f"; kept with rows unknown (at most its source's {t['rows_at_most']:,})"
                              if t.get("rows_at_most") is not None else "; kept with rows unknown"))
