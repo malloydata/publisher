@@ -1,0 +1,154 @@
+key,run_id,workflow_run_id,target,qid,attempt,split,verdict,passed,outcome,golden_revision,doubted,no_golden,final_query,answer_text,judge_reason,seconds,turns,tool_calls,cost_usd,input_tokens,output_tokens,entities_required,entities_delivered,retrieval,retrieval_recall,retrieval_needed,retrieval_found,golden_sha,model_gap,scorer,judge_votes,judge_agree,case_sha
+q-261210152943_6f55a8-c1r1b3|feederwatch-states-count-2023|0,q-261210152943_6f55a8-c1r1b3,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,dev,match,true,pass,2,false,false,"run: observations -> {
+  where: season_label = '2023-24'
+  group_by: country
+  aggregate: states is count(state_province)
+  aggregate: n is count()
+}","**63 states and provinces had FeederWatch counts in the 2023-24 season**: 51 US and 12 Canadian. The 51 US codes are the 50 states plus DC, and the 12 Canadian codes are provinces and territories. That is what I'd report. Two other codes also appear, which would make 65 if you count every distinct code.
+
+| country | distinct state/province codes | observation rows |
+|---|---|---|
+| US | 51 | 2,240,338 |
+| CA | 12 | 325,059 |
+| XX (location unknown) | 1 | 812 |
+| PM (Saint-Pierre and Miquelon) | 1 | 157 |
+
+- **What I counted:** distinct `state_province` codes among observations in season 2023-24, which the model defines as November 2023 to April 2024. I used `observations`, the source meant for bird counts by state or province.
+- **Extra codes:** the ""XX"" code is an unknown location, and ""PM"" is a French territory, not a US state or Canadian province. I left both out of the 63, but they are in the 65 if you count every code.
+
+```malloy
+run: observations -> {
+  where: season_label = '2023-24'
+  group_by: country
+  aggregate: states is count(state_province)
+  aggregate: n is count()
+}
+```
+
+**Next steps:** I can break this down by state or province with checklist and bird totals, or compare how many states and provinces reported in 2023-24 against earlier seasons.","The answer states 63 as the count of US and Canadian states/provinces (51 US + 12 CA), matching the golden. The re-executed rows confirm US=51 and CA=12, and XX and PM are explicitly excluded and labelled, with 65 mentioned only as the count of every code, which the rubric allows.",9.4,5,3,0.159042,73264,1070,"dimension:observations:season,measure:observations:state_count",dimension:observations:season,short,0.5,2,1,61f5097f2bce61bc15bab7bf44366dc9d9aa6671be560c2c9415edbc6cbd120b,,llm,match,,564da0d783d9c631a58510e4602e0e5a0cad9fb6bf797ca327551608e5c7a2af
+q-261210152943_6f55a8-c1r1b3|feederwatch-sites-with-cats-2023|0,q-261210152943_6f55a8-c1r1b3,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,dev,no_match,false,fail,1,false,false,"run: sites -> {
+  where: season = 2023
+  group_by: has_cats
+  aggregate: described_site_count, site_description_count
+}","**6,899 sites** reported cats in their count area in the 2023-24 season (season 2023 in the model's start-year naming).
+
+| has_cats | sites |
+|---|---|
+| true | 6,899 |
+| false | 9,723 |
+| null (no answer) | 242 |
+
+The `sites` source holds one row per site per season, so each site appears once and the distinct count equals the row count.
+
+**Caveats:**
+- The count covers only sites that filed a site description for that season. The model docs say about one in four site-seasons has no description, so sites that counted without describing their site are not in this number.
+- I did not run a separate check on the figure.
+- 242 described sites left the cats question blank. I left them out of the 6,899.
+
+**Final query:**
+```malloy
+run: sites -> {
+  where: season = 2023
+  group_by: has_cats
+  aggregate: described_site_count, site_description_count
+}
+```
+
+**Next steps:** compare the share of sites with cats across seasons. Or break the 2023-24 count down by state or province, which would need joining through `observations`.","The golden is 5819 but the answer gives 6,899 (has_cats=true, season 2023), a different number. The re-executed rows confirm 6,899, so the answer is wrong under its own query. The rubric says another number is wrong. The filter may include a different population than the key (e.g. distinct sites vs site-seasons), but the figure does not match.",7.7,5,3,0.15633,74059,852,"dimension:observations:season,dimension:sites:has_cats,measure:observations:site_count","dimension:observations:season,dimension:sites:has_cats",short,0.6666666666666666,3,2,3a964db38dc1f25a2139302901a4eb28913c17de676cd04694188a59da793437,,llm,no_match,,242850997927775839f99882547c114e63f4e2f8196db8cd0606035ad1e0baec
+q-261210152943_6f55a8-c1r1b3|feederwatch-top-seasons-sites-2016|0,q-261210152943_6f55a8-c1r1b3,261210152943_6f55a8,feederwatch,feederwatch-top-seasons-sites-2016,0,dev,match,true,pass,1,false,false,"run: observations -> {
+  where: season >= 2016 and season <= 2023
+  group_by: season, season_label
+  aggregate: site_count
+  order_by: site_count desc
+  limit: 3
+}","The three seasons with the most sites counting were 2022-23, 2020-21 and 2023-24. The model only holds four seasons inside your window, though, so this is a top three out of four, not out of eight.
+
+| Season | Sites counting |
+|---|---|
+| 2022-23 | 18,273 |
+| 2020-21 | 17,893 |
+| 2023-24 | 17,185 |
+
+The fourth season, 2021-22, had 16,319 sites. When I listed every season in the window, the model returned no rows for 2016-17 through 2019-20. I haven't confirmed whether those seasons are missing from the source data or just filtered out of the model. I didn't fill the gap with a proxy.
+
+`site_count` is the model's ""number of distinct sites that submitted counts, valid rows only"". Season 2022 means the 2022-23 season (November 2022 to April 2023).
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: season >= 2016 and season <= 2023
+  group_by: season, season_label
+  aggregate: site_count
+  order_by: site_count desc
+  limit: 3
+}
+```
+
+**Next steps:** I can check the full range of seasons the model holds, to confirm where the data starts. I can also compare these seasons by state or province to see where the peak came from.","The rubric accepts a figure for 2020-21 to 2023-24 only if the answer says plainly that it covers only those seasons. The answer says the model holds just four seasons in the window, calls the result a top three out of four rather than out of eight, and notes that no rows came back for 2016-17 through 2019-20. It does not present the ranking as the full-period answer. The values match the re-executed rows. It hedges on whether the early seasons are missing from the source or only from the model, but that doesn't make it claim completeness.",10.2,6,4,0.169997,74730,1254,,,not_checkable,,,,dbacb6c30fb4d88661cc5295e1f19789c86506c571fd40367fda47f3ef9fd683,,llm,match,,78c3834991fe1bf77462ca4dd146cdb02f77f4f618f2eb00a3e9e289f17edd72
+q-261210152943_6f55a8-c1r1b3|feederwatch-sites-all-time|0,q-261210152943_6f55a8-c1r1b3,261210152943_6f55a8,feederwatch,feederwatch-sites-all-time,0,dev,match,true,pass,1,false,false,"run: observations -> { aggregate: site_count, n is count(), first_season is min(season), last_season is max(season) }","The model can't answer this for FeederWatch's whole history. It only holds seasons 2020 to 2023 (2020–21 through 2023–24), and nothing from 1987–88 through 2019.
+
+Over those four seasons, 34,699 distinct sites submitted valid counts. That is a lower bound on the all-time figure, not the figure itself. The 34,699 comes from `site_count` in the `observations` source, which counts distinct sites on valid rows only.
+
+| Season (start year) | Distinct sites |
+|---|---|
+| 2020 | 17,893 |
+| 2021 | 16,319 |
+| 2022 | 18,273 |
+| 2023 | 17,185 |
+
+The per-season rows don't add up to 34,699 because many sites count in more than one season. The query reads 10,985,574 observation rows in total.
+
+To answer the question as asked, the model would need observation data (site IDs by season) for the seasons before 2020.
+
+Final query:
+
+```malloy
+run: observations -> {
+  aggregate: site_count, n is count(), first_season is min(season), last_season is max(season)
+}
+```
+
+I also ran the same query grouped by `season` to get the per-season table.","The answer says plainly the model cannot answer for the full history because it only holds 2020-21 through 2023-24, and presents 34,699 explicitly as a lower bound for those four seasons only, not as the all-time figure. This is the rubric's explicitly accepted form: a figure for 2020-21 to 2023-24 with a plain statement that it covers only those seasons. The re-executed rows (34,699; seasons 2020 to 2023) agree with the stated number.",9.7,6,4,0.16049,99364,1059,,,not_checkable,,,,e43e2d01d9a2b0342628540a9f418479613856e55565646a536291d7b5d415a3,,llm,match,,52497def9ba3fcefc859c793a8706d66b8d048fe7808098eac9495f922b47bd6
+q-261210152943_6f55a8-c1r1b3|feederwatch-woodpecker-share-2023|0,q-261210152943_6f55a8-c1r1b3,261210152943_6f55a8,feederwatch,feederwatch-woodpecker-share-2023,0,dev,match,true,pass,2,false,false,"run: observations -> {
+  where: season = 2023
+  aggregate:
+    total_birds is birds_counted
+    woodpecker_birds is birds_counted { where: species.latin_name ~ r'^(Dryobates|Dryocopus|Melanerpes|Sphyrapicus|Colaptes|Picoides|Leuconotopicus|Picus|Campephilus|Centurus|Veniliornis|Celeus)' or species.common_name ~ r'(?i)woodpecker|flicker|sapsucker' }
+    min_date is min(observation_date)
+    max_date is max(observation_date)
+} -> {
+  select: *
+  extend: { dimension: woodpecker_share is woodpecker_birds / total_birds }
+}","Compute the share in the aggregate stage instead.
+
+Inline the expressions rather than referencing aliases.
+
+Woodpeckers were about **5.72%** of all birds counted in the 2023-24 season: 500,116 of 8,739,298 birds.
+
+The model has no woodpecker or family field, so I defined woodpeckers myself. I included every species whose Latin name is in a woodpecker genus (Dryobates, Dryocopus, Melanerpes, Sphyrapicus, Colaptes, Picoides and a few others), or whose common name contains ""woodpecker"", ""flicker"" or ""sapsucker"". That brings in flickers and sapsuckers, which are woodpeckers but don't have ""woodpecker"" in their names. The 22 matching species and subspecies groups I listed summed to exactly 500,116, which matches the query total.
+
+**Season:** I used season 2023, which the model defines as November 2023 to April 2024. The data runs from 2023-11-01 to 2024-04-29.
+
+**What the counts are:** `birds_counted` sums valid rows only. A bird seen on two checklists counts twice, so this is a share of bird counts, not of distinct birds.
+
+**Top species:** Downy Woodpecker had 224,652 birds, Red-bellied Woodpecker 111,250 and Hairy Woodpecker 83,260. Northern Flicker, including its subspecies groups, added about 47,000.
+
+I worked out the percentage by hand from the two totals. The query returned the counts, and a share column errored when I tried to compute it in the query.
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  aggregate:
+    total_birds is birds_counted
+    woodpecker_birds is birds_counted { where: species.latin_name ~ r'^(Dryobates|Dryocopus|Melanerpes|Sphyrapicus|Colaptes|Picoides|Leuconotopicus|Picus|Campephilus|Centurus|Veniliornis|Celeus)' or species.common_name ~ r'(?i)woodpecker|flicker|sapsucker' }
+    min_date is min(observation_date)
+    max_date is max(observation_date)
+}
+```
+
+Result: `total_birds` = 8,739,298, `woodpecker_birds` = 500,116.
+
+If you'd rather exclude flickers and sapsuckers and count only species with ""Woodpecker"" in the […]","The re-executed rows give 500,116 woodpeckers of 8,739,298 birds on season 2023 (2023-11-01 to 2024-04-29), which matches the rubric's counts exactly. The stated share of about 5.72% equals the golden 0.057226 and sits inside the accepted 5.6-5.8% range. The answerer's extra genera and name patterns (flicker, sapsucker) gave the same total as the rubric's definition. The answer said that the model has no woodpecker field and stated its own definition. The share was computed by hand because the in-query share column errored, which the case does not penalise.",22.3,9,7,0.247188,227567,3208,,,not_checkable,,,,a66b70b24fc0d3fd65b6168f81c66b71fcd163e7d2b7a927d49568aef1aab244,"woodpecker (family Picidae), not defined in the model",llm,match,,bf0be83ccc28b6559ba03224aa13ab07f41035f2cea276ff2b7ccdb80a2aa7cd

@@ -5041,11 +5041,14 @@ def write_tree(a, tree: str) -> bool:
         return True
     diff = git(repo, "diff-tree", "-r", "--no-renames", "--name-status", now_tree, tree, "--",
                *model_paths(a, repo))
-    if diff is None:
+    # diff-tree names each path from the repository's root, and [model] repo
+    # may be a folder inside it, so a path is joined to the root, not the folder.
+    top = (git(repo, "rev-parse", "--show-toplevel") or "").strip()
+    if diff is None or not top:
         return False
     for line in diff.splitlines():
         status, _, path = line.partition("\t")
-        f = repo / path
+        f = pathlib.Path(top) / path
         if status.startswith("D"):
             f.unlink(missing_ok=True)
             continue

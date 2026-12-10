@@ -1,0 +1,89 @@
+key,edit_id,candidate_id,workflow_run_id,target,kind,at,base_commit,commit,branch,pr_url,undoes,caveat,files,added,removed,diff,diff_bytes,truncated
+261210152943_6f55a8_c1,261210152943_6f55a8_c1,261210152943_6f55a8_c1,261210152943_6f55a8,feederwatch,candidate,2026-12-10T16:00:16+00:00,421ed6772b75a058af19af3b26c0952cc2968cbd,e1272bcd48b997f103e9075951b0e18fa4f8fd69,q10-c1-states-cats-woodpeckers,,,,"feederwatch/feederwatch.malloy,feederwatch/observations_base.malloy,feederwatch/sites.malloy,feederwatch/species.malloy",18,4,"diff --git a/feederwatch/feederwatch.malloy b/feederwatch/feederwatch.malloy
+index ef612e8..6b57893 100644
+--- a/feederwatch/feederwatch.malloy
++++ b/feederwatch/feederwatch.malloy
+@@ -30,6 +30,9 @@ source: observations is observations_base extend {
+   measure:
+     #(doc) Species richness: the number of distinct full species reported. Subspecies groups and domestic types count as their parent species; hybrids, slashes and ""sp."" entries are not counted. That definition is this model's choice.
+     species_richness is count(species.species_level_code)
++
++    #(doc) Number of distinct sites that counted (have valid observation rows) and whose site description for that season reported cats in the count area. Use for how many counting sites had cats. A site can describe itself in a season without counting, so sites.described_site_count with has_cats is larger and is not a count of sites that counted.
++    sites_with_cats is count(site_id) { where: sites.has_cats }
+ }
+ 
+ #(doc) FeederWatch checklists: one row per checklist, which is one two-day count at one site, built from the valid observations. A checklist that reported no birds, or whose every row is unvalidated, is not here (about 11,000 of 982,000). Use for questions about checklists themselves, such as how many species or birds one checklist recorded, or how many checklists passed a threshold.
+@@ -62,7 +65,7 @@ include {
+     #(doc) State or province code, such as ""US-NY"" or ""CA-ON"".
+     state_province
+ 
+-    #(doc) Country: ""US"" or ""CA"".
++    #(doc) Country, taken from the state or province code: ""US"" or ""CA"" for almost every checklist; a few hundred carry another code, such as ""XX"" where the location is unknown or ""PM"" for Saint Pierre and Miquelon.
+     country
+ 
+     #(doc) The date the count started.
+@@ -89,4 +92,7 @@ extend {
+ 
+     #(doc) Average birds counted on a checklist.
+     avg_birds_per_checklist is birds_on_checklist.avg()
++
++    #(doc) Number of distinct US states and Canadian provinces and territories with checklists: codes starting ""US-"" or ""CA-"". This is what a count of states and provinces means in this model. It leaves out XX (location unknown) and PM (Saint Pierre and Miquelon).
++    us_canada_state_count is count(state_province) { where: country = 'US' or country = 'CA' }
+ }
+diff --git a/feederwatch/observations_base.malloy b/feederwatch/observations_base.malloy
+index 6c636a2..95be3d3 100644
+--- a/feederwatch/observations_base.malloy
++++ b/feederwatch/observations_base.malloy
+@@ -25,7 +25,7 @@ extend {
+     #(doc) The date the count started.
+     observation_date is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date
+ 
+-    #(doc) FeederWatch season, named by the year it starts: season 2023 runs November 2023 to April 2024. Naming by the start year is this model's convention; FeederWatch's own project period names it by the end year (""PFW_2024"").
++    #(doc) FeederWatch season, named by the year it starts: season 2023 runs November 2023 to April 2024. Naming by the start year is this model's convention; FeederWatch's own project period names it by the end year (""PFW_2024""). The data holds only the seasons scripts/fetch.sh downloaded: by default 2020 to 2023 (2020-21 to 2023-24), and every season since 1988-89 only when fetched with --all. Before answering about a span of seasons, check season.min() and season.max(), and say plainly when the question asks for seasons the data does not hold.
+     # number=""0""
+     season is cast(substr(PROJ_PERIOD_ID, 5, 4) as number) - 1
+ 
+@@ -73,9 +73,12 @@ extend {
+     #(doc) Number of distinct sites that submitted counts, valid rows only.
+     site_count is count(LOC_ID)
+ 
+-    #(doc) Number of distinct states and provinces with counts, valid rows only.
++    #(doc) Number of distinct state or province codes with counts, valid rows only, including two codes that are not a US state or Canadian province: XX (location unknown) and PM (Saint Pierre and Miquelon). For how many states and provinces, use us_canada_state_count.
+     state_count is count(SUBNATIONAL1_CODE)
+ 
++    #(doc) Number of distinct US states and Canadian provinces and territories with counts, valid rows only: codes starting ""US-"" or ""CA-"". This is what a count of states and provinces means in this model. It leaves out XX (location unknown) and PM (Saint Pierre and Miquelon, a French territory), which state_count includes.
++    us_canada_state_count is count(SUBNATIONAL1_CODE) { where: SUBNATIONAL1_CODE ~ r'^(US|CA)-' }
++
+     #(doc) Average birds counted per checklist, valid rows only.
+     birds_per_checklist is birds_counted / nullif(checklist_count, 0)
+ }
+diff --git a/feederwatch/sites.malloy b/feederwatch/sites.malloy
+index 8ec6065..b967426 100644
+--- a/feederwatch/sites.malloy
++++ b/feederwatch/sites.malloy
+@@ -3,7 +3,7 @@
+ 
+ ##! experimental.access_modifiers
+ 
+-#(doc) FeederWatch site descriptions: one row per site per season, as the participant described the count site that season (yard, nearby habitat, feeders, cats and squirrels, housing density). Not every site files a description every season. Holds the same seasons as the observations.
++#(doc) FeederWatch site descriptions: one row per site per season, as the participant described the count site that season (yard, nearby habitat, feeders, cats and squirrels, housing density). Not every site files a description every season, and a description does not mean the site counted that season: some sites describe themselves and submit no valid counts. For sites that counted, count through observations (site_count, or sites_with_cats for sites with cats). Holds the same seasons as the observations.
+ source: sites is duckdb.table('data/sites.parquet')
+ include {
+   public:
+diff --git a/feederwatch/species.malloy b/feederwatch/species.malloy
+index 6d814df..2a9620b 100644
+--- a/feederwatch/species.malloy
++++ b/feederwatch/species.malloy
+@@ -29,6 +29,11 @@ extend {
+       pick null when american_english_name ~ r'/|\(hybrid\)| sp\.'
+       else species_code
+ 
++    #(doc) True for a woodpecker: the family Picidae, taken from the genus, the first word of the scientific name (Melanerpes, Sphyrapicus, Picoides, Dryobates, Dryocopus or Colaptes), or the entry ""Picidae sp."" (woodpecker sp.). It takes in that family's subspecies groups, slashes, hybrids and ""sp."" entries. This is the model's only bird-family grouping: the data has no family field, so a question about any other family, such as sparrows or finches as a family, cannot be answered from this model.
++    is_woodpecker is
++      scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes) '
++      or scientific_name = 'Picidae sp.'
++
+   measure:
+     #(doc) Number of species codes in the list.
+     species_code_count is count()
+",6798,false

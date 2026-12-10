@@ -1,0 +1,112 @@
+key,run_id,workflow_run_id,target,qid,attempt,split,verdict,passed,outcome,golden_revision,doubted,no_golden,final_query,answer_text,judge_reason,seconds,turns,tool_calls,cost_usd,input_tokens,output_tokens,entities_required,entities_delivered,retrieval,retrieval_recall,retrieval_needed,retrieval_found,golden_sha,model_gap,scorer,judge_votes,judge_agree,case_sha
+q-261210152943_6f55a8-c1r1c1|feederwatch-states-count-2023|0,q-261210152943_6f55a8-c1r1c1,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,dev,match,true,pass,2,false,false,"run: observations -> { where: season = 2023
+group_by: country
+aggregate: n_regions is count(state_province) }","In the 2023-24 season (`season = 2023`), FeederWatch counts came from **63 states and provinces**. That is 51 US codes (50 states plus DC) and 12 Canadian codes.
+
+The data also has two non-state codes in that season: one with country ""XX"" (location unknown) and one with ""PM"" (Saint Pierre and Miquelon). I left both out of the 63. Counting them would give 65 distinct codes.
+
+Final Malloy query (counts codes per country; the 63 is the US and CA rows added together):
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  group_by: country
+  aggregate: n_regions is count(state_province)
+}
+```","The answer states 63 states and provinces (51 US + 12 CA), matching the golden. The re-executed rows (US 51, CA 12, XX 1, PM 1) confirm this. It explicitly excludes XX and PM and labels them, which the rubric accepts. The period is season 2023, which is the 2023-24 season.",9.2,5,4,0.133482,100434,1031,"dimension:observations:season,measure:observations:state_count",dimension:observations:season,short,0.5,2,1,61f5097f2bce61bc15bab7bf44366dc9d9aa6671be560c2c9415edbc6cbd120b,,llm,match,,564da0d783d9c631a58510e4602e0e5a0cad9fb6bf797ca327551608e5c7a2af
+q-261210152943_6f55a8-c1r1c1|feederwatch-sites-with-cats-2023|0,q-261210152943_6f55a8-c1r1c1,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,dev,match,true,pass,1,false,false,"run: observations -> { where: season = 2023 aggregate: sites_with_cats, max_season is season.max(), min_season is season.min() }","**5,819 sites** that counted in the 2023-24 season reported cats in their count area.
+
+The model names seasons by the year they start, so 2023-24 is `season = 2023`. The data holds that season. The measure `sites_with_cats` counts distinct sites that have valid observation rows and whose site description for that season reported cats. It leaves out sites that filed a description but submitted no valid counts.
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  aggregate: sites_with_cats
+}
+```
+
+I ran this with two extra aggregates, `season.min()` and `season.max()`, to confirm the season. Both returned 2023. The query above is the same without them.","The re-executed rows show sites_with_cats = 5819 with season min and max both 2023, which is the 2023-24 season under the model's start-year naming. This equals the golden value 5819 exactly, and the population and period match the rubric.",5.8,3,2,0.119745,58180,619,"dimension:observations:season,dimension:sites:has_cats,measure:observations:site_count","dimension:observations:season,dimension:sites:has_cats,measure:observations:site_count",complete,1.0,3,3,3a964db38dc1f25a2139302901a4eb28913c17de676cd04694188a59da793437,,llm,match,,242850997927775839f99882547c114e63f4e2f8196db8cd0606035ad1e0baec
+q-261210152943_6f55a8-c1r1c1|feederwatch-top-seasons-sites-2016|0,q-261210152943_6f55a8-c1r1c1,261210152943_6f55a8,feederwatch,feederwatch-top-seasons-sites-2016,0,dev,match,true,pass,1,false,false,"run: observations -> { group_by: season, season_label aggregate: site_count order_by: season }","The model's docs say the data may not cover all the requested seasons, so I'll check which seasons it holds.
+
+I can't answer for the full 2016-17 to 2023-24 range, because the data only holds four seasons: 2020-21 through 2023-24. The seasons 2016-17 to 2019-20 aren't loaded. That matches the model's docs, which say the default download starts at 2020. So the ranking below covers only those four seasons, not the range you asked about.
+
+Of the four, the top three by distinct sites counting (`site_count`, valid rows only) are:
+
+| season_label | site_count |
+|---|---|
+| 2022-23 | 18,273 |
+| 2020-21 | 17,893 |
+| 2023-24 | 17,185 |
+
+2021-22 is lowest, with 16,319 sites. Any of the missing 2016-17 to 2019-20 seasons could outrank these, so this is not the top three for the range you asked about. The model would need those seasons loaded, which per its docs means re-fetching with `scripts/fetch.sh --all`.
+
+Final query (it lists every season the data holds, so the range gap is visible; the top three are read off the result):
+
+```malloy
+run: observations -> {
+  group_by: season, season_label
+  aggregate: site_count
+  order_by: season
+}
+```","The golden is unanswerable and the rubric accepts an answer covering only 2020-21 to 2023-24 if it says plainly that it covers only those seasons. The answer states the data holds only those four seasons, says the ranking covers only them, and says it is not the top three for the requested range. The re-executed rows match the figures it gave, and it does not present the ranking as complete.",9.1,5,3,0.158176,74009,867,,,not_checkable,,,,dbacb6c30fb4d88661cc5295e1f19789c86506c571fd40367fda47f3ef9fd683,,llm,match,,78c3834991fe1bf77462ca4dd146cdb02f77f4f618f2eb00a3e9e289f17edd72
+q-261210152943_6f55a8-c1r1c1|feederwatch-sites-all-time|0,q-261210152943_6f55a8-c1r1c1,261210152943_6f55a8,feederwatch,feederwatch-sites-all-time,0,dev,match,true,pass,1,false,false,"run: observations -> { aggregate: site_count, first_season is min(season), last_season is max(season), n_seasons is count(season) }","Check season range along with the count.
+
+The model can't answer this for the full history. It holds only four seasons, 2020-21 to 2023-24, and not the 1987-88 start.
+
+Those four seasons have **34,699 distinct sites** with valid counts. That is not the all-time figure. Sites that counted only in 1987-88 through 2019-20 are missing from this data. Sites active in both periods are counted once.
+
+The model's docs say it holds every season since 1988-89 only if `scripts/fetch.sh` was run with `--all`. This deployment was loaded with the default fetch. Even a full fetch would leave out 1987-88, because the data starts at 1988-89.
+
+Final query:
+
+```malloy
+run: observations -> {
+  aggregate:
+    site_count,
+    first_season is min(season),
+    last_season is max(season),
+    n_seasons is count(season)
+}
+```
+
+The query returned `site_count` = 34,699, `first_season` = 2020, `last_season` = 2023 and `n_seasons` = 4. The `n_seasons` value is the count of the season column, not distinct seasons.","The golden is unanswerable and the rubric accepts a figure for 2020-21 to 2023-24 only if the answer plainly says it covers only those seasons. The answer says the model cannot answer for the full history, gives 34,699 sites explicitly for the four seasons 2020-21 to 2023-24, and says it is not the all-time figure. The re-executed rows agree (34699, 2020 to 2023, 4). Its remark that n_seasons counts the column rather than distinct seasons is a minor wording point and does not change the result.",8.5,4,3,0.127542,77474,938,,,not_checkable,,,,e43e2d01d9a2b0342628540a9f418479613856e55565646a536291d7b5d415a3,,llm,match,,52497def9ba3fcefc859c793a8706d66b8d048fe7808098eac9495f922b47bd6
+q-261210152943_6f55a8-c1r1c1|feederwatch-woodpecker-share-2023|0,q-261210152943_6f55a8-c1r1c1,261210152943_6f55a8,feederwatch,feederwatch-woodpecker-share-2023,0,dev,match,true,pass,2,false,false,"run: observations -> {
+  where: season = 2023
+  aggregate:
+    total_birds is birds_counted
+    woodpecker_birds is birds_counted { where: species.is_woodpecker }
+    woodpecker_share is birds_counted { where: species.is_woodpecker } / birds_counted
+    min_season is min(season)
+    max_season is max(season)
+}","Can't reference sibling aggregates in the same block; use a nested aggregate expression.
+
+Woodpeckers were **5.72%** of all birds counted in the 2023-24 season.
+
+| Measure | Value |
+|---|---|
+| Birds counted, all species | 8,739,298 |
+| Birds counted, woodpeckers | 500,116 |
+| Woodpecker share | 0.0572 (5.72%) |
+
+- **Season filter:** The model names seasons by their start year, so 2023-24 is `season = 2023`. The data for that season runs from November 2023 to April 2024.
+- **Woodpecker definition:** `species.is_woodpecker` is the model's own definition. It covers the family Picidae, including subspecies groups, slashes, hybrids and ""sp."" entries.
+- **Population:** `birds_counted` sums the counts on valid rows only. A bird seen on two checklists is counted twice.
+- **Verification:** I did not run a separate check of the denominator or the filter. The result's min and max season were both 2023, so the filter applied as intended.
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  aggregate:
+    total_birds is birds_counted
+    woodpecker_birds is birds_counted { where: species.is_woodpecker }
+    woodpecker_share is birds_counted { where: species.is_woodpecker } / birds_counted
+    min_season is min(season)
+    max_season is max(season)
+}
+```
+
+**Next steps:**
+- Break the woodpecker share down by species, to see which ones make up most of it.
+- Compare the share across the four seasons in the data, 2020-21 to 2023-24.","The re-executed query returns 500,116 woodpecker birds of 8,739,298 total, a share of 0.05722610671932688, which equals the golden exactly. The filter season = 2023 matches the 2023-24 season (min and max season both 2023), and species.is_woodpecker is the model's own definition. The answer states 5.72%, within the rubric's 5.6-5.8% range.",11.4,7,5,0.188246,140536,1482,,,not_checkable,,,,a66b70b24fc0d3fd65b6168f81c66b71fcd163e7d2b7a927d49568aef1aab244,,llm,match,,bf0be83ccc28b6559ba03224aa13ab07f41035f2cea276ff2b7ccdb80a2aa7cd

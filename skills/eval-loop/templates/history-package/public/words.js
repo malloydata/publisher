@@ -1298,3 +1298,362 @@ export function recordingLine(times) {
   const on = days.length === 1 ? `on ${short(days[0])}` : `from ${short(days[0])} to ${short(days.at(-1))}`
   return `This is a recording of runs ${on}; nothing here runs live.`
 }
+
+// ---- Where an answer came from: Publisher's servedFrom, in one set of words everywhere ----
+/** Each servedFrom value's words. The bare word "database" is never shown: it read as live and as stored alike. */
+export const SERVED_FROM = { live: 'live (raw data)', database: 'a stored table', storage: 'a stored table (in storage)', live_fallback: 'live, after a stored table failed' }
+/**
+ * Where an answer came from, from Publisher's `servedFrom` (or a timing row's served tier): null, empty, `none` and
+ * `warehouse` (a simulation's word for a source with no table) are live; `database` and `storage` are a stored
+ * table; `live_fallback` is live after a stored read failed. A value it does not know is shown as stored.
+ */
+export function servedFromWords(v) {
+  const k = String(v ?? '').trim().toLowerCase()
+  if (!k || k === 'none' || k === 'null' || k === 'live' || k === 'warehouse') return SERVED_FROM.live
+  return SERVED_FROM[k] || SERVED_FROM.database
+}
+
+// ---- A query's short name, and where a workload's time goes ----
+/**
+ * A query's short, readable name: the named view it runs ("season_summary"), else its first group_by and aggregate
+ * fields ("by season: checklists"), else its id. The full text stays on the query's own page.
+ */
+export function queryShort(r) {
+  const text = String(r?.query_text || '').replace(/\s+/g, ' ')
+  const view = r?.view_name || /->\s*([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(text)?.[1]
+  if (view) return view
+  const first = (k) => { const m = new RegExp(`${k}:\\s*([^;}]+)`).exec(text); return m ? m[1].split(',')[0].split(/\s+is\s+/)[0].trim().split('.').pop() || null : null }
+  const g = first('group_by'), a = first('aggregate')
+  if (g && a) return `by ${g}: ${a}`
+  if (a || g) return a || `by ${g}`
+  return String(r?.query_id ?? 'a query')
+}
+/**
+ * Where a workload's time goes: each query's total, its typical time times the runs a day (`times_run`, 1 when not
+ * stored), with its share of every query's total and the running share, largest first. `ms` names the time field
+ * (median_ms by default). Rows with no time are left out.
+ */
+export function timeShares(rows, ms = 'median_ms') {
+  const list = (rows || []).filter((r) => num(r[ms]) !== null).map((r) => ({ ...r, total_ms: num(r[ms]) * (num(r.times_run) ?? 1) }))
+  const all = list.reduce((n, r) => n + r.total_ms, 0)
+  list.sort((x, y) => y.total_ms - x.total_ms || String(x.query_id).localeCompare(String(y.query_id)))
+  let run = 0
+  return list.map((r) => { run += r.total_ms; return { ...r, share: all ? r.total_ms / all : 0, running: all ? run / all : 0 } })
+}
+/** "The top 5 queries are 71% of the time." from timeShares rows; null when there are no more than `n`. */
+export function topShareLine(shares, n = 5) {
+  if (!shares || shares.length <= n) return null
+  return `The top ${n} queries are ${pct(shares[n - 1].running)} of the time.`
+}
+/** "12 more, 6% of the time": the rows a chart folds away. */
+export const moreShareLine = (rest) => `${rest.length} more, ${pct(rest.reduce((n, r) => n + (r.share || 0), 0))} of the time`
+
+// ---- The Latency page's result: the dashboard before and after, each query on one scale ----
+/** A query is one of the dashboard's tiles when its timing row's tags say so (`dashboard`, or `surface:dashboard`). */
+export const isTile = (tags) => String(tags || '').split(/[,\s]+/).some((t) => /^(surface:)?dashboard$/i.test(t))
+/**
+ * A latency candidate's result, from its confirm replay's query_pairs rows. `tabled` is the set of query ids whose
+ * confirm-replay calls carry a table_id; `tiles` the set of query ids that are the dashboard's tiles (may be empty).
+ * Before is the baseline replay: a pair whose base is the baseline wins over any other base for the same query.
+ * Returns { total: { before, after, n, of: 'tiles' | 'workload' }, stored, live, max }: stored is sorted by time saved,
+ * live by time before; max is the longest bar of either, so every bar shares one scale.
+ */
+export function latencyResult(pairs, tabled, tiles = new Set()) {
+  const by = new Map()
+  for (const p of pairs || []) {
+    const had = by.get(p.query_id)
+    if (!had || (had.base_kind !== 'baseline' && p.base_kind === 'baseline')) by.set(p.query_id, p)
+  }
+  const rows = [...by.values()].filter((p) => num(p.base_ms) !== null && num(p.candidate_ms) !== null)
+    .map((p) => ({ ...p, before: num(p.base_ms), after: num(p.candidate_ms), saved: num(p.base_ms) - num(p.candidate_ms) }))
+  const stored = rows.filter((p) => tabled.has(p.query_id)).sort((x, y) => y.saved - x.saved || String(x.query_id).localeCompare(String(y.query_id)))
+  const live = rows.filter((p) => !tabled.has(p.query_id)).sort((x, y) => y.before - x.before || String(x.query_id).localeCompare(String(y.query_id)))
+  const tileRows = rows.filter((p) => tiles.has(p.query_id))
+  const counted = tileRows.length ? tileRows : rows
+  const total = rows.length ? { before: counted.reduce((n, p) => n + p.before, 0), after: counted.reduce((n, p) => n + p.after, 0), n: counted.length, of: tileRows.length ? 'tiles' : 'workload' } : null
+  const max = Math.max(0, ...rows.flatMap((p) => [p.before, p.after]))
+  return { total, stored, live, max }
+}
+/**
+ * The result's headline: "The dashboard's 10 tiles, added up: 27.1 s → 1.51 s." With no tiles recorded, the whole
+ * workload, one run of each query. Null with nothing compared.
+ */
+export function resultLine(total) {
+  if (!total) return null
+  const change = secsChange(total.before, total.after)
+  return total.of === 'tiles' ? `The dashboard’s ${plural(total.n, 'tile')}, added up: ${change}.`
+    : `The ${plural(total.n, 'workload query', 'workload queries')}, each run once, added up: ${change}.`
+}
+/** One stored query's change: "11.5 s → 51 ms, 11.4 s saved". */
+export const savedWords = (p) => `${secsChange(p.before, p.after)}, ${secs(Math.max(0, p.saved))} saved`
+/** A query still answered live: its time, labelled unchanged whatever the noise did. */
+export const UNCHANGED_LIVE = 'unchanged (still live)'
+export const unchangedWords = (p) => `${secs(p.before)} → ${secs(p.after)}, ${UNCHANGED_LIVE}`
+
+// ---- What a set of tables left slow, and why ----
+/** Each reason code the simulator gives for a query no table answers, in one plain line. */
+export const SLOW_REASON = {
+  DISTINCT_NOT_IN_GRAIN: 'A distinct count at a grain that drops the field it counts, which no rollup can add up. A stored copy of the source would be just as big, so it would read no faster.',
+  NOT_MERGEABLE: 'An average or a share of a total, which no stored table can add up again for another filter.',
+  JOINED_FIELD: 'A named view that groups by a joined field, which Publisher answers live.',
+  GRAIN_TOO_COARSE: 'A field the rollup does not keep.',
+  NOT_A_VIEW: 'A query written out in full. A stored view answers only a call of that view by name, never the same query written out.',
+}
+/** The code at the start of a simulator's why_not ("DISTINCT_NOT_IN_GRAIN: a distinct count needs …"), or null. */
+export const reasonCode = (why) => /^([A-Z][A-Z_]+):/.exec(String(why || ''))?.[1] || null
+/**
+ * Why the queries still answered live stayed slow: one line per reason, the one costing the most time first.
+ * `live` are latencyResult's live rows; `whyNot` maps a query id to the simulator's why_not for the chosen tables.
+ * Each: { code, words, n, ms } where ms is their time before, added up.
+ */
+export function slowReasons(live, whyNot) {
+  const by = new Map()
+  for (const p of live || []) {
+    const why = whyNot.get(p.query_id)
+    const code = reasonCode(why) || (why ? 'OTHER' : 'UNKNOWN')
+    const g = by.get(code) || { code, words: SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : 'The simulation did not say why no table answers them.'), n: 0, ms: 0, queries: [] }
+    g.n += 1; g.ms += p.before; g.queries.push(p.query_id)
+    by.set(code, g)
+  }
+  return [...by.values()].sort((x, y) => y.ms - x.ms)
+}
+/** "18 queries, 62.0 s before, still 61.8 s: …" is too much; one line is the count, the time and the reason. */
+export const slowReasonLine = (g) => `${plural(g.n, 'query', 'queries')}, ${secs(g.ms)} together: ${g.words}`
+
+// ---- Long text in a table cell: its first sentence, the rest behind "more" ----
+/** [first sentence, the rest]; the rest is '' when there is one sentence. */
+export function firstSentence(text) {
+  const t = String(text ?? '').trim()
+  const m = /^(.+?[.!?])(\s+)(?=[A-Z“‘"(0-9])/.exec(t)
+  return m ? [m[1], t.slice(m[0].length).trim()] : [t, '']
+}
+
+// ---- The detail pages behind a page's summary cards ----
+/** Each detail page: its route, the page it belongs to, and its name in the breadcrumb ("Latency › Replays"). */
+export const DETAIL_PAGES = [
+  { id: 'latency-workload', parent: 'latency', name: 'Workload' },
+  { id: 'latency-replays', parent: 'latency', name: 'Replays' },
+  { id: 'latency-options', parent: 'latency', name: 'Options simulated' },
+  { id: 'latency-tables', parent: 'latency', name: 'Tables built' },
+  { id: 'latency-queries', parent: 'latency', name: 'Queries' },
+  { id: 'latency-slow', parent: 'latency', name: 'What it left slow' },
+  { id: 'quality-questions', parent: 'quality', name: 'Questions' },
+  { id: 'quality-score', parent: 'quality', name: 'Score over time' },
+  { id: 'quality-failures', parent: 'quality', name: 'Why answers failed' },
+  { id: 'quality-candidates', parent: 'quality', name: 'Candidates' },
+]
+const PARENT_NAME = { latency: 'Latency', quality: 'Quality' }
+/** "Latency › Replays". */
+export const crumbText = (d) => `${PARENT_NAME[d.parent] || cap1(d.parent)} › ${d.name}`
+/** "Back to Latency". */
+export const backText = (d) => `Back to ${PARENT_NAME[d.parent] || cap1(d.parent)}`
+/**
+ * The page the glossary's back link opens: the address it was opened from, unless that is the glossary itself or
+ * none, when it is the Overview.
+ */
+export function backFromGlossary(hash) {
+  const h = String(hash || '')
+  return !h || /^#\/?glossary\b/.test(h) ? '#/' : h
+}
+
+// ---- The words on each summary card ----
+/** Latency › Workload: the workload, and the traffic measured against the traffic it was optimized for. */
+export function workloadCard(queries, runs, optimizedRuns) {
+  if (!queries) return { numbers: [], say: 'No replay has timed a workload yet.' }
+  const same = optimizedRuns == null || optimizedRuns === runs
+  return { numbers: [['Queries', String(queries)], ['Runs a day', String(runs)], ...(optimizedRuns == null ? [] : [['Optimized for', `${optimizedRuns} runs a day`]])],
+    say: same ? 'The queries people ran, from the server’s logs; the tables were chosen for this same traffic.' : `The traffic measured now differs from the ${optimizedRuns} runs a day the tables were chosen for.` }
+}
+/** Latency › Replays: the baseline and the confirm, each with its typical query and slowest 5%. */
+export function replaysCard(base, confirm) {
+  const t = (m) => (m && m.p50_ms != null ? `${secs(m.p50_ms)} typical, ${secs(m.p95_ms)} slowest 5%` : 'not measured')
+  if (!base && !confirm) return { numbers: [], say: 'No replay yet.' }
+  return { numbers: [['Baseline', t(base)], ['Confirm', t(confirm)]], say: 'Each replay runs every workload query cold, three times; the confirm runs with the new tables.' }
+}
+/** Latency › Options simulated: the chosen option, and its forecast against what the confirm measured. */
+export function optionsCard(o, scored, measured) {
+  if (!o) return { numbers: [], say: 'No set of tables has been simulated yet.' }
+  const f = secsChange(o.p50_before_ms, o.p50_after_ms)
+  return { numbers: [['Chosen', o.option], ['Forecast, typical query', f || 'none'], ['Measured', measured || 'not yet']],
+    say: `The simulator scored ${plural(scored, 'set of tables', 'sets of tables')} and chose the one predicted fastest within the build budget.` }
+}
+/** Latency › Tables built: how many, the build time, and their size (rows when no size was reported). */
+export function tablesCard(builds) {
+  const list = (builds || []).filter((b) => b.status !== 'failed')
+  if (!list.length) return { numbers: [], say: 'No table has been built yet.' }
+  const ms = list.reduce((n, b) => n + (num(b.build_ms) ?? 0), 0)
+  const size = list.some((b) => num(b.stored_bytes) !== null) ? bytes(list.reduce((n, b) => n + (num(b.stored_bytes) ?? 0), 0)) : null
+  const rows = list.reduce((n, b) => n + (num(b.rows) ?? 0), 0)
+  return { numbers: [['Tables', String(list.length)], ['Build time', dur(ms / 1000)], size ? ['Size', size] : ['Rows stored', count(rows)]],
+    say: 'Publisher built each table the chosen set asked for, then answered matching queries from it.' }
+}
+/** Latency › Queries: how many a stored table made faster, against how many stayed live. */
+export function queriesCard(r) {
+  if (!r || !r.total) return { numbers: [], say: 'No replay with stored tables yet.' }
+  return { numbers: [['Faster, from a stored table', String(r.stored.length)], ['Unchanged, still live', String(r.live.length)]],
+    say: 'A query a stored table answers is faster; every other query runs live, as before.' }
+}
+/** Latency › What it left slow: the live queries over a second, and the biggest reason. */
+export function slowCard(r, reasons) {
+  if (!r || !r.total) return { numbers: [], say: 'Nothing measured yet.' }
+  const slow = r.live.filter((p) => p.after >= 1000)
+  return { numbers: [['Still over 1 s', String(slow.length)], ['Reasons', String((reasons || []).length)]],
+    say: reasons && reasons[0] ? reasons[0].words : 'Every slow query is answered from a stored table now.' }
+}
+/** Quality › Questions: how many, and how many can be scored. */
+export function questionsCard(live, scorable) {
+  if (!live) return { numbers: [], say: 'No question is stored yet.' }
+  return { numbers: [['Questions', String(live)], ['Can be scored', String(scorable)]], say: 'The questions every measurement answers, and where they came from.' }
+}
+/** Quality › Score over time: measurements and the newest score. */
+export function scoreCard(points, newest) {
+  if (!points) return { numbers: [], say: 'Not measured yet.' }
+  return { numbers: [['Measurements', String(points)], ['Newest', newest || 'not scored']], say: 'Each measurement and each candidate, in time order, with the number to quote.' }
+}
+/** Quality › Why answers failed: wrong answers, split by whether search found what they needed. */
+export function failuresCard(missed, found) {
+  if (missed == null && found == null) return { numbers: [], say: 'Not measured yet.' }
+  return { numbers: [['Search missed something', String(missed ?? 0)], ['Search found everything', String(found ?? 0)]],
+    say: 'Each wrong answer of the newest measurement, and who owns the fix.' }
+}
+/** Quality › Candidates (and the same card on Latency): tried and kept. */
+export function candidatesCard(tried, kept) {
+  if (!tried) return { numbers: [], say: 'No candidate has been tried yet.' }
+  return { numbers: [['Tried', String(tried)], ['Kept', String(kept)]], say: 'Each candidate the loop tried, whether it was kept and why, and its diff.' }
+}
+
+// ---- Over time: every measurement, in run order ----
+/** The tries of one measurement as a band: { lo, hi, mid } of their values, or null when none was recorded. */
+export function triesBand(values) {
+  const v = (values || []).map(num).filter((x) => x !== null && Number.isFinite(x))
+  return v.length ? { lo: Math.min(...v), hi: Math.max(...v), mid: v.reduce((n, x) => n + x, 0) / v.length } : null
+}
+/**
+ * Quality over time: one point per valid check, oldest first. A check of the model in use counts (a baseline, a
+ * confirm, a later measurement); a candidate's own check counts only when the candidate was kept, since it is the
+ * model after that edit. `checks` are checks.by_check rows, `splits` check_splits.by_check_split rows (one per try,
+ * `side` a or b, and split), `kept` the kept quality candidates' ids. Each point carries a band over its tries for
+ * the working (dev) and holdout questions and for every question, with the counts as text ("33–35 of 40").
+ */
+export function qualityOverTime(checks, splits, kept = new Set()) {
+  const t = (x) => new Date(x).getTime() || 0
+  return (checks || []).filter((k) => k.verdict === 'VALID' && (k.role !== 'candidate' || kept.has(k.candidate_id)))
+    .sort((x, y) => t(x.at) - t(y.at) || Number(x.check_n) - Number(y.check_n))
+    .map((k) => {
+      const of = (split) => {
+        const rs = (splits || []).filter((r) => r.workflow_run_id === k.workflow_run_id && Number(r.check_n) === Number(k.check_n) && r.split === split && num(r.scored) > 0)
+          .sort((x, y) => String(x.side).localeCompare(String(y.side)))
+        const band = triesBand(rs.map((r) => num(r.passed) / num(r.scored)))
+        return band && { ...band, text: `${triesRange(num(rs[0].passed), rs[1] ? num(rs[1].passed) : null)} of ${num(rs[0].scored)}` }
+      }
+      return { at: k.at, workflow_run_id: k.workflow_run_id, check_n: k.check_n, role: k.role, candidate_id: k.candidate_id || null, run_id: k.first_run || String(k.run_a || '').split(',')[0] || null,
+        dev: of('dev'), holdout: of('holdout'), all: of('all') }
+    }).filter((p) => p.dev || p.holdout || p.all)
+}
+/** A point's short label under the chart: what was measured. */
+export const ROLE_LABEL = { baseline: 'baseline', candidate: 'after a kept candidate', confirm: 'confirm', measure: 'measured' }
+export const pointLabel = (p) => ROLE_LABEL[p.role] || p.role || 'measured'
+/**
+ * The answer-key repairs, as marks on a quality chart: "2 keys repaired", at the first measurement after them. A
+ * score can move because a key changed rather than the model, and the chart says so. `events` are set_events.by_day.
+ */
+export function repairMarks(events) {
+  const by = new Map()
+  for (const e of events || []) {
+    if (e.what !== 'key_revised') continue
+    const k = `${e.on_day}|${e.workflow_run_id || ''}`
+    by.set(k, { at: e.on_day, after: true, kind: 'repair', n: (by.get(k)?.n || 0) + (num(e.n) ?? 1), workflow_run_id: e.workflow_run_id || null })
+  }
+  return [...by.values()].map((m) => ({ ...m, text: `${plural(m.n, 'key')} repaired` }))
+}
+/**
+ * Where each repair mark goes on a quality chart: the first point of the workflow run the repair was made in, else
+ * the first point on or after its day. A mark on the chart's first point is dropped: every point was scored under
+ * that key, so it explains no change.
+ */
+export function placeRepairs(points, marks) {
+  const byRun = (m) => (m.workflow_run_id ? points.findIndex((p) => p.workflow_run_id === m.workflow_run_id) : -1)
+  const byDay = marksOn(points.map((p) => p.at), marks)
+  return marks.map((m, k) => ({ ...m, index: byRun(m) >= 0 ? byRun(m) : byDay[k]?.index ?? -1 }))
+    .filter((m) => m.index > 0).map(({ at, after, ...m }) => m)
+}
+/**
+ * The bottom of a rate chart's axis: a tenth below the lowest value, rounded down to a tenth, and never below 0. A
+ * score between 84% and 98% would be a flat line on a 0 to 100% axis. The axis says where it starts, so the cut is
+ * visible.
+ */
+export const rateFloor = (vals) => Math.max(0, Math.floor((Math.min(...vals) - 0.1) * 10) / 10)
+/** Rate ticks from the floor to 100%: steps of 5% when the axis spans at most 30%, else 10%, else 25%. */
+export function rateTicks(lo) {
+  const span = 1 - lo + 1e-9, step = span <= 0.3 + 2e-9 ? 0.05 : span <= 0.6 + 2e-9 ? 0.1 : 0.25
+  const out = []
+  for (let v = 1; v >= lo - 1e-9; v = Math.round((v - step) * 100) / 100) out.unshift(Math.max(v, 0))
+  return out
+}
+/** An x label's anchor: the first reads rightward and the last leftward, so neither is cut at the chart's edge. */
+export const xAnchor = (i, n) => (n > 1 && i === 0 ? 'start' : n > 1 && i === n - 1 ? 'end' : 'middle')
+/** A short mark label: the first few words of a title, never more than `max` characters. */
+export function shortLabel(text, max = 28) {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (t.length <= max) return t
+  const cut = t.slice(0, max - 1)
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 8 ? cut.lastIndexOf(' ') : cut.length)}…`
+}
+/**
+ * Latency over time: one point per usable replay, oldest first, with the typical query (p50), the slowest 5% (p95)
+ * and, when the timing rows mark the dashboard's tiles (isTile), the tiles added up. `replays` are
+ * measurements.latency_trend rows; `timings` rows of run_id, query_id, median_ms and tags.
+ */
+export function latencyOverTime(replays, timings = []) {
+  const t = (x) => new Date(x).getTime() || 0
+  const one = (v) => (num(v) === null ? null : { lo: num(v), hi: num(v), mid: num(v) })
+  return (replays || []).filter((m) => isTrue(m.usable_replay)).sort((x, y) => t(x.started_at) - t(y.started_at)).map((m) => {
+    const tiles = (timings || []).filter((r) => r.run_id === m.run_id && isTile(r.tags) && num(r.median_ms) !== null)
+    return { at: m.started_at, run_id: m.run_id, workflow_run_id: m.workflow_run_id || null, label: m.label || null, p50: one(m.p50_ms), p95: one(m.p95_ms),
+      tiles: tiles.length ? one(tiles.reduce((n, r) => n + num(r.median_ms), 0)) : null }
+  })
+}
+/** The points' first and latest values of one line (`key`), skipping points without it; null with fewer than one. */
+export function firstLatest(points, key) {
+  const have = (points || []).filter((p) => p[key])
+  return have.length ? { first: have[0][key], latest: have.at(-1)[key], n: have.length } : null
+}
+/** "Answers right went from 33–35 to 37 of 40, from the first measurement to the latest." Null with none. */
+export function qualityTrendLine(points) {
+  const key = (points || []).some((p) => p.all) ? 'all' : 'dev'
+  const f = firstLatest(points, key)
+  if (!f) return null
+  if (f.n === 1) return `Answers right: ${f.latest.text}, at the only measurement so far.`
+  return `Answers right went from ${f.first.text} to ${f.latest.text}, from the first measurement to the latest.`
+}
+/** "The typical query went from 0.71 s to 0.03 s, from the first replay to the latest." Null with none. */
+export function latencyTrendLine(points) {
+  const f = firstLatest(points, 'p50')
+  if (!f) return null
+  if (f.n === 1) return `The typical query takes ${secs(f.latest.mid)}, at the only replay so far.`
+  const t = timesShown(f.first.mid, f.latest.mid)
+  return t[0] === t[1] ? `The typical query stayed at ${t[0]}, from the first replay to the latest.` : `The typical query went from ${t[0]} to ${t[1]}, from the first replay to the latest.`
+}
+/**
+ * The Overview's headline, first measurement to latest: "Answers right went from 33–35 to 37 of 40, and the typical
+ * query from 0.71 s to 0.03 s." With one improve step it reads as that step's before and after.
+ */
+export function overviewTrendSentence(qPoints, lPoints) {
+  const qk = (qPoints || []).some((p) => p.all) ? 'all' : 'dev'
+  const q = firstLatest(qPoints, qk), l = firstLatest(lPoints, 'p50')
+  const qs = q ? (q.n > 1 ? `answers right went from ${q.first.text} to ${q.latest.text}` : `answers right are ${q.latest.text}`) : null
+  const lt = l ? timesShown(l.first.mid, l.latest.mid) : null
+  const ls = !l ? null : l.n === 1 ? `the typical query takes ${lt[1]}` : lt[0] === lt[1] ? `the typical query stayed at ${lt[0]}` : `the typical query ${qs ? 'from' : 'went from'} ${lt[0]} to ${lt[1]}`
+  if (!qs && !ls) return 'Nothing has been measured yet.'
+  return `${cap1([qs, ls].filter(Boolean).join(', and '))}${q?.n > 1 || l?.n > 1 ? ', from the first measurement to the latest' : ''}.`
+}
+/** The positions of a sparkline's points in a `w` by `h` box: "x,y x,y …", low values at the bottom. Null with none. */
+export function sparkPoints(values, w = 80, h = 22, { log = false } = {}) {
+  const v = (values || []).map(num).filter((x) => x !== null && Number.isFinite(x) && (!log || x > 0))
+  if (!v.length) return null
+  const f = (x) => (log ? Math.log10(x) : x)
+  const lo = Math.min(...v.map(f)), hi = Math.max(...v.map(f))
+  const y = (x) => (hi === lo ? h / 2 : h - 2 - ((f(x) - lo) / (hi - lo)) * (h - 4))
+  const x = (i) => (v.length === 1 ? w / 2 : 2 + (i * (w - 4)) / (v.length - 1))
+  return v.map((p, i) => `${Math.round(x(i) * 10) / 10},${Math.round(y(p) * 10) / 10}`).join(' ')
+}

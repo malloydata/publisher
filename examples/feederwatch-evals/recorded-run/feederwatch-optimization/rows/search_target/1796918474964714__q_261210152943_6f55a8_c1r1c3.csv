@@ -1,0 +1,15 @@
+key,run_id,workflow_run_id,target,qid,attempt,seq,target_index,target_type,search_text,example_values,entities_returned,required_returned,attribution
+q-261210152943_6f55a8-c1r1c3|feederwatch-states-count-2023|0|1|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,1,1,dimension,state or province,,5,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-states-count-2023|0|1|2,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,1,2,dimension,season,,5,1,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-states-count-2023|0|1|3,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,1,3,measure,count of birds,,2,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-sites-with-cats-2023|0|1|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,1,1,dimension,cats present in count area,,4,1,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-sites-with-cats-2023|0|1|2,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,1,2,dimension,season,,5,1,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-sites-with-cats-2023|0|1|3,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,1,3,measure,number of sites,,2,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-top-seasons-sites-2016|0|1|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-top-seasons-sites-2016,0,1,1,measure,number of sites counting,,2,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-top-seasons-sites-2016|0|1|2,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-top-seasons-sites-2016,0,1,2,dimension,season,,5,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-sites-all-time|0|1|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-sites-all-time,0,1,1,measure,count of distinct sites,,2,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-sites-all-time|0|3|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-sites-all-time,0,3,1,dimension,season,,5,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-woodpecker-share-2023|0|1|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-woodpecker-share-2023,0,1,1,measure,total bird count,,2,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-woodpecker-share-2023|0|1|2,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-woodpecker-share-2023,0,1,2,dimension,species family or woodpecker,,3,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-woodpecker-share-2023|0|1|3,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-woodpecker-share-2023,0,1,3,dimension,season,,5,0,server
+q-261210152943_6f55a8-c1r1c3|feederwatch-woodpecker-share-2023|0|2|1,q-261210152943_6f55a8-c1r1c3,261210152943_6f55a8,feederwatch,feederwatch-woodpecker-share-2023,0,2,1,measure,,,13,0,kind
