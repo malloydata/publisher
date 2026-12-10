@@ -633,8 +633,10 @@
    // tab, and each open stream holds one for as long as the page lives; a few
    // background tabs used to take all six, so a new page's requests queued and it
    // froze. A framed page reads its top window's visibility, so the same rule
-   // covers a data app inside another page. A change saved while the page was
-   // hidden does not reload it on return: the route sends no marker to compare.
+   // covers a data app inside another page. The route's `hello` carries the
+   // package's change count as its event id, so a reopened stream whose count
+   // moved reloads the page: a change was saved while it had no stream. Which
+   // files changed is not known then, so any change reloads it.
    function setUpLiveReload() {
       if (!inAppMatch) return;
       if (!ctx.environment || !ctx.package) return;
@@ -648,18 +650,32 @@
          "/events";
       var es = null;
       var pending = false;
+      // The change count the last event carried; null until one has, and
+      // for a server that predates it.
+      var seenCount = null;
+      function reload() {
+         if (pending) return;
+         pending = true;
+         // Tiny debounce to coalesce a flurry of saves
+         setTimeout(function () {
+            location.reload();
+         }, 100);
+      }
       function open() {
          if (es) return;
          try {
             es = new EventSource(url, { withCredentials: true });
+            es.addEventListener("hello", function (e) {
+               var count = e && e.lastEventId;
+               if (!count) return;
+               if (seenCount !== null && count !== seenCount) reload();
+               seenCount = count;
+            });
             es.addEventListener("changed", function (e) {
+               if (e && e.lastEventId) seenCount = e.lastEventId;
                if (pending) return;
                if (!changeConcernsPage(e && e.data)) return;
-               pending = true;
-               // Tiny debounce to coalesce a flurry of saves
-               setTimeout(function () {
-                  location.reload();
-               }, 100);
+               reload();
             });
             es.onerror = function () {
                // Browser will auto-reconnect; nothing to do.

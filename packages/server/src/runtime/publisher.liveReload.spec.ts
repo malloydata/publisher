@@ -21,7 +21,8 @@ const PREFIX = "/environments/e/packages/p/";
 /** An in-app page at `public/index.html` that loaded `public/app.js` and `public/app.css`. */
 function viewerPage({ hidden = false }: { hidden?: boolean } = {}) {
    let reloads = 0;
-   let listeners: Record<string, ((e: { data?: string }) => void)[]> = {};
+   type Event = { data?: string; lastEventId?: string };
+   let listeners: Record<string, ((e: Event) => void)[]> = {};
    const streams: FakeEventSource[] = [];
    class FakeEventSource {
       closed = false;
@@ -29,7 +30,7 @@ function viewerPage({ hidden = false }: { hidden?: boolean } = {}) {
          streams.push(this);
          listeners = {};
       }
-      addEventListener(type: string, fn: (e: { data?: string }) => void) {
+      addEventListener(type: string, fn: (e: Event) => void) {
          (listeners[type] ??= []).push(fn);
       }
       close() {
@@ -85,8 +86,14 @@ function viewerPage({ hidden = false }: { hidden?: boolean } = {}) {
    vm.runInContext(SOURCE, vm.createContext(sandbox), {
       filename: "publisher.js",
    });
-   const changed = (data?: string) =>
-      (listeners.changed ?? []).forEach((fn) => fn({ data }));
+   const changed = (data?: string, lastEventId = "") =>
+      (listeners.changed ?? []).forEach((fn) => fn({ data, lastEventId }));
+   // What the route sends on connect: `id:` is the package's change count,
+   // empty from a server that predates it.
+   const hello = (lastEventId = "") =>
+      (listeners.hello ?? []).forEach((fn) =>
+         fn({ data: "connected", lastEventId }),
+      );
    const setVisibility = (state: "visible" | "hidden") => {
       document.visibilityState = state;
       (docHandlers.visibilitychange ?? []).forEach((fn) => fn());
@@ -95,6 +102,7 @@ function viewerPage({ hidden = false }: { hidden?: boolean } = {}) {
    const open = () => streams.filter((s) => !s.closed);
    return {
       changed,
+      hello,
       reloads: () => reloads,
       setVisibility,
       pagehide,
@@ -182,6 +190,39 @@ describe("Publisher runtime live reload", () => {
       expect(page.reloads()).toBe(0);
       page.changed(paths("sales.malloy"));
       expect(page.reloads()).toBe(1);
+   });
+
+   it("reloads on return when the change count on hello moved while it was hidden", () => {
+      const page = viewerPage();
+      page.hello("3");
+      page.setVisibility("hidden");
+      page.setVisibility("visible");
+      page.hello("4");
+      expect(page.reloads()).toBe(1);
+   });
+
+   it("does not reload on return when nothing changed, or for a change it already judged", () => {
+      const page = viewerPage();
+      page.hello("3");
+      page.setVisibility("hidden");
+      page.setVisibility("visible");
+      page.hello("3");
+      expect(page.reloads()).toBe(0);
+      // A change it saw while open, and kept the page for, is not a reason later.
+      page.changed(paths("public/tour-progress.json"), "4");
+      page.setVisibility("hidden");
+      page.setVisibility("visible");
+      page.hello("4");
+      expect(page.reloads()).toBe(0);
+   });
+
+   it("does not reload on return from a server that sends no change count", () => {
+      const page = viewerPage();
+      page.hello();
+      page.setVisibility("hidden");
+      page.setVisibility("visible");
+      page.hello();
+      expect(page.reloads()).toBe(0);
    });
 
    it("opens no stream for a page that loads hidden", () => {

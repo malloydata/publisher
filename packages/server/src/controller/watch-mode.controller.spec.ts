@@ -398,6 +398,10 @@ describe("live reload of what a package's workflows serve", () => {
       expect(liveReloadEventData(saved[0]!)).toBe(
          '{"paths":["public/tour-progress.json"]}',
       );
+      // The count the live-reload stream sends as each event's id: one per
+      // change sent for this package, and none for another.
+      expect(controller!.changeCount("env/pkg")).toBe(changes.length);
+      expect(controller!.changeCount("env/other")).toBe(0);
    }, 10_000);
 
    it("recompiles the package for its own publisher.json, which declares the workflows, and for one that appears at a set's root, which refuses them", async () => {

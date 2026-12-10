@@ -368,13 +368,13 @@ someone else's site, where a reload on publish would discard the visitor's state
 The stream is `GET /api/v0/environments/<env>/packages/<pkg>/events`. It emits a
 `hello` event on connection, a `mode` event reporting whether watch mode is on, a
 `changed` event on each package change, whose data names the changed file by its path in
-the package (`{"paths":["public/app.js"]}`), and a periodic heartbeat. Without `--watch-env`, the stream
+the package (`{"paths":["public/app.js"]}`), and a periodic heartbeat. The `hello` and
+`changed` events carry an SSE event id: the number of changes the package has sent since the
+server started. Without `--watch-env`, the stream
 connects and reports `mode: disabled`, and no reloads fire, which is the expected
 production posture.
 
-A hidden page (a background tab, or a frame inside one) closes its stream and opens a new one when it is shown again, because a browser allows only six connections to one server across all its tabs. A change saved while the page was hidden does not reload it when it returns; reload it by hand.
-So if you save a model while a page is in a background tab, that page still shows the earlier
-numbers when you come back to it, until you reload it.
+A hidden page (a background tab, or a frame inside one) closes its stream and opens a new one when it is shown again, because a browser allows only six connections to one server across all its tabs. When it comes back, it compares the count on the new `hello` with the last one it saw. If the count moved, something was saved while it was hidden, and it reloads. It cannot tell which files changed, so any change in the package reloads it then, even a file in `public/` it never loaded. A server restart starts the count again, so a page open across one reloads once when it reconnects.
 
 The runtime works out which package files a page loaded from the browser's list of the requests
 the page made. Chrome keeps only 250 entries in that list by default, so after many queries, a

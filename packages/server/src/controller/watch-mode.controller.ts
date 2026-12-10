@@ -147,6 +147,8 @@ export class WatchModeController {
     * feeding the SSE live-reload endpoint. Emits a {@link WatchedChange}.
     */
    public events = new EventEmitter();
+   /** How many changes {@link events} has sent per package, by the same key. */
+   private changeCounts = new Map<string, number>();
 
    constructor(
       private environmentStore: PackageLookup & {
@@ -340,11 +342,22 @@ export class WatchModeController {
                   .split(path.sep)
                   .join("/"),
             };
-            this.events.emit(`${watchName}/${pkgName}`, change);
+            const key = `${watchName}/${pkgName}`;
+            this.changeCounts.set(key, this.changeCount(key) + 1);
+            this.events.emit(key, change);
          };
       this.watcher.on("add", onEvent("add"));
       this.watcher.on("change", onEvent("change"));
       this.watcher.on("unlink", onEvent("unlink"));
+   }
+
+   /**
+    * How many changes the package `<environmentName>/<packageName>` has sent
+    * since this process started. The live-reload stream sends it on `hello`,
+    * so a page that reconnects can tell a change happened while it was away.
+    */
+   public changeCount(key: string): number {
+      return this.changeCounts.get(key) ?? 0;
    }
 
    /** What is being watched: the admin API's `watch-mode` resource. */
