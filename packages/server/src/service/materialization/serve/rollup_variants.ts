@@ -168,7 +168,7 @@ import {
    viewNoteTexts,
 } from "../text/read_text";
 import { type RollupVariantPlan } from "../domain/table_plans";
-import { grainPathOf } from "../domain/rollup_grain";
+import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
    carryJoinedFieldAnnotations,
@@ -2793,6 +2793,11 @@ function withoutLeftOut(
       plan: {
          ...plan,
          rollupMeasures: kept,
+         // A left-out grain column is not declared, so no access list the
+         // variant emits may name it (`private: big_id` would not compile).
+         grainDimensions: plan.grainDimensions.filter(
+            (g) => !gone(grainColumnOf(g)),
+         ),
          ...(plan.internalGrain
             ? { internalGrain: plan.internalGrain.filter((g) => !gone(g)) }
             : {}),
