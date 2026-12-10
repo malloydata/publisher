@@ -274,7 +274,17 @@ function LineText({
             href={href}
             data-testid="model-code-import"
             onClick={(event) => {
-               if (!onNavigate) return;
+               // A modified or non-primary click (a new tab, a new window)
+               // is the browser's to follow, not the host's.
+               if (
+                  !onNavigate ||
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+               )
+                  return;
                event.preventDefault();
                onNavigate(href, event);
             }}

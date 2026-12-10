@@ -146,4 +146,35 @@ describe("ModelCode", () => {
             .map((link) => link.getAttribute("href")),
       ).toEqual(["/env/pkg/a.malloy?view=code", "/env/pkg/b.malloy?view=code"]);
    });
+
+   it("leaves a modified click to the browser", async () => {
+      const onNavigate = mock((..._args: unknown[]) => {});
+      render(
+         <ModelCode
+            resourceUri={URI}
+            importHref={(path) => `/env/pkg/${path}?view=code`}
+            onNavigate={onNavigate}
+         />,
+         { wrapper: serverWrapper },
+      );
+      await waitFor(() =>
+         expect(screen.getByTestId("model-code").dataset.highlighted).toBe(
+            "true",
+         ),
+      );
+      const link = await screen.findByTestId("model-code-import");
+      for (const modifier of [
+         { metaKey: true },
+         { ctrlKey: true },
+         { shiftKey: true },
+         { altKey: true },
+         { button: 1 },
+      ]) {
+         // fireEvent returns false when the handler cancelled the default.
+         expect(fireEvent.click(link, modifier)).toBe(true);
+      }
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(fireEvent.click(link)).toBe(false);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+   });
 });
