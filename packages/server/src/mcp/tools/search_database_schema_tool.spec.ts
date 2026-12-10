@@ -662,6 +662,10 @@ describe("a listing's path depth", () => {
             "s",
          ),
       ).toBe(3);
+      // DuckLake lists a bare schema under the connection's name.
+      expect(depth({ type: "ducklake" }, "sch")).toBe(3);
+      expect(depth({ type: "ducklake" }, "lake.sch")).toBe(3);
+      expect(depth({ type: "motherduck" }, "main")).toBe(2);
       // A proxied connection relays its remote's listing.
       expect(depth({ type: "publisher" }, "s")).toBeUndefined();
    });
@@ -817,6 +821,13 @@ describe("a table path is pasted as its dialect reads it", () => {
             depth: 3,
          }),
       ).toBe('"hive"."hive"."my-table"');
+      // DuckLake's `<connection>.<schema>.<table>` for a bare schema.
+      expect(
+         pasteableTablePath("lake.sch.t", "sch", {
+            dialectName: "duckdb",
+            depth: listedPathDepth({ type: "ducklake" } as never, "sch"),
+         }),
+      ).toBe("lake.sch.t");
       // Fewer parts than the listing writes: not one of its paths.
       expect(
          pasteableTablePath("ORDERS", "SALES", {
