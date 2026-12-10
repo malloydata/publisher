@@ -1,0 +1,6 @@
+key,run_id,workflow_run_id,target,qid,attempt,need,kind,found,delivery,miss_reason,unmeasured
+q-261210152943_6f55a8-c1r1b2|feederwatch-states-count-2023|0|measure:observations:state_count,q-261210152943_6f55a8-c1r1b2,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,measure:observations:state_count,measure,false,missing,never_asked,false
+q-261210152943_6f55a8-c1r1b2|feederwatch-states-count-2023|0|dimension:observations:season,q-261210152943_6f55a8-c1r1b2,261210152943_6f55a8,feederwatch,feederwatch-states-count-2023,0,dimension:observations:season,dimension,true,exact,,false
+q-261210152943_6f55a8-c1r1b2|feederwatch-sites-with-cats-2023|0|measure:observations:site_count,q-261210152943_6f55a8-c1r1b2,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,measure:observations:site_count,measure,false,missing,undecided,false
+q-261210152943_6f55a8-c1r1b2|feederwatch-sites-with-cats-2023|0|dimension:sites:has_cats,q-261210152943_6f55a8-c1r1b2,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,dimension:sites:has_cats,dimension,true,exact,,false
+q-261210152943_6f55a8-c1r1b2|feederwatch-sites-with-cats-2023|0|dimension:observations:season,q-261210152943_6f55a8-c1r1b2,261210152943_6f55a8,feederwatch,feederwatch-sites-with-cats-2023,0,dimension:observations:season,dimension,true,exact,,false

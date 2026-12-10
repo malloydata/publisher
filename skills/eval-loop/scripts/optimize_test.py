@@ -356,6 +356,32 @@ class PiecesTest(record_test.Base):
             self.assertTrue(record.serve_model(a, st, c, "candidate"))
         self.assertEqual((repo / "new.malloy").read_text(), "added\n")
 
+    def test_r_serves_each_model_when_the_model_is_a_folder_inside_the_repository(self):
+        import subprocess
+        repo = self.tmp / "repo"
+        model = repo / "pkg"
+        model.mkdir(parents=True)
+        g = lambda *x: subprocess.run(["git", "-C", str(repo), *x], capture_output=True, check=True)  # noqa: E731
+        g("init", "-q")
+        g("config", "user.email", "t@example.com")
+        g("config", "user.name", "t")
+        (model / "m.malloy").write_text("base\n")
+        g("add", "-A")
+        g("commit", "-qm", "base")
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{model}"\n')
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                        "--workdir", str(self.work)])
+        base = record.snapshot_tree(a)
+        (model / "m.malloy").write_text("edit\n")
+        c = {"id": "w_c1", "base_tree": base}
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(record.serve_model(a, st, c, "candidate"))
+            self.assertTrue(record.serve_model(a, st, c, "baseline"))
+        # The base is written over the model's own file, not into a copy of the folder inside it.
+        self.assertEqual((model / "m.malloy").read_text(), "base\n")
+        self.assertFalse((model / "pkg").exists())
+
     def test_the_default_agent_reads_the_last_json_object_of_its_reply(self):
         self.assertEqual(optimize.last_json('I chose q1. {"a": 1} then {"action": "edit", "targets": ["q1"]}'),
                          {"action": "edit", "targets": ["q1"]})

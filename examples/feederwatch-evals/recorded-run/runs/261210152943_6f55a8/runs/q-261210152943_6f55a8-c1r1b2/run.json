@@ -1,0 +1,138 @@
+{
+  "retrievalGate": "ready: semantic retrieval ready (2 consecutive probes)",
+  "coverageReport": null,
+  "runId": "q-261210152943_6f55a8-c1r1b2",
+  "label": "q-261210152943_6f55a8-c1r1b2",
+  "target": "local",
+  "targetVersion": null,
+  "packageVersion": {
+    "id": null,
+    "contentHash": null,
+    "latest": null,
+    "served": "publisher",
+    "baseVersion": "0.0.1"
+  },
+  "scope": null,
+  "answererModel": "sonnet",
+  "judgeModel": "sonnet",
+  "effort": null,
+  "phase": "baseline",
+  "slice": null,
+  "maxTurns": 30,
+  "answererTimeout": 900,
+  "started": "2026-12-10T15:58:04Z",
+  "judgeVersion": "7",
+  "rubricSha": "b1cf8284325885d63272387174af157d43530b5d8f74617482ed7894aae2a5be",
+  "judgePromptSha": "3faa154058be6289dd721e4013d454979b72b67a82780af8e048551861feb68a",
+  "datasetVersion": 2,
+  "datasetSha": "b4cfd4e7196b58408b8b62d243b2c883231eb4d4c0546bb47647c29b2b08264a",
+  "packageSha": "48de23dc2457c78db7813fea053502ebc886a935c82fa4587dddf01e5224b2cb",
+  "servedRevision": "4116c647-205c-400e-9573-362c670d345f",
+  "environment": "examples",
+  "package": "feederwatch",
+  "modelPath": "index.malloy",
+  "modelSha": "a17fa67e920bd6bfd7b4629a0407facc68ae125fd5b599d0ecef284f6db883d6",
+  "modelRepo": "/Users/jamesswirhun/eval-runs/fw-recording/repo/feederwatch",
+  "modelDir": null,
+  "modelGitSha": "e1272bcd48b997f103e9075951b0e18fa4f8fd69-dirty",
+  "skillsVersion": "751fbf0c38ee4c5f353cbe667a6013f16a26852e-dirty",
+  "skillsRoot": "/Users/jamesswirhun/code/work/malloy/publisher-fw-recording/skills",
+  "harnessVersion": "751fbf0c38ee4c5f353cbe667a6013f16a26852e",
+  "packageSkillsMode": "off",
+  "packageSkillsSha": null,
+  "answererManifest": "publisher-local#analysis",
+  "answererSkills": [
+    "malloy-getting-started",
+    "malloy-analysis",
+    "malloy-phrase-detection",
+    "malloy-queries",
+    "malloy-charts",
+    "malloy-reports",
+    "malloy-source-unreachable",
+    "malloy-analysis-report"
+  ],
+  "judgeSkills": [
+    "eval-judge",
+    "malloy-queries"
+  ],
+  "mcpUrl": "http://localhost:4912/mcp",
+  "publisher": "http://localhost:4911",
+  "evalConfig": {
+    "path": "/Users/jamesswirhun/eval-runs/fw-recording/repo/evals/quality/eval.toml",
+    "values": {
+      "model": {
+        "environment": "examples",
+        "package": "feederwatch",
+        "repo": "/Users/jamesswirhun/eval-runs/fw-recording/repo/feederwatch",
+        "port": 4911,
+        "mcp_port": 4912
+      },
+      "truth": {
+        "environment": "opt",
+        "package_dir": "/Users/jamesswirhun/eval-runs/fw-recording/optimization",
+        "port": 4881,
+        "mcp_port": 4882
+      },
+      "paths": {
+        "publisher_version": "0.22.2",
+        "workdir": "/Users/jamesswirhun/eval-runs/fw-recording/runs-root"
+      },
+      "storage": {
+        "kind": "local"
+      },
+      "performance": {
+        "serving": "warehouse",
+        "replay_approved": true
+      }
+    }
+  },
+  "predictionsReExecuted": true,
+  "goldenCheck": "skipped by --skip-golden-check",
+  "skippedUnscorable": {},
+  "staleEntityNames": [],
+  "source": "spawned",
+  "sourceTier": "T3",
+  "answererCostUsd": 0.5961,
+  "answererCostCopiedFrom": null,
+  "judgeCostCopiedFrom": null,
+  "judgeCostUsd": 0.3912,
+  "retrievalMode": "semantic",
+  "retrievalCalls": {
+    "semantic": 5,
+    "lexical": 0,
+    "indexing": 0,
+    "error": 0,
+    "unreported": 1
+  },
+  "retrievalSplit": {
+    "found_right": 0,
+    "found_wrong": 0,
+    "missed_right": 0,
+    "missed_wrong": 1,
+    "not_checkable": 2,
+    "not_scored": 2,
+    "checked": 1,
+    "found": 0,
+    "mean_recall": 0.6667,
+    "entities_found": 2,
+    "entities_needed": 3
+  },
+  "retrievalModel": "text-embedding-3-small@1536",
+  "retrievalJudgeModel": "off",
+  "reExecution": {
+    "attempted": 5,
+    "ok": 5,
+    "failed": 0,
+    "noQuery": 0,
+    "notReExecuted": 0,
+    "notJudged": 0,
+    "missing": 0
+  },
+  "doubtedGoldens": [],
+  "truncated": [],
+  "contaminated": [],
+  "recovered": [],
+  "abortReason": null,
+  "judgeErrors": [],
+  "status": "complete"
+}
