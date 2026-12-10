@@ -319,8 +319,9 @@ type on trust. So the check is Publisher's, until Malloy offers one
 
 **The binding contract includes freshness.** The resolver binds a table to a source only while the
 table matches the type and satisfies the source's freshness annotations, and it binds such a table
-whenever one exists. A table past its source's freshness bound is refused like any expired table,
-with `load-table-expired`. The freshness keys follow the annotation pass
+whenever one exists. A table past its source's freshness bound loses its binding, with
+`load-table-expired`, and the source then answers as [§5](#5-serving-and-refusal) says for a source
+no stored table satisfies. The freshness keys follow the annotation pass
 ([freshness](freshness.md)).
 
 **When it runs.**
@@ -455,30 +456,42 @@ reader the source's gate denies gets the gate's own 403, identical to a healthy 
 nothing about a source it cannot see. One hook covers REST, MCP, the report panel's calls and value
 search.
 
-**A source is refused only when no binding satisfies its contract.** When the broken binding is
-upstream, the input a build reads, a source that serves from a stored table keeps serving from it
-while that table satisfies the source's binding contract:
+**A source is refused only when no binding satisfies its contract.** A source that serves from a
+stored table keeps serving from it while that table satisfies the source's binding contract, even
+when the broken binding is upstream, the input a build reads:
 
-- **A `#(materialize)` source or an extract** answers from its stored table while the table is
-  within its freshness bound: fresh within its window, marked stale past it. Rebuilds fail, and
-  nothing falls back to live while the upstream is broken. Past the bound, or with no table built,
-  the source is refused.
+- **Within the bound,** the source answers from its stored table: fresh within its window, marked
+  stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
+- **When no stored table satisfies the contract** (none built yet, past its freshness bound, or
+  failing its check), what answers depends on where the data lives:
+  - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
+    `freshness.fallback` is `live` answers live on the warehouse, provided its upstream is healthy.
+    If the upstream is broken (it fails its own contract), the source is refused;
+  - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
+    back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
-  falls to its base source, which is refused.
+  falls to its base source, which follows the same rule.
 - **A plain source with no stored table** over a broken upstream is refused, whole-source with its
   dependents.
+- **During a dbt run,** [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) applies: within
+  the bound the last good table answers; past it, a warehouse-backed source under `live` answers
+  live, marked `upstream_rebuilding`, and an extract or ingest source is refused.
+
+Whether a warehouse-backed source can opt out of the live fallback, and whether `live` stays the
+default, are open ([freshness](freshness.md), Decision 6).
 
 This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
-no longer answers live, and a stale rollup is no longer skipped while it satisfies its contract.
+no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
 
 **Before a provider's first build,** a reader answers that provider's awaiting code
 (`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`). Each answer's body
 carries `{handle, provider, …}` in one shape.
 
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
-table and extract generation. At that instant it removes the binding: the handle goes to the
-refusal provider, and a query answers `409 SOURCE_REFUSED` with `load-table-expired`. The handle
-heals when a new build lands and passes the check. Every replica computes the instant from the same
+table and extract generation. At that instant it removes the stored table's binding, with
+`load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
+upstream is healthy; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
+`load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
 binding record, so no replica answers differently and nothing is retried on another replica.
 Staleness stays separate: past the window and within the bound, the table still serves, marked
 stale on the serve verdict, and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
@@ -680,7 +693,8 @@ Decided:
 7. **Refusal is whole-source, permanently,** with no field-level partial answers:
    [§5](#5-serving-and-refusal).
 8. **Freshness is part of the contract:** [§4](#4-the-binding-check), "The binding contract includes
-   freshness"; the keys follow [freshness](freshness.md).
+   freshness". Past its bound a stored table loses its binding, and the source answers as
+   [§5](#5-serving-and-refusal) says; the keys follow [freshness](freshness.md).
 9. **Every `conn.table('t')` is an input** with the table path as its handle and a contract,
    declared by the author or inferred at publish and stored in the version. It compiles through a
    contract-backed connection that answers Malloy's schema fetch from the stored contract, never a
@@ -701,8 +715,10 @@ Decided:
     data arrives, and when the warehouse rejects a query. Between checks, a changed column type may
     serve wrong values and a dropped column fails at the warehouse rather than as a 409; the
     sweep's cadence bounds that.
-13. **A source is refused only when no binding satisfies its contract,** and a source with a stored
-    table serves from it within its bound: [§5](#5-serving-and-refusal).
+13. **A source is refused only when no binding satisfies its contract.** Within its bound a source
+    serves from its stored table; with no stored table satisfying it, a warehouse-backed source
+    answers live under `live` with a healthy upstream, and an extract or ingest source is refused:
+    [§5](#5-serving-and-refusal).
 14. **Codes:** [Appendix A](#appendix-a-codes-and-warnings).
 15. **The contract is stored twice:** a generated `contracts.malloy` (one `type:` per handle, with
     comments where type text loses a native type) that authors can read and copy, and the machine
@@ -758,7 +774,7 @@ code upper-cased.
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
-| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | the source, with dependents, until a new build lands and passes the check |
+| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
@@ -768,8 +784,9 @@ code upper-cased.
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
-and `409 EXTRACT_REFUSED`, and a gate's own 403. A bound stored table or extract generation past its
-freshness bound answers `SOURCE_REFUSED` with `load-table-expired` ([§5](#5-serving-and-refusal),
+and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
+freshness bound answers `SOURCE_REFUSED` with `load-table-expired`, and a warehouse-backed source
+answers live under `live` with a healthy upstream ([§5](#5-serving-and-refusal),
 "Expiry is a contract break"); in 0.24.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
 other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
@@ -830,7 +847,7 @@ sized yet.
 | I5 | **Model info** through the contract-backed connection | I4 | S |
 | I6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones (each `T` emitted through `serve/served_copy.ts` `typeDeclaration`, which exists on main, extended to emit `sql native` columns), the codes, `detail.contractOrigin` | I4 | M |
 | I7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | I1, I6 | M |
-| I8 | **Stored tables under the contract:** serve within the bound, stale past the window, refused past the bound or with none built; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | I7 | M |
+| I8 | **Stored tables under the contract:** serve within the bound, stale past the window; with no stored table satisfying the contract, a warehouse-backed source under `live` answers live with a healthy upstream, and an extract or ingest source is refused; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | I7 | M |
 | I9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings proposed in #2372, both on by default ([§8](#8-how-publisher-builds-it)). Reuses #2372's `wholeFileRefusal`, `driftRefusals`, the table half of `planReads` keyed by handle, and the finding `id` hash; drops `load-type-changed`, `load-gate-compare-changed` and `load-compile-failed` ([§8](#8-how-publisher-builds-it), "What #2372 brings") | I6, I7 | M |
 | I10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy. A join stored with `inline=` on another connection is already refused at plan, because the check compares the join's connection with the source's (`inlineRefusal`, `plan/materialize_plan.ts`: "reads another connection than the source, so one build query cannot read both") | I8 | not sized |
 | I11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan, with the proposed plan code `cross_connection_cycle` (name pending) | I10 | not sized |

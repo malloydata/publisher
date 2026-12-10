@@ -82,7 +82,9 @@ Whether a query is answered from a built table, and why not. Defined today by:
   [the path report](materialization.md#which-table-answered-a-query-the-path-report);
 - [extracts](extracts.md#the-extract_-errors): the `EXTRACT_*` answers;
 - [inputs §5](inputs.md#5-serving-and-refusal): the proposed rule that a source answers from its
-  stored table within its bound, stale past its window and refused past its bound;
+  stored table within its bound, stale past its window, and, with no stored table satisfying its
+  contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (an
+  extract or ingest source);
 - [freshness](freshness.md): the open freshness decisions.
 
 The v1 spec carries no serve verdict today; where it lives in v1 is open.

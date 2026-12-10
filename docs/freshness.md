@@ -31,9 +31,11 @@ freshness constraints, and a source with a stored table serves from it under
 [inputs §5](inputs.md#5-serving-and-refusal)'s rule ([inputs §9](inputs.md#9-decided-and-open),
 items 8 and 13; [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) during a dbt run). A
 bound stored table or extract generation past its bound is a contract break: on the clock, at
-`dataAsOf + freshness.max`, Publisher removes the binding, and queries answer `409 SOURCE_REFUSED`
-with `load-table-expired` until a new build lands and passes the check. Every replica computes the
-same instant from the same binding record. For extracts this replaces `EXTRACT_EXPIRED` and its
+`dataAsOf + freshness.max`, Publisher removes the stored table's binding (`load-table-expired`)
+until a new build lands and passes the check. A warehouse-backed source (`#(materialize)`, a
+rollup, `#@ persist`) then answers live if `live` applies and its upstream is healthy; an extract
+or ingest source, whose data lives only in its copy, is refused with `409 SOURCE_REFUSED`. Every
+replica computes the same instant from the same binding record. For extracts this replaces `EXTRACT_EXPIRED` and its
 retry on another replica, in 0.24.0. Stale stays separate: past the window and within the bound,
 the table serves, marked stale ([inputs §5](inputs.md#5-serving-and-refusal), "Expiry is a contract
 break"; [Appendix A](inputs.md#appendix-a-codes-and-warnings)).
@@ -166,16 +168,20 @@ Options:
 (b) allow both: the cron is the trigger, and the window and bound are the tolerance;
 (c) allow both only with a bound (`freshness.max`), so a cron that stops firing is noticed.
 
-**Decision 6 (open, for the maintainers): does `freshness.fallback="live"` survive for stored
-tables?** [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) says a dependent past its
-window "answers per its own `freshness.fallback`", which can be live. [inputs §5](inputs.md#5-serving-and-refusal)
-and [S7](dbt-roadmap.md#the-open-source-primitives) say a stored table past its window is marked
-stale and refused past its bound, never answered live while its upstream is broken or mid-run.
-Options:
-(a) drop `live` for stored tables: past the window is stale, past the bound is refused;
-(b) keep `live` only where the upstream is healthy and no run is in progress;
-(c) keep it as today.
-S6's wording is aligned once this is decided; this PR does not edit it.
+**Decision 6 (decided, with two sub-points open): `freshness.fallback="live"` survives for
+warehouse-backed stored tables.** Within the window a source answers from its table; past the
+window and within the bound, from its table marked stale. When no stored table satisfies the
+contract (none built, past its bound, or failing its check), a warehouse-backed source
+(`#(materialize)`, a rollup, `#@ persist`) under `live` answers live on the warehouse if its
+upstream is healthy, and is refused if the upstream is broken; an extract or ingest source is
+refused, since it has no warehouse to fall back to. A rollup falls to its base source, which
+follows the same rule. During a dbt run, past the bound, a warehouse-backed source under `live`
+answers live, marked `upstream_rebuilding`, since the answer may mix old and new relations; an
+extract or ingest source is refused ([inputs §5](inputs.md#5-serving-and-refusal),
+[S6 and S7](dbt-roadmap.md#the-open-source-primitives)). Still open, for the maintainers:
+(i) whether a warehouse-backed source can opt out of the live fallback with a value such as
+`refuse`, for an author whose live query is too costly;
+(ii) whether the default stays `live`.
 
 **Decision 7 (open, for the maintainers): a reader fresher than its input** (rule 2). Today
 [materialization](materialization.md#freshness-a-window-and-a-fallback), "A table is never fresher
