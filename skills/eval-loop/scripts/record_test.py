@@ -1737,6 +1737,17 @@ class LatencyTest(Base):
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
 
+    def test_a_confirm_with_a_slower_query_is_not_kept(self):
+        slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
+        self.assertEqual(record.confirm_outcome({}), "confirmed")
+        self.assertEqual(record.confirm_outcome({"faster": [{"qid": "x"}], "slower": slow}), "slower")
+        # Changed answers refuse first, and moved data settles nothing.
+        self.assertEqual(record.confirm_outcome({"blocked": True, "slower": slow}), "answers_changed")
+        self.assertEqual(record.confirm_outcome({"data_moved": ["y"], "slower": slow}), "undecided")
+        self.assertIn("dash-season 21 -> 3809 ms", record.slower_message("w_c1", {"slower": slow}))
+        self.assertIn("slower", record.OUTCOMES)
+        self.assertIn("slower", record.STATUS_LABEL)
+
     def test_a_timing_row_without_tags_carries_the_surfaces_that_ask_it(self):
         # A workload line's `surface` (a replay's `surfaces`) is how the app
         # tells a dashboard tile from an ad hoc query; tags win when present.

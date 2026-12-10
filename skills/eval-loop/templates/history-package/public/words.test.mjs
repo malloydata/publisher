@@ -334,6 +334,7 @@ test('a candidate is marked by what was tried and whether it was kept, never by 
   assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Candidate not measured: its run was voided')
   assert.equal(markWords({ kind: 'latency', status: 'confirmed' }), 'Faster tables kept: same answers, faster')
   assert.equal(markWords({ kind: 'latency', status: 'answers_changed' }), 'Faster tables tried, not kept: a query was refused with them')
+  assert.equal(markWords({ kind: 'latency', status: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
   assert.equal(PLANTED_MARK, 'Flaw planted (demo)')
   for (const status of ['kept', 'rejected', 'key_read', 'inconclusive', 'open', 'confirmed', 'answers_changed', 'predicted']) {
     for (const kind of ['quality', 'latency']) assert.doesNotMatch(markWords({ kind, status }), /refused,|confirmed|void\b|rejected/i)

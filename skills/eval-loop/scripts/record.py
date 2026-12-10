@@ -210,15 +210,15 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # outcomes the latest wins, whatever its kind (history_model.py
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed", "undecided", "key_read", "reopened")
+          "confirmed", "answers_changed", "slower", "undecided", "key_read", "reopened")
 # reopened: a rejected or inconclusive quality candidate opened again (`R
 # candidate --reopen`) because the keep rule or a key it was decided on changed
 # since. Its status is read from the events after it, so it reads as open.
 # key_read: the key audit found that an agent of the run read a held-out answer key
 # (`key_audit.py`), so the run's candidates are void, whatever was measured.
-OUTCOMES = ("confirmed", "answers_changed", "undecided", "key_read")
+OUTCOMES = ("confirmed", "answers_changed", "slower", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
-              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud",
+              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "slower": "sw", "undecided": "ud",
               "key_read": "kr", "reopened": "ro"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
@@ -236,6 +236,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
                 "answers_changed": "tried, not kept: an answer changed with its tables",
+                "slower": "tried, not kept: a call ran slower with its tables",
                 "undecided": "undecided",
                 "key_read": "not measured: the run was voided, because an agent of it read a held-out answer key"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
@@ -3797,7 +3798,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
         except (OSError, ValueError):
             cmp_ = {}
-        ev = "answers_changed" if cmp_.get("blocked") else "undecided" if cmp_.get("data_moved") else "confirmed"
+        ev = confirm_outcome(cmp_)
         if ev == "undecided":
             undecided(a, st, cand, cid, "data_moved")
         else:
@@ -3813,6 +3814,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
         if ev == "answers_changed":
             print(refusal_message(cid, run, cmp_), file=sys.stderr)
+        elif ev == "slower":
+            print(slower_message(cid, cmp_), file=sys.stderr)
         elif cmp_.get("data_moved"):
             print(f"# {len(cmp_['data_moved'])} queries returned other rows because their source's data moved "
                   f"since the baseline: undecided, not refused. Replay the baseline and the candidate at the "
@@ -3933,6 +3936,32 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     if len(parts) == 1:
         parts.append("# the comparison was blocked for a reason not listed here: read summary.json's compare.")
     return "\n".join(parts)
+
+
+def confirm_outcome(cmp_: dict) -> str:
+    """A confirm replay's outcome from its comparison with the baseline. Same
+    answers comes first: changed rows refuse the candidate however fast it is
+    (`answers_changed`). Then time: a latency edit is kept only when no query is
+    slower beyond the band (acceptance-check.md), so one that is refuses it too
+    (`slower`), whatever it made faster. Rows that differ only because the
+    source's data moved since the baseline settle nothing (`undecided`)."""
+    if cmp_.get("blocked"):
+        return "answers_changed"
+    if cmp_.get("data_moved"):
+        return "undecided"
+    if cmp_.get("slower"):
+        return "slower"
+    return "confirmed"
+
+
+def slower_message(cid: str, cmp_: dict) -> str:
+    """Why a confirm replay refused a candidate for a slower query, worst first."""
+    worst = sorted(cmp_.get("slower") or [], key=lambda s: -(s.get("ratio") or 0))
+    shown = ", ".join(f"{s['qid']} {s['before_ms']:g} -> {s['after_ms']:g} ms" for s in worst[:6])
+    more = f", and {len(worst) - 6} more" if len(worst) > 6 else ""
+    return (f"# candidate {cid} is not kept: {len(worst)} queries were slower with its tables than the baseline, "
+            f"beyond the band ({shown}{more}). A latency edit is kept only when none is slower. Each slower row's "
+            f"path in results.jsonl says what answered it; a stored table the router skipped names why.")
 
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
