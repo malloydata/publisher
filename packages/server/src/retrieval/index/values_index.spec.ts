@@ -932,3 +932,103 @@ describe("value matching by meaning", () => {
       expect(index.searchByMeaning("NYC", new Float32Array(8))).toEqual([]);
    });
 });
+
+describe("value index build over a joined copy", () => {
+   // `species` is locked and not exported; `obs` joins it and is served, so
+   // the catalog holds `species.species_name` as a joined copy on `obs`.
+   const FILES = {
+      "m.malloy": `##! experimental { access_modifiers givens }
+given: ROLE :: string
+
+#(authorize) 'admin' = $ROLE
+source: species is duckdb.sql("select 1 as sid, 'Pine Siskin' as name") extend {
+  #(index)
+  dimension: species_name is name
+}
+
+source: obs is duckdb.sql("select 1 as sid") extend {
+  join_one: species on sid = species.sid
+}
+
+export { obs }
+`,
+   };
+   const COPY = "dimension:obs@m.malloy:species.species_name";
+
+   it("reads it through the source that joins it, under that source's gate only", async () => {
+      const joined = await compileFcjFixture(FILES, {});
+      expect(joined.catalog.nodes.get(COPY)).toMatchObject({
+         indexed: true,
+         joinPath: "species",
+      });
+      const got: IndexValueRequest[] = [];
+      const { index, report } = await buildValueIndex({
+         catalog: joined.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return {
+               values: [{ value: "Pine Siskin", count: 4 }],
+               truncated: false,
+            };
+         }),
+      });
+      expect(got.map((r) => [r.source, r.dimension, r.givens])).toEqual([
+         ["obs", ["species", "species_name"], undefined],
+      ]);
+      expect(report.skipped).toEqual([]);
+      expect(index.search("Pine Siskin").map((m) => m.dimension)).toEqual([
+         COPY,
+      ]);
+   });
+
+   it("reads it the same way when the join is renamed", async () => {
+      const renamed = await compileFcjFixture(
+         {
+            "m.malloy": FILES["m.malloy"].replace(
+               "join_one: species on sid = species.sid",
+               "join_one: sp is species on sid = sp.sid",
+            ),
+         },
+         {},
+      );
+      const got: IndexValueRequest[] = [];
+      const { index } = await buildValueIndex({
+         catalog: renamed.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async (req) => {
+            got.push(req);
+            return {
+               values: [{ value: "Pine Siskin", count: 4 }],
+               truncated: false,
+            };
+         }),
+      });
+      expect(got.map((r) => [r.source, r.dimension])).toEqual([
+         ["obs", ["sp", "species_name"]],
+      ]);
+      expect(index.search("Pine Siskin").map((m) => m.dimension)).toEqual([
+         "dimension:obs@m.malloy:sp.species_name",
+      ]);
+   });
+
+   it("keeps the joining source's own gate rule", async () => {
+      const joined = await compileFcjFixture(FILES, {});
+      joined.catalog.sources.get("obs@m.malloy")!.gated = true;
+      const { report } = await buildValueIndex({
+         catalog: joined.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(),
+      });
+      expect(report.skipped).toEqual([
+         {
+            dimension: COPY,
+            reason:
+               "its source has an access gate; values are read only through a query with the caller's givens",
+         },
+      ]);
+   });
+});

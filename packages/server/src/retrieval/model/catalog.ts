@@ -554,6 +554,38 @@ function hasIndexTag(field: {
    );
 }
 
+/**
+ * Mark each `#(index)` dimension of a source indexed, and each one its joins
+ * reach that the source holds as a joined copy (`species.species_name`).
+ * A copy's values are read through the source that holds it, under that
+ * source's gate (buildValueIndex).
+ */
+function markIndexed(
+   nodes: ReadonlyMap<string, CatalogNode>,
+   sourceKey: string,
+   fields: readonly InfoField[],
+   prefix = "",
+   depth = 0,
+): void {
+   for (const field of fields) {
+      const name = `${prefix}${field.name}`;
+      if (field.kind === "dimension" && hasIndexTag(field)) {
+         const node = nodes.get(nodeKeyOf("dimension", sourceKey, name));
+         if (node) node.indexed = true;
+      }
+      // No copy is made deeper than the join walk goes.
+      if (field.kind === "join" && depth < JOIN_WALK_MAX_HOPS) {
+         markIndexed(
+            nodes,
+            sourceKey,
+            field.schema?.fields ?? [],
+            `${name}.`,
+            depth + 1,
+         );
+      }
+   }
+}
+
 interface InfoField {
    kind?: string;
    name: string;
@@ -1050,13 +1082,8 @@ export function buildCatalog(input: CatalogInput): Catalog {
          );
          if (!sourceKey || seenSource.has(sourceKey)) continue;
          seenSource.add(sourceKey);
+         markIndexed(nodes, sourceKey, info.schema?.fields ?? []);
          for (const field of info.schema?.fields ?? []) {
-            if (field.kind === "dimension" && hasIndexTag(field)) {
-               const node = nodes.get(
-                  nodeKeyOf("dimension", sourceKey, field.name),
-               );
-               if (node) node.indexed = true;
-            }
             if (field.kind === "view") {
                const view = nodes.get(nodeKeyOf("view", sourceKey, field.name));
                if (!view) continue;
