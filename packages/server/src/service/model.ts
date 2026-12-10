@@ -47,6 +47,7 @@ import {
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
+import { refusalForCaller, UnpublishedSourceError } from "./discovery_lock";
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
@@ -2042,6 +2043,8 @@ export class Model {
     * here: a hidden source and a name that does not exist read the same, and
     * list only what the surface already shows. An ungated model explains a
     * hidden source instead (see {@link notQueryable}), worded from `explained`.
+    * The list is every caller's; {@link runQuery} narrows it to what the
+    * caller's givens show ({@link refusalForCaller}).
     */
    private unpublishedSourceRefusal(
       name: string,
@@ -2054,20 +2057,18 @@ export class Model {
          name,
       );
       if (error instanceof OffSurfaceError) return error;
-      const published = this.publishedSourceNames();
-      const list =
-         published.length > 0
-            ? `Published sources: ${published.join(", ")}. Fix: query one of those.`
-            : "This model publishes no sources.";
-      return new NotQueryableError(
-         `No published source named '${name}' in ${this.modelPath}. ${list}`,
+      return new UnpublishedSourceError(
+         name,
+         this.modelPath,
+         this.publishedSourceNames(),
+         this,
       );
    }
 
    /**
-    * The sources a caller may query by name through this file, as the model
-    * read lists them: curated, and not locked outright with
-    * `#(authorize) false`, which discovery withholds.
+    * The sources any caller may query by name through this file, as the
+    * model read lists them with no givens: curated, and not locked outright
+    * with `#(authorize) false`, which discovery withholds.
     */
    private publishedSourceNames(): string[] {
       // Every source this file sees, held to the package's surface by
@@ -3668,6 +3669,8 @@ export class Model {
          if (!error.declaredBy) throw error;
          refused = error;
       }
+      // A refusal that lists the published sources lists only those the
+      // caller's givens let discovery show.
       return withSpan(
          "publisher.query",
          {
@@ -3716,7 +3719,9 @@ export class Model {
                           ? await this.refinedQueryRefusal(request, error)
                           : error;
                     }),
-      );
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, request.givens);
+      });
    }
 
    /**

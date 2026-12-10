@@ -115,8 +115,9 @@ exist always gets the plain form.
 The plain form for a source the caller named, by `sourceName` or as a `run:` target, names that
 source and lists what the model publishes, for example `No published source named 'sites' in
 index.malloy. Published sources: observations, observations_coordinator. Fix: query one of those.`
-The list holds only what the model read already shows: the published sources, less any locked with
-`#(authorize) false`. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
+The list holds only what the model read already shows the caller: the published sources, less any
+locked with `#(authorize) false`, and less any whose `#(authorize)` the caller's secure givens cannot
+pass, as `GET …/models/{path}` with the same givens leaves them out. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
 and, where the caller's text names no run target the boundary can read (a join, a source the text
 declares itself), `Query target is not queryable.`
 

@@ -6,6 +6,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extracts/extract_query_checks";
+import { refusalForCaller } from "./discovery_lock";
 import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
@@ -305,10 +306,14 @@ export async function compileSource(
       ...(overlay && overlay.length > 0 ? { overlay } : {}),
    };
    assertValidCompileRequest(request);
+   // A refusal that lists the published sources lists only those the
+   // caller's givens let discovery show, as on the query route.
    const compileIn = (versioned: Package | undefined) =>
       withWhatIfExtracts(host, request, versioned, () =>
          compileWith(versioned),
-      );
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, givens);
+      });
    const compileWith = async (versioned: Package | undefined) => {
       const ctx = await openCompileContext(host, request, versioned);
       // The diagnostics, and a refusal, name the package's files
