@@ -14,15 +14,22 @@ import { logger } from "../../logger";
 import type { UnprovenAnswerReport } from "./domain/leg_decline";
 import { PackageMaterialization } from "./package_materialization";
 
-type Report = (modelPath: string, report: UnprovenAnswerReport) => void;
+type Report = (
+   modelPath: string,
+   report: UnprovenAnswerReport,
+   from: object,
+) => void;
 
-function facade(): { m: PackageMaterialization; report: () => Report } {
+function facade(models: Map<string, object> = new Map()): {
+   m: PackageMaterialization;
+   report: () => Report;
+} {
    let report: Report | undefined;
    const m = new PackageMaterialization({
       packageName: () => "pkg",
       versionId: () => undefined,
       metadata: () => ({}) as never,
-      models: () => new Map(),
+      models: () => models as never,
       modelPolicy: () =>
          ({
             setServingResolvers: (r: { reportUnprovenAnswer: Report }) => {
@@ -53,13 +60,14 @@ describe("the unproven-answer cap", () => {
          .map((c) => c.args[1] as Record<string, unknown>);
 
    it("logs the first report past the cap, and the count dropped at the next wiring", () => {
-      const { m, report } = facade();
+      const model = {};
+      const { m, report } = facade(new Map([["m.malloy", model]]));
       m.wireServingResolvers();
       for (let i = 0; i < 53; i++) {
-         report()("m.malloy", { leg: "rollup", sourceName: `s${i}` });
+         report()("m.malloy", { leg: "rollup", sourceName: `s${i}` }, model);
       }
       // A repeat of a kept one is not a drop.
-      report()("m.malloy", { leg: "rollup", sourceName: "s0" });
+      report()("m.malloy", { leg: "rollup", sourceName: "s0" }, model);
       expect(capLines()).toEqual([{ packageName: "pkg", cap: 50 }]);
       m.wireServingResolvers();
       expect(capLines()).toEqual([
@@ -69,5 +77,31 @@ describe("the unproven-answer cap", () => {
       // The count starts again.
       m.wireServingResolvers();
       expect(capLines()).toHaveLength(2);
+   });
+
+   it("keeps no report from a model a reload replaced, and keeps one from a model it kept", () => {
+      const replaced = {};
+      const kept = {};
+      const models = new Map<string, object>([
+         ["a.malloy", replaced],
+         ["b.malloy", kept],
+      ]);
+      const { m, report } = facade(models);
+      m.wireServingResolvers();
+      // A reload installs a new `a.malloy` and keeps `b.malloy`, then wires
+      // the new set; the old policy forwards to the new resolvers.
+      models.set("a.malloy", {});
+      m.wireServingResolvers();
+      // Queries begun on the models before the reload finish after it.
+      report()("a.malloy", { leg: "rollup", sourceName: "s" }, replaced);
+      report()("b.malloy", { leg: "rollup", sourceName: "t" }, kept);
+      const held = [
+         ...(
+            m as unknown as { unprovenAnswers: Map<string, unknown> }
+         ).unprovenAnswers.values(),
+      ];
+      expect(held).toEqual([
+         { modelPath: "b.malloy", leg: "rollup", sourceName: "t" },
+      ]);
    });
 });

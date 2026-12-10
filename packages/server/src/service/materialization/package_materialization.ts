@@ -525,20 +525,25 @@ export class PackageMaterialization {
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
-         reportUnprovenAnswer: (modelPath, report) =>
-            this.noteUnprovenAnswer(modelPath, report),
+         reportUnprovenAnswer: (modelPath, report, from) =>
+            this.noteUnprovenAnswer(modelPath, report, from),
       });
    }
 
    /**
     * A query on `modelPath` whose stored answer governance refused while it
     * allowed live's: kept, at most {@link MAX_UNPROVEN_ANSWERS}, for the
-    * `materialization-answer-unproven` warning.
+    * `materialization-answer-unproven` warning. A report from a model no
+    * longer in service (`from`, a query that began before a reload replaced
+    * it and finished after) is not kept: the list is for the models
+    * installed now, and a model kept across the reload still reports.
     */
    private noteUnprovenAnswer(
       modelPath: string,
       report: UnprovenAnswerReport,
+      from: object,
    ): void {
+      if (this.owner.models().get(modelPath) !== from) return;
       const key = JSON.stringify([modelPath, report.leg, report.sourceName]);
       if (this.unprovenAnswers.has(key)) return;
       if (this.unprovenAnswers.size >= MAX_UNPROVEN_ANSWERS) {

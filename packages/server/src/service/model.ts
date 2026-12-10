@@ -3810,7 +3810,7 @@ export class Model {
          reportIncompatible: (handles) =>
             this.policy.reportIncompatible?.(handles),
          reportUnprovenAnswer: (report) =>
-            this.policy.reportUnprovenAnswer?.(report),
+            this.policy.reportUnprovenAnswer?.(report, this),
          servedCopy: () => this.servedCopy,
          legs: (pinned, servedCopy) =>
             makeLegs(pinned, {

@@ -92,9 +92,11 @@ export interface ModelPolicy {
    /**
     * Report that governance refused a stored answer on this model while it
     * allowed live's, so the query was answered live: a defect the package
-    * warns of. A model outside a package reports to nobody.
+    * warns of. `from` is the reporting model: a report from one a reload
+    * has since replaced is not kept. A model outside a package reports to
+    * nobody.
     */
-   reportUnprovenAnswer?(report: UnprovenAnswerReport): void;
+   reportUnprovenAnswer?(report: UnprovenAnswerReport, from: object): void;
 }
 
 /**
@@ -199,6 +201,7 @@ export class PackageModelPolicy {
            reportUnprovenAnswer?: (
               modelPath: string,
               report: UnprovenAnswerReport,
+              from: object,
            ) => void;
         }
       | undefined;
@@ -221,8 +224,8 @@ export class PackageModelPolicy {
          materializedTables: () => live().serving?.materializedTables?.(),
          reportIncompatible: (handles: readonly string[]) =>
             live().serving?.reportIncompatible?.(handles),
-         reportUnprovenAnswer: (report: UnprovenAnswerReport) =>
-            live().serving?.reportUnprovenAnswer?.(modelPath, report),
+         reportUnprovenAnswer: (report: UnprovenAnswerReport, from: object) =>
+            live().serving?.reportUnprovenAnswer?.(modelPath, report, from),
       });
    }
 
@@ -281,6 +284,7 @@ export class PackageModelPolicy {
       reportUnprovenAnswer?: (
          modelPath: string,
          report: UnprovenAnswerReport,
+         from: object,
       ) => void;
    }): void {
       this.serving = resolvers;
