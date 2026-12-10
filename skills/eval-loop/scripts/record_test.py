@@ -1737,6 +1737,17 @@ class LatencyTest(Base):
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
 
+    def test_a_timing_row_without_tags_carries_the_surfaces_that_ask_it(self):
+        # A workload line's `surface` (a replay's `surfaces`) is how the app
+        # tells a dashboard tile from an ad hoc query; tags win when present.
+        self.fake.replay_extra = {
+            0: {"tags": ["daily"], "surfaces": {"dashboard": 40}},
+            1: {"tags": [], "surfaces": {"dashboard": 40, "adhoc": 2}}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        self.assertEqual((rows["w0"]["tags"], rows["w1"]["tags"]), ("daily", "adhoc,dashboard"))
+
     def test_the_app_counts_a_database_or_extract_answer_as_stored(self):
         # A 0.22 server says `database` for a stored table in the warehouse,
         # never `storage`; the app links a confirm only when one answered.

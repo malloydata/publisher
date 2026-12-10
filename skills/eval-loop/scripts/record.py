@@ -375,6 +375,7 @@ import rules  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
+import domains  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -3038,7 +3039,9 @@ def timing_rows(base: dict, rid: str, run: pathlib.Path, meta: dict) -> tuple[li
             "min_ms": t.get("min_ms"), "query_text": clip("timing", "query_text", t.get("query")),
             "times_run": t.get("count"), "table_id": sb.get("tableId"),
             "engine": rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from")),
-            "tags": ",".join(r.get("tags") or []) or None,
+            # A replay's tags, else the surfaces that ask the query (a
+            # workload line's `surface`): the app tells dashboard tiles by it.
+            "tags": ",".join(r.get("tags") or sorted(domains.surfaces_of(r))) or None,
             "served_tier": sb.get("tier"), "served_mode": sb.get("mode"), "measured_on": sb.get("measuredOn"),
             "served_by_stable": r.get("served_by_stable"), "as_of_form": r.get("as_of_form"),
             "skipped": clip("timing", "skipped", json.dumps(r["skipped"]) if r.get("skipped") else None),
