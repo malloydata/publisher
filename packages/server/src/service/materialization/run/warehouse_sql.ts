@@ -33,6 +33,7 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import {
+   duckdbLiteral,
    quoteIdentifier,
    sqlString as dialectString,
    sqlStringConstant,
@@ -78,9 +79,12 @@ function unregistered(knownDialect: undefined): void {
  * literal ({@link dialectString}).
  */
 export function sqlString(value: string, dialect: string): string {
-   return registeredDialect(dialect) === "mysql"
-      ? mysqlString(value)
-      : dialectString(value, dialect);
+   switch (registeredDialect(dialect)) {
+      case "mysql":
+         return mysqlString(value);
+      default:
+         return dialectString(value, dialect);
+   }
 }
 
 /**
@@ -1605,7 +1609,7 @@ export function snowflakeSetQueryTagStatement(
 ): string {
    const inner = `ALTER SESSION SET QUERY_TAG = ${sqlString(tag, "snowflake")}`;
    // The outer literal is parsed by DuckDB, so it is DuckDB's literal.
-   return `SELECT * FROM snowflake_query(${sqlString(inner, "duckdb")}, ${sqlString(secretName, "duckdb")})`;
+   return `SELECT * FROM snowflake_query(${duckdbLiteral(inner)}, ${duckdbLiteral(secretName)})`;
 }
 
 /**

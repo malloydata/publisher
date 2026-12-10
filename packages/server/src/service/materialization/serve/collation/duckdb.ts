@@ -11,7 +11,7 @@
 
 import { DUCKDB_COLLATE_DEFINITIONS } from "../../domain/collation";
 import type { Collation, CollationReader, CatalogIO } from "./catalog_io";
-import { sqlString } from "../../../quoting";
+import { duckdbLiteral } from "../../../quoting";
 
 /**
  * A DuckDB-dialect source compares bytes unless the instance sets a
@@ -49,7 +49,7 @@ async function duckdbTableCollation(
       "SELECT current_setting('default_collation') AS c",
    );
    if (String(setting?.c ?? "").trim() !== "") return "unknown";
-   const name = sqlString(tableNameOf(tablePath), "duckdb");
+   const name = duckdbLiteral(tableNameOf(tablePath));
    const defs = await io.rows(
       `SELECT sql FROM duckdb_tables() WHERE table_name = ${name}`,
    );
@@ -66,7 +66,7 @@ async function duckdbTableListed(
    io: CatalogIO,
    tablePath: string,
 ): Promise<boolean> {
-   const name = sqlString(tableNameOf(tablePath), "duckdb");
+   const name = duckdbLiteral(tableNameOf(tablePath));
    const [row] = await io.rows(
       `SELECT count(*) AS n FROM duckdb_tables() WHERE lower(table_name) = lower(${name})`,
    );

@@ -1,7 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { getDialect } from "@malloydata/malloy";
+import {
+   DuckDBDialect,
+   getDialect,
+   PostgresDialect,
+   SnowflakeDialect,
+   StandardSQLDialect,
+} from "@malloydata/malloy";
 import { registeredDialect } from "./materialization/domain/dialect";
 
 /**
@@ -133,6 +139,27 @@ export function sqlString(value: string, dialect: string): string {
    }
    return getDialect(known).sqlLiteralString(value);
 }
+
+/** Malloy's own dialects, for SQL that only ever runs on one of them. */
+const DUCKDB_SQL = new DuckDBDialect().name;
+const POSTGRES_SQL = new PostgresDialect().name;
+const SNOWFLAKE_SQL = new SnowflakeDialect().name;
+const BIGQUERY_SQL = new StandardSQLDialect().name;
+
+/**
+ * {@link sqlString} and {@link quoteIdentifier} for SQL that only ever runs on
+ * one dialect, so its callers name no dialect of their own.
+ */
+export const duckdbLiteral = (value: string): string =>
+   sqlString(value, DUCKDB_SQL);
+export const postgresLiteral = (value: string): string =>
+   sqlString(value, POSTGRES_SQL);
+export const bigqueryLiteral = (value: string): string =>
+   sqlString(value, BIGQUERY_SQL);
+export const duckdbIdentifier = (identifier: string): string =>
+   quoteIdentifier(identifier, DUCKDB_SQL);
+export const snowflakeIdentifier = (identifier: string): string =>
+   quoteIdentifier(identifier, SNOWFLAKE_SQL);
 
 /**
  * {@link sqlString} where the SQL takes a constant, not an expression: on SQL

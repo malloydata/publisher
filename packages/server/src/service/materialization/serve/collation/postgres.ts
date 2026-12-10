@@ -19,7 +19,7 @@ import {
 } from "../../domain/collation";
 import { causeChain } from "../../../../driver_errors";
 import type { CollationReader, CatalogIO } from "./catalog_io";
-import { sqlString } from "../../../quoting";
+import { postgresLiteral } from "../../../quoting";
 
 /** Postgres rows, which Malloy's Postgres connection reads from a `row` column. */
 function pgRows(
@@ -131,7 +131,7 @@ async function postgresColumnIdentities(
    io: CatalogIO,
    tablePath: string,
 ): Promise<Map<string, string | null>> {
-   const path = sqlString(tablePath, "postgres");
+   const path = postgresLiteral(tablePath);
    const columns = await pgRows(
       io,
       `SELECT a.attname AS col, CASE WHEN a.attcollation = 0 THEN NULL ELSE (SELECT ${PG_COLLATION_IDENTITY} FROM pg_collation c, pg_database d WHERE c.oid = a.attcollation AND d.datname = current_database()) END AS id FROM pg_attribute a WHERE a.attrelid = ${path}::regclass AND a.attnum > 0 AND NOT a.attisdropped`,
@@ -152,7 +152,7 @@ async function postgresTableCollation(
    io: CatalogIO,
    tablePath: string,
 ): Promise<Collation> {
-   const path = sqlString(tablePath, "postgres");
+   const path = postgresLiteral(tablePath);
    const columns = await pgRows(
       io,
       `SELECT ${PG_COLLATION_COLUMNS} FROM pg_attribute a JOIN pg_collation c ON c.oid = a.attcollation, pg_database d WHERE a.attrelid = ${path}::regclass AND a.attnum > 0 AND NOT a.attisdropped AND d.datname = current_database()`,
@@ -169,7 +169,7 @@ async function postgresTableListed(
 ): Promise<boolean> {
    const [row] = await pgRows(
       io,
-      `SELECT to_regclass(${sqlString(tablePath, "postgres")}) IS NULL AS missing`,
+      `SELECT to_regclass(${postgresLiteral(tablePath)}) IS NULL AS missing`,
    );
    return row?.missing !== true;
 }

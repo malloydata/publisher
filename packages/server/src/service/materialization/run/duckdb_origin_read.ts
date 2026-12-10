@@ -27,7 +27,7 @@ import {
    type ExtractDescribedColumn,
 } from "../../extracts/extract_types";
 import { identifier } from "../../malloy_text";
-import { quoteIdentifier, sqlString } from "../../quoting";
+import { duckdbLiteral, quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { extractTargetFormOf } from "../domain/extract_generation";
@@ -114,7 +114,7 @@ function loses(
          const parts = t.fields.flatMap((f) => {
             const inner = loses(
                kind,
-               `struct_extract(${e}, ${sqlString(f.name, "duckdb")})`,
+               `struct_extract(${e}, ${duckdbLiteral(f.name)})`,
                f.type,
                depth,
             );

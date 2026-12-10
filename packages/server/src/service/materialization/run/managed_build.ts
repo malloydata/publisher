@@ -41,7 +41,7 @@ import {
 import { managedSearchPathSql } from "../../dialects/ducklake";
 import { managedCatalogRefusal } from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
-import { quoteIdentifier, sqlString, TablePath } from "../../quoting";
+import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
 import { serializeSQL } from "../../single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -452,7 +452,7 @@ async function refuseOutOfScopeReads(
       const types = await run(
          "SELECT lower(table_schema) AS s, lower(table_name) AS t, table_type " +
             "FROM information_schema.tables " +
-            `WHERE lower(table_catalog) = ${sqlString(alias.toLowerCase(), "duckdb")}`,
+            `WHERE lower(table_catalog) = ${duckdbLiteral(alias.toLowerCase())}`,
       );
       const typeOf = new Map(
          types.map((r) => [`${String(r.s)}.${String(r.t)}`, r.table_type]),

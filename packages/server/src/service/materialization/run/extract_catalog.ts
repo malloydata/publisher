@@ -14,7 +14,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { quoteIdentifier, TablePath } from "../../quoting";
+import { duckdbIdentifier, quoteIdentifier, TablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
@@ -131,7 +131,7 @@ export function claimHeadSql(head: string, generation: number): string {
 
 /** `schema`.`table` as a snapshot's change may name it: each part bare or double-quoted. */
 function qualifiedNames(schema: string, table: string): string[] {
-   const forms = (part: string) => [part, quoteIdentifier(part, "duckdb")];
+   const forms = (part: string) => [part, duckdbIdentifier(part)];
    return forms(schema).flatMap((s) => forms(table).map((t) => `${s}.${t}`));
 }
 
