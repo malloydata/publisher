@@ -810,6 +810,22 @@ query: on_locked is base_locked -> { aggregate: c }
          ).rejects.toBeInstanceOf(AccessDeniedError);
       });
 
+      it("allows a star through a join the admitted run target declares", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         // The `where:` is there for DuckDB: Malloy's SQL for a `select:` of
+         // only `join.*` names a join it never emits, under any join name.
+         const query =
+            "run: joiner -> { where: base_locked.id > 0; select: base_locked.* }";
+         const { compactResult } = await runGated("rt_locked.malloy", query, {
+            DENY: ["y"],
+         });
+         expect(compactResult).toHaveLength(2);
+         const model = await loadModel("rt_locked.malloy");
+         await expect(
+            model.assertAuthorizedForText(query, { DENY: ["y"] }),
+         ).resolves.toBeUndefined();
+      });
+
       // The same join renamed was never refused, since the scan matches names:
       // the join's name must not decide whether a caller is answered.
       it("answers the join's name and a rename of it the same", async () => {
@@ -847,12 +863,25 @@ query: on_locked is base_locked -> { aggregate: c }
       });
 
       it("still decides the joined name when the code uses it any other way", async () => {
-         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         await writeModel(
+            "rt_locked.malloy",
+            `${LOCKED_BASE}
+source: outer_joiner is duckdb.table('customers') extend {
+  join_one: a is joiner on id = a.id
+}
+`,
+         );
          for (const query of [
             // Bare in code, beside the path.
             "run: joiner -> { group_by: base_locked.name; where: base_locked is not null }",
             // A path that does not start at the run target.
             "run: plain -> { group_by: base_locked.name }",
+            // A path through another join: fails closed, though it would
+            // read only what the model publishes.
+            "run: outer_joiner -> { group_by: a.base_locked.name }",
+            // A run target the caller declares over the joiner: also fails
+            // closed, since the scan reads the joins of model sources only.
+            "source: mine is joiner\nrun: mine -> { group_by: base_locked.name }",
          ]) {
             await expect(
                runGated("rt_locked.malloy", query, { DENY: ["y"] }),

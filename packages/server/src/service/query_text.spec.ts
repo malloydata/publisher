@@ -979,6 +979,7 @@ describe("service/query_text", () => {
          expect(heads("run: obs -> { group_by: sp.name, sp.`kind` }")).toEqual([
             "sp",
          ]);
+         expect(heads("run: obs -> { select: sp.* }")).toEqual(["sp"]);
       });
 
       it("leaves out a name used anywhere else in code", () => {

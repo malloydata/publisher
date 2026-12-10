@@ -864,8 +864,8 @@ export function collectIdentifierNames(text: string): Set<string> {
 
 /**
  * The names whose every use in the code of `text` is the head of a dotted
- * path (`species.name`): never bare, never after a dot, never alone before
- * one. Comments and string literals are not code, as in
+ * path (`species.name`, `species.*`): never bare, never after a dot, never
+ * alone before one. Comments and string literals are not code, as in
  * {@link collectIdentifierNames}.
  */
 export function namesOnlyAsPathHeads(text: string): Set<string> {
@@ -878,7 +878,7 @@ export function namesOnlyAsPathHeads(text: string): Set<string> {
       const head =
          !textIs(tokens, i - 1, ".") &&
          textIs(tokens, i + 1, ".") &&
-         isName(tokens, i + 2);
+         (isName(tokens, i + 2) || isPunct(tokens, i + 2, "*"));
       (head ? heads : other).add(name);
    }
    for (const name of other) heads.delete(name);

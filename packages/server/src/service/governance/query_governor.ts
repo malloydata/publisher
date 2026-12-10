@@ -3768,12 +3768,15 @@ export class QueryGovernor {
     * only for a caller that lock already refuses.
     *
     * One exception: a join the admitted run target declares, named only as
-    * the head of a path (`species.name`). Its fields are already published
-    * through the run target, and a gate on a joined source does not fire on
-    * a query that enters through the join (docs/authorize.md), so deciding
-    * the joined source's lock here would refuse a query that the same join
-    * under another alias answers. Any other use of the name in code (bare, as
-    * a run target, in a join the caller writes) is still decided.
+    * the head of a path (`species.name`, `species.*`). Its fields are already
+    * published through the run target, and a gate on a joined source does
+    * not fire on a query that enters through the join (docs/authorize.md),
+    * so deciding the joined source's lock here would refuse a query that the
+    * same join under another alias answers. Any other use of the name in
+    * code (bare, as a run target, in a join the caller writes) is still
+    * decided. So are two cases that only fail closed: a path through another
+    * join (`a.species.name`), and a run target the caller declares over a
+    * model source (`source: mine is obs`), which is not in the model.
     */
    private async assertLocksOnAppearingNames(
       text: string,
