@@ -64,6 +64,8 @@ import {
    MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_QUERY_INVALID_CODE,
    MATERIALIZE_QUERY_INVALID_CODE,
+   MATERIALIZE_QUERY_NOT_BUILT_CODE,
+   MATERIALIZE_VIEW_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
    routeDeletesKey,
@@ -111,6 +113,7 @@ import {
    type MaterializePlan,
    type OverStoredBase,
    type PersistedQueryPlan,
+   type PersistedViewPlan,
    type PersistSourceGateClassification,
    type PersistSourceGateOutcome,
    type TablePlan,
@@ -139,6 +142,10 @@ import {
    PERSIST_VIEW_NOT_BUILT,
    persistedQueryReadsGivenRefusal,
    persistedQueryRefusalFinding,
+   persistedQueryRefusalSourceID,
+   persistedResultNotBuiltCode,
+   type PersistedQueryRefusal,
+   type PersistedViewRefusal,
    persistedViewReadsGivenRefusal,
    persistedViewRefusalFinding,
    persistedViewRefusalSourceID,
@@ -148,6 +155,7 @@ import {
    declaredPersistQueries,
    persistQueryInvalidFindings,
    persistQueryKeyFindings,
+   persistQueryNotBuiltFinding,
    type DeclaredPersistQuery,
 } from "./persisted_query";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
@@ -255,6 +263,7 @@ import {
    type EligibilityRefusals,
    type ModelGateLines,
    type PackagePlan,
+   type PersistedQueryName,
    type PersistedViewName,
    type RefusalNotices,
    type RefusedRollup,
@@ -473,6 +482,8 @@ export interface BuildPlanParts {
    modelGateLines: ModelGateLines;
    /** See {@link CompiledBuildPlan.persistedViews}. */
    persistedViews: Record<string, PersistedViewName>;
+   /** See {@link CompiledBuildPlan.persistedQueries}. */
+   persistedQueries: Record<string, PersistedQueryName>;
    /** See {@link CompiledBuildPlan.omittedSources}. */
    omittedSources: Omission[];
    /** See {@link CompiledBuildPlan.accessReads}: every model's, merged. */
@@ -488,6 +499,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       annotationFindings: [],
       modelGateLines: noModelGateLines(),
       persistedViews: {},
+      persistedQueries: {},
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
@@ -514,6 +526,7 @@ export function mergeBuildPlanParts(
    into.modelGateLines.nearMiss.push(...from.modelGateLines.nearMiss);
    into.modelGateLines.nameProblems.push(...from.modelGateLines.nameProblems);
    Object.assign(into.persistedViews, from.persistedViews);
+   Object.assign(into.persistedQueries, from.persistedQueries);
    into.accessReads = [
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
@@ -1005,6 +1018,77 @@ function rollupOverDefinition(
 }
 
 /**
+ * Each persisted view's author names and each persisted query's name, with
+ * the spelling each was declared with, by its record's sourceID (refused
+ * ones included), so a warning carries the code of the spelling its author
+ * wrote.
+ */
+function recordPersistedResultNames(
+   parts: BuildPlanParts,
+   refused: readonly PersistedViewRefusal[],
+   refusedQueries: readonly PersistedQueryRefusal[],
+   generated:
+      | {
+           plans: readonly PersistedViewPlan[];
+           queries: readonly PersistedQueryPlan[];
+        }
+      | undefined,
+): void {
+   // Each view's author names by its record's sourceID, refused ones
+   // included, so no reader splits a build source's name back into them.
+   // Two views whose build sources share a name (`a__b -> c` and
+   // `a -> b__c`) share one record: it names neither, and every reader
+   // treats it as unresolved.
+   const names = new Map<string, PersistedViewName | "ambiguous">();
+   const name = (sourceID: string, view: PersistedViewName) => {
+      const known = names.get(sourceID);
+      names.set(
+         sourceID,
+         known === undefined ||
+            (known !== "ambiguous" &&
+               known.sourceName === view.sourceName &&
+               known.viewName === view.viewName)
+            ? view
+            : "ambiguous",
+      );
+   };
+   for (const r of refused) {
+      if (!("refused" in r.outcome)) continue;
+      name(persistedViewRefusalSourceID(r), {
+         sourceName: r.sourceName,
+         viewName: r.viewName,
+         ...(r.spelling ? { spelling: r.spelling } : {}),
+      });
+   }
+   for (const plan of generated?.plans ?? []) {
+      name(plan.buildSourceID, {
+         sourceName: plan.sourceName,
+         viewName: plan.viewName,
+         ...(plan.spelling ? { spelling: plan.spelling } : {}),
+      });
+   }
+   for (const [sourceID, view] of names) {
+      if (view === "ambiguous") delete parts.persistedViews[sourceID];
+      else parts.persistedViews[sourceID] = view;
+   }
+   // Each query's name and spelling by its record's sourceID, refused ones
+   // included, so its warning carries the code of the spelling it was
+   // declared with.
+   for (const r of refusedQueries) {
+      parts.persistedQueries[persistedQueryRefusalSourceID(r)] = {
+         queryName: r.queryName,
+         ...(r.spelling ? { spelling: r.spelling } : {}),
+      };
+   }
+   for (const query of generated?.queries ?? []) {
+      parts.persistedQueries[query.buildSourceID] = {
+         queryName: query.queryName,
+         ...(query.spelling ? { spelling: query.spelling } : {}),
+      };
+   }
+}
+
+/**
  * The `#@ persist` views a model declares:
  * one generated build source per view, planned only in the model that
  * declares the view's source, so a view is listed once however many models
@@ -1049,43 +1133,7 @@ async function collectGeneratedPersistedViews(
       omitted,
       { failure, modelPath: args.modelPath },
    );
-   // Each view's author names by its record's sourceID, refused ones
-   // included, so no reader splits a build source's name back into them.
-   // Two views whose build sources share a name (`a__b -> c` and
-   // `a -> b__c`) share one record: it names neither, and every reader
-   // treats it as unresolved.
-   const names = new Map<string, PersistedViewName | "ambiguous">();
-   const name = (sourceID: string, view: PersistedViewName) => {
-      const known = names.get(sourceID);
-      names.set(
-         sourceID,
-         known === undefined ||
-            (known !== "ambiguous" &&
-               known.sourceName === view.sourceName &&
-               known.viewName === view.viewName)
-            ? view
-            : "ambiguous",
-      );
-   };
-   for (const r of refused) {
-      if (!("refused" in r.outcome)) continue;
-      name(persistedViewRefusalSourceID(r), {
-         sourceName: r.sourceName,
-         viewName: r.viewName,
-         ...(r.spelling ? { spelling: r.spelling } : {}),
-      });
-   }
-   for (const plan of generated?.plans ?? []) {
-      name(plan.buildSourceID, {
-         sourceName: plan.sourceName,
-         viewName: plan.viewName,
-         ...(plan.spelling ? { spelling: plan.spelling } : {}),
-      });
-   }
-   for (const [sourceID, view] of names) {
-      if (view === "ambiguous") delete parts.persistedViews[sourceID];
-      else parts.persistedViews[sourceID] = view;
-   }
+   recordPersistedResultNames(parts, refused, refusedQueries, generated);
    if (!generated) return;
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
@@ -1163,6 +1211,9 @@ async function collectGeneratedPersistedViews(
                           reason,
                           refusal: "generated_build_failed",
                           declaringURL: query.declaringURL,
+                          ...(query.spelling
+                             ? { spelling: query.spelling }
+                             : {}),
                        },
                        args.modelPath,
                     )
@@ -2873,6 +2924,7 @@ export function derivePackagePlan(
       annotationFindings,
       modelGateLines: compiled.modelGateLines,
       persistedViews: compiled.persistedViews ?? {},
+      persistedQueries: compiled.persistedQueries ?? {},
       refusalNotices,
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
@@ -3140,11 +3192,15 @@ function extractReaderStored(
 /**
  * A stored table's own refusal warning code and the route it was declared
  * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
- * `rollup`, `persist-view-not-built` or `persist-query-not-built` on `@` for
- * a persisted view or query, else `persist-not-built` on `@`.
+ * `rollup`, for a persisted view or query the code of the spelling it was
+ * declared with (`materialize-view-not-built` or
+ * `materialize-query-not-built` on `materialize`, `persist-view-not-built`
+ * or `persist-query-not-built` on `@`), else `persist-not-built` on `@`.
  */
 export function notBuiltOfMechanism(
-   table: Pick<TablePlan, "kind" | "materialize" | "source">,
+   table: Pick<TablePlan, "kind" | "materialize" | "source"> & {
+      spelling?: "materialize";
+   },
    persistedQuery: boolean,
 ): { route: string; code: string } {
    if (table.materialize) {
@@ -3153,11 +3209,17 @@ export function notBuiltOfMechanism(
    if (table.kind === "rollup") {
       return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
    }
-   if (persistedQuery) return { route: "@", code: PERSIST_QUERY_NOT_BUILT };
-   if (isPersistedViewSource(table.source)) {
-      return { route: "@", code: PERSIST_VIEW_NOT_BUILT };
+   const view = !persistedQuery && isPersistedViewSource(table.source);
+   if (!persistedQuery && !view) {
+      return { route: "@", code: PERSIST_NOT_BUILT_CODE };
    }
-   return { route: "@", code: PERSIST_NOT_BUILT_CODE };
+   return {
+      route: table.spelling ?? "@",
+      code: persistedResultNotBuiltCode(
+         persistedQuery ? "query" : "view",
+         table.spelling,
+      ),
+   };
 }
 
 /** What answers a source over an extract's reader, in place of "live". */
@@ -3323,15 +3385,27 @@ function notBuiltFinding(
          answered,
       );
    }
+   const spelling = table.kind === "view" ? table.spelling : undefined;
+   if (isPersistedQuerySourceID(sourceID)) {
+      const query = compiled.persistedQueries?.[sourceID];
+      return persistQueryNotBuiltFinding(
+         query?.queryName ?? source.name.replace(/__query$/, ""),
+         model,
+         refused,
+         why,
+         query?.spelling ?? spelling,
+         answered,
+      );
+   }
    const view = persistedViewOf(compiled, source);
    if (!view && isPersistedViewSource(source)) {
       // A persisted view the plan holds no names for: its own code, named
       // by its build source.
       return {
-         route: "@",
+         route: spelling ?? "@",
          outcome: "unservable",
-         code: PERSIST_VIEW_NOT_BUILT,
-         message: `The persisted view built as "${source.name}" is not built, so it is served live: ${why}.`,
+         code: persistedResultNotBuiltCode("view", spelling),
+         message: `The persisted view built as "${source.name}" is not built, ${answered ?? "so it is served live"}: ${why}.`,
          subject: source.name,
          model,
          refused,
@@ -3397,6 +3471,8 @@ const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
    [MATERIALIZE_NOT_BUILT_CODE]: "materialize",
    [PERSIST_VIEW_NOT_BUILT]: "view",
    [PERSIST_QUERY_NOT_BUILT]: "query",
+   [MATERIALIZE_VIEW_NOT_BUILT_CODE]: "view",
+   [MATERIALIZE_QUERY_NOT_BUILT_CODE]: "query",
    [ROLLUP_NOT_BUILT_CODE]: "rollup",
 };
 
