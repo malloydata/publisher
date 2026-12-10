@@ -29,7 +29,9 @@ import { QuerySlots } from "../query_concurrency";
 import type { AccessRecord } from "../service/access_record";
 import { Model } from "../service/model";
 import { PackageModelPolicy } from "../service/model_policy";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { withSettings } from "../test_helpers/settings_env";
+import { resetInstrumentsForTesting } from "../telemetry";
 import {
    loadTempPackage,
    type LoadedTempPackage,
@@ -276,6 +278,34 @@ describe("QueryUseCase", () => {
          requestedSource: "s",
          adHoc: false,
       });
+   });
+
+   it("counts a request refused for its shape once, as rejected, under its model's labels", async () => {
+      const metrics = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         await useCaseOver()
+            .run(
+               { ...COMMAND, queryName: undefined, query: "run: s -> v" },
+               REST,
+               (o) => o,
+            )
+            .catch(() => undefined);
+         const recorded = await metrics.collectAttributes(
+            "malloy_model_query_duration",
+         );
+         expect(recorded).toEqual([
+            {
+               "malloy.model.path": "m.malloy",
+               "malloy.package": "pkg",
+               "malloy.model.query.status": "rejected",
+               "malloy.environment": "env",
+            },
+         ]);
+      } finally {
+         await metrics.shutdown();
+         resetInstrumentsForTesting();
+      }
    });
 
    it("refuses ad-hoc text sent with a queryName, and a request naming nothing to run", async () => {

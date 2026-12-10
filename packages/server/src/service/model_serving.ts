@@ -534,6 +534,61 @@ export function servedByExtracts(
    };
 }
 
+/** What labels a query's sample on the query histogram. */
+interface QueryMetricArgs {
+   environment?: string;
+   /** `rejected`: a request malformed before anything compiled, kept out of `error` so the error rate means failed queries. */
+   status: "success" | "error" | "rejected";
+   connection?: string;
+   servedFrom?: ServedFrom;
+   /** How the package's tables came to be, once pinned. */
+   mode?: Snapshot["mode"];
+}
+
+function queryMetricAttributes(
+   model: { modelPath: string; packageName: string },
+   args: QueryMetricArgs,
+): Record<string, string | number | undefined> {
+   return {
+      "malloy.model.path": model.modelPath,
+      "malloy.package": model.packageName,
+      "malloy.model.query.status": args.status,
+      ...(args.environment ? { "malloy.environment": args.environment } : {}),
+      ...(args.connection
+         ? { "malloy.model.query.connection": args.connection }
+         : {}),
+      // No `measured_on`: on this histogram it follows from `served_from`
+      // and `mode` (live exactly when live_fallback or simulated), and
+      // would double its series. The query's span carries it.
+      ...servedFromAttributes(args),
+   };
+}
+
+/**
+ * What `request` runs ({@link queryTargetOf}), or its 400, counted once on
+ * the query histogram as `rejected` under the model's labels. The one place
+ * a malformed request is counted: the use case refuses one before it reaches
+ * the model, and the model before it reaches the pipeline.
+ */
+export function countedQueryTarget(
+   request: Pick<QueryRequest, "query" | "sourceName" | "queryName">,
+   model: { modelPath: string; packageName: string; environment?: string },
+   startTime: number = performance.now(),
+): QueryTarget {
+   try {
+      return queryTargetOf(request);
+   } catch (error) {
+      queryExecutionHistogram().record(
+         performance.now() - startTime,
+         queryMetricAttributes(model, {
+            environment: model.environment,
+            status: "rejected",
+         }),
+      );
+      throw error;
+   }
+}
+
 export class ModelServing {
    constructor(private readonly host: ModelServingHost) {}
 
@@ -791,18 +846,15 @@ export class ModelServing {
       request: QueryRequest,
       startTime: number = performance.now(),
    ): QueryTarget {
-      try {
-         return queryTargetOf(request);
-      } catch (error) {
-         queryExecutionHistogram().record(
-            performance.now() - startTime,
-            this.queryMetricAttributes({
-               environment: request.queryMetadataInput?.environment,
-               status: "rejected",
-            }),
-         );
-         throw error;
-      }
+      return countedQueryTarget(
+         request,
+         {
+            modelPath: this.host.modelPath,
+            packageName: this.host.packageName,
+            environment: request.queryMetadataInput?.environment,
+         },
+         startTime,
+      );
    }
 
    /** The text a request runs. */
@@ -1876,30 +1928,10 @@ export class ModelServing {
     * they are author-chosen, so they would carry tenant names into shared
     * metrics and grow a series per name; the query's span carries them.
     */
-   private queryMetricAttributes(args: {
-      environment?: string;
-      /** `rejected`: a request malformed before anything compiled, kept out of `error` so the error rate means failed queries. */
-      status: "success" | "error" | "rejected";
-      connection?: string;
-      servedFrom?: ServedFrom;
-      /** How the package's tables came to be, once pinned. */
-      mode?: Snapshot["mode"];
-   }): Record<string, string | number | undefined> {
-      return {
-         "malloy.model.path": this.host.modelPath,
-         "malloy.package": this.host.packageName,
-         "malloy.model.query.status": args.status,
-         ...(args.environment
-            ? { "malloy.environment": args.environment }
-            : {}),
-         ...(args.connection
-            ? { "malloy.model.query.connection": args.connection }
-            : {}),
-         // No `measured_on`: on this histogram it follows from `served_from`
-         // and `mode` (live exactly when live_fallback or simulated), and
-         // would double its series. The query's span carries it.
-         ...servedFromAttributes(args),
-      };
+   private queryMetricAttributes(
+      args: QueryMetricArgs,
+   ): Record<string, string | number | undefined> {
+      return queryMetricAttributes(this.host, args);
    }
 
    /**

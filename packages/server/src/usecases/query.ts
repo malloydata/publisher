@@ -38,7 +38,8 @@ import type { PackageLookup } from "../service/environment_ports";
 import type { FilterParams } from "../service/filter";
 import type { Model } from "../service/model";
 import type { Package } from "../service/package";
-import { isAdHocRequest, queryTargetOf } from "../service/query_target";
+import { countedQueryTarget } from "../service/model_serving";
+import { isAdHocRequest } from "../service/query_target";
 import {
    buildQueryMetadataInput,
    parseQueryClass,
@@ -296,8 +297,13 @@ export class QueryUseCase {
          // the caller's mistake, refused as a 400 inside the record.
          assertOptionalStrings(command);
          // One rule for what the request runs, on every transport: a 400
-         // naming a stray or missing field, before anything is resolved.
-         queryTargetOf(command);
+         // naming a stray or missing field, before anything is resolved,
+         // counted as a rejected query.
+         countedQueryTarget(command, {
+            modelPath: command.modelPath,
+            packageName: command.packageName,
+            environment: command.environmentName,
+         });
 
          let requestMetadata: QueryMetadata | undefined;
          let queryClass: QueryClass | undefined;
