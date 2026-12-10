@@ -1,2 +1,0 @@
-key,workflow_run_id,target,origin,started_at,base_version,request,agents_version,harness_commit,harness_dirty,caveat
-261210015512_ab8149,261210015512_ab8149,feederwatch,local,2026-12-10T01:55:12+00:00,,"Quality baseline on the 75-question FeederWatch set (50 working, 25 holdout), two tries, no improve loop",,8b5b4d1b4b0a389321436cf9609970e2f38bcef3,false,

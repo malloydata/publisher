@@ -1,2 +1,0 @@
-key,candidate_id,workflow_run_id,target,round,at,rule,result,statistic,failed_rules,base_failed,base_attempts,candidate_failed,candidate_attempts,gained,lost,net,regressions,explain_triggers,explanation
-261209072412_6222e8_c1|1,261209072412_6222e8_c1,261209072412_6222e8,feederwatch,1,2026-12-09T09:19:32+00:00,dev_pass_rate_rises,rejected,0.0,score_rises,5,10,5,10,1,1,0,,,
