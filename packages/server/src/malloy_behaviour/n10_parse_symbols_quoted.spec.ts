@@ -4,7 +4,9 @@
 /**
  * N10: `Malloy.parse(...).symbols`, the public schema-free read of Malloy
  * text, gives names and kinds only: a backquoted name keeps its backquotes,
- * and there is no base, run target or import item.
+ * and there is no base, run target or import item. A symbol carries only its
+ * range, lens range, type, name and children, and a parse has no
+ * `statements`; either growing trips this spec.
  *
  * Malloy issue: none filed yet.
  * When this fails (symbols decode names, or a `statements` read lands),
@@ -41,6 +43,35 @@ describe("N10: parse symbols", () => {
          { type: "explore", name: "d" },
          { type: "query", name: "q" },
          { type: "unnamed_query", name: "unnamed_query" },
+      ]);
+   });
+
+   it("has no statements read, and a symbol carries no more than its outline", () => {
+      const parsed = Malloy.parse({
+         source:
+            "source: `a b` is duckdb.table('t') extend { dimension: x is 1 }",
+         url: new URL(testFileURL("tmp", "x.malloy")),
+      });
+      const members = (o: object) =>
+         Object.getOwnPropertyNames(Object.getPrototypeOf(o)).filter(
+            (m) => m !== "constructor" && !m.startsWith("_"),
+         );
+      expect(members(parsed)).toEqual([
+         "symbols",
+         "tablePathInfo",
+         "completions",
+         "helpContext",
+      ]);
+      const [symbol] = parsed.symbols;
+      expect(members(symbol)).toEqual([
+         "range",
+         "lensRange",
+         "type",
+         "name",
+         "children",
+      ]);
+      expect(symbol.children.map((c) => [c.type, c.name])).toEqual([
+         ["field", "x"],
       ]);
    });
 });

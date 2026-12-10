@@ -30,43 +30,51 @@ given:
 source: s is duckdb.sql("select 'x' as c") extend { where: c = $G }
 `);
 
-async function verdict(givens: Record<string, unknown>): Promise<string[]> {
-   try {
-      await materializer
-         .loadQuery("run: s -> { group_by: c }")
-         .run({ givens: givens as never });
-      return [];
-   } catch (error) {
-      const problems = (
-         error as { problems?: { code: string; message: string }[] }
-      ).problems;
-      return (problems ?? []).map((p) => `${p.code}: ${p.message}`);
-   }
+function run(givens: Record<string, unknown>) {
+   return materializer
+      .loadQuery("run: s -> { group_by: c }")
+      .run({ givens: givens as never });
+}
+
+/** The binder's problems for a refused value; any other outcome fails. */
+async function refusal(givens: Record<string, unknown>): Promise<string[]> {
+   const error = await run(givens).then(
+      () => {
+         throw new Error(`givens ${JSON.stringify(givens)} were accepted`);
+      },
+      (e: unknown) => e,
+   );
+   const problems = (
+      error as { problems?: { code: string; message: string }[] }
+   ).problems;
+   if (!problems?.length) throw error;
+   return problems.map((p) => `${p.code}: ${p.message}`);
 }
 
 describe("G-P1: binding a given value", () => {
    it("refuses a value of the wrong type or shape", async () => {
-      expect(await verdict({ G: 5 })).toEqual([
+      expect(await refusal({ G: 5 })).toEqual([
          "runtime-given-bad-value: givens.G: expected string, got number",
       ]);
-      expect(await verdict({ G: ["admin"] })).toEqual([
+      expect(await refusal({ G: ["admin"] })).toEqual([
          "runtime-given-bad-value: givens.G: expected string, got array",
       ]);
-      expect(await verdict({ GS: "admin" })).toEqual([
+      expect(await refusal({ GS: "admin" })).toEqual([
          "runtime-given-bad-value: givens.GS: expected array, got string",
       ]);
-      expect(await verdict({ GS: [1] })).toEqual([
+      expect(await refusal({ GS: [1] })).toEqual([
          "runtime-given-bad-value: givens.GS[0]: expected string, got number",
       ]);
    });
 
    it("refuses an unknown name with a suggestion", async () => {
-      expect(await verdict({ Gx: "a" })).toEqual([
+      expect(await refusal({ Gx: "a" })).toEqual([
          "runtime-given-unknown: givens: unknown given 'Gx' (did you mean 'G'?). Model surfaces [G, GS]",
       ]);
    });
 
    it("accepts a well-typed value", async () => {
-      expect(await verdict({ G: "x", GS: ["y"] })).toEqual([]);
+      const result = await run({ G: "x", GS: ["y"] });
+      expect(result.data.toObject()).toEqual([{ c: "x" }]);
    });
 });

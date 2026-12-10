@@ -3,15 +3,18 @@
 
 /**
  * Q18: is a text a plain view call or query call. The public `malloyToQuery`
- * reads `run: s -> v` (quoted names decoded) and `run: q`, and refuses a
- * refinement, an `extend`, a definition, a second `run:` and a missing one.
+ * reads `run: s -> v` (quoted names decoded) and `run: q`, and a refinement
+ * whose filters are equalities with literals or filter strings
+ * (`+ { where: x = 1 }`). It refuses any other filter (`x > 1`), an
+ * `extend`, a definition, a second `run:` and a missing one.
  * A refused document can still carry a definition, so a reader must check
  * the error logs, not only `query`.
  *
  * Malloy issue: none needed for the plain forms.
  * Publisher's `query_text.ts extractRunViewCall` and `extractRunQueryCall`
  * (routing a call to stored results) can use `malloyToQuery` as their first
- * test; a refined call still needs Publisher's reader. This pins the forms.
+ * test; a refinement it refuses still needs Publisher's reader. This pins
+ * the boundary.
  */
 
 import { malloyToQuery } from "@malloydata/malloy";
@@ -53,7 +56,38 @@ describe("Q18: malloyToQuery", () => {
       });
    });
 
-   it("refuses a refinement, an extend and a missing run", () => {
+   it("reads a refinement by literal equality or filter string", () => {
+      const refined = (operation: unknown) => ({
+         kind: "arrow",
+         source: { kind: "source_reference", name: "orders" },
+         view: {
+            kind: "refinement",
+            base: { kind: "view_reference", name: "by_month" },
+            refinement: { kind: "segment", operations: [operation] },
+         },
+      });
+      const x = { kind: "field_reference", name: "x" };
+      expect(read("run: orders -> by_month + { where: x = 1 }")).toEqual({
+         definition: refined({
+            kind: "where",
+            filter: {
+               kind: "literal_equality",
+               expression: x,
+               value: { kind: "number_literal", number_value: 1 },
+            },
+         }),
+         errors: [],
+      });
+      expect(read("run: orders -> by_month + { where: x ~ f'US' }")).toEqual({
+         definition: refined({
+            kind: "where",
+            filter: { kind: "filter_string", expression: x, filter: "US" },
+         }),
+         errors: [],
+      });
+   });
+
+   it("refuses a comparison filter, an extend and a missing run", () => {
       expect(read("run: orders -> by_month + { where: x > 1 }")).toEqual({
          definition: null,
          errors: [
