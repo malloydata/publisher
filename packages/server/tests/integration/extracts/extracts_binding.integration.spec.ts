@@ -496,16 +496,17 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             entries: manifests[pkg],
          }),
       );
-      const res = await fetch(
-         `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`,
-         {
-            method: "PATCH",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name: pkg, manifestLocation: file }),
-         },
-      );
-      const body = (await res.json()) as { manifestBindingStatus?: string };
-      expect([res.status, body.manifestBindingStatus]).toEqual([200, "bound"]);
+      const pkgUrl = `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
+      const res = await fetch(pkgUrl, {
+         method: "PATCH",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: pkg, manifestLocation: file }),
+      });
+      expect(res.status).toBe(200);
+      const state = (await (await fetch(`${pkgUrl}/status`)).json()) as {
+         manifestBindingStatus?: string;
+      };
+      expect(state.manifestBindingStatus).toBe("bound");
    }
 
    /** `pkg`'s `target`'s generation table, qualified. */

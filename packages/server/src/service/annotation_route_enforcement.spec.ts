@@ -127,7 +127,9 @@ describe("##(filters), deprecated", () => {
       expect(deprecatedRouteCode("filters")).toBe("deprecated-filters");
       expect(deprecatedRouteCodes()).toEqual([
          "deprecated-agent-hidden",
+         "deprecated-filter",
          "deprecated-filters",
+         "preaggregate-retired",
          "text-retired",
       ]);
    });

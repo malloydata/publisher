@@ -21,6 +21,7 @@
 
 import {
    searchFailure,
+   type RetrievalReason,
    type PackageIndex,
    type ResolvedRequest,
    type SearchResult,
@@ -131,6 +132,9 @@ export function undeclaredGivensRefusal(
             "Check the given's spelling against source_info.givens on a card of this package.",
          ],
       },
-      { sources: [], retrieval_reason: "invalid-givens" },
+      {
+         sources: [],
+         retrieval_reason: "invalid-givens" satisfies RetrievalReason,
+      },
    );
 }

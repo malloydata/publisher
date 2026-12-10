@@ -548,11 +548,10 @@ function sharedAddressAdvisories(
 }
 
 /** The code on the advisory for an incremental source with no `merge_key=`. */
-export const INCREMENTAL_NO_MERGE_KEY_CODE = "persist-incremental-no-merge-key";
+export const INCREMENTAL_NO_MERGE_KEY_CODE = "incremental-no-merge-key";
 
 /** The code on the advisory for sources that share one content address. */
-export const INCREMENTAL_SHARED_ADDRESS_CODE =
-   "persist-incremental-shared-address";
+export const INCREMENTAL_SHARED_ADDRESS_CODE = "incremental-shared-address";
 
 /**
  * Advisory findings: surfaced on the package's warnings array, never blocking.

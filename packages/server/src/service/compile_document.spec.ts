@@ -408,7 +408,7 @@ source: secured is duckdb.sql("SELECT 'acme' AS tenant, 1 AS x") extend {
       it("answers a tile that does not parse with a problem and keeps the document", async () => {
          const result = await compile(tiles("open_src -> {", "open_src -> v"));
          expect(result.problems.map((p) => p.code)).toEqual([
-            "tile-does-not-compile",
+            "report-tile-compile-failed",
          ]);
          expect(result.problems[0].message).toContain("open_src -> {");
          expect(result.problems[0].message).toContain("Fix:");
@@ -426,7 +426,7 @@ source: secured is duckdb.sql("SELECT 'acme' AS tenant, 1 AS x") extend {
                ROLE: "analyst",
             });
             expect(result.problems.map((p) => p.code)).toEqual([
-               "tile-does-not-compile",
+               "report-tile-compile-failed",
             ]);
             expect(result.problems[0].severity).toBe("error");
             expect(result.problems[0].message).toContain(tile);
@@ -740,7 +740,9 @@ export { customers }
             "index.malloy",
             `## artifact { tiles=["customers -> no_such_view"] }\n`,
          );
-         expect(problems.map((p) => p.code)).toEqual(["tile-does-not-compile"]);
+         expect(problems.map((p) => p.code)).toEqual([
+            "report-tile-compile-failed",
+         ]);
       });
    });
 
