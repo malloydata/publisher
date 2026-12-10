@@ -46,7 +46,7 @@ import { QuerySlots } from "../../query_concurrency";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
 import { affectsReader } from "./affects";
 import { joinIntegrityTests } from "./join_integrity";
-import { measureOf } from "./criteria";
+import { criteriaOf } from "./criteria";
 import {
    contentAddress,
    inShard,
@@ -1220,12 +1220,12 @@ export async function runPlanned(
          });
       }
       result.durationMs = performance.now() - t0;
-      // What it measures, the value allowed and the value found, for every
+      // What its name leaves out, the value allowed and the value found, for every
       // result the executor judged.
       if (["passed", "failed", "xfailed", "xpassed"].includes(result.status)) {
-         const m = measureOf({ ...test, maxFailures: result.maxFailures });
-         result.measure = m.label;
-         result.expected = m.expected;
+         const c = criteriaOf({ ...test, maxFailures: result.maxFailures });
+         result.settings = c.details;
+         result.expected = c.expected;
          result.actual ??= String(result.failures);
       }
       const address = plan.addresses.get(test.name);

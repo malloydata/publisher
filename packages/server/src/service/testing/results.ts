@@ -94,8 +94,8 @@ export interface TestResult {
    reproduce?: string;
    /** Its content address (T6): the state `changed` compares against. */
    address?: string;
-   /** What the test measures ("Repeated order_id"). */
-   measure?: string;
+   /** The settings its name does not say ("Columns order_id"). */
+   settings?: { label: string; value: string }[];
    /** The value it allows ("0", "≥ 1", "≤ 24h"). */
    expected?: string;
    /** The value the run found: a count or an age, never a row value. */
@@ -480,8 +480,8 @@ export interface SharedTestResult {
    case: string | null;
    /** What happened, in words built from the fields above. */
    message: string;
-   /** What the test measures ("Repeated order_id"). */
-   measure: string | null;
+   /** The settings its name does not say ("Columns order_id"). */
+   settings: { label: string; value: string }[];
    /** The value it allows ("0", "≥ 1", "≤ 24h"). */
    expected: string | null;
    /** The value the run found: a count or an age, never a row value. */
@@ -556,7 +556,7 @@ export function sharedResult(
       line: r.line ?? null,
       case: r.caseId ?? null,
       message: sharedMessage(r),
-      measure: r.measure ?? null,
+      settings: r.settings ?? [],
       expected: r.expected ?? null,
       actual: r.actual ?? null,
       affects: r.affects,

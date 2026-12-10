@@ -150,9 +150,13 @@ function TestRow({
                      {r.description}
                   </Typography>
                )}
-               {r.measure && r.expected && r.actual ? (
+               {r.expected && r.actual ? (
                   <>
-                     <Detail label="Measure">{r.measure}</Detail>
+                     {(r.settings ?? []).map((d) => (
+                        <Detail key={d.label} label={d.label}>
+                           {d.value}
+                        </Detail>
+                     ))}
                      <Detail label="Expected">{r.expected}</Detail>
                      <Detail label="Actual">{r.actual}</Detail>
                   </>

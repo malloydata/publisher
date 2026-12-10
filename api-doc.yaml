@@ -13110,9 +13110,17 @@ components:
         message:
           type: string
           description: What happened, built from the counts and codes above.
-        measure:
-          type: ["string", "null"]
-          description: What the test counts or measures, from its declaration, e.g. `Repeated order_id`, `Row count` or `Age of newest loaded_at`.
+        settings:
+          type: array
+          description: The test's settings that its name does not already say, in reading order, e.g. `Columns order_id` on a source-level `unique`, `Allowed amer, emea, apac` or `Field loaded_at`. Empty when the name says it all.
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label:
+                type: string
+              value:
+                type: string
         expected:
           type: ["string", "null"]
           description: The value the test allows, e.g. `0`, `≤ 5`, `≥ 1` or `≤ 24h`.
