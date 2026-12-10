@@ -29,7 +29,7 @@ import {
 } from "./duckdb_instance_sharing";
 import "@malloydata/db-duckdb/native";
 import "@malloydata/db-mysql";
-import type { MySQLConnection } from "@malloydata/db-mysql";
+import { MySQLConnection } from "@malloydata/db-mysql";
 import "@malloydata/db-postgres";
 import {
    PooledPostgresConnection,
@@ -73,7 +73,7 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
+import { namesSecretConfigValue, redactSecrets } from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -113,6 +113,7 @@ import { secretFreeDigest } from "./secret_free_digest";
 import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
+import { guardMySQLSessionSetup } from "./mysql_session_guard";
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
@@ -181,6 +182,7 @@ import {
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { quoteIdentifier, tablePathParts } from "./quoting";
+import { runSQLBounded } from "./bounded_sql";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
 installDuckDBInstanceSharing();
@@ -219,12 +221,15 @@ export type InternalConnection = ApiConnection & {
    ducklakeConnection?: components["schemas"]["DucklakeConnection"];
 };
 
-async function isDatabaseAttached(
+export async function isDatabaseAttached(
    connection: DuckDBConnection,
    dbName: string,
 ): Promise<boolean> {
    try {
-      const existingDatabases = await connection.runSQL("SHOW DATABASES");
+      const existingDatabases = await runSQLBounded(
+         connection,
+         "SHOW DATABASES",
+      );
       const rows = Array.isArray(existingDatabases)
          ? existingDatabases
          : existingDatabases.rows || [];
@@ -241,7 +246,7 @@ async function isDatabaseAttached(
    } catch (error) {
       // Redact in case the error text carries a connection string.
       logger.warn("Failed to check existing databases", {
-         ...duckDBErrorLogFields(error, redactPgSecrets),
+         ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       });
       return false;
    }
@@ -576,7 +581,9 @@ async function attachDatabasesToDuckDB(
             } catch (error) {
                // Kept in the record, so the next generation tries again.
                logger.warn(`Failed to detach removed database ${name}`, {
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                });
             }
          }
@@ -651,7 +658,9 @@ async function attachDatabasesToDuckDB(
                // Attach errors echo the connection string (DuckDB embeds the
                // DSN).
                logger.error(`Failed to attach database ${attachedDb.name}`, {
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
@@ -2018,7 +2027,9 @@ export function buildEnvironmentMalloyConfig(
                   connection: name,
                   origin,
                   instance: duckDBInstanceId(connection),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          });
@@ -2257,7 +2268,9 @@ export function buildEnvironmentMalloyConfig(
                      primary,
                      invalidatedInstanceOf(primary)?.instance,
                   ),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             ),
          inFlight: duckDBCallsInFlight,
@@ -2488,7 +2501,7 @@ export function buildEnvironmentMalloyConfig(
          return setupCrashOf(latchKey);
       };
       for (let attempt = 0; ; attempt++) {
-         // Before a wrapper is built: only an edit of this connection's config clears a latched crash.
+         // Before a wrapper is built, so a latched crash builds no instance; ConnectionSetupCrashedError says what clears it.
          const latched = setupCrash();
          if (latched) throw latched;
          const connection = await cachedDuckDB(name, metadata);
@@ -2757,6 +2770,11 @@ export function buildEnvironmentMalloyConfig(
             if (metadata?.apiConnection.type === "bigquery") {
                guardBigQueryTruncation(connection);
                extendBigQueryRequestTimeout(connection);
+            }
+            if (connection instanceof MySQLConnection) {
+               guardMySQLSessionSetup(connection, name ?? "", (message) =>
+                  redactTestFailure(message, metadata?.apiConnection ?? {}),
+               );
             }
             if (metadata) {
                await attachOnce(connection, metadata);
@@ -3044,7 +3062,7 @@ async function testDuckDBConnection(
          const errorMessage = `Attached database '${attachedDb.name}' (${attachedDb.type}) test failed: ${(error as Error).message}`;
          // A probe after a half-succeeded attach can carry the DSN, so redact
          // (the rethrow is redacted at the testConnectionConfig boundary).
-         logger.error(redactPgSecrets(errorMessage));
+         logger.error(redactSecrets(errorMessage, "operator"));
          failedAttachments.push(errorMessage);
       }
    }
@@ -3094,18 +3112,8 @@ export function redactTestFailure(message: string, config: unknown): string {
       const escaped = escapeSQL(secret);
       if (escaped !== secret) redacted = redacted.split(escaped).join("***");
    }
-   return redactConnectionSecretShapes(redacted);
+   return redactSecrets(redacted);
 }
-
-/**
- * Connection-config keys whose string values are credentials to remove whole.
- *
- * Excludes `connectionString` and `sasUrl` on purpose: their host and port are
- * what tells "wrong password" from "wrong host". The shape pass masks the
- * password or signature in place and leaves the rest readable.
- */
-const CONFIG_SECRET_KEY =
-   /pass(word)?|secret|private_?key|service_?account|access_?key|token|peaka_?key/i;
 
 /** Collects the credential strings a connection config carries. */
 function collectConfigSecrets(
@@ -3126,7 +3134,7 @@ function collectConfigSecrets(
       if (
          typeof v === "string" &&
          v.length >= 4 &&
-         CONFIG_SECRET_KEY.test(key)
+         namesSecretConfigValue(key)
       ) {
          out.add(v);
       } else {

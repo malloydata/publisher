@@ -29,13 +29,15 @@ export const APPLIED_TO_A_VERSIONED_PACKAGE = new Set([
 
 /**
  * The Package fields the spec declares read-only: ignored when a request
- * sends them back.
+ * sends them back. They include a `?reload=true` response's receipt and the
+ * inline fields a response carries only while PUBLISHER_PACKAGE_INLINE_FIELDS
+ * is on, so a client that echoes either back changes nothing.
  */
 export const READ_ONLY_PACKAGE_FIELDS = new Set([
    "versionId",
    "latestVersion",
    "loaded",
-   "archiveStatus",
+   "archived",
    "exploresWarnings",
    "warnings",
    "manifestBindingStatus",
@@ -45,6 +47,13 @@ export const READ_ONLY_PACKAGE_FIELDS = new Set([
    "storageServeBindings",
    "buildPlan",
    "embeddingIndex",
+   "boundManifestDigest",
+   "classification",
+   "secureGivens",
+   "servedRevision",
+   "sourceContentSha",
+   "materializationSummary",
+   "reloadMode",
 ]);
 
 /**

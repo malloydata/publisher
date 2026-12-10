@@ -33,8 +33,11 @@ a request the client abandoned (`cancelled`) each produce one. Four paths write 
   runs the caller's SQL against the connection to read its schema, so it is one of the raw-SQL
   routes a gateway must restrict; see [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway));
 - an `execute_query` or `get_context` call the MCP SDK rejects for failing the tool's argument schema
-  before the handler runs (an argument the handler itself refuses is recorded);
-- `get_context` calls that look up no value.
+  before the handler runs (an argument the handler itself refuses is recorded, and so is an
+  `execute_query` a [package URL](ai-agents.md#one-package-the-package-url) refuses for naming
+  another package, as `bad_request` with the package it asked for);
+- `get_context` calls that look up no value, which includes one a package URL refuses before it
+  looks anything up.
 
 Materialization builds run as the system, not as a caller, and are not recorded. The record is separate from the request
 log, which is a debug-grade dump of the request and response bodies, and from the gate metrics,
@@ -67,6 +70,7 @@ which count decisions with no identity attached.
 | `caller`                                                  | The value of the request header the deployment names (below), verbatim. Absent when the request carried none. The MCP routes carry it too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `traceId`                                                 | The W3C trace id from the request's `traceparent`, when it carried one, so the record joins the request log and the span.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `error`                                                   | The message on a non-ok outcome, with credentials a driver quotes back in it (connection strings, passwords) redacted and the text cut at 2000 characters. A gate's own detail is already redacted there. A connection error carries the text the HTTP answer carries instead: a driver's own message quotes the statement back, and a plain given's value is a literal in it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `errorCode`                                               | The error's code on a non-ok outcome: Publisher's error kind, a driver's own code (a SQLSTATE), or the error's class name. Never its message. The logs store keeps this, and not `error`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 A refused query has no `source`, `gates` or `fieldsRead`, because nothing was compiled for the
 caller; it has what the request named and the outcome. The exception is a query refused for reading
@@ -210,8 +214,12 @@ out are one shape. `complete` is `false` when a field could not be placed as a d
 measure, and `nested` is `true` when the stage nests a query, inline or a named view; the nest is
 not in the shape, and a nested view is not counted as a dimension.
 
-The records go to the log and nowhere else: a workload analysis reads them from wherever the log is
-shipped. Publisher keeps no local copy of them.
+Each record goes to the log, and, with `PUBLISHER_LOGS_ENABLED=true` (off by default), to the logs
+store as one `server.query` row, readable through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). The stored copy drops the `#(secure)` given values
+and the error's message, keeping its `errorCode`; the log line keeps both, for audit. The same row
+is an OpenTelemetry log record (`publisher.query`), so a collector set with
+`OTEL_EXPORTER_OTLP_ENDPOINT` receives it whether the store is on or off.
 
 Materialization v2's path report (which stored variants the router considered for a query, and why
 each was skipped) will attach to the record as `path` when it lands; the store keeps whatever the

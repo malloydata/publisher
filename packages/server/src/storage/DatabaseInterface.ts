@@ -6,6 +6,7 @@ import type {
    IncrementalStrategy,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { MarkRule } from "../service/materialization/domain/watermark";
 import type { TransactionQueries } from "./duckdb/DuckDBConnection";
 
 // The materialization domain types moved to service/materialization/domain/types.ts;
@@ -150,11 +151,11 @@ export interface ResourceRepository {
     * (VERSION_IS_LATEST) and its last unarchived version
     * (VERSION_IS_LAST_ACTIVE), checked in the same transaction as the write.
     */
-   setVersionArchiveStatus(
+   setVersionArchived(
       environmentId: string,
       packageName: string,
       versionId: string,
-      status: VersionArchiveStatus,
+      archived: boolean,
    ): Promise<Version>;
    /**
     * Record the version's manifest. Leaves `hostOwned` as it is, except on
@@ -377,8 +378,6 @@ export interface PackageRecord {
    latestVersion?: string | null;
 }
 
-export type VersionArchiveStatus = "archive" | "unarchive";
-
 /**
  * One published, immutable version of a package. Its files never change after
  * publish; its lifecycle state, `latest` stamps and manifest binding do.
@@ -413,7 +412,8 @@ export interface Version {
     * null otherwise.
     */
    restoreStatus?: VersionRestoreStatus | null;
-   archiveStatus: VersionArchiveStatus;
+   /** Taken out of service: never loaded or served. */
+   archived: boolean;
    archivedAt: Date | null;
    /** When it last became the package's `latest`. */
    promotedAt: Date | null;
@@ -571,6 +571,11 @@ export interface IncrementalLedgerEntry {
    coveredThroughValue: string;
    /** The watermark's Malloy type, which decides how the value is rendered. */
    coveredThroughType: string;
+   /**
+    * Which rule placed the boundary (domain/watermark.ts, `markRule`);
+    * absent, reported as `unknown`, for one an earlier release recorded.
+    */
+   markRule?: MarkRule;
    /** The `watermark=` dimension the boundary was computed over. */
    watermarkDimension: string;
    /** The `merge_key=` dimensions, in declared order; empty for range replace. */

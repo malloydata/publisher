@@ -110,6 +110,25 @@ query: wide_sums is pg.table('public.wide') -> {
 query: through_view is pg.table('public.orders_v') -> { select: ciname, plain, name }
 query: through_union is pg.sql("""SELECT ciname AS u FROM orders UNION ALL SELECT ciname FROM orders""") -> { select: u }
 query: padded_ci is orders -> { select: cicode }
+query: windowed is orders -> {
+  group_by: account_id, id, amt is amount::"numeric(20,6)"
+  calculate: next_amt is lead(amt) { partition_by: account_id; order_by: id asc }
+}
+query: stays is orders -> {
+  group_by:
+    #(column) compare="exact"
+    item_id is plain
+    entered_epoch is date_part!number('epoch', ts)::"numeric(20,6)"
+  calculate: left_epoch is lead(entered_epoch) { partition_by: item_id order_by: entered_epoch asc }
+}
+query: rounded is orders -> {
+  group_by: account_id, id, amt is amount::"numeric(20,6)"
+  calculate: next_amt is round(lead(amt) { partition_by: account_id; order_by: id asc }, 2)
+}
+query: spread is orders -> {
+  group_by: account_id, id, amt is amount::"numeric(20,6)"
+  calculate: change is lead(amt) { order_by: id asc } - lag(amt) { order_by: id asc }
+}
 query: through_sql is pg.sql("""SELECT name AS n, cname AS c, ciname || '' AS e FROM orders""") -> { select: n, c, e }
 `;
 
@@ -326,6 +345,85 @@ describe.skipIf(!POSTGRES_URL)(
          expect(x.fix[0].edits[0]).toMatchObject({
             expression: '(amt * 2)::"numeric(38,9)"'.replace("amt", "amount"),
          });
+      });
+
+      /** `query` in MODEL with its `column` set to `expression`: it must compile. */
+      async function compilesWith(
+         query: string,
+         column: string,
+         expression: string,
+      ) {
+         const head = new RegExp(`(calculate: ${column} is )[^\\n]*`);
+         const fixed = MODEL.replace(
+            new RegExp(`(query: ${query} is [\\s\\S]*?)${head.source}`),
+            (_m, before: string, lead: string) =>
+               `${before}${lead}${expression}`,
+         );
+         expect(fixed).not.toBe(MODEL);
+         const runtime = new SingleConnectionRuntime({
+            connection: reader,
+         } as never);
+         await runtime
+            .loadModel(fixed)
+            .loadQueryByName(query)
+            .getPreparedQuery();
+      }
+
+      it("refuses a window function's numeric, naming the calculation and casting its result", async () => {
+         const d = await describeQuery(reader, MODEL, "windowed");
+         expect(typesOf(d).amt).toBe("DECIMAL(20,6)");
+         const [next] = findingsAt(d, "next_amt");
+         expect(next.code).toBe("extract-numeric-unconstrained");
+         expect(next.message).toBe(
+            "windowed.next_amt is the window function lead()'s result, which is a bare numeric whatever it reads, on pg; no DECIMAL of a fixed scale is sure to hold it",
+         );
+         expect(next.fix[0].note).toContain("the whole window expression");
+         const expression =
+            '(lead(amt) { partition_by: account_id; order_by: id asc })::"numeric(38,9)"';
+         expect(next.fix[0].edits[0]).toMatchObject({
+            column: "next_amt",
+            expression,
+         });
+         await compilesWith("windowed", "next_amt", expression);
+      });
+
+      it("refuses a lead over a cast epoch as reported, with a cast of the calculation that compiles", async () => {
+         const d = await describeQuery(reader, MODEL, "stays", ["item_id"]);
+         expect(typesOf(d).entered_epoch).toBe("DECIMAL(20,6)");
+         const [left] = findingsAt(d, "left_epoch");
+         expect(left.message).toContain("the window function lead()'s result");
+         const expression = (left.fix[0].edits[0] as { expression: string })
+            .expression;
+         expect(expression).toBe(
+            '(lead(entered_epoch) { partition_by: item_id order_by: entered_epoch asc })::"numeric(38,9)"',
+         );
+         await compilesWith("stays", "left_epoch", expression);
+      });
+
+      it("names the window function inside a calculation, never the function around it", async () => {
+         const d = await describeQuery(reader, MODEL, "rounded");
+         const [next] = findingsAt(d, "next_amt");
+         expect(next.message).toContain(
+            "next_amt is a calculation containing the window function lead(),",
+         );
+         expect(next.message).not.toContain("round()");
+         const expression = (next.fix[0].edits[0] as { expression: string })
+            .expression;
+         expect(expression).toBe(
+            '(round(lead(amt) { partition_by: account_id; order_by: id asc }, 2))::"numeric(38,9)"',
+         );
+         await compilesWith("rounded", "next_amt", expression);
+      });
+
+      it("names every window function a calculation calls", async () => {
+         const d = await describeQuery(reader, MODEL, "spread");
+         const [change] = findingsAt(d, "change");
+         expect(change.message).toContain(
+            "change is a calculation containing the window functions lead() and lag(),",
+         );
+         const expression = (change.fix[0].edits[0] as { expression: string })
+            .expression;
+         await compilesWith("spread", "change", expression);
       });
 
       it("refuses an unmapped type with a cast to text", async () => {

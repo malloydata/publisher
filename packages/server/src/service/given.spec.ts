@@ -801,6 +801,10 @@ describe("suggestGivenLookup", () => {
             pipeline: [],
             givenUsage: [{ id: "g-brand" }],
          },
+         // The model's surface: what `Model.givens`, and so a query's givens, name.
+         BRAND: { type: "given", id: "g-brand" },
+         REGION: { type: "given", id: "g-region" },
+         TENANT: { type: "given", id: "g-tenant" },
       },
       givens: {
          "g-brand": { name: "BRAND" },
@@ -873,6 +877,22 @@ describe("malloyGivenToApi: annotations", () => {
          malloyGivenToApi(givenWith([note("#(secure_ish) x\n")])).secure,
       ).toBeUndefined();
       expect(malloyGivenToApi(givenWith([])).secure).toBeUndefined();
+   });
+
+   it("flags every spelling the registry reads as #(secure), the glued one included", () => {
+      for (const text of [
+         "#(secure)x\n",
+         "#[secure]\n",
+         "#{secure}\n",
+         "#<secure>\n",
+         "#|(secure)\n",
+         "##(secure)\n",
+      ]) {
+         expect({
+            text,
+            secure: malloyGivenToApi(givenWith([note(text)])).secure,
+         }).toEqual({ text, secure: true });
+      }
    });
 
    it("carries app-route notes, and drops reserved ones and the given's own (markdown) prose", () => {

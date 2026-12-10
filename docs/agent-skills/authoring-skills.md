@@ -288,7 +288,7 @@ skill's frontmatter also at its 256-value cap, the longest event-loop task in th
 measures about 64 ms on Linux.
 
 If the walk cannot finish (it throws, or a listed set or an instructions file exists but cannot be
-read), the package's models still load, one `skill-sets-unavailable` warning names the cause, and
+read), the package's models still load, one `skill-sets-not-served` warning names the cause, and
 every set and workflow route and `get_skill_set` and `get_workflow` answer 409
 `SKILL_SETS_UNAVAILABLE` with the reason, until the package reloads. So do the skills routes and `get_skill` when
 the package declares a `default` set, even for a bundled skill's name, because a `default` skill can replace a bundled one; without one the bundled skills serve as usual. A name the

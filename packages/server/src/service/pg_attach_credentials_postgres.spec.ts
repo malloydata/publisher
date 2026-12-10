@@ -54,7 +54,7 @@ describe.skipIf(!PG_URL)(
             paths: await read(
                "SELECT database_name, path FROM duckdb_databases()",
             ),
-            list: await read("PRAGMA database_list"),
+            list: await read("SELECT * FROM duckdb_databases()"),
             settings: await read("SELECT name, value FROM duckdb_settings()"),
             secrets: await read("SELECT * FROM duckdb_secrets()"),
          };

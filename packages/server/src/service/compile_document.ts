@@ -167,7 +167,7 @@ function tileProblem(
    cause: "parse" | "compile",
 ): LogMessage {
    return {
-      code: "tile-does-not-compile",
+      code: "report-tile-compile-failed",
       severity: "error",
       message:
          `Tile "${expression}" ${cause === "parse" ? "could not be parsed" : "does not compile"}: ${reason.replace(/\.?\s*$/, ".")} ` +
@@ -407,7 +407,6 @@ export async function compileDocument(input: {
    const compiledTiles = await compileTileGivens(
       tileExpressions,
       { loadQuery: (text) => extended.loadRestrictedQuery(text) },
-      registry,
       (sourceName) => gateGivenSource(sources, sourceName),
       new Set([...restrictedTiles, ...unparsedTiles]),
       async (tile, prepared) => {
@@ -455,7 +454,12 @@ export async function compileDocument(input: {
    const facts = readReportModelFacts(
       path,
       modelDef,
-      Object.values(registry).map((given) => given.name),
+      // A given renamed on import is declared under its old name and bound
+      // under its new one (`model.givens`); both count.
+      [
+         ...model.givens.keys(),
+         ...Object.values(registry).map((given) => given.name),
+      ],
       new Map(
          sources.flatMap((entry) =>
             entry.name

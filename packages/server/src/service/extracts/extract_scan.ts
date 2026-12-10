@@ -52,8 +52,12 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
-   EXTRACT_KEYS,
+   governanceRouteOf,
+   routeOfNote,
    sigilLineNames,
+   routeGroup,
+   unreadRouteKeys,
+   writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -63,6 +67,12 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
+import type { QueryMetadata } from "../query_metadata";
+import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
+import {
+   type PackageManifestRead,
+   readPackageManifest,
+} from "../package_manifest";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -79,13 +89,11 @@ import {
    type StorageRewriteContext,
    type StorageRewritten,
    type StorageWarning,
+   keyLineOf,
 } from "./storage_rewrite";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
-
-/** The keys of `#(extract)`'s `freshness` group. */
-const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
 /**
  * An `into=` part: a letter or underscore, then letters, digits and
@@ -126,6 +134,8 @@ export interface ExtractDeclaration {
     * and a finding that refuses it fails the package's load.
     */
    generatedFrom?: GeneratedFrom;
+   /** Its `#(extract)`'s `query_metadata`, which its origin reads carry. */
+   queryMetadata?: QueryMetadata;
    /**
     * The names a query-shaped source target's access gates, and its
     * extension's given-reading `where:`, read: a generated extract refuses
@@ -176,7 +186,9 @@ export interface ExtractDeclaration {
     * the first finding, once its binder described it. The outcome rule
     * decides it as a generated extract's (extract_origin_state.ts).
     */
-   originFinding?: { code: string; message: string };
+   originFinding?: { code: string; message: string; detail?: string };
+   /** Every finding that describe found, {@link originFinding} first. */
+   originFindings?: OriginFinding[];
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -189,6 +201,8 @@ export interface ExtractDeclaration {
       projects: { connection: string; table: string; project: string }[];
       /** A finding from the origin's state its bound generation outlasts. */
       originFinding?: { code: string; message: string; why?: string };
+      /** Every finding its inference found, {@link originFinding} first. */
+      originFindings?: OriginFinding[];
       /** Outputs whose annotations (`#(doc)` and the like) its copy does not carry. */
       annotationsDropped?: string[];
       /** Why it is refused alone, whatever generation is bound. */
@@ -272,12 +286,27 @@ export interface ExtractDeclaration {
    generatedQuery?: string;
 }
 
+/** One finding an extract's describe found of its origin, with its fixes. */
+export interface OriginFinding {
+   code: string;
+   message: string;
+   why?: string;
+   detail?: string;
+   fix?: unknown[];
+}
+
 /** Why a declaration cannot be bound: each one fails the package's load. */
 export interface ExtractFinding {
    code: string;
    modelPath: string;
    message: string;
    line?: number;
+   /** For an operator: what the message leaves out, in full. */
+   detail?: string;
+   /** The connection the finding is about, when it names one. */
+   connection?: string;
+   /** The target the declaration's `into=` names, when it parsed. */
+   into?: { connection: string; table: string };
 }
 
 /**
@@ -473,19 +502,33 @@ const NOTE_OPENERS = new Set([
  */
 export function declaresExtract(text: string): boolean {
    if (!EXTRACT_NOTE.test(text)) return false;
-   const file = parseFile("internal://extract.malloy", "extract.malloy", text);
-   if (!file) return true;
-   const at = {
-      url: file.url,
-      range: {
-         start: { line: 0, character: 0 },
-         end: { line: 0, character: 0 },
-      },
-   };
-   const notes = file.tokens
+   const notes = noteOpenersIn(text);
+   return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
+}
+
+/**
+ * The opening text of every note Malloy reads in `text` (a line note whole,
+ * a block note's first line, which carries its route), never text in a
+ * comment or a string; undefined when the text does not parse.
+ */
+export function noteOpenersIn(text: string): string[] | undefined {
+   const file = parseFile("internal://notes.malloy", "notes.malloy", text);
+   if (!file) return undefined;
+   return file.tokens
       .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
-      .map((token) => ({ text: token.text ?? "", at }));
-   return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
+      .map((token) => token.text ?? "");
+}
+
+/**
+ * Whether Malloy text has a syntax error. Its compile then fails with that
+ * error, so nothing in it is ever compiled: a guard refusing an unbound
+ * extract note in it lets the compile report the author's own errors.
+ */
+export function hasSyntaxError(text: string): boolean {
+   return (
+      parseFile("internal://extract.malloy", "extract.malloy", text)
+         ?.syntaxError === true
+   );
 }
 
 /** A file's text digest, as {@link boundExtractFiles} names it. */
@@ -1384,7 +1427,7 @@ export async function scanExtracts(
    const generated = new Map(
       (storage?.rewritten ?? []).map((r) => [
          `${r.modelPath}\u0000${r.line}`,
-         r.generatedFrom,
+         r,
       ]),
    );
 
@@ -1629,18 +1672,21 @@ function isExtractNote(text: string): boolean {
  * (or the manifest does not parse, which the package's load reports).
  */
 async function packageWindowOf(root: string): Promise<string | undefined> {
-   const text = await readIfPresent(root, path.join(root, "publisher.json"));
-   if (text === undefined) return undefined;
+   let read: PackageManifestRead;
    try {
-      const window = (
-         JSON.parse(text) as {
-            materialization?: { freshness?: { window?: unknown } };
-         }
-      ).materialization?.freshness?.window;
-      return typeof window === "string" ? window : undefined;
-   } catch {
-      return undefined;
+      read = await readPackageManifest(root);
+   } catch (error) {
+      // No manifest: no package window. Any other failure to read it throws.
+      const code = (error as { code?: unknown }).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
    }
+   if (!("manifest" in read)) return undefined;
+   const materialization = read.manifest.materialization as
+      | { freshness?: { window?: unknown } }
+      | undefined;
+   const window = materialization?.freshness?.window;
+   return typeof window === "string" ? window : undefined;
 }
 
 /**
@@ -1871,17 +1917,15 @@ function writtenTextOf(file: ParsedFile, def: Definition): string {
 
 /** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
 function classifiesInText(file: ParsedFile, def: Definition): boolean {
-   const route = /#\s*\(\s*(classification|carries)\s*\)/;
-   if ([...def.blockNotes, ...def.notes].some((n) => route.test(n.text))) {
+   const access = (text: string) => {
+      const route = governanceRouteOf(text);
+      return route === "classification" || route === "carries";
+   };
+   if ([...def.blockNotes, ...def.notes].some((n) => access(n.text))) {
       return true;
    }
    if (!def.node.start || !def.node.stop) return true;
-   return route.test(
-      file.text.slice(
-         file.at(def.node.start.start),
-         file.at(def.node.stop.stop + 1),
-      ),
-   );
+   return innerNotesOf(file, def).some(access);
 }
 
 /** Every parse node under `node`, `node` included. */
@@ -1943,9 +1987,8 @@ function sourceRefNamesOf(
 
 /**
  * Whether `def` stores a table: a `#(materialize)` or `#(rollup)` source, or
- * one a `#@ persist` or `#@ preaggregate` line annotates; or one whose own
- * fields and views carry one (a `#(rollup)` or `#@ preaggregate` measure
- * inside `extend`, a `#@ persist` view).
+ * one a `#@ persist` line annotates; or one whose own fields and views carry
+ * one (a `#(rollup)` measure inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
    const inner = innerNotesOf(file, def);
@@ -1953,10 +1996,7 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
    const persistLine = (notes: readonly (string | { text: string })[]) =>
       notes.some((n) => {
          const text = typeof n === "string" ? n : n.text;
-         return (
-            sigilLineNames(text, "@", "persist") ||
-            sigilLineNames(text, "@", "preaggregate")
-         );
+         return sigilLineNames(text, "@", "persist");
       });
    return (
       declaresRoute(own, "materialize") ||
@@ -1967,10 +2007,15 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
    );
 }
 
-/** The notes inside `def`'s own text: its fields' and views'. */
+/**
+ * The notes inside `def`'s own text: its fields' and views', a block note
+ * as its opener and body (undented, which reading its route and words
+ * does not need).
+ */
 function innerNotesOf(file: ParsedFile, def: Definition): string[] {
    const inner: string[] = [];
    if (def.node.start && def.node.stop) {
+      let block: string | undefined;
       for (
          let i = def.node.start.tokenIndex;
          i <= def.node.stop.tokenIndex;
@@ -1978,8 +2023,20 @@ function innerNotesOf(file: ParsedFile, def: Definition): string[] {
       ) {
          const token = file.tokens[i];
          if (!token || (token.channel ?? 0) !== 0) continue;
-         if (file.symbol(token) !== "ANNOTATION") continue;
-         inner.push(token.text ?? "");
+         const symbol = file.symbol(token);
+         const text = token.text ?? "";
+         if (symbol === "ANNOTATION") inner.push(text);
+         else if (
+            symbol === "BLOCK_ANNOTATION_BEGIN" ||
+            symbol === "DOC_BLOCK_ANNOTATION_BEGIN"
+         ) {
+            block = text;
+         } else if (symbol === "BLOCK_ANNOTATION_TEXT" && block !== undefined) {
+            block += text;
+         } else if (symbol === "BLOCK_ANNOTATION_END" && block !== undefined) {
+            inner.push(block);
+            block = undefined;
+         }
       }
    }
    return inner;
@@ -1987,10 +2044,8 @@ function innerNotesOf(file: ParsedFile, def: Definition): string[] {
 
 /** The rollup a field inside `def` declares, as a finding names it. */
 function innerRollupOf(file: ParsedFile, def: Definition): string | undefined {
-   const inner = innerNotesOf(file, def);
-   if (declaresRoute(inner, "rollup")) return "#(rollup)";
-   return inner.some((text) => sigilLineNames(text, "@", "preaggregate"))
-      ? "#@ preaggregate"
+   return declaresRoute(innerNotesOf(file, def), "rollup")
+      ? "#(rollup)"
       : undefined;
 }
 
@@ -2126,7 +2181,7 @@ function compareDeclarations(
       const field = expectField && atBlock;
       expectField = false;
       const read = [...(field ? block : []), ...notes]
-         .filter((n) => /^#\(column\)/.test(n))
+         .filter((n) => routeOfNote(n) === "column")
          .map((n) => readColumnNote(n));
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
          continue;
@@ -2416,7 +2471,7 @@ function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
    /** The retired storage= declarations rewritten into extracts, by file and line. */
-   generated: ReadonlyMap<string, GeneratedFrom> = new Map(),
+   generated: ReadonlyMap<string, StorageRewritten> = new Map(),
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
@@ -2511,20 +2566,50 @@ function declarationsOf(
          const read = extractTag(file.file, def);
          if (!read) continue;
          const line = (def.node.start?.line ?? 1) - 1;
-         const finding = (code: string, message: string) =>
+         const finding = (
+            code: string,
+            message: string,
+            into?: ExtractFinding["into"],
+         ) =>
             findings.push({
                code,
                modelPath: file.file.modelPath,
                message,
                line,
+               ...(into ? { into } : {}),
             });
+         const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
+         /**
+          * A finding on the declaration about `message`, which starts with
+          * the key it is about: a hand-written one's at its definition,
+          * named `#(extract) on <q>`; a rewritten one's at the line of its
+          * note that writes that key, named as its author wrote it.
+          */
+         const declarationFinding = (
+            code: string,
+            q: string,
+            message: string,
+            /** The parsed `into=` target, once it has parsed. */
+            into?: ExtractFinding["into"],
+         ) => {
+            if (!rewrite) {
+               finding(code, `#(extract) on ${q}: ${message}`, into);
+               return;
+            }
+            const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
+            findings.push({
+               code,
+               modelPath: file.file.modelPath,
+               line: at,
+               message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+               ...(into ? { into } : {}),
+            });
+         };
          // A rollup inside a hand-written extract: one inside a rewritten
          // storage= declaration is refused alone (readerStored).
          const stored =
             read.stored ??
-            (generated.has(`${file.file.modelPath}\u0000${line}`)
-               ? undefined
-               : innerRollupOf(file.file, def));
+            (rewrite ? undefined : innerRollupOf(file.file, def));
          if (stored) {
             finding(
                "extract-and-stored",
@@ -2534,9 +2619,10 @@ function declarationsOf(
          }
          const target = targetOf(file.file, def);
          if ("notQuery" in target) {
-            finding(
+            declarationFinding(
                "extract-not-query",
-               `#(extract) on source ${def.name}: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
+               `source ${def.name}`,
+               `an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
             );
             continue;
          }
@@ -2547,12 +2633,14 @@ function declarationsOf(
                code: "extract-unparseable",
                modelPath: file.file.modelPath,
                line: problem.line ?? line,
-               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+               message: `${rewrite ? `${rewrite.authored} on ${q}` : `#(extract) on ${q}`}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
             });
          }
          // A payload that does not parse has no keys to check.
          if (read.problems.length > 0) continue;
-         const declared = readDeclaration(read.tag, q, finding);
+         const declared = readDeclaration(read.tag, (code, message) =>
+            declarationFinding(code, q, message),
+         );
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
          // file's, the package's. An inherited value that is not a window
@@ -2569,9 +2657,11 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!
          ) {
-            finding(
+            declarationFinding(
                "extract-invalid",
-               `#(extract) on ${q}: freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               q,
+               `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               { connection: declared.connection, table: declared.target },
             );
             continue;
          }
@@ -2672,9 +2762,7 @@ function declarationsOf(
                       def.name,
                    );
          }
-         const generatedFrom = generated.get(
-            `${file.file.modelPath}\u0000${line}`,
-         );
+         const generatedFrom = rewrite?.generatedFrom;
          const gateSource =
             target.kind === "view"
                ? sourceOf(def)
@@ -2871,10 +2959,10 @@ function declarationsOf(
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
-   // #@ persist or #@ preaggregate source that builds on, derives from or
-   // joins a definition reading an extract's target): an extract's refresh
-   // would not rebuild it, so it is refused alone (extract_reader_stored),
-   // decided from the text, before anything reads a catalog.
+   // #@ persist source that builds on, derives from or joins a definition
+   // reading an extract's target): an extract's refresh would not rebuild
+   // it, so it is refused alone (extract_reader_stored), decided from the
+   // text, before anything reads a catalog.
    const readerStored: ExtractReaderStored[] = [];
    const targetOfDef = new Map<string, ExtractDeclaration>();
    for (const d of declarations) {
@@ -3086,7 +3174,7 @@ function declarationsOf(
             modelPath: file.file.modelPath,
             sourceName: def.name,
             line: (def.node.start?.line ?? 1) - 1,
-            message: `${def.name} stores a table over ${read.reader}, which reads the extract into ${read.target.connection}.${read.target.target}: an extract's refresh would not rebuild it. Read ${read.reader} live, or store over the extract query's own source`,
+            message: `${def.name} stores a table over ${read.reader}, which reads the extract into ${read.target.connection}.${read.target.target}: an extract's refresh would not rebuild it. Query ${read.reader} itself, which is answered from the extract, or store over the extract query's own source`,
          });
       }
    }
@@ -3345,6 +3433,7 @@ function declarationsOf(
             code: "extract-target-duplicate",
             modelPath: d.modelPath,
             line: d.at.line,
+            into: { connection: d.connection, table: d.target },
             message: `${d.queryName} extracts into ${d.connection}.${d.target}, as ${declared
                .filter((o) => o !== d)
                .map((o) => `${o.queryName} (${o.modelPath})`)
@@ -3492,7 +3581,7 @@ function readExtractMergeKey(
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
 function readDeclaration(
    tag: Tag,
-   queryName: string,
+   /** A finding on it, its message starting with the key it is about. */
    finding: (code: string, message: string) => void,
 ):
    | Pick<
@@ -3502,31 +3591,25 @@ function readDeclaration(
         | "freshnessWindow"
         | "freshnessMax"
         | "incrementalBuild"
+        | "queryMetadata"
      >
    | undefined {
    let ok = true;
    const fail = (code: string, message: string) => {
       ok = false;
-      finding(code, `#(extract) on ${queryName}: ${message}`);
+      finding(code, message);
    };
-   for (const [k] of tag.entries()) {
-      if (!tag.has(k)) continue;
-      if (!EXTRACT_KEYS.has(k)) {
-         fail(
-            "extract-unknown-key",
-            `${k}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`,
-         );
-      }
-   }
-   const freshness = tag.tag("freshness");
-   for (const [k] of freshness?.entries() ?? []) {
-      if (!freshness?.has(k)) continue;
-      if (!EXTRACT_FRESHNESS_KEYS.has(k)) {
-         fail(
-            "extract-unknown-key",
-            `freshness.${k}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`,
-         );
-      }
+   for (const { path, group, under } of unreadRouteKeys(tag, "extract", {
+      countOldForms: true,
+   })) {
+      fail(
+         "extract-unknown-key",
+         under !== undefined
+            ? `${path}= is not read on #(extract): ${under}= takes one value, not keys of its own`
+            : group !== undefined
+              ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
+              : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`,
+      );
    }
    const into = tag.text("into");
    const parts = into?.split(".") ?? [];
@@ -3559,6 +3642,12 @@ function readDeclaration(
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
+   const metadata = writesPath(tag, "query_metadata")
+      ? readQueryMetadataGroup(routeGroup(tag, "query_metadata"))
+      : undefined;
+   if (metadata && "problem" in metadata) {
+      fail(metadata.code ?? "extract-invalid", metadata.problem);
+   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
@@ -3566,6 +3655,9 @@ function readDeclaration(
       ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
+      ...(metadata && "queryMetadata" in metadata
+         ? { queryMetadata: metadata.queryMetadata }
+         : {}),
    };
 }
 

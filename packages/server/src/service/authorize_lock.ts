@@ -39,8 +39,19 @@ export function decideLock(
    conditionExpr: unknown,
    givenNameOf: (givenId: string) => string | undefined,
    givens: Readonly<Record<string, GivenValue>>,
+   /**
+    * A term whose given this names counts as admitted without reading the
+    * caller's value. Discovery passes the plain givens, so it decides on the
+    * secure givens alone (`QueryGovernor.lockOutcome`).
+    */
+   assumeAdmitted?: (givenName: string) => boolean,
 ): LockOutcome {
-   const ctx: LockContext = { givenNameOf, givens, unresolvable: false };
+   const ctx: LockContext = {
+      givenNameOf,
+      givens,
+      assumeAdmitted,
+      unresolvable: false,
+   };
    try {
       if (admits(conditionExpr, ctx, 0)) return "admit";
    } catch {
@@ -66,6 +77,7 @@ export function decideLock(
 interface LockContext {
    givenNameOf: (givenId: string) => string | undefined;
    givens: Readonly<Record<string, GivenValue>>;
+   assumeAdmitted?: (givenName: string) => boolean;
    unresolvable: boolean;
 }
 
@@ -110,6 +122,7 @@ function admits(node: unknown, ctx: LockContext, depth: number): boolean {
             ctx.unresolvable = true;
             return false;
          }
+         if (assumed(pair.given, ctx)) return true;
          const value = resolve(pair.given, ctx);
          // `=` is the SCALAR operator: a list-typed given is `in`, refused at
          // load, so a list arriving here is a shape this must not guess at.
@@ -129,6 +142,7 @@ function admits(node: unknown, ctx: LockContext, depth: number): boolean {
             ctx.unresolvable = true;
             return false;
          }
+         if (assumed(given, ctx)) return true;
          const value = resolve(given, ctx);
          if (!Array.isArray(value)) {
             ctx.unresolvable = true;
@@ -164,6 +178,13 @@ function asStringLiteral(node: unknown): string | undefined {
    const n = node as { node?: unknown; literal?: unknown };
    if (n.node !== "stringLiteral") return undefined;
    return typeof n.literal === "string" ? n.literal : undefined;
+}
+
+/** Whether the caller's `assumeAdmitted` covers this given node. */
+function assumed(given: GivenNode, ctx: LockContext): boolean {
+   if (!ctx.assumeAdmitted || typeof given.id !== "string") return false;
+   const name = ctx.givenNameOf(given.id);
+   return name !== undefined && ctx.assumeAdmitted(name);
 }
 
 /**

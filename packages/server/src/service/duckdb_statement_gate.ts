@@ -35,6 +35,19 @@
  * destroy a result and one left open keeps its instance's file open. The
  * interrupt also aborts an explicit transaction open on that connection.
  *
+ * Stalls: a fetch of a stream's next rows that returns nothing for
+ * `duckdb.streamStallTimeoutMs` interrupts its statement and fails the stream
+ * with {@link DuckDBStreamStalledError}, a 503 to retry, once the fetch has
+ * ended, so the gate is released with no native call left on the connection.
+ * DuckDB 1.5.5 can spin forever in a streaming fetch (`BufferedData::
+ * ReplenishBuffer` waiting on a result collector it never unblocks), holding
+ * this gate. The interrupt ends that spin only in `SimpleBufferedData`, which
+ * reads the flag on every pass and ends the stream; a stream DuckDB serves
+ * through `BatchedBufferedData` (an order-preserving plan whose sources
+ * support a batch index, on an instance of more than one thread) never reads
+ * it, so a stall there still holds the gate until an upstream fix. At one
+ * thread, the default on a one-CPU host, every stream is simple.
+ *
  * Upstream fix: `@malloydata/db-duckdb` (malloydata/malloy) should serialize
  * statements per native connection, or hold the connection for a stream's life,
  * `runSQLStream` should throw on abort instead of returning quietly, and it
@@ -46,13 +59,16 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { DuckDBStreamStalledError } from "../errors";
 import { logger } from "../logger";
+import { settings } from "../settings";
 import {
    dbDuckDBConnectionMembersMatch,
    instanceIdOf,
    instanceOfHandle,
    isOnAbandonedDuckDBInstance,
 } from "./duckdb_hard_close";
+import { DUCKDB_FATAL_ERROR } from "./duckdb_fatal";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 import { gateRequested, nativeCall } from "./statement_timing";
 
@@ -111,6 +127,52 @@ async function drainResult(
    });
 }
 
+/**
+ * `chunks`' next chunk, unless its fetch returns nothing for
+ * `duckdb.streamStallTimeoutMs`: then `handle` is interrupted, which ends the
+ * fetch, and {@link DuckDBStreamStalledError} is thrown once it has ended.
+ */
+async function nextChunk<T>(
+   handle: NativeHandle,
+   chunks: AsyncIterator<T>,
+): Promise<IteratorResult<T>> {
+   const stallMs = settings.get("duckdb.streamStallTimeoutMs");
+   const fetching = chunks.next();
+   if (stallMs === 0) return fetching;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const stalled = new Promise<"stalled">((resolve) => {
+      timer = setTimeout(() => resolve("stalled"), stallMs);
+   });
+   try {
+      const step = await Promise.race([fetching, stalled]);
+      if (step !== "stalled") return step;
+   } finally {
+      clearTimeout(timer);
+   }
+   logger.warn(
+      "A DuckDB stream returned no rows in time; its statement is interrupted",
+      {
+         code: "duckdb_stream_stalled",
+         stallMs,
+         instance: instanceIdOf(instanceOfHandle(handle)),
+      },
+   );
+   handle.interrupt();
+   try {
+      await fetching;
+   } catch (error) {
+      // A fatal error stays itself, so the hard close sees it and its crash
+      // policy, not a retry, answers.
+      if (error instanceof Error && DUCKDB_FATAL_ERROR.test(error.message)) {
+         throw error;
+      }
+      throw new DuckDBStreamStalledError(stallMs, { cause: error });
+   }
+   // DuckDB ends an interrupted stream with an empty chunk, not an error; the
+   // drain reads what is left of its result.
+   throw new DuckDBStreamStalledError(stallMs);
+}
+
 /** db-duckdb's `runSQLStream`, whose early end drains its result. */
 async function* runSQLStreamDraining(
    this: Internals,
@@ -136,8 +198,11 @@ async function* runSQLStreamDraining(
    let ended = false;
    try {
       let index = 0;
-      for await (const chunk of result.yieldRowObjectJson()) {
-         for (const row of chunk) {
+      const chunks = result.yieldRowObjectJson()[Symbol.asyncIterator]();
+      for (;;) {
+         const step = await nextChunk(handle, chunks);
+         if (step.done) break;
+         for (const row of step.value) {
             if (
                (rowLimit !== undefined && index >= rowLimit) ||
                abortSignal?.aborted
@@ -150,8 +215,10 @@ async function* runSQLStreamDraining(
       }
       ended = true;
    } catch (error) {
-      // A failed native fetch (a fatal error among them) already closed its result; a JS-side throw leaves it to GC, and no drain runs on an instance whose death the hard close has not yet judged.
-      ended = true;
+      // A failed native fetch (a fatal error among them) already closed its result; a JS-side throw leaves it to GC, and no drain runs on an instance whose death the hard close has not yet judged. A stall whose fetch returned is drained.
+      ended = !(
+         error instanceof DuckDBStreamStalledError && error.cause === undefined
+      );
       throw error;
    } finally {
       if (!ended) await drainResult(handle, result);

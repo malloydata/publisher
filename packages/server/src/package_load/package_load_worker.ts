@@ -47,12 +47,11 @@ import {
    NOTEBOOK_FILE_SUFFIX,
    installRecordPath,
    normalizeModelPath,
-   PACKAGE_MANIFEST_NAME,
 } from "../constants";
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
 import { overlayKey } from "../service/overlay_key";
-import { PackageManifestError } from "../errors";
+import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
 import {
@@ -82,9 +81,10 @@ import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    queryBoundaryActive,
-   queryMetadataParseWarnings,
+   assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
+   readPackageManifest,
    resolvePackageScope,
 } from "../service/package_manifest";
 import {
@@ -107,6 +107,7 @@ import {
 } from "../utils";
 import {
    declaresExtract,
+   hasSyntaxError,
    extractTextDigest,
    unboundExtractMessage,
 } from "../service/extracts/extract_scan";
@@ -124,6 +125,7 @@ import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
 import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { authorSqlInventory } from "../service/author_sql_inventory";
+import { physicalTableReads } from "../service/physical_table_reads";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -667,17 +669,22 @@ function makeWorkerUrlReader(
             fileURLToPath(url),
          );
          if (modelPath === undefined) return contents;
+         // The text the load scanned, which alone its rewrite was made from.
+         const scanned =
+            !bound || bound.get(modelPath) === extractTextDigest(contents);
          // A declaration the load did not bind is never compiled, whatever
-         // way the compile reached its file.
-         if (
-            bound &&
-            declaresExtract(contents) &&
-            bound.get(modelPath) !== extractTextDigest(contents)
-         ) {
-            throw new Error(unboundExtractMessage(modelPath));
+         // way the compile reached its file: refused as a compile error,
+         // or, in text that does not parse, left to its own syntax errors.
+         if (!scanned && declaresExtract(contents)) {
+            if (hasSyntaxError(contents)) return contents;
+            throw new ModelCompilationError({
+               message: unboundExtractMessage(modelPath),
+            });
          }
          const rewritten = rewrites.get(modelPath);
-         if (rewritten === undefined) return contents;
+         // Text changed since the scan compiles as itself, never as the
+         // rewrite of the text it replaced.
+         if (rewritten === undefined || !scanned) return contents;
          originals.set(url.toString(), contents);
          return rewritten;
       },
@@ -888,23 +895,11 @@ async function readPackageMetadata(
    /** What the walk read that the source content sha covers; the sha itself waits for the compile. */
    walked?: Walked;
 }> {
-   const manifestPath = path.join(packagePath, PACKAGE_MANIFEST_NAME);
-   // Inside the package only, and one answer for any manifest that cannot be
-   // read (a link out of the package, a directory, no permission), naming
-   // nothing it holds or where it leads.
-   let contents: string;
-   try {
-      contents = await readPackageURL(packagePath, pathToFileURL(manifestPath));
-   } catch (error) {
-      // The package's own file it may not read keeps its errno for the
-      // operator; a refusal (a link out, to anything or nothing) says nothing.
-      if (!(error instanceof ImportOutsidePackageError)) throw error;
-      throw new PackageManifestError(
-         `${PACKAGE_MANIFEST_NAME} could not be read. It must be a readable ` +
-            `file inside the package.`,
-      );
-   }
-   let parsed: {
+   // A manifest that is not a readable JSON object is a PackageManifestError
+   // (424), not a bare SyntaxError the pool would report as a worker outage.
+   const read = await readPackageManifest(packagePath);
+   if (!("manifest" in read)) throw new PackageManifestError(read.message);
+   const parsed = read.manifest as {
       name?: string;
       description?: string;
       location?: unknown;
@@ -919,25 +914,6 @@ async function readPackageMetadata(
       skillSets?: unknown;
       workflows?: unknown;
    };
-   try {
-      parsed = JSON.parse(contents);
-   } catch {
-      // A PackageManifestError (424), not a bare SyntaxError the pool would
-      // report as a worker outage. The parser's message quotes the text, so
-      // it is not repeated.
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: it is not valid JSON. ` +
-            `The package is not served until the file parses. Fix: make it ` +
-            `valid JSON; a trailing comma or an unquoted key is the usual cause.`,
-      );
-   }
-   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: expected a JSON object, got ` +
-            `${Array.isArray(parsed) ? "an array" : parsed === null ? "null" : `a ${typeof parsed}`}. ` +
-            `Fix: { "name": "my-package" }.`,
-      );
-   }
    // Read before the compile, which answers the main thread's schema fetches
    // between awaits that a synchronous walk would stall.
    let workflowsRead: WorkflowsRead | undefined;
@@ -978,15 +954,12 @@ async function readPackageMetadata(
          modelPaths,
       ),
    });
+   // A value of the winning home that is not a string fails the load.
+   assertQueryMetadataStrings(queryMetadata.queryMetadata, queryMetadata.home);
    const manifestWarnings = [
       ...scope.warnings,
       ...queryMetadata.warnings,
       ...explores.warnings,
-      // Warn about what the WINNING home could not keep, which may be the root.
-      ...queryMetadataParseWarnings(
-         queryMetadata.queryMetadata,
-         queryMetadata.home,
-      ),
       // `retrieval` keys an earlier release read: the package loads, they do nothing.
       ...ignoredRetrievalWarnings(parsed.retrieval),
    ];
@@ -1302,6 +1275,7 @@ async function compileMalloyModel(
       governsAccess: governsAccess(modelDef),
       annotationFindings: [...modelAnnotationFindings(modelDef)],
       authorSql: authorSqlInventory(modelDef),
+      physicalTableReads: physicalTableReads(modelDef),
    };
 }
 
@@ -1583,9 +1557,10 @@ async function compileNotebookModel(
          checked && checked.warnings.length > 0 ? checked.warnings : undefined,
       governsAccess: modelDef ? governsAccess(modelDef) : undefined,
       annotationFindings: modelDef
-         ? [...modelAnnotationFindings(modelDef)]
+         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
 }
 
@@ -1799,6 +1774,7 @@ async function loadPackage(
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
       fileDigests,
+      notebookDigests: Object.fromEntries(files.notebookShas),
       ...(walked
          ? {
               sourceContentSha: servedContentSha(

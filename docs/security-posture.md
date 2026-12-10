@@ -123,6 +123,11 @@ authenticate end users.**
 
 Concretely:
 
+- **Operator diagnostics carry what end users should not see.** An extract finding's `detail`
+  (on `/status`, on a publish or reload refusal, in `loadErrors`) may hold the SQL sent to the
+  warehouse, its literals, physical table and schema names, and the warehouse's error; only
+  credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
+  operators at the gateway ([extracts](extracts.md#findings)).
 - **The API is unauthenticated.** REST on `:4000` and MCP on `:4040` have no authn or authz.
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
@@ -616,6 +621,24 @@ request that names an older version with `versionId` is answered under that vers
 until it is archived, and moving `latest` back rolls the rules back too. The MCP tools serve
 `latest` only. Archive a version whose rules must no longer apply
 ([package-versions.md](package-versions.md#limits-worth-knowing)).
+
+**8. The logs store, when on, is readable by anyone who can reach the server.** It is off by
+default. With `PUBLISHER_LOGS_ENABLED=true`, Publisher keeps its own events in
+`publisher_data/logs/logs.duckdb` and serves them through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). That includes every environment's callers, the
+queries they ran (with the gates a refused query failed), and each MCP tool call's arguments,
+which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, the
+values of a tool call's `givens` and filter parameters, and error messages are not stored. A
+literal written into Malloy text, such as `where: region = 'West'` in an `execute_query` query, is
+kept as written, and so is the rest. The
+environment has no gate of its own, and a path rule at a gateway does not cover it: the legacy
+`/api/v0/projects/logs` routes reach it too, and the one `/mcp` endpoint takes the environment as a
+tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may
+read every environment's activity, such as a server you run for yourself. To keep the history
+without serving it, leave the store off and send the events to a collector with
+`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
+the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
+drops tool arguments only.
 
 ## If isolation gets built
 

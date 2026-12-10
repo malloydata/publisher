@@ -83,6 +83,7 @@ all-noise. Retrieval cannot fail when there is nothing to find, and the proxy
 entities such a case attracts are expected rather than wrong.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json
@@ -177,9 +178,12 @@ def attempt_key(e: dict[str, Any]) -> tuple:
 
 
 # Which entity KINDS each search target type can return. Mirrors
-# `KINDS_BY_TARGET` in the server's get_context tool, and `test_kinds_by_target_
-# matches_the_server` pins it against that file, because this module stays
-# stdlib-only and cannot import TypeScript. Getting this wrong in either
+# `KINDS_BY_FIND_TARGET` in the server's retrieval/search/find.ts, and
+# `test_kinds_by_target_matches_the_server` pins it against that file, because
+# this module stays stdlib-only and cannot import TypeScript. That map, not the
+# one in get_context_request.ts, is what a default server answers with: value
+# search is on by default (retrieval/defaults.ts), and it answers a value
+# target with the dimension that holds the value. Getting this wrong in either
 # direction misattributes a miss: too narrow and the agent is blamed for not
 # asking when it did, too wide and a real never-asked reads as a retrieval
 # failure.
@@ -194,10 +198,59 @@ KINDS_BY_TARGET = {
     # A model-level named query is a pre-built analysis, which is what the
     # published shape says a `view` target is for.
     "view": {"view", "query"},
+    "query": {"query"},
     "join": {"join"},
-    # Publisher indexes no dimensional values, so this target selects nothing.
-    "dimensional_value": set(),
+    "dimensional_value": {"dimension"},
 }
+
+
+def target_hits(target: dict[str, Any], call: dict[str, Any]
+                ) -> tuple[list[tuple[str, float | None]], str]:
+    """The entities one search target returned in its call, best first, with
+    their relevance, and the rule used. The one attribution rule every scorer
+    reads, so an answer run and a replay credit a target alike.
+
+    `server` when any hit carries `matched_targets`: a hit of a kind this
+    target type can return whose attribution names this target's text, scored
+    by that match. A hit with no attribution on such a response is a source
+    card from a host that does not attribute cards, and goes to every target of
+    its kind. `kind` otherwise (a lexical run, or a target with no text): every
+    returned entity of a kind the target can return, which can only
+    over-credit. Attribution names the text, not the type, so the kind filter
+    keeps the same text sent as two types from sharing hits.
+    """
+    rs = call.get("rankedSummary") or {}
+    hits = [h for h in rs.get("hits") or []
+            if isinstance(h, dict) and h.get("entity_id")]
+    kinds = KINDS_BY_TARGET.get(
+        str(target.get("target_type") or "").lower(), set())
+    text = target.get("search_text")
+    of_kind = [h for h in hits if split_entity(h["entity_id"])[0] in kinds]
+    out: list[tuple[str, float | None]] = []
+    if text and any(isinstance(h.get("matched_targets"), list) for h in hits):
+        for h in of_kind:
+            mt = h.get("matched_targets")
+            if mt is None:
+                out.append((h["entity_id"], h.get("relevance")))
+                continue
+            scores = [m.get("relevance") for m in mt
+                      if isinstance(m, dict) and m.get("search_text") == text]
+            if scores:
+                known = [x for x in scores if isinstance(x, (int, float))]
+                out.append((h["entity_id"],
+                            max(known) if known else h.get("relevance")))
+        rule = "server"
+    elif hits:
+        out = [(h["entity_id"], h.get("relevance")) for h in of_kind]
+        rule = "kind"
+    else:
+        # A run recorded before `hits` carried only the ids.
+        out = [(e, None) for e in rs.get("entityIds") or []
+               if e and split_entity(e)[0] in kinds]
+        rule = "kind"
+    out.sort(key=lambda p: -p[1] if isinstance(p[1], (int, float))
+             else float("inf"))
+    return out, rule
 
 
 def retrieved(events: list[dict[str, Any]],
@@ -247,6 +300,17 @@ def retrieved(events: list[dict[str, Any]],
     return list(seen), calls, tokens, reachable
 
 
+def unmeasured_calls(events: list[dict[str, Any]], key: tuple) -> int:
+    """The attempt's get_context calls that succeeded and recorded no
+    `rankedSummary`: a spilled result that could not be read back, or a logged
+    call whose response no log held. What they delivered is unknown, which is
+    not the same as nothing. A FAILED call delivered nothing and is not one."""
+    return sum(1 for e in events
+               if e.get("kind") == "tool_call" and e.get("tool") == "get_context"
+               and attempt_key(e) == key and e.get("rankedSummary") is None
+               and not e.get("error"))
+
+
 def split_entity(eid: str) -> tuple[str, str, str]:
     parts = (eid or "").split(":")
     if len(parts) >= 3:
@@ -281,7 +345,8 @@ def groups(exp: dict[str, Any]) -> list[list[str]]:
 
 def attribute(recall: float | None, coverage: str, passed: bool | None,
               missing_kinds: set[str] | None = None,
-              asked_kinds: set[str] | None = None) -> tuple:
+              asked_kinds: set[str] | None = None,
+              unmeasured: bool = False) -> tuple:
     """Where to fix this outcome. Returns (component, owner, label, why).
 
     EVERY failure gets attributed. An earlier version returned nothing when
@@ -315,6 +380,15 @@ def attribute(recall: float | None, coverage: str, passed: bool | None,
                 return (*UNATTRIBUTED, "declined an unanswerable question")
             return (*REFUSAL,
                     "the model cannot answer this and the answerer did not decline")
+        if unmeasured:
+            if passed:
+                return (*UNATTRIBUTED,
+                        "correct; a get_context response was not recorded, so "
+                        "retrieval was not measured")
+            return (*NO_ENTITIES,
+                    "the answer was wrong and a get_context response was not "
+                    "recorded, so nothing here can say whether retrieval "
+                    "delivered. Diagnose the failure directly")
         if passed:
             return (*UNATTRIBUTED,
                     "correct; the case names no required entities, so retrieval "
@@ -436,10 +510,19 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
     # miss was a dimension the agent DID search for came back owned by
     # agent-skill, "no search asked for a join at all". That is the
     # charge-the-agent default this file exists to remove.
+    # A call whose response was not recorded may have delivered what is
+    # missing, so a short recall is unknown rather than short. A full one is
+    # still full: more calls can only add.
+    unmeasured = bool(unmeasured_calls(events, key)) and recall is not None
+    if unmeasured:
+        precision = None
+        if recall < 1.0:
+            recall, missing, noise = None, [], []
+    unmeasured = unmeasured and recall is None
     missing_kinds = {split_entity(e)[0] for g in req_groups
                      if not any(e in delivered for e in g) for e in g}
     component, owner, where_to_fix, why = attribute(
-        recall, coverage, passed, missing_kinds, asked)
+        recall, coverage, passed, missing_kinds, asked, unmeasured)
     return {
         "qid": case["qid"],
         "sample": key[1],
@@ -450,7 +533,11 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
         "failed": passed is False,
         "recall": recall,
         "precision": precision,
+        "retrieval_unmeasured": unmeasured,
         "n_required": len(req_groups),
+        # The needs search delivered, counted as `recall` counts them; None
+        # wherever recall is.
+        "n_found": None if recall is None else len(req_groups) - len(missing),
         "n_returned": len(got_set),
         # Precision reads everything outside `acceptable` as noise, so a set
         # that never authored one scores every legitimate extra as a miss. The
@@ -548,6 +635,9 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
         elif cov not in ("covered", MEASURED_OK):
             c["unmeasured"] += 1
             c["passed_unmeasured"] += passed
+        elif r.get("retrieval_unmeasured"):
+            c["unmeasured"] += 1
+            c["passed_unmeasured"] += passed
         elif r["recall"] is None:
             c["no entities named"] += 1
             c["passed_no_entities_named"] += passed
@@ -564,6 +654,109 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
             c["recall_scored"] += 1
             c["recall_short"] += r["recall"] < 1.0
     return c
+
+
+# The retrieval split: every scored answer in one of four groups, by whether
+# search found everything the answer needed (recall 1.0) and whether the answer
+# was right. It leads every quality report, before the pass rate, because the
+# groups have different owners. `missed_wrong` is a retrieval or documentation
+# gap the model owner can fix. `found_wrong` is the answerer's construction or
+# reading of what it had. `missed_right` was right without something the key
+# names: by luck, or because the key names more than the answer needs. The
+# history model (eval-loop/scripts/history_model.py) groups an answer by the
+# same codes in SQL. Unlike `cascade`, coverage does not gate it.
+SPLIT = {
+    "found_right": "search found everything, answer right",
+    "found_wrong": "search found everything, answer wrong",
+    "missed_right": "search missed something, answer right anyway",
+    "missed_wrong": "search missed something, answer wrong",
+}
+# Not one of the four: the key names no entity, or a get_context response was
+# not recorded (recall None), so whether search found everything is unknown.
+# Never counted as found.
+NOT_CHECKABLE = "not_checkable"
+# No verdict, or one the pass rate leaves out: outside the split altogether.
+NOT_SCORED = "not_scored"
+
+
+def split_code(recall: float | None, passed: bool | None) -> str:
+    """Which group one answer is in. `passed` is the caller's pass-rate
+    reading of the verdict (None when it is not scored), so the split adds up
+    to the pass rate printed beside it."""
+    if passed is None:
+        return NOT_SCORED
+    if recall is None:
+        return NOT_CHECKABLE
+    return ("found_" if recall >= 1.0 else "missed_") + ("right" if passed else "wrong")
+
+
+def split_counts(rows) -> dict[str, Any]:
+    """Each group's count over (recall, passed) rows, with `checked` (the
+    four together), `found` (the first two) and `mean_recall`: over the
+    checked answers, the share of the needed entities search delivered. A
+    row may carry two more items, the needs search found and the needs the
+    key names (score_case's n_found, n_required); then `entities_found` and
+    `entities_needed` pool them over the checked answers, the headline share."""
+    out: dict[str, Any] = {k: 0 for k in (*SPLIT, NOT_CHECKABLE, NOT_SCORED)}
+    recalls = []
+    found = needed = 0
+    counted = True
+    for row in rows:
+        recall, passed = row[0], row[1]
+        code = split_code(recall, passed)
+        out[code] += 1
+        if code in SPLIT:
+            recalls.append(recall)
+            if len(row) >= 4 and row[3]:
+                found += row[2] or 0
+                needed += row[3]
+            else:
+                counted = False
+    out["checked"] = sum(out[k] for k in SPLIT)
+    out["found"] = out["found_right"] + out["found_wrong"]
+    out["mean_recall"] = round(sum(recalls) / len(recalls), 4) if recalls else None
+    if counted and needed:
+        out["entities_found"], out["entities_needed"] = found, needed
+    return out
+
+
+def split_line(c: dict[str, Any], noun: str = "question") -> str:
+    """The split in plain words, retrieval first: the sentence a quality
+    report leads with, before its pass rate. The history app's searchLine
+    (words.js) says the same."""
+    def n(k: int) -> str:
+        return f"{k} {noun}" + ("" if k == 1 else "s")
+
+    def were(k: int) -> str:
+        return "was" if k == 1 else "were"
+
+    def pct(x: float) -> str:
+        # Half up, as the history app's pct() rounds, so the two say the same number.
+        return f"{int(100 * x + 0.5)}%"
+    unknown = c.get(NOT_CHECKABLE) or 0
+    if not c.get("checked"):
+        return ("Search was not checked: " + (
+            f"for the {n(unknown)} scored, the key names no entity or no search response was recorded."
+            if unknown else "no answer was scored."))
+    missed = c["missed_right"] + c["missed_wrong"]
+    if c.get("entities_needed"):
+        line = (f"Search found {pct(c['entities_found'] / c['entities_needed'])} of the entities the "
+                f"answers needed ({c['entities_found']} of {c['entities_needed']}, over {n(c['checked'])}).")
+    elif c.get("mean_recall") is not None:
+        # A split stored before the counts were: the mean of each answer's share.
+        line = (f"Search found {pct(c['mean_recall'])} of the entities each answer needed, on average "
+                f"over {n(c['checked'])}.")
+    else:
+        line = f"Search was checked for {n(c['checked'])}."
+    line += (f" It found every one for {n(c['found'])}; {c['found_right']} of those "
+             f"{were(c['found_right'])} answered right.")
+    if missed:
+        line += (f" For the other {missed} it missed something; "
+                 f"{c['missed_right']} of those {were(c['missed_right'])} right anyway.")
+    if unknown:
+        line += (f" {n(unknown)} could not be checked: the key names no entity, "
+                 f"or a search response was not recorded.")
+    return line
 
 
 def load(events_path, cases_path) -> tuple[dict, dict]:
@@ -648,6 +841,10 @@ def main(argv: list[str] | None = None) -> int:
               f"{s['retrieval_scored']} (every required entity returned); "
               f"mean recall {meanpct(s['mean_recall'])}, "
               f"mean precision {meanpct(s['mean_precision'])}")
+        if s.get("mean_precision") is not None and not s.get("cases_with_acceptable"):
+            print("  ! precision is not meaningful for this set: no case authored `acceptable`, so "
+                  "every entity beyond the required ones counted as noise, and a low figure is not "
+                  "a finding")
     if s["failures_by_where_to_fix"]:
         print("where to fix: " + ", ".join(
             f"{k} {v}" for k, v in sorted(s["failures_by_where_to_fix"].items())))

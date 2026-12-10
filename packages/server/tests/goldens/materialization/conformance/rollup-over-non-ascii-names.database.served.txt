@@ -6,9 +6,9 @@
 import { bestellungen__rollup______83ff97ff__built is bestellungen__rollup______83ff97ff } from "m.malloy.preaggregate.malloy"
 source: bestellungen__rollup______83ff97ff__served is bestellungen__rollup______83ff97ff__built extend {
   measure:
-    #@ preaggregate grain="地域"
+    #(rollup) grain=["地域"]
     summe is summe__partial.sum()
-    #@ preaggregate grain="地域"
+    #(rollup) grain=["地域"]
     `件数` is `件数__partial`.sum()
 }
 source: bestellungen is bestellungen__rollup______83ff97ff__served include { internal: summe__partial, `件数__partial` public: * }
@@ -32,9 +32,9 @@ import "raw.malloy"
 
 source: bestellungen is orders_raw extend {
   dimension: 地域 is region
-  #@ preaggregate grain="地域"
+  #(rollup) grain=["地域"]
   measure: summe is amount.sum()
-  #@ preaggregate grain="地域"
+  #(rollup) grain=["地域"]
   measure: 件数 is count()
 }
 

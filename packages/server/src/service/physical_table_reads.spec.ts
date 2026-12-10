@@ -10,13 +10,19 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, Runtime } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { writePackageFiles } from "../test_helpers/temp_package";
+import {
+   loadTempPackage,
+   writePackageFiles,
+} from "../test_helpers/temp_package";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
+import type { Model } from "./model";
+import type { Package } from "./package";
+import * as readsModule from "./physical_table_reads";
 import {
    isPublisherTableName,
    physicalTableReadMessage,
@@ -28,9 +34,17 @@ const EXTRACT = "orders__x0123456789abcdef__g3";
 
 let connection: DuckDBConnection;
 let runtime: Runtime;
+let workingDirectory: string;
 
 beforeAll(async () => {
-   connection = new DuckDBConnection("wh", ":memory:");
+   // db-duckdb shares one `:memory:` instance per working directory across
+   // the process, so a directory of this file's own keeps its tables apart.
+   workingDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "physical-wh-"));
+   connection = new DuckDBConnection({
+      name: "wh",
+      databasePath: ":memory:",
+      workingDirectory,
+   });
    for (const table of [STORED, EXTRACT, "orders"]) {
       await connection.runSQL(`CREATE TABLE ${table} AS SELECT 1 AS n`);
    }
@@ -42,6 +56,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
    await connection?.close();
+   await fs.rm(workingDirectory, { recursive: true, force: true });
 });
 
 async function readsOf(text: string) {
@@ -141,4 +156,90 @@ source: plain is wh.table('orders') extend {
          await fs.rm(root, { recursive: true, force: true });
       }
    });
+});
+
+/** The package's physical-table-read-by-name warnings. */
+function readWarnings(pkg: Package) {
+   return pkg
+      .getPackageMetadata()
+      .warnings?.filter((w) => w.code === "physical-table-read-by-name");
+}
+
+/** The package's models, by path. */
+function modelsOf(pkg: Package): Map<string, Model> {
+   return (pkg as unknown as { models: Map<string, Model> }).models;
+}
+
+/**
+ * The warnings as the main thread made them before the load worker found the
+ * reads: each model's reads walked from its own IR on this thread.
+ */
+function mainThreadWarnings(pkg: Package) {
+   for (const model of modelsOf(pkg).values()) {
+      (model as unknown as { physicalReads?: unknown }).physicalReads =
+         readsModule.physicalTableReads(model.getModelDef() ?? {});
+   }
+   return readWarnings(pkg);
+}
+
+describe("the load worker's physical table reads", () => {
+   const SQL_FUNCTIONS = "##! experimental.sql_functions\n";
+   const withStored = `duckdb.sql("""WITH ${STORED} AS (SELECT 1 AS n) SELECT n FROM ${STORED}""")`;
+   const withExtract = `dimension: other is sql_number("(SELECT 1 AS ${EXTRACT})")`;
+   // Each package's files, and its warnings' [model, subject]: a read an
+   // imported model makes is reported once, on the first model to make it.
+   const PACKAGES: [string, Record<string, string>, string[][]][] = [
+      [
+         "Publisher's physical names",
+         {
+            "a.malloy": `${SQL_FUNCTIONS}source: s is ${withStored} extend {\n  ${withExtract}\n}\n`,
+         },
+         [
+            ["a.malloy", STORED],
+            ["a.malloy", EXTRACT],
+         ],
+      ],
+      [
+         "an author's names only",
+         { "a.malloy": `source: s is duckdb.sql("SELECT 1 AS orders__p12")\n` },
+         [],
+      ],
+      [
+         "an imported model",
+         {
+            "b.malloy": `source: base is ${withStored}\n`,
+            "a.malloy": `${SQL_FUNCTIONS}import "b.malloy"\nsource: s is base extend {\n  ${withExtract}\n}\n`,
+         },
+         [
+            ["a.malloy", STORED],
+            ["a.malloy", EXTRACT],
+         ],
+      ],
+   ];
+
+   it.each(PACKAGES)(
+      "%s: the same warnings as the main thread's walk, which a load and a reload never make",
+      async (_name, files, expected) => {
+         const spy = spyOn(readsModule, "physicalTableReads");
+         const loaded = await loadTempPackage(files);
+         try {
+            const fromWorker = readWarnings(loaded.pkg);
+            await loaded.pkg.reloadAllModels({});
+            const afterReload = readWarnings(loaded.pkg);
+            expect(spy).not.toHaveBeenCalled();
+            spy.mockRestore();
+            const fromMain = mainThreadWarnings(loaded.pkg);
+            expect(fromWorker).toEqual(fromMain);
+            expect(afterReload).toEqual(fromMain);
+            expect(JSON.stringify(fromWorker)).toBe(JSON.stringify(fromMain));
+            expect((fromMain ?? []).map((w) => [w.model, w.subject])).toEqual(
+               expected,
+            );
+         } finally {
+            spy.mockRestore();
+            await loaded.cleanup();
+         }
+      },
+      60_000,
+   );
 });

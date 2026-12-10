@@ -143,6 +143,9 @@ export function snowflakeExecutorOf(connection: Connection): {
    return { executor, pool, init };
 }
 
+/** Errors that ended a statement because its own time ran out. */
+const timedOutStatements = new WeakSet<object>();
+
 /** `sql` run on `conn` as exactly one statement, cancelled after `timeoutMs`. */
 export function executeOne(
    conn: SdkConnection,
@@ -159,6 +162,7 @@ export function executeOne(
          id?: ReturnType<typeof setTimeout>;
          backstop?: ReturnType<typeof setTimeout>;
          done?: true;
+         cancelling?: true;
       } = {};
       const statement = conn.execute({
          sqlText: sql,
@@ -171,6 +175,9 @@ export function executeOne(
             clearTimeout(timer.id);
             clearTimeout(timer.backstop);
             if (err) {
+               if (timer.cancelling && typeof err === "object") {
+                  timedOutStatements.add(err);
+               }
                reject(err);
                return;
             }
@@ -192,6 +199,7 @@ export function executeOne(
       if (!timer.done) {
          timer.id = setTimeout(
             () => {
+               timer.cancelling = true;
                statement.cancel();
                // A cancel Snowflake never confirms still ends the statement
                // here, so the session is destroyed rather than held.
@@ -242,14 +250,32 @@ export async function withSnowflakeSession<T>(
          ),
       );
       const result = await run({
-         query: (sql, binds, timeoutMs, describeOnly) =>
-            executeOne(
-               conn as SdkConnection,
-               sql,
-               binds,
-               timeoutMs,
-               describeOnly,
-            ),
+         query: async (sql, binds, timeoutMs, describeOnly) => {
+            // A statement given the whole of what the deadline had left is
+            // cancelled at the deadline, and its cancel can reach here a
+            // tick before the deadline's own timer does. Either way the
+            // describe ran out of time, so it answers that, not the cancel.
+            const wholeDeadline = timeoutMs >= deadline.remaining();
+            try {
+               return await executeOne(
+                  conn as SdkConnection,
+                  sql,
+                  binds,
+                  timeoutMs,
+                  describeOnly,
+               );
+            } catch (err) {
+               if (
+                  wholeDeadline &&
+                  typeof err === "object" &&
+                  err !== null &&
+                  timedOutStatements.has(err)
+               ) {
+                  throw new DescribeTimeoutError("the describe", deadline.ms);
+               }
+               throw err;
+            }
+         },
       });
       // A describe that finished only past its deadline throws too, so
       // the pool destroys the session rather than handing it out again.

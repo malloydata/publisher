@@ -10,7 +10,7 @@
  * - `GET …/status` reads the package's serving state without loading it.
  * - With `PUBLISHER_PACKAGE_INLINE_FIELDS=off` a package response carries only
  *   the package's own fields, and its `GET /status` entry only what a reconcile
- *   reads. With it on (the default) the moved fields are still inline.
+ *   reads; that is the default. With it on the moved fields are still inline.
  * - A package whose `#(index)` or required `#(filter)` an index cannot honor
  *   loads, with a coded warning the compile dry run reports too.
  */
@@ -65,7 +65,7 @@ const MOVED = [
    "classification",
    "status",
    "loaded",
-   "archiveStatus",
+   "archived",
    "servedRevision",
    "sourceContentSha",
    "manifestBindingStatus",
@@ -87,7 +87,7 @@ const STATUS_ENTRY_FIELDS = new Set([
    "versionId",
    "latestVersion",
    "loaded",
-   "archiveStatus",
+   "archived",
    "status",
    "manifestBindingStatus",
    "boundManifestUri",
@@ -320,8 +320,8 @@ source: shown is ${ROWS} extend {
       expect(shapes).toMatchSnapshot();
    }, 60_000);
 
-   it("with inline fields off, the package carries only its own fields and the /status entry only what a reconcile reads", async () => {
-      inline("off");
+   it("with inline fields off (the default), the package carries only its own fields and the /status entry only what a reconcile reads", async () => {
+      inline(undefined);
       const { status, json } = await get(pkgUrl("shop"));
       expect(status).toBe(200);
       const pkg = json as ApiPackage;
@@ -342,8 +342,8 @@ source: shown is ${ROWS} extend {
       }
    }, 60_000);
 
-   it("with inline fields on (the default), the moved fields are still on the package and its /status entry", async () => {
-      inline(undefined);
+   it("with inline fields on, the moved fields are still on the package and its /status entry", async () => {
+      inline("on");
       const entry = await statusEntry("shop");
       expect(entry.servedRevision).toBeString();
       expect(entry.sourceContentSha).toBeString();
@@ -378,7 +378,7 @@ source: shown is ${ROWS} extend {
       const summary = (await get(pkgUrl("labeled", "/classification"))).json;
       expect((summary.sources as unknown[]).length).toBeGreaterThan(0);
 
-      inline(undefined);
+      inline("on");
       expect((await get(pkgUrl("labeled"))).json.classification).toEqual(
          summary,
       );

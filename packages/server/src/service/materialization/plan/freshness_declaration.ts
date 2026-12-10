@@ -6,8 +6,7 @@
  * `freshness.fallback=` as on `#@ persist` and `#(materialize)`, where a key
  * outside the group or a value the publisher cannot read is a malformed
  * declaration, which fails the publish and the load (the load-vs-refused
- * policy). Read by both rollup spellings, `#(rollup)` and
- * `#@ preaggregate`.
+ * policy). Read by `#(rollup)`.
  *
  * Pure.
  */
@@ -20,6 +19,7 @@ import {
    type FreshnessFallback,
 } from "../domain/freshness";
 import type { RouteTag } from "./declaration";
+import { routeGroup } from "../../annotation_reader";
 
 /** What a `freshness` group declares, or why it cannot be read. */
 type FreshnessGroupRead =
@@ -28,8 +28,7 @@ type FreshnessGroupRead =
    | { invalid: string };
 
 /**
- * The `freshness` group at `path` (`["freshness"]`, or
- * `["preaggregate", "freshness"]` for the nested form): nothing when it is
+ * The `freshness` group at `path` (`["freshness"]`): nothing when it is
  * not written; its unknown keys; or why a value is unusable (a window that is
  * not a whole number greater than zero and one unit of `s`, `m`, `h`, `d`,
  * `w`, a fallback
@@ -39,10 +38,14 @@ export function readFreshnessGroup(
    tag: RouteTag,
    path: readonly string[],
 ): FreshnessGroupRead {
-   if (!tag.has(...path)) return {};
-   const group = tag.tag(...path);
-   const keys = [...(group?.entries() ?? [])].map(([key]) => key);
+   const written = [...(routeGroup(tag, ...path)?.entries() ?? [])].map(
+      ([k]) => k,
+   );
+   // Each key by its full path: a deleted key is not one, and a key written
+   // into a deleted group is (writesPath in annotation_reader.ts).
+   const keys = written.filter((key) => tag.has(...path, key));
    if (keys.length === 0) {
+      if (!tag.has(...path) || written.length > 0) return {};
       return {
          invalid:
             '`freshness` takes properties, as freshness.window="24h" or freshness.fallback="live"',

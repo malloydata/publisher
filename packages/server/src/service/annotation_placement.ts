@@ -19,20 +19,33 @@
  * check reports, so a note gets one finding: see {@link OWN_PLACEMENT_CHECKS}
  * and {@link OWN_PARSE_CHECKS}. A reserved route is read by nothing yet, and
  * is never checked.
+ *
+ * A route deprecated as a whole (`replacedBy`) also gets one finding per note
+ * where it attaches, with its rewrite ({@link deprecatedRouteFinding}),
+ * warning or failing by its `deprecation`. A route whose `enforcement` is
+ * `"warn"` has every other malformed finding on it warn instead of failing
+ * the load ({@link enforced}).
  */
 
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
+   AGENT_HIDDEN_ROUTE,
+   deprecatedRouteCode,
    EVERY_PLACEMENT,
+   GIVEN_CONTROL_UNKNOWN_KEY_CODE,
+   marksAgentHidden,
+   nearestKey,
+   ownedTagsAt,
+   ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    payloadsOnRoute,
    publisherRouteOf,
    routeCodeWord,
    routeSpelling,
    attachesToOf,
-   sigilLineNames,
    type AnnotationFinding,
    type Placement,
+   routeGroup,
 } from "./annotation_reader";
 import { hasEnvReference, parseBounded } from "./motly";
 
@@ -67,8 +80,6 @@ export interface NoteStatement {
 interface OwnCheck<T> {
    /** What it refuses. */
    covers: T;
-   /** The notes it reads, when not every note on the route. */
-   reads?: (text: string) => boolean;
    /** It reads a source's own fields only, never those inside a join. */
    topLevel?: true;
    /** What it reports, as the reference page names it. */
@@ -94,18 +105,7 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
          "the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`)",
       topLevel: true,
    },
-   "@": {
-      covers: ["source", "dimension", "view", "join"],
-      reads: (text) => sigilLineNames(text, "@", "preaggregate"),
-      reports: "`rollup-not-a-measure` for a `#@ preaggregate` line",
-      topLevel: true,
-   },
    rollup: {
-      covers: ["source", "dimension", "view", "join"],
-      reports: "`rollup-not-a-measure`",
-      topLevel: true,
-   },
-   preaggregate: {
       covers: ["source", "dimension", "view", "join"],
       reports: "`rollup-not-a-measure`",
       topLevel: true,
@@ -113,6 +113,19 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
    extract: {
       covers: ["model", "given", "dimension", "measure", "join"],
       reports: "`extract-invalid`",
+   },
+   filter: {
+      covers: [
+         "model",
+         "query",
+         "given",
+         "dimension",
+         "measure",
+         "view",
+         "join",
+      ],
+      reports:
+         "`filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is",
    },
 };
 
@@ -126,14 +139,18 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    "@": { covers: true, reports: "`persist-unparseable`" },
    materialize: { covers: true, reports: "`materialize-unparseable`" },
    rollup: { covers: true, reports: "`rollup-unparseable`" },
-   preaggregate: { covers: true, reports: "`rollup-unparseable`" },
    extract: { covers: true, reports: "`extract-unparseable`" },
    column: { covers: true, reports: "`column-unparseable`" },
    index: {
       covers: true,
       reports: "`index-unparseable`, or `index-invalid` for a value list",
    },
-   index_values: { covers: true, reports: "`index-invalid`" },
+   index_values: { covers: true, reports: "`index-values-retired`" },
+   filter: {
+      covers: true,
+      reports:
+         "`filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
+   },
 };
 
 /** A misplaced note's code: `secure-invalid`. */
@@ -171,8 +188,136 @@ function ownedRoute(text: string) {
    const route = publisherRouteOf(text.trimStart());
    if (route === undefined || route === "" || route === "!") return undefined;
    const spec = PUBLISHER_ROUTES[route];
-   if (!spec || spec.reserved) return undefined;
+   // A retired route has one finding, its own.
+   if (!spec || spec.reserved || spec.deprecation === "fail") return undefined;
    return { route, spec };
+}
+
+/**
+ * The deprecated route (`replacedBy`) a note is on: `#(agent-hidden)` in
+ * every spelling {@link marksAgentHidden} names, any other on its route.
+ */
+export function deprecatedRouteOf(text: string): string | undefined {
+   const route = publisherRouteOf(text.trimStart());
+   if (route !== undefined && PUBLISHER_ROUTES[route]?.replacedBy !== undefined)
+      return route;
+   return marksAgentHidden(text) &&
+      PUBLISHER_ROUTES[AGENT_HIDDEN_ROUTE]?.replacedBy !== undefined
+      ? AGENT_HIDDEN_ROUTE
+      : undefined;
+}
+
+/**
+ * The `agent-hidden-invalid` finding for an agent-hidden mark written where
+ * it does not attach (a field, a query's output), in a spelling the
+ * placement check does not see: a legacy one (`# agent-hidden`), or any
+ * spelling on an output field. A `#(agent-hidden)` on a declared field is the
+ * placement check's. Warns: the route's enforcement is `"warn"`.
+ */
+export function agentHiddenPlacementFinding(
+   note: PlacedNote & { output?: true },
+   placement: Placement | undefined,
+): AnnotationFinding | undefined {
+   const spec = PUBLISHER_ROUTES[AGENT_HIDDEN_ROUTE];
+   if (!spec || placement === undefined) return undefined;
+   if (spec.attachesTo.includes(placement)) return undefined;
+   const canonical =
+      publisherRouteOf(note.text.trimStart()) === AGENT_HIDDEN_ROUTE;
+   if (canonical && !note.output) return undefined;
+   const shownLine = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+   return {
+      route: AGENT_HIDDEN_ROUTE,
+      outcome: "malformed",
+      code: invalidCode(AGENT_HIDDEN_ROUTE),
+      message:
+         `\`${shownLine}\` is misplaced: it is on ` +
+         `${PLACEMENT_WORDS[placement]}, and it has no effect anywhere`,
+      rewrite: "remove it",
+      ...whereOf(note),
+   };
+}
+
+/**
+ * The finding for a note on a route deprecated as a whole, with its
+ * rewrite, or undefined for a note on no such route. Malformed, so it fails
+ * the load unless the route's `deprecation` is `"warn"`.
+ */
+export function deprecatedRouteFinding(
+   note: PlacedNote,
+): AnnotationFinding | undefined {
+   const route = deprecatedRouteOf(note.text);
+   if (route === undefined) return undefined;
+   // A retired route's note fails wherever it is written. A deprecated one
+   // is reported where it attaches, where it is read; anywhere else, nothing
+   // reads it, and that is the placement check's finding.
+   const retired = PUBLISHER_ROUTES[route]?.deprecation === "fail";
+   if (
+      !retired &&
+      note.placement !== undefined &&
+      !PUBLISHER_ROUTES[route]?.attachesTo.includes(note.placement)
+   ) {
+      return undefined;
+   }
+   const shownLine = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+   const spec = PUBLISHER_ROUTES[route];
+   const warns = spec?.deprecation === "warn";
+   return {
+      route,
+      outcome: warns ? "deprecated" : "malformed",
+      code: deprecatedRouteCode(route),
+      message: !warns
+         ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
+         : spec?.ignored
+           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and a later release fails the load on it`
+           : `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``,
+      rewrite: aliasRewrite(note, route) ?? spec?.replacedBy ?? "remove it",
+      ...whereOf(note),
+   };
+}
+
+/**
+ * The exact rewrite of a note on a deprecated alias: where the route it
+ * aliases attaches, its first line with that route spelled in place (`##(text)
+ * "…"` to `##(markdown) "…"`); anywhere else, where that route is not read
+ * either, removing it.
+ */
+function aliasRewrite(note: PlacedNote, route: string): string | undefined {
+   const target = PUBLISHER_ROUTES[route]?.aliasOf;
+   if (target === undefined) return undefined;
+   const attaches = PUBLISHER_ROUTES[target]?.attachesTo ?? [];
+   if (note.placement !== undefined && !attaches.includes(note.placement)) {
+      return `remove it (${target === "markdown" ? "prose" : "it"} belongs on ${listed(attaches)}, as \`${routeSpelling(target)}\`)`;
+   }
+   const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+   const at = line.indexOf(route);
+   if (at < 0) return undefined;
+   return `write \`${line.slice(0, at)}${target}${line.slice(at + route.length)}\``;
+}
+
+/**
+ * `findings` with each malformed one on a route whose `enforcement` is
+ * `"warn"` made a warning: still reported, with its code and rewrite, and the
+ * package loads.
+ */
+export function enforced(
+   findings: readonly AnnotationFinding[],
+): AnnotationFinding[] {
+   return findings.map((finding) =>
+      finding.outcome === "malformed" &&
+      PUBLISHER_ROUTES[finding.route]?.enforcement === "warn" &&
+      // A retired route fails by its own switch, `deprecation`.
+      finding.code !== deprecatedRouteCode(finding.route)
+         ? { ...finding, outcome: "deprecated" }
+         : finding,
+   );
+}
+
+/** Every code {@link deprecatedRouteFinding} can write. */
+export function deprecatedRouteCodes(): string[] {
+   return Object.entries(PUBLISHER_ROUTES)
+      .filter(([, spec]) => spec.replacedBy !== undefined)
+      .map(([route]) => deprecatedRouteCode(route))
+      .sort();
 }
 
 /** How the note spells its route: `##(secure)` on the model, `#(secure)` elsewhere. */
@@ -199,7 +344,6 @@ function ownCheckCovers(route: string, note: PlacedNote): boolean {
       own !== undefined &&
       note.placement !== undefined &&
       own.covers.includes(note.placement) &&
-      (own.reads?.(note.text) ?? true) &&
       !(own.topLevel && note.nested)
    );
 }
@@ -327,9 +471,15 @@ export function unparseableRouteFindings(
 /** Every `<route>-invalid` code {@link misplacedRouteFindings} can write. */
 export function placementCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) => {
-      if (spec.reserved || route === "" || route === "!") return [];
+      if (
+         spec.reserved ||
+         spec.deprecation === "fail" ||
+         route === "" ||
+         route === "!"
+      )
+         return [];
       const own = OWN_PLACEMENT_CHECKS[route];
-      const ownCheck = own && !own.reads ? own.covers : [];
+      const ownCheck = own?.covers ?? [];
       const reported = EVERY_PLACEMENT.filter(
          (p) => !spec.attachesTo.includes(p) && !ownCheck.includes(p),
       );
@@ -341,7 +491,13 @@ export function placementCodes(): string[] {
 /** Whether {@link statementRouteFindings} checks notes on `route`. */
 export function checksStatementNotes(route: string): boolean {
    const spec = PUBLISHER_ROUTES[route];
-   return spec !== undefined && !spec.reserved && route !== "" && route !== "!";
+   return (
+      spec !== undefined &&
+      !spec.reserved &&
+      spec.deprecation !== "fail" &&
+      route !== "" &&
+      route !== "!"
+   );
 }
 
 /**
@@ -368,3 +524,105 @@ export function parseCodes(): string[] {
    );
    return [...new Set(codes)].sort();
 }
+
+/**
+ * An unknown-key finding for each key a note on the `#` route sets on a tag
+ * Publisher owns where the note sits (`OwnedTag`): a key of `# drill { … }`
+ * on a field other than `to` and `given`, and on a given, any top-level key
+ * that is not a control's. A deletion (`-key`) of a key the tag reads is
+ * fine; of any other, it is reported as that key is. Malloy's own render
+ * tags are never checked. A note
+ * that does not parse is Malloy's compile warning, and one that reads the
+ * environment is dropped with its own warning; neither is checked here.
+ */
+export function ownedTagFindings(
+   notes: Iterable<PlacedNote & { output?: true }>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   for (const note of notes) {
+      // An output field's tag is a field's to its renderer.
+      const placement =
+         note.placement ?? (note.output ? "dimension" : undefined);
+      if (placement === undefined) continue;
+      const text = note.text.trimStart();
+      if (publisherRouteOf(text) !== "" || hasEnvReference(text)) continue;
+      const [payload = ""] = payloadsOnRoute([text], "");
+      const { tag, messages } = parseBounded([`# ${payload}`]);
+      if (!tag || messages.length > 0) continue;
+      const owned = ownedTagsAt(placement);
+      const finding = (
+         code: string,
+         enforcement: "warn" | "fail",
+         message: string,
+         rewrite: string,
+      ): AnnotationFinding => ({
+         route: "",
+         outcome: enforcement === "warn" ? "deprecated" : "malformed",
+         code,
+         message,
+         rewrite,
+         ...whereOf(note),
+      });
+      if (placement === "given") {
+         const controls = new Set(owned.map(([name]) => name));
+         for (const [key] of tag.entries()) {
+            if (controls.has(key)) continue;
+            const near = nearestKey(key, controls);
+            findings.push(
+               finding(
+                  GIVEN_CONTROL_UNKNOWN_KEY_CODE,
+                  "warn",
+                  `\`${key}=\` is not a key a given's \`#\` tag reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+                  `remove it: a given reads ${[...controls]
+                     .sort()
+                     // malloy-text: key names shown in a finding's message, never compiled
+                     .map((c) => `\`${c}\``)
+                     .join(", ")}`,
+               ),
+            );
+         }
+      }
+      for (const [name, spec] of owned) {
+         const keys = spec.keys;
+         const properties = routeGroup(tag, name);
+         if (!keys || spec.ownKeyCheck || !properties) continue;
+         for (const [key] of properties.entries()) {
+            if (keys.has(key)) continue;
+            if (
+               spec.reportedElsewhere &&
+               Object.hasOwn(spec.reportedElsewhere, key)
+            )
+               continue;
+            const near = nearestKey(key, keys);
+            const hint =
+               spec.hints && Object.hasOwn(spec.hints, key)
+                  ? spec.hints[key]
+                  : undefined;
+            findings.push(
+               finding(
+                  ownedTagUnknownKeyCode(name),
+                  spec.enforcement,
+                  `\`${name}.${key}=\` is not a key \`# ${name}\` reads, so it does nothing${near ? ` (did you mean \`${name}.${near}=\`?)` : ""}`,
+                  hint ??
+                     `remove it: \`# ${name}\` reads ${[...keys]
+                        .sort()
+                        // malloy-text: key names shown in a finding's message, never compiled
+                        .map((k) => `\`${k}\``)
+                        .join(", ")}`,
+               ),
+            );
+         }
+      }
+   }
+   return findings;
+}
+
+/** Every code {@link ownedTagFindings} can write. */
+export function ownedTagCodes(): string[] {
+   const codes = Object.entries(PUBLISHER_ROUTES[""]?.ownedTags ?? {})
+      .filter(([, tag]) => tag.keys !== undefined && !tag.ownKeyCheck)
+      .map(([name]) => ownedTagUnknownKeyCode(name));
+   return [...new Set([...codes, GIVEN_CONTROL_UNKNOWN_KEY_CODE])].sort();
+}
+
+export { deprecatedRouteCode };

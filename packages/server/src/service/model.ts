@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { parseSourceID } from "./source_id";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -13,6 +14,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -40,6 +42,7 @@ import {
    ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
+   modelNotQueryableMessage,
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
@@ -97,17 +100,12 @@ import {
    type NotebookReaderError,
 } from "./notebook";
 import {
-   FILTER_ANNOTATION_PREFIX,
+   isFilterNote,
    type FilterDefinition,
    type InvalidFilterNote,
    parseFilterNotes,
 } from "./filter";
 import { assertFilterGivensParse, gateGivenSource } from "./given";
-import {
-   deprecatedPersistAnnotations,
-   type DeprecatedPersistAnnotation,
-} from "./deprecated/persist_annotations";
-import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -235,7 +233,7 @@ import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
-import { type AnnotationFinding } from "./annotation_reader";
+import { type AnnotationFinding, routeGroup } from "./annotation_reader";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -390,10 +388,6 @@ export class Model {
    private modelDef: ModelDef | undefined;
    /** See {@link ModelState.modelFile}. */
    private modelFile: string | undefined;
-   /** See {@link declaredDeprecatedPersistAnnotations}. */
-   private deprecatedPersistAnnotationsMemo:
-      | DeprecatedPersistAnnotation[]
-      | undefined;
    private modelInfo: Malloy.ModelInfo | undefined;
    /**
     * Bindings this model serves in place of its package's (see
@@ -488,8 +482,8 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup,
-    * `#(rollup)` or its synonym `#@ preaggregate`.
+    * The rollup leg: a router candidate when this model sees a `#(rollup)`
+    * rollup.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
@@ -697,7 +691,8 @@ export class Model {
 
    /**
     * The sources THIS file declares deprecated `#(filter)` annotations on: the
-    * annotation is written in this file, on the source's own statement. Unlike
+    * annotation is written in this file (a `.malloynb`'s cells included), on
+    * the source's own statement. Unlike
     * `filterMap`, which also holds every source that inherits a filter (an
     * `extend` of a filtered source) and every filtered source an import brings
     * in, this names each declaration exactly once, in the file to change.
@@ -710,9 +705,9 @@ export class Model {
          const own = entry.annotations?.blockNotes ?? [];
          const declares = own.some(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
          if (declares) names.push(entry.as || entry.name);
       }
@@ -733,9 +728,9 @@ export class Model {
       ) =>
          notes.filter(
             (note) =>
-               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               isFilterNote(note.text) &&
                note.at !== undefined &&
-               this.declaredHere(note.at.url),
+               this.declaresNote(note.at.url),
          );
       for (const entry of Object.values(this.modelDef.contents)) {
          if (!isSourceDef(entry)) continue;
@@ -757,6 +752,15 @@ export class Model {
    }
 
    /**
+    * Whether a note at `url` is this file's own: written in the file, or in
+    * one of its `.malloynb` cells, each compiled as an `internal://`
+    * document, as the annotation scan reads it (`authoredNotes`).
+    */
+   private declaresNote(url: string): boolean {
+      return this.declaredHere(url) || url.startsWith("internal://");
+   }
+
+   /**
     * Whether a document URL is this model's own file. Compared as resolved
     * paths: a suffix match on {@link modelPath} would take
     * `sub/models/a.malloy`, imported here, for `models/a.malloy`.
@@ -768,21 +772,6 @@ export class Model {
       } catch {
          return false;
       }
-   }
-
-   /**
-    * The deprecated v1 `#@ preaggregate` annotations THIS file declares, each
-    * once, at the measure it is written on.
-    */
-   public declaredDeprecatedPersistAnnotations(): DeprecatedPersistAnnotation[] {
-      if (!this.modelDef) return [];
-      // Read per package request, and the model never changes: walk it once.
-      return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(
-            this.modelDef,
-            (url) => this.declaredHere(url),
-            preaggregateLines,
-         ));
    }
 
    /** The parsed filter definitions for a source; empty when none. */
@@ -814,15 +803,6 @@ export class Model {
          this.sources?.find((source) => source.name === sourceName)
             ?.accessFilter ?? []
       );
-   }
-
-   /**
-    * Whether the model declares any `#(authorize)` gate at all, on any
-    * source. Lets callers cheaply skip authorize work for ungated models
-    * without compiling a probe.
-    */
-   public hasAuthorize(): boolean {
-      return this.sources?.some((s) => (s.authorize?.length ?? 0) > 0) ?? false;
    }
 
    /**
@@ -898,6 +878,13 @@ export class Model {
       ...args: Parameters<QueryGovernor["assertAuthorized"]>
    ): Promise<void> {
       return this.governor.assertAuthorized(...args);
+   }
+
+   /** See {@link QueryGovernor.lockOutcome}. */
+   public lockOutcome(
+      ...args: Parameters<QueryGovernor["lockOutcome"]>
+   ): ReturnType<QueryGovernor["lockOutcome"]> {
+      return this.governor.lockOutcome(...args);
    }
 
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
@@ -1185,6 +1172,7 @@ export class Model {
          | AnnotationFinding[]
          | undefined;
       model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
+      model.physicalReads = data.physicalTableReads;
       return model;
    }
 
@@ -1426,7 +1414,11 @@ export class Model {
       if (this.nearMissFindings === undefined) {
          const findings =
             this.workerAnnotationFindings ??
-            (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
+            (this.modelDef
+               ? modelAnnotationFindings(this.modelDef, {
+                    notebook: this.isNotebook(),
+                 })
+               : []);
          this.nearMissFindings = findings.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
          );
@@ -1443,7 +1435,7 @@ export class Model {
       return this.authorSql;
    }
 
-   /** {@link physicalTableReads}'s memo; a model's IR never changes. */
+   /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */
    private physicalReads: PhysicalTableRead[] | undefined;
 
    /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */
@@ -1550,11 +1542,11 @@ export class Model {
     * {@link getReportModelFacts} plus what each layout tile's compiled query
     * reads (`compiledTileGivens`), for the manifest discovery serves.
     *
-    * The static walk misses a given read through a joined source's `where:`, a
-    * dimension defined with `$X`, or a gate, and cannot resolve a refinement;
-    * Malloy's `givenUsage` has all of those. About a millisecond per tile, and
-    * cached for this Model's life. A tile that fails to compile keeps the
-    * static answer.
+    * What a view or a refinement reads is known only from its compile:
+    * Malloy's `PreparedQuery.givens` covers a given read through a joined
+    * source's `where:`, a dimension defined with `$X`, or a gate. About a
+    * millisecond per tile, and cached for this Model's life. A tile that fails
+    * to compile has no answer, so its report shows the whole control row.
     */
    public getCompiledReportModelFacts(): Promise<ReportModelFacts | undefined> {
       this.compiledReportFacts ??= this.compileReportModelFacts().then(
@@ -1578,11 +1570,8 @@ export class Model {
          // Discovery builds it again and reports the throw.
          return facts;
       }
-      const compiled = await compileTileGivens(
-         tiles,
-         materializer,
-         this.modelDef?.givens,
-         (source) => gateGivenSource(this.sources ?? [], source),
+      const compiled = await compileTileGivens(tiles, materializer, (source) =>
+         gateGivenSource(this.sources ?? [], source),
       );
       return { ...facts, compiledTileGivens: compiled };
    }
@@ -1617,7 +1606,7 @@ export class Model {
    public assertFileOnSurface(): void {
       if (!this.fileOnSurface()) {
          throw this.notQueryable(
-            `No queryable model "${this.modelPath}".`,
+            modelNotQueryableMessage(this.modelPath),
             true,
             "model",
          );
@@ -1793,6 +1782,30 @@ export class Model {
    private declaresSource(name: string): boolean {
       return this.sources?.some((s) => s.name === name) ?? false;
    }
+
+   /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const id = parseSourceID(def?.sourceID);
+            if (!id) return undefined;
+            return { name: id.name, url: def?.location?.url ?? id.url };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
 
    /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
@@ -2865,7 +2878,8 @@ export class Model {
       description?: string;
    } {
       const notes = this.modelDef ? ownModelNoteObjects(this.modelDef) : [];
-      const artifact = motlyTag(notes.map((note) => note.text))?.tag(
+      const artifact = routeGroup(
+         motlyTag(notes.map((note) => note.text)),
          "artifact",
       );
       const doc = docCommentTitleAndDescription(
@@ -3197,43 +3211,9 @@ export class Model {
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
-      // Nor is a model an extract target is re-rooted in: the copy compiles
-      // its files as written, which would answer the target live.
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         !this.readsRerootedExtracts()
-      );
-   }
-
-   /** Whether this model compiled any file the extracts compile re-roots. */
-   private readsRerootedExtracts(): boolean {
-      const rewritten =
-         extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
-         [];
-      if (rewritten.length === 0 || !this.modelDef) return false;
-      // Every file the compile read: this one, and every import, however deep.
-      const read = new Set<string>([this.modelDef.modelID ?? ""]);
-      const walk = (tree: Record<string, unknown> | undefined) => {
-         for (const [url, inner] of Object.entries(tree ?? {})) {
-            if (read.has(url)) continue;
-            read.add(url);
-            walk(inner as Record<string, unknown>);
-         }
-      };
-      walk(
-         (this.modelDef as { dependencies?: Record<string, unknown> })
-            .dependencies,
-      );
-      return [...read].some((url) => {
-         let decoded: string;
-         try {
-            decoded = decodeURI(url);
-         } catch {
-            decoded = url;
-         }
-         return rewritten.some((p) => decoded.endsWith(`/${p}`));
-      });
+      // A model an extract target is re-rooted in is: the copy starts from
+      // each such file as the package's compile reads it.
+      return this.modelType === "model" && !this.isNotebook();
    }
 
    /**
@@ -3244,7 +3224,6 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         // v1 `#@ preaggregate` rollups are read here too.
          this.rollupVariants.hasRollups()
       );
    }
@@ -4098,19 +4077,28 @@ export class Model {
       // and `imports` are keyed by file, not by source, and are kept.
       const runsPublished = (query: unknown) =>
          runReadsPublished(query, published);
+      // Identities are `<declared name>@<file>`: an export renamed on import
+      // (`orders is internal_orders`) is published as the source it declares.
+      const publishedIds = new Set<string>();
+      for (const name of published) {
+         const id = (
+            this.modelDef.contents?.[name] as { sourceID?: unknown } | undefined
+         )?.sourceID;
+         if (typeof id === "string") publishedIds.add(id);
+      }
       return {
          ...this.modelDef,
          contents: Object.fromEntries(
             Object.entries(this.modelDef.contents ?? {})
                .filter(([name]) => published.has(name))
-               .map(([name, def]) => [name, scrubHiddenIds(def, published)]),
+               .map(([name, def]) => [name, scrubHiddenIds(def, publishedIds)]),
          ),
          exports: (this.modelDef.exports ?? []).filter((name) =>
             published.has(name),
          ),
          sourceRegistry: Object.fromEntries(
             Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               published.has(key.split("@")[0]),
+               publishedIds.has(key),
             ),
          ),
          queryList: (this.modelDef.queryList ?? []).filter(runsPublished),

@@ -20,6 +20,10 @@ import {
    type StorageRewritten,
 } from "./storage_rewrite";
 import type { SourceRoot } from "../governance/ir/source_root";
+import { MATERIALIZE_KEYS, PERSIST_KEYS } from "../annotation_reader";
+import { FRESHNESS_KEYS } from "../materialization/domain/freshness";
+import { planModelMaterialize } from "../materialization/plan/materialize_plan";
+import { testFileURL, testSourceID } from "../../test_helpers/test_file_url";
 
 const dirs: string[] = [];
 
@@ -221,7 +225,7 @@ source: orders is raw -> { select: id, seq }
       );
    });
 
-   it("carries the incremental keys, and names what it does not apply", async () => {
+   it("carries the incremental keys and query_metadata, and drops freshness.fallback with a warning", async () => {
       const s = await scan({
          "m.malloy": `#(materialize) storage="lake" refresh="incremental" watermark="updated_at" freshness.window="1h" freshness.fallback="live" query_metadata.team="x"
 source: orders is pg.table('public.orders') -> { select: id, updated_at }
@@ -234,14 +238,24 @@ source: fresh is orders extend { dimension: two is id * 2 }
       expect(s.declarations[0]).toMatchObject({
          incrementalBuild: { watermark: "updated_at" },
          freshnessWindow: "1h",
+         queryMetadata: { team: "x" },
       });
+      expect(s.texts?.get("m.malloy")?.split("\n")[0]).toBe(
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h" refresh="incremental" watermark="updated_at" query_metadata.team="x"`,
+      );
       expect(s.storageRewritten?.[0].notApplied).toEqual([
-         'freshness.fallback="live" is not applied: an extract is never answered live',
-         "query_metadata= is not applied: an extract's build carries none",
          "#@ -persist on fresh is not applied: fresh reads the copy",
       ]);
+      expect(s.storageWarnings).toEqual([
+         {
+            code: "storage-rewritten-key",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message:
+               'm.malloy:1: [storage-rewritten-key] orders: on #(materialize) storage="lake", freshness.fallback="live" is dropped: an extract is never answered live, so remove it.',
+         },
+      ]);
    });
-
    it("fails the load, on its own route, for a fallback outside live and stale_ok, before the rewrite", async () => {
       const s = await scan({
          "m.malloy": `#@ persist storage="lake" freshness.fallback="fail"
@@ -268,7 +282,7 @@ source: kept is pg.table('public.orders') -> { select: id }
       ]);
    });
 
-   it("fails the load for what it cannot convert, one line per declaration", async () => {
+   it("#12: fails the load for what it cannot convert, one line per declaration", async () => {
       const s = await scan(
          {
             "m.malloy": `source: raw is pg.table('public.orders')
@@ -312,7 +326,7 @@ source: c is raw extend { measure: n is count() }
             modelPath: "m.malloy",
             line: 9,
             message:
-               "c's storage=\"lake\" is retired, and c is not a query: write it as a query, e.g. source: c is pg.table('public.orders') -> { select: * } extend { … }, or drop storage=",
+               "c's storage=\"lake\" is retired, and c is not a query: write it as a query, e.g. source: c is pg.table('public.orders') -> { select: id, amount } extend { … }, naming the columns it needs (select: * also copies a column an extract cannot hold, such as a GEOGRAPHY), or drop storage=",
          },
       ]);
    });
@@ -363,24 +377,22 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "other",
-            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
    });
 
-   // The three preaggregate_synonym_parity spellings whose goldens moved when
-   // the storage tier was removed. That spec plans each model's text as
-   // written, which no load hands the planner any more: at load the rewrite
-   // runs first, and these are what it makes of them.
+   // Three rollups over storage=: at load the rewrite runs first, and these
+   // are what it makes of them.
    const ORDERS_RAW = `source: orders_raw is pg.table('public.orders')\n`;
 
-   it("drops storage= from a rollup that also names namespace=, keeping namespace= (namespace-with-storage)", async () => {
+   it("drops storage= from a rollup that also names name=, keeping name= (name-with-storage)", async () => {
       const s = await scan({
          "m.malloy":
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category" namespace="ns_a" storage="lake"
+    #(rollup) grain=["category"] name="ns_a.by_category" storage="lake"
     total is amount.sum()
 }
 `,
@@ -393,11 +405,11 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
       expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
-         `    #@ preaggregate grain="category" namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
+         `    #(rollup) grain=["category"] name="ns_a.by_category"${" ".repeat(' storage="lake"'.length)}`,
       );
    });
 
@@ -407,9 +419,9 @@ source: other is pg.table('public.other') extend {
             ORDERS_RAW +
             `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category" storage="lake"
+    #(rollup) grain=["category"] storage="lake"
     total is amount.sum()
-    #@ preaggregate grain="category" storage="other"
+    #(rollup) grain=["category"] storage="other"
     n is count()
 }
 `,
@@ -424,19 +436,19 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
          {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
+            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This will fail the load in a future release.`,
          },
       ]);
       const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
       expect([lines[3].trimEnd(), lines[5].trimEnd()]).toEqual([
-         `    #@ preaggregate grain="category"`,
-         `    #@ preaggregate grain="category"`,
+         `    #(rollup) grain=["category"]`,
+         `    #(rollup) grain=["category"]`,
       ]);
    });
 
@@ -447,7 +459,7 @@ source: other is pg.table('public.other') extend {
             `#@ persist storage="lake"
 source: orders is orders_raw -> { select: * } extend {
   measure:
-    #@ preaggregate grain="category" namespace="ns_a"
+    #(rollup) grain=["category"] name="ns_a.by_category"
     total is amount.sum()
 }
 `,
@@ -633,6 +645,458 @@ describe("what a generated extract infers from its describe", () => {
    });
 });
 
+describe("the keys a storage= declaration carries onto its extract", () => {
+   const rows =
+      "source: orders is pg.table('public.orders') -> { select: id, seq }";
+   /** The rewritten note, findings and key warnings of `note` over `orders`, its note on line 1. */
+   const rewrite = async (note: string) => {
+      const s = await scan({ "m.malloy": `${note}\n${rows}\n` });
+      return {
+         note: s.texts?.get("m.malloy")?.split("\n")[0],
+         findings: s.findings.map((f) => [f.code, f.line, f.message]),
+         warnings: (s.storageWarnings ?? []).map((w) => w.message),
+         declarations: s.declarations,
+      };
+   };
+   const into = () =>
+      `#(extract) into="credible.m__orders__${hex("m.malloy")}"`;
+
+   it("translates a merge_key= naming one column into the one-item list #(extract) takes, with a warning", async () => {
+      for (const [note, authored, written] of [
+         [
+            '#@ persist storage="lake" refresh="incremental" watermark="seq" merge_key="id"',
+            '#@ persist storage="lake"',
+            '"id"',
+         ],
+         [
+            '#(materialize) storage="lake" refresh="incremental" watermark="seq" merge_key=id',
+            '#(materialize) storage="lake"',
+            '"id"',
+         ],
+         [
+            '#@ persist { storage="lake" refresh="incremental" watermark="seq" merge_key=" id " }',
+            '#@ persist storage="lake"',
+            '" id "',
+         ],
+         [
+            '#@ persist storage="lake" refresh="incremental" watermark="seq" merge_key=[" id"]',
+            '#@ persist storage="lake"',
+            '[" id"]',
+         ],
+      ]) {
+         const r = await rewrite(note);
+         expect(r.findings).toEqual([]);
+         expect(r.note).toBe(
+            `${into()} refresh="incremental" watermark="seq" merge_key=["id"]`,
+         );
+         expect(r.declarations[0].incrementalBuild).toEqual({
+            watermark: "seq",
+            mergeKey: "id",
+         });
+         expect(r.warnings).toEqual([
+            `m.malloy:1: [storage-rewritten-key] orders: on ${authored}, merge_key=${written} is carried onto its extract as merge_key=["id"], the list form #(extract) takes: write it so.`,
+         ]);
+      }
+   });
+
+   it("leaves a merge_key= already in the list form as written, with no warning", async () => {
+      const r = await rewrite(
+         '#@ persist storage="lake" refresh="incremental" watermark="seq" merge_key=["id"]',
+      );
+      expect(r.findings).toEqual([]);
+      expect(r.warnings).toEqual([]);
+   });
+
+   it("translates camelCase queryMetadata into query_metadata, with a warning, and carries it onto the extract", async () => {
+      for (const [note, authored] of [
+         [
+            '#@ persist storage="lake" queryMetadata.team="growth" queryMetadata.tier="gold"',
+            '#@ persist storage="lake"',
+         ],
+         [
+            '#(materialize) storage="lake" queryMetadata { team="growth" tier="gold" }',
+            '#(materialize) storage="lake"',
+         ],
+      ]) {
+         const r = await rewrite(note);
+         expect(r.findings).toEqual([]);
+         expect(r.note).toBe(
+            `${into()} query_metadata.team="growth" query_metadata.tier="gold"`,
+         );
+         expect(r.declarations[0].queryMetadata).toEqual({
+            team: "growth",
+            tier: "gold",
+         });
+         expect(r.warnings).toEqual([
+            `m.malloy:1: [storage-rewritten-key] orders: on ${authored}, queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract's origin reads: write query_metadata.`,
+         ]);
+      }
+   });
+
+   it("still fails the load for a form with more than one reading, naming the declaration as written, at its line", async () => {
+      const cases: [string, string, string][] = [
+         [
+            '#@ persist storage="lake" refresh="incremental" watermark="seq" merge_key=["id","seq"]',
+            "extract-merge-key-invalid",
+            '#@ persist storage="lake" on orders (m.malloy:1): merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
+         ],
+         [
+            '#(materialize) storage="lake" refresh="incremental" watermark="seq" merge_key="id,seq"',
+            "extract-invalid",
+            '#(materialize) storage="lake" on orders (m.malloy:1): merge_key= names one output column, as merge_key=["order_id"]',
+         ],
+         [
+            '#@ persist storage="lake" refresh="incremental" watermark="seq" merge_key=["id"] lookback="2 days"',
+            "extract-invalid",
+            `#@ persist storage="lake" on orders (m.malloy:1): lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column's own units for a numeric one, such as lookback=100`,
+         ],
+      ];
+      for (const [note, code, message] of cases) {
+         const r = await rewrite(note);
+         expect(r.findings).toEqual([[code, 0, message]]);
+      }
+      const both = await rewrite(
+         '#@ persist storage="lake" query_metadata.team="a" queryMetadata.team="b"',
+      );
+      expect(both.findings).toEqual([
+         [
+            "extract-invalid",
+            0,
+            `#@ persist storage="lake" on orders (m.malloy:1): it declares both query_metadata (line 1) and queryMetadata (line 1), so which labels its extract's reads carry cannot be decided: keep query_metadata`,
+         ],
+      ]);
+   });
+
+   it("carries freshness.max=, and drops every other key an extract does not read with a warning, never silently", async () => {
+      for (const authored of [
+         '#@ persist storage="lake"',
+         '#(materialize) storage="lake"',
+      ]) {
+         const r = await rewrite(
+            `${authored} freshness.window="1h" freshness.max="1d" freshness.fallback="live" freshness.ttl="2h" query_metadata="x" query_metadata.team="a" query_metadata.deep.leaf="b"`,
+         );
+         expect(r.findings).toEqual([]);
+         expect(r.note).toBe(
+            `${into()} freshness.window="1h" freshness.max="1d" query_metadata.team="a"`,
+         );
+         expect(r.declarations[0]).toMatchObject({
+            freshnessMax: "1d",
+            queryMetadata: { team: "a" },
+         });
+         const at = `m.malloy:1: [storage-rewritten-key] orders: on ${authored}`;
+         expect(r.warnings).toEqual([
+            `${at}, freshness.fallback="live" is dropped: an extract is never answered live, so remove it.`,
+            `${at}, freshness.ttl="2h" is dropped: an extract takes only freshness.window= and freshness.max=, so remove it.`,
+            `${at}, query_metadata="x" is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
+            `${at}, query_metadata.deep { … } is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
+         ]);
+      }
+   });
+
+   it("cites the line of the note that writes each key, when a declaration's keys are split over notes", async () => {
+      const s = await scan({
+         "m.malloy": `#@ persist storage="lake"
+#@ refresh="incremental" watermark="seq" merge_key="id"
+${rows}
+
+#(materialize) storage="lake"
+#(materialize) refresh="incremental" watermark="seq" merge_key=["id","seq"]
+source: other is pg.table('public.orders') -> { select: id, seq }
+`,
+      });
+      expect(s.storageWarnings?.map((w) => w.message)).toEqual([
+         'm.malloy:2: [storage-rewritten-key] orders: on #@ persist storage="lake", merge_key="id" is carried onto its extract as merge_key=["id"], the list form #(extract) takes: write it so.',
+      ]);
+      expect(s.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-merge-key-invalid",
+            5,
+            '#(materialize) storage="lake" on other (m.malloy:6): merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
+         ],
+      ]);
+   });
+
+   it("honours a later note's deletion of a key, as the tag parser does", async () => {
+      for (const [notes, rest] of [
+         [
+            '#@ persist storage="lake" refresh="full" freshness.window="1h"\n#@ -refresh',
+            ' freshness.window="1h"',
+         ],
+         [
+            '#@ persist { storage="lake" refresh="full" }\n#@ persist { -refresh }',
+            "",
+         ],
+         [
+            '#(materialize) storage="lake" refresh="full"\n#(materialize) -refresh',
+            "",
+         ],
+      ]) {
+         const s = await scan({ "m.malloy": `${notes}\n${rows}\n` });
+         expect(s.findings).toEqual([]);
+         expect(s.storageWarnings ?? []).toEqual([]);
+         expect(s.texts?.get("m.malloy")?.split("\n")[0]).toBe(
+            `#(extract) into="credible.m__orders__${hex("m.malloy")}"${rest}`,
+         );
+      }
+   });
+
+   it("cites a key's own note, never one where its name only appears in a value", async () => {
+      const s = await scan({
+         "m.malloy": `#@ persist storage="lake" watermark="refresh"
+#@ refresh="sometimes"
+${rows}
+`,
+      });
+      expect(s.findings.map((f) => [f.line, f.message])).toEqual([
+         [
+            1,
+            '#@ persist storage="lake" on orders (m.malloy:2): refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
+         ],
+      ]);
+   });
+
+   it("decides every path its route can write, at any depth: carried, dropped with a warning at its line, or refused", async () => {
+      type Outcome = {
+         /** What the rewritten note holds, in order. */
+         note?: string;
+         queryMetadata?: Record<string, string>;
+         /** Each dropped or translated path, as its warning shows it. */
+         warned?: string[];
+         /** The code the load fails with. */
+         fails?: string;
+      };
+      const inc = 'refresh="incremental" watermark="seq"';
+      /** Every key the cases below cover; each route's key set must be in it. */
+      const covered = new Set<string>();
+      const cases: [keys: string, outcome: Outcome][] = [
+         ['name="analytics.kept"', { note: "" }],
+         ['refresh="full"', { note: 'refresh="full"' }],
+         [inc, { note: inc }],
+         ['watermark="seq"', { fails: "extract-invalid" }],
+         [`${inc} merge_key=["id"]`, { note: `${inc} merge_key=["id"]` }],
+         [
+            `${inc} merge_key="id"`,
+            { note: `${inc} merge_key=["id"]`, warned: ['merge_key="id"'] },
+         ],
+         [
+            `${inc} merge_key=["id"] lookback="2d"`,
+            { note: `${inc} merge_key=["id"] lookback="2d"` },
+         ],
+         ['freshness.window="1h"', { note: 'freshness.window="1h"' }],
+         ['freshness.max="1d"', { note: 'freshness.max="1d"' }],
+         [
+            'freshness.fallback="live"',
+            { warned: ['freshness.fallback="live"'] },
+         ],
+         ['freshness.zz="1h"', { warned: ['freshness.zz="1h"'] }],
+         ['freshness="1h"', { warned: ['freshness="1h"'] }],
+         ['freshness.max.a="1"', { warned: ['freshness.max.a="1"'] }],
+         [
+            'freshness.window="1h" freshness.window.extra="1"',
+            {
+               note: 'freshness.window="1h"',
+               warned: ['freshness.window.extra="1"'],
+            },
+         ],
+         [
+            'query_metadata.team="a"',
+            { note: 'query_metadata.team="a"', queryMetadata: { team: "a" } },
+         ],
+         [
+            'queryMetadata.team="a"',
+            {
+               note: 'query_metadata.team="a"',
+               queryMetadata: { team: "a" },
+               warned: ["queryMetadata"],
+            },
+         ],
+         ["query_metadata.n=5", { fails: "query-metadata-invalid" }],
+         ['query_metadata.`a-b`="x"', { warned: ['query_metadata.a-b="x"'] }],
+         ['query_metadata="x"', { warned: ['query_metadata="x"'] }],
+         [
+            'query_metadata.deep.leaf="b"',
+            { warned: ["query_metadata.deep { … }"] },
+         ],
+         ['inline=["c"]', { fails: "extract-invalid" }],
+         ["lookback", { warned: ["lookback"] }],
+         ["refresh", { warned: ["refresh"] }],
+         [
+            'refresh="full" refresh.extra="1"',
+            { note: 'refresh="full"', warned: ['refresh.extra="1"'] },
+         ],
+         [
+            `${inc} merge_key=["id"] merge_key.x="1"`,
+            { note: `${inc} merge_key=["id"]`, warned: ['merge_key.x="1"'] },
+         ],
+         ['name="kept" name.x="1"', { note: "", warned: ['name.x="1"'] }],
+         ['storage.x="1"', { warned: ['storage.x="1"'] }],
+         ['bogus="1"', { warned: ['bogus="1"'] }],
+         ['bogus { a="1" }', { warned: ["bogus { … }"] }],
+      ];
+      const persistOnly: [string, Outcome][] = [
+         ['persist { refresh="full" }', { note: 'refresh="full"' }],
+         [
+            'persist { refresh.extra="1" refresh="full" }',
+            { note: 'refresh="full"', warned: ['persist.refresh.extra="1"'] },
+         ],
+         [
+            'persist { refresh="full" } refresh="full"',
+            { fails: "extract-invalid" },
+         ],
+         [
+            'persist { query_metadata.team="a" } query_metadata.extra="b"',
+            {
+               note: 'query_metadata.team="a" query_metadata.extra="b"',
+               queryMetadata: { team: "a", extra: "b" },
+            },
+         ],
+         ['persist { bogus="1" }', { warned: ['persist.bogus="1"'] }],
+      ];
+      for (const [route, extra] of [
+         ["#@ persist", persistOnly],
+         ["#(materialize)", []],
+      ] as const) {
+         for (const [keys, outcome] of [...cases, ...extra]) {
+            for (const m of keys.matchAll(
+               /(?<![\w.])([a-z_A-Z]+)(?=[.=\s{]|$)/g,
+            )) {
+               covered.add(m[1]);
+            }
+            for (const m of keys.matchAll(/freshness\.([a-z]+)/g)) {
+               covered.add(`freshness.${m[1]}`);
+            }
+            const r = await rewrite(`${route} storage="lake" ${keys}`);
+            const got: Outcome = {};
+            if (r.findings.length > 0) {
+               got.fails = r.findings.map((f) => f[0]).join(",");
+            } else {
+               const rest = (r.note ?? "").replace(
+                  /^#\(extract\) into="[^"]*" ?/,
+                  "",
+               );
+               if (outcome.note !== undefined || rest) got.note = rest;
+               if (r.declarations[0]?.queryMetadata) {
+                  got.queryMetadata = r.declarations[0].queryMetadata;
+               }
+               if (r.warnings.length > 0) {
+                  got.warned = r.warnings.map((w) => {
+                     expect(w).toStartWith(
+                        `m.malloy:1: [storage-rewritten-key] orders: on ${route} storage="lake", `,
+                     );
+                     return w
+                        .slice(w.indexOf('storage="lake", ') + 16)
+                        .split(/ is (?:dropped|carried|read)/)[0];
+                  });
+               }
+            }
+            expect([route, keys, got]).toEqual([route, keys, outcome]);
+         }
+      }
+      for (const key of [...PERSIST_KEYS, ...MATERIALIZE_KEYS]) {
+         if (key !== "persist")
+            expect([key, covered.has(key)]).toEqual([key, true]);
+      }
+      for (const key of FRESHNESS_KEYS) {
+         expect([key, covered.has(`freshness.${key}`)]).toEqual([key, true]);
+      }
+   });
+
+   it("keeps failing the same keys on a hand-written #(extract), named as #(extract)", async () => {
+      for (const [keys, key] of [
+         ['merge_key="id,seq" refresh="incremental" watermark="seq"', ""],
+         ['queryMetadata.team="x"', "queryMetadata"],
+         ['freshness.fallback="live"', "freshness.fallback"],
+      ]) {
+         const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
+         expect(r.warnings).toEqual([]);
+         expect(r.declarations).toEqual([]);
+         expect(r.findings).toHaveLength(1);
+         expect(r.findings[0][2]).toStartWith("#(extract) on orders: ");
+         if (key) expect(r.findings[0][2]).toContain(`${key}= is not read`);
+      }
+   });
+
+   it("reads query_metadata on a hand-written #(extract) as a rewritten storage= declaration carries it", async () => {
+      const authored = await rewrite(
+         '#@ persist storage="lake" query_metadata.team="x" query_metadata { tier="gold" }',
+      );
+      expect(authored.findings).toEqual([]);
+      expect(authored.note).toBe(
+         `${into()} query_metadata.team="x" query_metadata.tier="gold"`,
+      );
+      // The note the rewrite writes, written by hand, plans the same extract.
+      const hand = await rewrite(authored.note!);
+      expect(hand.findings).toEqual([]);
+      expect(hand.warnings).toEqual([]);
+      for (const r of [authored, hand]) {
+         expect(r.declarations[0].queryMetadata).toEqual({
+            team: "x",
+            tier: "gold",
+         });
+      }
+      const block = await rewrite(
+         '#(extract) into="credible.orders" query_metadata { team="x" tier="gold" }',
+      );
+      expect(block.declarations[0].queryMetadata).toEqual({
+         team: "x",
+         tier: "gold",
+      });
+   });
+
+   it("fails a query_metadata #(extract) cannot read as extract-invalid, with the problem #(materialize) reports for it", async () => {
+      const materializeReason = (keys: string) => {
+         const text = `#(materialize) storage="lake" ${keys}`;
+         return planModelMaterialize({
+            orders: {
+               sourceID: testSourceID("orders", "pkg", "m.malloy"),
+               annotations: {
+                  notes: [
+                     {
+                        text: `${text}\n`,
+                        at: {
+                           url: testFileURL("pkg", "m.malloy"),
+                           range: {
+                              start: { line: 0, character: 0 },
+                              end: { line: 0, character: text.length },
+                           },
+                        },
+                     },
+                  ],
+               },
+               fields: [{ name: "id", type: "number" }],
+            } as never,
+         }).refused[0]?.reason;
+      };
+      for (const [keys, problem, code] of [
+         [
+            'query_metadata="x"',
+            '`query_metadata` takes properties, as `query_metadata.<name>="…"`',
+            "extract-invalid",
+         ],
+         [
+            'query_metadata.deep.leaf="b"',
+            "`query_metadata.deep` must be a plain name with a string value",
+            "query-metadata-invalid",
+         ],
+         [
+            'query_metadata.`a-b`="x"',
+            "`query_metadata.a-b` must be a plain name with a string value",
+            "query-metadata-invalid",
+         ],
+      ]) {
+         const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
+         expect([keys, r.findings.map((f) => [f[0], f[2]])]).toEqual([
+            keys,
+            [[code, `#(extract) on orders: ${problem}`]],
+         ]);
+         expect([keys, materializeReason(keys)]).toEqual([
+            keys,
+            `#(materialize) ${problem}`,
+         ]);
+      }
+   });
+});
+
 describe("the storage-rewritten warning", () => {
    const rewritten: StorageRewritten = {
       modelPath: "m.malloy",
@@ -642,24 +1106,25 @@ describe("the storage-rewritten warning", () => {
       destination: "lake",
       into: "credible.m__orders__abcd",
       note: '#(extract) into="credible.m__orders__abcd" freshness.window="1h"',
+      authored: '#(materialize) storage="lake"',
+      annotationLine: 2,
+      keyLines: {},
       generatedFrom: {
          modelPath: "m.malloy",
          annotation: "materialize",
          sourceName: "orders",
       },
-      notApplied: [
-         'freshness.fallback="live" is not applied: an extract is never answered live',
-      ],
+      notApplied: ["#@ -persist on fresh is not applied: fresh reads the copy"],
    };
 
-   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it fails the load in the next release", () => {
+   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it will fail the load in a future release", () => {
       expect(
          storageRewrittenWarning(
             { ...rewritten, notApplied: [] },
             { exact: [], casts: [], orderings: [] },
          ),
       ).toBe(
-         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
+         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.',
       );
    });
 
@@ -673,12 +1138,12 @@ describe("the storage-rewritten warning", () => {
          }),
       ).toBe(
          [
-            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
+            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This will fail the load in a future release.',
             'compare="exact" is inferred on name, code: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "city orders by code point in the copy, not by the origin's collation.",
             "amount is cast to numeric(38,9): the origin gives it no fixed scale.",
             "sales.orders is read in project acme-data, the connection's default.",
-            'freshness.fallback="live" is not applied: an extract is never answered live.',
+            "#@ -persist on fresh is not applied: fresh reads the copy.",
          ].join(" "),
       );
    });

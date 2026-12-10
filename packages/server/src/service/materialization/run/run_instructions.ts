@@ -12,9 +12,11 @@
  * refuses. A source the eligibility gate refuses is returned as refused and serves live.
  */
 
+import { parseSourceID } from "../../source_id";
 import {
    contractDigest,
    parseContract,
+   contractKeyName,
    servableContract,
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
@@ -41,7 +43,6 @@ import {
 import {
    isPersistedQuerySourceID,
    pairLeafContractKeys,
-   splitSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
 import {
@@ -311,7 +312,7 @@ function modelPathOf(
    persistSource: PersistSource,
    packagePath: string | undefined,
 ): string {
-   const url = splitSourceID(persistSource.sourceID)?.url ?? "";
+   const url = parseSourceID(persistSource.sourceID)?.url ?? "";
    if (packagePath && url.startsWith("file:")) {
       try {
          const file = authorModelPath(fileURLToPath(url));
@@ -840,6 +841,8 @@ function rebuiltInFull(
    sourceEntityId: string,
    options: { incompatible?: ReadonlySet<string> },
    materialize: MaterializePlan | undefined,
+   /** A rollup's key checks over its base's rows ({@link rollupBaseKeys}). */
+   rollupKeys: readonly string[] = [],
 ): boolean {
    if (prior === undefined) return false;
    const contract = servableContract(prior.contract);
@@ -848,8 +851,44 @@ function rebuiltInFull(
       contract === undefined ||
       options.incompatible?.has(sourceEntityId) === true ||
       leafKeys.some((k) => contract.keys?.[k] === undefined) ||
+      // A check is taken over the rows the table was built from, never
+      // over the base's rows now: a rollup whose contract lacks one the plan
+      // holds (a join_one on its grain a later version added) is rebuilt,
+      // and its check runs over the rows the rebuild groups. A table built
+      // over a stored upstream records none, so is not rebuilt for them.
+      (prior.upstreamReuse !== "reused" &&
+         rollupKeys.some((k) => contract.keys?.[k] === undefined)) ||
       awaitsVerifyingRebuild(prior, materialize)
    );
+}
+
+/**
+ * The contract keys of a rollup's checks over its base's rows that a build
+ * on `connectionName` records: its own key, and each grain join's on that
+ * connection (`checkRollupKeys`).
+ */
+function rollupBaseKeys(
+   rollup:
+      | {
+           keyCheck?: { keyColumn: string };
+           grainJoinKeyChecks?: {
+              join: string;
+              keyColumn: string;
+              connectionName: string;
+           }[];
+        }
+      | undefined,
+   connectionName: string,
+): string[] {
+   if (!rollup) return [];
+   return [
+      ...(rollup.keyCheck
+         ? [contractKeyName("rollup", "", rollup.keyCheck.keyColumn)]
+         : []),
+      ...(rollup.grainJoinKeyChecks ?? [])
+         .filter((c) => c.connectionName === connectionName)
+         .map((c) => contractKeyName("grain_join", c.join, c.keyColumn)),
+   ];
 }
 
 /**
@@ -1079,6 +1118,12 @@ export function deriveSelfInstructions(
          sourceEntityId,
          options,
          materialize,
+         rollupBaseKeys(
+            compiled.tables[persistSource.sourceID]?.rollup as
+               | Parameters<typeof rollupBaseKeys>[0]
+               | undefined,
+            persistSource.connectionName,
+         ),
       );
       const instruction = selfInstruction(
          sourceEntityId,

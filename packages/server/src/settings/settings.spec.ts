@@ -54,6 +54,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
    check: "PUBLISHER_CHECK",
    checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+   "logs.enabled": "PUBLISHER_LOGS_ENABLED",
+   "logs.package.enabled": "PUBLISHER_LOGS_PACKAGE_ENABLED",
+   "logs.retentionDays": "PUBLISHER_LOGS_RETENTION_DAYS",
+   "logs.toolArguments.enabled": "PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -104,6 +108,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+   "duckdb.streamStallTimeoutMs": "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
@@ -622,7 +627,7 @@ describe("flags", () => {
             cwd: dir,
          });
          const why = (key: string) =>
-            `is ignored: ${key} was removed, and Publisher keeps no local copy of the access records; they go to the log only (see the release notes).`;
+            `is ignored: ${key} was removed, and the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS (see the release notes).`;
          expect(loaded.warnings.map((warning) => warning.message)).toEqual([
             `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
             `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
@@ -1093,7 +1098,7 @@ describe("step 2: the derived names", () => {
       // No secrets, but the design gives them no flag: the flag their key
       // would derive is unknown, and the setting keeps its default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageInlineFields", "--package-inline-fields", "off", "on"],
+         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {

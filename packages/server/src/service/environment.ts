@@ -42,6 +42,8 @@ import {
    DestinationNotFoundError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
+   type ExtractDeclarationFinding,
+   ExtractDeclarationsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -54,12 +56,13 @@ import {
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
+import { emitEvent, jsonAttribute } from "./logs/events";
 import { errorCodeOf } from "../error_code";
 import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
    TransientTableReadError,
@@ -85,7 +88,6 @@ import {
    confinedPackagePath,
    errMessage,
    ImportOutsidePackageError,
-   readPackageURL,
 } from "../utils";
 import { isDeepStrictEqual } from "util";
 import { pathToFileURL } from "url";
@@ -121,13 +123,14 @@ import {
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
-   snapshotsChanging,
+   snapshotsChangingTables,
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { resolvePatchedSettings } from "./package_patch";
@@ -534,6 +537,15 @@ export function manifestBindKey(
    });
 }
 
+/** A load failure's `#(extract)` declaration findings, as its record carries them. */
+export function extractFindingsOf(error: unknown): {
+   extractFindings?: readonly ExtractDeclarationFinding[];
+} {
+   return error instanceof ExtractDeclarationsRefusedError
+      ? { extractFindings: error.findings }
+      : {};
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -556,7 +568,9 @@ export class Environment {
     * First loads, version rebinds and manifest binds a transient database
     * error stopped, each retried in the background up to a cap.
     */
-   private readonly transientRetries = new TransientRetries(redactPgSecrets);
+   private readonly transientRetries = new TransientRetries((s) =>
+      redactSecrets(s),
+   );
    /**
     * For each manifest bind's transient retry record, what the failures it
     * counts were binding (`retryManifestBindIfTransient`).
@@ -1430,7 +1444,7 @@ export class Environment {
          describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
-         snapshotsChanging,
+         snapshotsChangingTables,
          gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
          queryFilterReads: (runnable) =>
             queryFilterReadsOfQuery(runnable, new Set(), {
@@ -1796,9 +1810,10 @@ export class Environment {
          // connection string (keyword `password=` or URI userinfo).
          this.transition(packageName, {
             type: "recordLoadError",
-            message: redactPgSecrets(
+            message: redactSecrets(
                error instanceof Error ? error.message : String(error),
             ),
+            ...extractFindingsOf(error),
          });
          return undefined;
       }
@@ -1921,7 +1936,7 @@ export class Environment {
             resource,
             versionId: row.versionId,
             loaded: loaded !== undefined,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -3001,7 +3016,7 @@ export class Environment {
     * and unloaded ones included, so a reconcile that reads it never mistakes
     * a version that is not in memory for one that is missing. A loaded
     * version carries its full metadata (manifest binding included); one that
-    * is not carries its name, version, `latestVersion`, `archiveStatus` and
+    * is not carries its name, version, `latestVersion`, `archived` and
     * status. Empty when no package here has versions.
     *
     * With `includeLoading`, a version being published that has no row yet (a
@@ -3043,7 +3058,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3312,7 +3327,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3348,7 +3363,7 @@ export class Environment {
                versionId,
                latestVersion: list[0]?.latestVersion ?? null,
                // An archived version is unloaded, so a loaded one is in service.
-               archiveStatus: "unarchive",
+               archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
             });
@@ -3591,7 +3606,7 @@ export class Environment {
          const stored =
             manifest || version.hostOwned
                ? undefined
-               : this.versionOwnership(versionPath).then((scope) =>
+               : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
                        versionId: version.versionId,
                        ...(scope === "version"
@@ -4441,7 +4456,7 @@ export class Environment {
                        keepUnread: true,
                     })
                   : undefined;
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
@@ -4454,6 +4469,7 @@ export class Environment {
                            : []),
                      ].join(" "),
                      failedAt: new Date().toISOString(),
+                     ...extractFindingsOf(error),
                   },
                });
             } else {
@@ -4567,8 +4583,16 @@ export class Environment {
 
    public async addPackage(
       packageName: string,
-      /** `refreshSchemas`: a publish refetches the schemas the package reads. */
-      options: { allowAdmission?: boolean; refreshSchemas?: boolean } = {},
+      /**
+       * `refreshSchemas`: a publish refetches the schemas the package reads.
+       * `validate`: the publish checks, run before the package is served; a
+       * message refuses it (400) and nothing is committed.
+       */
+      options: {
+         allowAdmission?: boolean;
+         refreshSchemas?: boolean;
+         validate?: (pkg: Package) => string | undefined;
+      } = {},
    ) {
       assertSafePackageName(packageName);
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
@@ -4596,17 +4620,26 @@ export class Environment {
       );
 
       return this.withPackageLock(packageName, () =>
-         this._addPackageLocked(packageName, options.refreshSchemas === true),
+         this._addPackageLocked(
+            packageName,
+            options.refreshSchemas === true,
+            options.validate,
+         ),
       );
    }
 
    private async _addPackageLocked(
       packageName: string,
       refreshSchemas: boolean,
+      validate: ((pkg: Package) => string | undefined) | undefined,
    ): Promise<Package | undefined> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const existingPackage = this.packages.get(packageName);
       if (existingPackage !== undefined) {
+         // Already served: the checks answer the request, and the served
+         // copy stays.
+         const refusal = validate?.(existingPackage);
+         if (refusal) throw new BadRequestError(refusal);
          return existingPackage;
       }
       await this.assertNotVersionedLocked(packageName, existingPackage);
@@ -4626,6 +4659,14 @@ export class Environment {
                },
             );
             this.attachDeploymentFacts(addedPackage);
+            const refusal = validate?.(addedPackage);
+            if (refusal) {
+               await Environment.releasePackageConnections(
+                  addedPackage,
+                  `refused load of ${packageName}`,
+               );
+               throw new BadRequestError(refusal);
+            }
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
@@ -5595,7 +5636,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.transientRetries.succeeded(retryKey);
          this.bindRetryAttempts.delete(retryKey);
-         recordManifestBind("success");
+         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
@@ -5644,7 +5685,7 @@ export class Environment {
             );
             this.transientRetries.succeeded(retryKey);
             this.bindRetryAttempts.delete(retryKey);
-            recordManifestBind("failure");
+            recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5657,7 +5698,7 @@ export class Environment {
             );
             return;
          }
-         recordManifestBind(timedOut ? "timeout" : "failure");
+         recordManifestBind(timedOut ? "timeout" : "failed");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
@@ -5919,16 +5960,9 @@ export class Environment {
       if (simulationActive()) return [];
       let location: unknown;
       try {
-         location = (
-            JSON.parse(
-               await readPackageURL(
-                  packagePath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(packagePath, "publisher.json"),
-                  ),
-               ),
-            ) as { manifestLocation?: unknown }
-         ).manifestLocation;
+         const read = await readPackageManifest(packagePath);
+         if (!("manifest" in read)) return [];
+         location = read.manifest.manifestLocation;
       } catch {
          return [];
       }
@@ -5968,27 +6002,6 @@ export class Environment {
       }
    }
 
-   /** The materialization `scope` a version's publisher.json declares, if any. */
-   private async versionOwnership(
-      versionPath: string,
-   ): Promise<string | undefined> {
-      try {
-         const scope = (
-            JSON.parse(
-               await readPackageURL(
-                  versionPath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(versionPath, "publisher.json"),
-                  ),
-               ),
-            ) as { scope?: unknown }
-         ).scope;
-         return typeof scope === "string" ? scope : undefined;
-      } catch {
-         return undefined;
-      }
-   }
-
    private async writePackageManifest(
       packageName: string,
       metadata: PackageManifestUpdate,
@@ -6013,10 +6026,13 @@ export class Environment {
          let existingManifest: Record<string, unknown> = {};
          let existingRead = false;
          try {
-            existingManifest = JSON.parse(
-               await readPackageURL(packagePath, pathToFileURL(manifestPath)),
-            );
-            existingRead = true;
+            const read = await readPackageManifest(packagePath);
+            if ("manifest" in read) {
+               existingManifest = read.manifest;
+               existingRead = true;
+            } else {
+               logger.warn(`Could not read manifest for ${packageName}`);
+            }
          } catch (_err) {
             logger.warn(`Could not read manifest for ${packageName}`);
          }
@@ -6464,8 +6480,16 @@ export class Environment {
     * registered, so its lazy load later fails on a missing manifest, which
     * would hide a typo'd `location`.
     */
-   public setPackageMountError(packageName: string, message: string): void {
-      this.transition(packageName, { type: "recordMountError", message });
+   public setPackageMountError(
+      packageName: string,
+      message: string,
+      error?: unknown,
+   ): void {
+      this.transition(packageName, {
+         type: "recordMountError",
+         message,
+         ...extractFindingsOf(error),
+      });
    }
 
    /**
@@ -6651,9 +6675,10 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactPgSecrets(
+                  message: redactSecrets(
                      error instanceof Error ? error.message : String(error),
                   ),
+                  ...extractFindingsOf(error),
                });
             }
          }
@@ -6732,6 +6757,17 @@ export class Environment {
     */
    public getFailedPackages(): ReadonlyMap<string, string> {
       return this.lifecycle.failures();
+   }
+
+   /**
+    * The `#(extract)` declaration findings of each package in
+    * {@link getFailedPackages} whose load failed on them.
+    */
+   public getFailedExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      return this.lifecycle.failureExtractFindings();
    }
 
    /**
@@ -7340,6 +7376,20 @@ function reportSimulationFinished(args: SimulationReport): void {
       timedOut,
       durationMs: args.durationMs,
    });
+   emitEvent("publisher.build_run", {
+      "publisher.build_run.environment": args.environmentName,
+      "publisher.build_run.package": args.packageName,
+      "publisher.build_run.event": "simulated",
+      "publisher.build_run.mode": "simulated",
+      "publisher.build_run.source_count": args.tables,
+      "publisher.build_run.duration_ms": args.durationMs,
+      "publisher.build_run.counts": jsonAttribute({
+         tables: args.tables,
+         read,
+         unread: failed + budgetSpent,
+         timedOut,
+      }),
+   });
 }
 
 /**
@@ -7419,22 +7469,47 @@ function servingVerdicts(pkg: Package | undefined): {
  * the backstop for every other record, such as a configured location that
  * did not mount.
  */
-function callerVisibleEvent(
+export function callerVisibleEvent(
    event: PackageLifecycleEvent,
 ): PackageLifecycleEvent {
    switch (event.type) {
       case "recordLoadError":
       case "recordMountError":
-         return { ...event, message: withoutAbsolutePaths(event.message) };
+         return {
+            ...event,
+            message: withoutAbsolutePaths(event.message),
+            ...callerVisibleFindings(event.extractFindings),
+         };
       case "reloadFailed":
          return {
             ...event,
             stale: {
                ...event.stale,
                message: withoutAbsolutePaths(event.stale.message),
+               ...callerVisibleFindings(event.stale.extractFindings),
             },
          };
       default:
          return event;
    }
+}
+
+/**
+ * `findings` naming no server path, in their messages or their `detail`:
+ * the detail keeps a table's and a host's names, for an operator, but not
+ * where this server keeps its files.
+ */
+function callerVisibleFindings(
+   findings: readonly ExtractDeclarationFinding[] | undefined,
+): { extractFindings?: readonly ExtractDeclarationFinding[] } {
+   if (!findings) return {};
+   return {
+      extractFindings: findings.map((f) => ({
+         ...f,
+         message: withoutAbsolutePaths(f.message),
+         ...(f.detail !== undefined
+            ? { detail: withoutAbsolutePaths(f.detail) }
+            : {}),
+      })),
+   };
 }

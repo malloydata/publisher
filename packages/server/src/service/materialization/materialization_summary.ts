@@ -104,7 +104,7 @@ export function materializationSummary(
 
 /**
  * The digest a `/status` poll carries: counts of every item, and the items
- * not answered from a table right now (any not `built`, or built and
+ * not answered from a table right now (any not `bound`, or bound and
  * answered live). `visible` says whether an item may be named to an
  * unauthenticated poll (it is on the package's published surface); one that
  * may not is counted in `hiddenNotServed` instead.
@@ -114,7 +114,7 @@ export function materializationDigest(
    visible: (item: MaterializationItem) => boolean = () => true,
 ): MaterializationDigest {
    const notServed = summary.items.filter(
-      (item) => item.state !== "built" || item.serves !== "serves",
+      (item) => item.state !== "bound" || item.serves !== "serves",
    );
    const named = notServed.filter(visible);
    return {
@@ -138,7 +138,7 @@ function countsOf(
    items: readonly MaterializationItem[],
 ): MaterializationSummary["counts"] {
    const counts = {
-      built: 0,
+      bound: 0,
       awaiting_build: 0,
       not_buildable: 0,
       refused: 0,
@@ -254,7 +254,7 @@ function stateOf(facts: {
 }): MaterializationItem["state"] {
    if (facts.refusedAtBind) return "refused";
    if (facts.failed) return "failed";
-   if (facts.bound) return "built";
+   if (facts.bound) return "bound";
    const { verdict } = facts;
    if (
       verdict?.verdict === "live" &&
@@ -315,9 +315,7 @@ function refusedItem(
    const identity = identityOf(
       sourceID,
       refusal.name,
-      isRollupOrigin(refusal.origin) || refusal.tier === "preaggregate"
-         ? "rollup"
-         : refusal.origin,
+      isRollupOrigin(refusal.origin) ? "rollup" : refusal.origin,
       input,
       rollup,
    );
@@ -328,7 +326,9 @@ function refusedItem(
       tier: "database",
       mode: input.mode,
       state: "refused",
-      serves: "not_judged",
+      // A stored source over an extract's reader has no table of its own,
+      // and is answered from the extract.
+      serves: verdict?.verdict === "extract" ? "extract" : "not_judged",
       reason: refusal.reason,
       message: verdict?.message ?? refusal.message,
       ...(verdict?.fixes &&

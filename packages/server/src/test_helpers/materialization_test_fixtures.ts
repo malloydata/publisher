@@ -106,7 +106,16 @@ type FakeTagTree = { [key: string]: string | FakeTagTree };
  * `freshness.window`, for resolveFreshness) and `tag(...at)` (a property
  * collection — `query_metadata { … }`, or the `materialization` envelope).
  */
-function fakeTagFromTree(tree: FakeTagTree) {
+/** The parts of a tag the readers call, over a plain tree. */
+interface FakeTag {
+   entries(): Generator<[string, FakeTag]>;
+   text(...at: string[]): string | undefined;
+   has(...at: string[]): boolean;
+   array(): undefined;
+   tag(...at: string[]): FakeTag | undefined;
+}
+
+function fakeTagFromTree(tree: FakeTagTree): FakeTag {
    const walk = (at: string[]): string | FakeTagTree | undefined => {
       let node: string | FakeTagTree | undefined = tree;
       for (const segment of at) {
@@ -116,11 +125,15 @@ function fakeTagFromTree(tree: FakeTagTree) {
       return node;
    };
    return {
-      *entries(): Generator<[string, { text(): string | undefined }]> {
+      // Each child is a node of its own, as a real tag's is, so a group is
+      // read through `routeGroup` by walking entries.
+      *entries(): Generator<[string, FakeTag]> {
          for (const [key, value] of Object.entries(tree)) {
             yield [
                key,
-               { text: () => (typeof value === "string" ? value : undefined) },
+               typeof value === "string"
+                  ? { ...fakeTagFromTree({}), text: () => value }
+                  : fakeTagFromTree(value),
             ];
          }
       },

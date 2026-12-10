@@ -14,11 +14,7 @@ import {
    isCredentialRejection,
    objectStoreRefusalUrl,
 } from "./driver_errors";
-import {
-   redactPgSecrets,
-   redactSignedUrlParams,
-   redactStorageUrls,
-} from "./pg_helpers";
+import { redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
 
 export { isConnectionFailure, isCredentialRejection };
@@ -29,8 +25,8 @@ export { isConnectionFailure, isCredentialRejection };
 //
 // Generalizing is decided per branch, not by status class: every 4xx returns
 // its message (it names what the caller must change) except the 424 for
-// rejected credentials, whose driver text can name a user or account; 501, 503
-// and 504 return server-composed messages, though the worker-pool 503s
+// rejected credentials, whose driver text can name a user or account; 503 and
+// 504 return server-composed messages, though the worker-pool 503s
 // interpolate the underlying failure. A NEW 5xx branch must generalize if its
 // message comes from a driver, a worker, or the filesystem.
 //
@@ -38,8 +34,8 @@ export { isConnectionFailure, isCredentialRejection };
 // the operator can fix it, so its body names the path, composed from the
 // errno's fields and never copied from the message.
 //
-// No error body carries a correlation id yet; adding one belongs server-wide
-// (in the Error schema's `details`), not to this branch alone.
+// No error body carries a correlation id yet; adding one belongs server-wide,
+// not to this branch alone.
 const GENERIC_INTERNAL_MESSAGE = "Internal server error.";
 const GENERIC_UPSTREAM_MESSAGE = "Upstream connection error.";
 const GENERIC_UNREACHABLE_MESSAGE =
@@ -65,10 +61,9 @@ const MAX_LOGGED_DETAIL_CHARS = 2000;
  *   failure and useless for grouping or alerting.
  * - Control characters, NEL and U+2028/U+2029 are stripped so caller text
  *   cannot forge log lines; `format.json()` does not escape the latter three.
- * - Postgres passwords and URI userinfo are redacted: a failed DuckLake attach
- *   echoes the metadata connection string, password included. So is a signed
- *   URL's signature, credential or token (`redactSignedUrlParams`): an object
- *   store's refusal quotes the URL it read.
+ * - Every credential is redacted (`redactSecrets` for the operator): a failed
+ *   DuckLake attach echoes the metadata connection string, password included,
+ *   and an object store's refusal quotes the signed URL it read.
  * - `level` is `warn` for upstream failures, which a caller can drive in a loop,
  *   so they do not flood the error log meant for our own bugs.
  */
@@ -91,8 +86,7 @@ export function logInternalFailure(
       : stack;
    // A signed URL's signature or token is masked; its bucket and path stay,
    // for the operator.
-   const redact = (value: string): string =>
-      redactSignedUrlParams(redactPgSecrets(value));
+   const redact = (value: string): string => redactSecrets(value, "operator");
    logger[level](summary, {
       error: {
          name: error.name,
@@ -109,6 +103,8 @@ export function logInternalFailure(
  * handling.
  */
 export type ErrorReason =
+   // 404: no table holds the name a table route was given (a resource that is
+   // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
@@ -119,20 +115,38 @@ export type ErrorReason =
    // 400: the request crashed its connection's database engine; resending it
    // unchanged crashes it again.
    | "CONNECTION_CRASHED_BY_QUERY"
-   // 424: the connection's own setup (an ATTACH, its setupSQL, a DuckLake
-   // attach) crashes its database engine; the fault is its configuration, so
-   // a retry fails the same way and a restart reruns the same setup.
+   // 424: the connection's own setup crashes its database engine; the retry
+   // and restart rule is on ConnectionSetupCrashedError.
    | "CONNECTION_SETUP_CRASHED"
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
    | "CONNECTION_REPLACING"
+   // 503: a DuckDB stream returned no rows for duckdb.streamStallTimeoutMs, so
+   // its statement was interrupted; retry it, and raise the bound if it repeats.
+   | "DUCKDB_STREAM_STALLED"
+   // 503: a query read an extract whose destination's catalog could not be
+   // read here, with no generation served here before; retry shortly.
+   | "EXTRACT_CATALOG_UNREADABLE"
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
    // 503: this server's own database (publisher.db) cannot be reopened;
    // liveness fails, so a supervised server restarts and a retry then succeeds.
    | "STORE_UNRECOVERABLE"
+   // 503 (with Retry-After): this server has no room for the request now
+   // (its memory limit, its concurrency or dry-run slots); the request itself
+   // is fine, so retry it later or elsewhere.
+   | "ADMISSION_REFUSED"
+   // 503 (with Retry-After): every database session one connection may open
+   // from this server was busy for the whole wait. Scoped to that connection,
+   // which the message names: the server's other connections have room.
+   | "CONNECTION_POOL_EXHAUSTED"
+   // 503 (with Retry-After): a package load's schema read found one
+   // connection's database itself out of room (sessions, memory or time) or
+   // lost its session. The database is shared, so another server meets the
+   // same database: wait and retry. The message names the connection.
+   | "DATABASE_BUSY"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -142,6 +156,10 @@ export type ErrorReason =
    // file or table URL) refused access; the fix is the path or the caller's
    // grant to it.
    | "PATH_ACCESS_DENIED"
+   // 409: a stored table or an extract the query read is missing a data
+   // file in its database's storage; the query and the model are fine, and
+   // it answers only once the table is rebuilt: a retry fails the same way.
+   | "STORED_DATA_MISSING"
    // 403: a gate (`#(authorize)` or `#(access_filter)`) refused the caller.
    // A gate that could not be decided answers the same; only the metrics and
    // the log tell the two apart.
@@ -153,10 +171,12 @@ export type ErrorReason =
    // 422: a valid materialization declaration this server will not build;
    // the body's `refusalReason` is its `RefusedSource.reason`.
    | "MATERIALIZATION_REFUSED"
-   // 400: a build's `name=` is held by a table this package does not own.
+   // 409: a build's `name=`, or a caller's drop of a materialized table
+   // (MaterializedTableDropRefusedError), names a table this package does
+   // not own.
    | "TABLE_OWNED_ELSEWHERE"
-   // 400: who holds a build's `name=` could not be read. Both answer 409
-   // instead on a caller's drop of a materialized table (MaterializedTableDropRefusedError).
+   // 409: who holds that table could not be read, so nothing proves it is
+   // this package's.
    | "TABLE_OWNERSHIP_UNVERIFIED"
    // 409: a caller's drop of a materialized table refused because a
    // committed run of the package, or a loaded package's binding, names it.
@@ -166,10 +186,6 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // No longer returned: SQL on a managed connection a package extracts
-   // into reads its main, readableSchemas and the destinations'
-   // destinationSchema. Kept for clients generated against it.
-   | "EXTRACT_SQL_REFUSED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -215,16 +231,17 @@ export type ErrorReason =
    // package loaded, or older than its freshness.max=. The same query
    // succeeds once the extract's state changes.
    | ExtractUnavailableReason
-   // 500: a version's build manifest was fetched or bound and failed; the
-   // version keeps serving what it served before (ManifestBindFailedError).
-   // 503 when it failed on a transient database error: retry the same call.
-   | "MANIFEST_BIND_FAILED"
-   // 400: nothing is at the manifest location a request named; nothing of
-   // it was applied, as with MANIFEST_BIND_FAILED.
-   | "MANIFEST_NOT_FOUND"
-   // 422: the manifest a request named does not parse, or is not a build
-   // manifest; nothing of it was applied, as with MANIFEST_BIND_FAILED.
-   | "MANIFEST_INVALID"
+   // A build manifest a request named could not be fetched or bound, and
+   // nothing of it was applied (ManifestBindFailedError). The status says
+   // whose it is: 400 nothing is at the location, 422 what is there does not
+   // parse or is not a build manifest, 503 (with Retry-After) a transient
+   // database error a retry may clear, 500 any other server-side failure.
+   | "MANIFEST_UNAVAILABLE"
+   // 409: a publish to an environment whose version registry is not bound
+   // yet (its database row was not written). This server's state, not the
+   // request's: retry here once the environment is added; another server
+   // would not have the row either.
+   | "VERSION_REGISTRY_UNBOUND"
    // 503: the package's build plan is being re-derived after a connection
    // change; retry after the Retry-After seconds.
    | "BUILD_PLAN_REFRESHING"
@@ -240,6 +257,9 @@ export type ErrorReason =
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
+   // 502: the database answered, but a row does not fit the schema Malloy
+   // declared for the result, so the result could not be built; the cause is
+   // logged.
    | "RESULT_SHAPE_MISMATCH"
    // Package versions; each is raised only as a PackageVersionError, whose
    // reason fixes its status (see PACKAGE_VERSION_ERROR_STATUS).
@@ -251,8 +271,8 @@ export type ErrorReason =
  * broken" or "move latest first".
  */
 export type PackageVersionErrorReason =
-   | "MANIFEST_VERSION_MISSING"
-   | "MANIFEST_VERSION_INVALID"
+   | "PACKAGE_VERSION_MISSING"
+   | "PACKAGE_VERSION_INVALID"
    | "VERSION_ID_INVALID"
    | "VERSION_NOT_FOUND"
    | "VERSION_CONFLICT"
@@ -266,8 +286,8 @@ export type PackageVersionErrorReason =
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
-      MANIFEST_VERSION_MISSING: 400,
-      MANIFEST_VERSION_INVALID: 400,
+      PACKAGE_VERSION_MISSING: 400,
+      PACKAGE_VERSION_INVALID: 400,
       VERSION_ID_INVALID: 400,
       VERSION_NOT_FOUND: 404,
       VERSION_CONFLICT: 409,
@@ -276,7 +296,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_IS_LATEST: 409,
       VERSION_IS_LAST_ACTIVE: 409,
       VERSION_BUILDING: 409,
-      VERSION_NOT_LATEST: 400,
+      VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
    };
 
@@ -435,8 +455,12 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
  * session and is never raised by the caller's SELECT.
  *
- * Postgres only: other drivers carry SQLSTATE elsewhere (Snowflake's
+ * Postgres by SQLSTATE; other drivers carry it elsewhere (Snowflake's
  * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
+ * could not parse or resolve (a syntax error, a reserved word as an alias,
+ * an unknown name), answered 400 with its message; every other reason
+ * (access, a missing table, quota) keeps its status.
  */
 export function statementRejection(
    error: unknown,
@@ -447,6 +471,9 @@ export function statementRejection(
          severity?: unknown;
       };
       if (severity === "FATAL" || severity === "PANIC") return undefined;
+      if (isBigQueryInvalidQuery(current)) {
+         return new InvalidArgumentError(current.message);
+      }
       if (typeof code !== "string" || !POSTGRES_STATEMENT_SQLSTATES.has(code)) {
          continue;
       }
@@ -457,6 +484,20 @@ export function statementRejection(
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/** Whether `error` is BigQuery's rejection of the statement itself. */
+function isBigQueryInvalidQuery(error: Error): boolean {
+   const errors = (error as Error & { errors?: unknown }).errors;
+   return (
+      Array.isArray(errors) &&
+      errors.some(
+         (e) =>
+            typeof e === "object" &&
+            e !== null &&
+            (e as { reason?: unknown }).reason === "invalidQuery",
+      )
+   );
 }
 
 /**
@@ -511,6 +552,32 @@ function bodyParserClientStatus(error: Error): number | undefined {
       : undefined;
 }
 
+/**
+ * `unserializable` is distinct from `bytes`: the response could not become
+ * JSON at all, which may happen under a raised cap (the engine's own string
+ * limit can be lower), so alerts must not conflate the two.
+ */
+export type QueryCapType = "rows" | "bytes" | "unserializable";
+
+/**
+ * The fields an error's HTTP body carries beside `reason`, under their v0
+ * names. MCP errors carry the same fields as their `details`.
+ */
+export interface ErrorDetailFields {
+   /** With `MATERIALIZATION_REFUSED`: the refusal's `RefusedSource.reason`. */
+   refusalReason?: string;
+   /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
+   unbuiltReason?: IndexSourceUnbuiltReason;
+   /** With an `EXTRACT_*` reason: the extract that refused the query. */
+   extract?: ExtractUnavailableDetails;
+   /** A refused package's `#(extract)` declaration findings. */
+   extractFindings?: ExtractDeclarationFinding[];
+   /** Query text that does not compile: the compiler's located problems. */
+   problems?: ReturnType<typeof toQueryTextProblem>[];
+   /** A 413 for a result over a cap: which cap. */
+   capType?: QueryCapType;
+}
+
 /** What {@link internalErrorToHttpError} answers with. */
 export interface HttpErrorAnswer {
    status: number;
@@ -520,14 +587,7 @@ export interface HttpErrorAnswer {
       code: number;
       message: string;
       reason?: ErrorReason;
-      /** With `MATERIALIZATION_REFUSED`: the refusal's `RefusedSource.reason`. */
-      refusalReason?: string;
-      /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
-      unbuiltReason?: IndexSourceUnbuiltReason;
-      /** With an `EXTRACT_*` reason: the extract that refused the query. */
-      extract?: ExtractUnavailableDetails;
-      problems?: ReturnType<typeof toQueryTextProblem>[];
-   };
+   } & ErrorDetailFields;
 }
 
 /**
@@ -536,13 +596,21 @@ export interface HttpErrorAnswer {
  * response, and its log line, to the route handler. `onLogged` is called when
  * the mapping logged the error itself, so a route logs only what it did not.
  *
- * The answer is the {@link ERROR_TABLE} row for the error's {@link errorKind},
- * after one check no kind expresses: a refused filesystem access anywhere on
- * the `cause` chain.
+ * The answer is the {@link ERROR_TABLE} row for the error's {@link errorKind}.
  */
 export function internalErrorToHttpError(
    error: Error,
-   { log = true, onLogged }: { log?: boolean; onLogged?: () => void } = {},
+   options: { log?: boolean; onLogged?: () => void } = {},
+): HttpErrorAnswer {
+   // The one place an error becomes a body: every string in it is redacted
+   // here, so no row and no message can forget to.
+   const answer = mappedHttpError(error, options);
+   return { ...answer, json: redactSecretsDeep(answer.json) };
+}
+
+function mappedHttpError(
+   error: Error,
+   { log = true, onLogged }: { log?: boolean; onLogged?: () => void },
 ): HttpErrorAnswer {
    const logInternal: typeof logInternalFailure = (...args) => {
       if (!log) return;
@@ -550,39 +618,94 @@ export function internalErrorToHttpError(
       onLogged?.();
    };
    if (log) countDuckDBRefusal(error);
-   const access = filesystemAccessFailure(error);
-   if (access) {
-      // Must precede the table: a PackageNotFoundError wrapping an EACCES
-      // would otherwise answer 404 and hide which path is unreadable.
-      logInternal("Filesystem access refused", error, "warn");
-      return httpError(
-         500,
-         `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
-            `Give the user the server runs as access to it.`,
-      );
-   }
    const row = errorMapping(error);
    const logged = resolve(row.log, error);
    if (logged) logInternal(logged.summary, error, logged.level);
    const status = resolve(row.status, error);
-   const message =
-      row.message === undefined ? error.message : resolve(row.message, error);
+   const message = answeredMessage(error);
    const headers = row.headers?.(error);
-   if (row.problems) {
-      return {
-         status,
-         ...(headers ? { headers } : {}),
-         json: { code: status, message, problems: row.problems(error) },
-      };
-   }
-   const answer = httpError(status, message, errorReason(error));
-   const refusalReason = row.refusalReason?.(error);
-   if (refusalReason !== undefined) answer.json.refusalReason = refusalReason;
-   const unbuiltReason = row.unbuiltReason?.(error);
-   if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
-   const extract = row.extract?.(error);
-   if (extract !== undefined) answer.json.extract = extract;
+   const fields = errorDetailFields(error);
+   // A compile failure's body is its problems alone, with no reason.
+   const answer = row.problems
+      ? httpError(status, message)
+      : httpError(status, message, errorReason(error));
+   Object.assign(answer.json, fields);
    return headers ? { ...answer, headers } : answer;
+}
+
+/**
+ * The message `error`'s table row answers with: the row's own, or the
+ * error's text when the row has none. Every transport answers with it.
+ */
+export function answeredMessage(error: Error): string {
+   const row = errorMapping(error);
+   return row.message === undefined
+      ? error.message
+      : resolve(row.message, error);
+}
+
+/**
+ * The text an internal failure answers with on a transport that has no
+ * status to carry (MCP), as the HTTP mapping answers it: the table row's
+ * message, with what it withholds logged under `<summary> during <operation>`.
+ * A thrown non-Error answers the generic message.
+ */
+export function internalFailureText(
+   error: unknown,
+   operation: string,
+   { log = true }: { log?: boolean } = {},
+): string {
+   const failure = error instanceof Error ? error : new Error(String(error));
+   const row = error instanceof Error ? errorMapping(error) : UNHANDLED;
+   const logged = resolve(row.log, failure);
+   if (logged && log) {
+      logInternalFailure(
+         `${logged.summary} during ${operation}`,
+         failure,
+         logged.level,
+      );
+   }
+   return error instanceof Error
+      ? answeredMessage(error)
+      : GENERIC_INTERNAL_MESSAGE;
+}
+
+/**
+ * What a refused filesystem access answers: which access, and what to fix.
+ * The path names the server's own layout, which the operator needs.
+ */
+function filesystemAccessMessage(error: Error): string {
+   const access = filesystemAccessFailure(error)!;
+   return (
+      `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
+      `Give the user the server runs as access to it.`
+   );
+}
+
+/**
+ * The fields beside `reason` an error's mapping gives it, or undefined when
+ * it gives none: the HTTP body's, and an MCP error's `details`.
+ */
+export function errorDetailFields(
+   error: unknown,
+): ErrorDetailFields | undefined {
+   const row = errorMapping(error);
+   const e = error as Error;
+   const fields: ErrorDetailFields = {};
+   const refusalReason = row.refusalReason?.(e);
+   if (refusalReason !== undefined) fields.refusalReason = refusalReason;
+   const unbuiltReason = row.unbuiltReason?.(e);
+   if (unbuiltReason !== undefined) fields.unbuiltReason = unbuiltReason;
+   const extract = row.extract?.(e);
+   if (extract !== undefined) fields.extract = extract;
+   const extractFindings = row.extractFindings?.(e);
+   if (extractFindings !== undefined) {
+      fields.extractFindings = [...extractFindings];
+   }
+   if (row.problems) fields.problems = row.problems(e);
+   const capType = row.capType?.(e);
+   if (capType !== undefined) fields.capType = capType;
+   return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
 function resolve<E, T>(value: T | ((error: E) => T), error: E): T {
@@ -609,8 +732,10 @@ function httpError(
 
 /**
  * A publish to an environment whose version registry is not bound yet (its
- * database row was not written): answered 503, since a publish from a
- * location is always a version and this environment cannot record one now.
+ * database row was not written): answered 409 `VERSION_REGISTRY_UNBOUND`,
+ * since a publish from a location is always a version and this environment
+ * cannot record one until it is added. Not a 503: another server would not
+ * have that row either.
  */
 export class VersionRegistryUnboundError extends Error {
    get kind(): "version_registry_unbound" {
@@ -668,16 +793,6 @@ export class BuildPlanRefreshingError extends Error {
    }
 }
 
-export class NotImplementedError extends Error {
-   get kind(): "not_implemented" {
-      return "not_implemented";
-   }
-
-   constructor(message: string) {
-      super(message);
-   }
-}
-
 export class BadRequestError extends Error {
    get kind(): BadRequestKind {
       return "bad_request";
@@ -723,12 +838,53 @@ export class ExtractDescribeOriginRefusedError extends BadRequestError {
    }
 }
 
+/** One `#(extract)` declaration finding a package's load failed on. */
+export interface ExtractDeclarationFinding {
+   code: string;
+   modelPath: string;
+   /** 1-based line of the declaration, when it has one. */
+   line?: number;
+   message: string;
+   /**
+    * The connection the finding is about, when it names one: for
+    * `extract-destination-unconfigured`, the connection `into=` names.
+    */
+   connection?: string;
+   /** The target the declaration's `into=` names, when it has one. */
+   into?: { connection: string; table: string };
+   /**
+    * For an operator, what the message leaves out, in full: for an origin
+    * that could not describe the extract's query, the connection, the
+    * query as sent and the warehouse's error.
+    */
+   detail?: string;
+}
+
+/**
+ * A package's `#(extract)` declarations cannot be bound: its load fails,
+ * the author's to fix. 400 with `extractFindings`, each finding the
+ * message lists, in its order.
+ */
+export class ExtractDeclarationsRefusedError extends BadRequestError {
+   override get kind(): "extract_declarations_refused" {
+      return "extract_declarations_refused";
+   }
+
+   constructor(
+      message: string,
+      readonly findings: readonly ExtractDeclarationFinding[],
+   ) {
+      super(message);
+   }
+}
+
 /**
  * A build refused before it wrote, because its table's `name=` is held by
- * something that is not this package's (`table-owned-elsewhere`), or by
- * something it cannot read (`table-ownership-unverified`). 400 with
- * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
- * the kebab-case code a run's failure record carries (an open string).
+ * something that is not this package's (`table_owned_elsewhere`), or by
+ * something it cannot read (`table_ownership_unverified`). 409 with
+ * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`, as a
+ * drop refused for the same reasons answers. `code` is the snake_case code a
+ * run's failure record carries (an open string).
  */
 /**
  * A package-scoped read of a table's columns, collations or stats on a
@@ -936,14 +1092,27 @@ export class ModelNotFoundError extends Error {
 }
 
 /**
- * No dashboard with that slug in the package. Distinct from
- * {@link ModelNotFoundError}: a `dashboards/*.malloy` with no `# artifact` tag
- * is a shared include, so the file can exist as a model and still not be a
- * dashboard.
+ * The refusal of a model nobody may query: no such file, a notebook, or a
+ * file off the package's surface. One wording for all of them, so a 404
+ * cannot tell a hidden file from a missing one.
  */
-export class DashboardNotFoundError extends Error {
-   get kind(): "dashboard_not_found" {
-      return "dashboard_not_found";
+export function modelNotQueryableMessage(modelPath: string): string {
+   return `No queryable model "${modelPath}".`;
+}
+
+/** A {@link ModelNotFoundError} worded as {@link modelNotQueryableMessage}. */
+export function modelNotQueryable(modelPath: string): ModelNotFoundError {
+   return new ModelNotFoundError(modelNotQueryableMessage(modelPath));
+}
+
+/**
+ * No report at that path in the package. Distinct from
+ * {@link ModelNotFoundError}: a `.malloy` file with no `## artifact` tag is a
+ * model, so the file can exist and still not be a report.
+ */
+export class ReportNotFoundError extends Error {
+   get kind(): "report_not_found" {
+      return "report_not_found";
    }
 
    constructor(message: string) {
@@ -1132,9 +1301,11 @@ export class UnconfiguredConnectionError extends Error {
 
 /**
  * Every database session a connection may open from this process was busy for
- * the whole wait, so the query never reached the database. A 502 like any other
- * connection-side failure, with a server-authored message, so the caller learns
- * the cause instead of the generic upstream text.
+ * the whole wait, so the query never reached the database: this connection's
+ * capacity on this server, not the database's failure, so a 503
+ * `CONNECTION_POOL_EXHAUSTED` to retry later or elsewhere, with a
+ * server-authored message naming the connection, so the caller learns the
+ * cause instead of the generic upstream text.
  */
 export class ConnectionPoolExhaustedError extends ConnectionError {
    override get kind(): "connection_pool_exhausted" {
@@ -1190,19 +1361,26 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * A connection's own setup (an `attachedDatabases` ATTACH, its `setupSQL`, a
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
- * the fault is the connection's configuration, so a retry fails the same way
- * (the latch answers it) and a restart reruns the same setup. It names the
- * error class only, as
- * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
+ * the fault is usually the connection's configuration, so a retry fails the
+ * same way (the latch answers it). The latch is process memory: an edit of
+ * that connection's config or a restart clears it, and a package sandbox's
+ * lasts for its package load, so a reload tries again. A restart reruns the
+ * same setup, so it helps only when the cause was outside the configuration
+ * (a file the setup reads, say). It names the connection and the error class
+ * only, as {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote
+ * a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
    override get kind(): "connection_setup_crashed" {
       return "connection_setup_crashed";
    }
 
-   constructor(readonly fatalType: "INTERNAL" | "FATAL") {
+   constructor(
+      readonly fatalType: "INTERNAL" | "FATAL",
+      connection: string,
+   ) {
       super(
-         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.`,
+         `The setup of connection "${connection}" crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a restart reruns the same setup, so a restart helps only when the cause was outside the configuration, such as a file the setup reads.`,
          { callerSafe: true },
       );
       this.name = "ConnectionSetupCrashedError";
@@ -1407,6 +1585,36 @@ export class StorageAccessDeniedError extends Error {
 }
 
 /**
+ * A query answered from a stored table or an extract whose data file is
+ * gone from its database's storage (deleted under it, on disk or in an
+ * object store). 409, as an extract that is not built: the table's state
+ * refuses the query, a retry anywhere fails the same way, and a rebuild
+ * fixes it. The message names only `subject`; the driver's text, which
+ * quotes the file's path, is kept on `cause` and never logged or sent.
+ */
+export class StoredDataMissingError extends Error {
+   get kind(): "stored_data_missing" {
+      return "stored_data_missing";
+   }
+
+   constructor(
+      /** The source the caller read. */
+      readonly subject?: string,
+      options?: ErrorOptions,
+   ) {
+      const reads =
+         subject === undefined
+            ? "the query reads"
+            : `source "${subject}" reads`;
+      super(
+         `A data file of the stored table ${reads} is missing from its database's storage, so it cannot answer until the table is rebuilt. The query and the model are fine.`,
+         options,
+      );
+      this.name = "StoredDataMissingError";
+   }
+}
+
+/**
  * `error` as a {@link StorageAccessDeniedError} when it is an object store
  * refusing a read ({@link isObjectStoreRefusal}), naming `subject`; undefined
  * otherwise. One classifier for the query route and the raw `sqlQuery`
@@ -1466,16 +1674,21 @@ export class VersionFilesMissingError extends Error {
 
 /**
  * The package's publisher.json cannot be used as written, so the package is not
- * served. 424, like a model that does not compile. The worker flags it
- * `isManifestError` so the pool restores the class instead of reporting the
- * author's typo as a 503 outage.
+ * served. 424, like a model that does not compile; 400 for a materialization
+ * mistake (`materialization.freshness`), as the same mistake on an annotation
+ * answers. The worker flags it `isManifestError`, with its status, so the
+ * pool restores the class instead of reporting the author's typo as a 503
+ * outage.
  */
 export class PackageManifestError extends Error {
    get kind(): "package_manifest" {
       return "package_manifest";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      readonly status: 400 | 424 = 424,
+   ) {
       super(message);
       this.name = "PackageManifestError";
    }
@@ -1618,6 +1831,35 @@ export class SchemaIncompatibleError extends Error {
 }
 
 /**
+ * An instructed source whose definition no longer compiles to the address
+ * the instruction was dispatched for: what it reads changed at its origin
+ * (an upstream table gained or lost a column) since the plan the host read.
+ * Nothing is built, and the failure is reported under the dispatched
+ * address, never the new one: SourceFailure code `definition_changed`,
+ * `retryable: false` until the host reads the plan again and dispatches
+ * the new address.
+ */
+export class DefinitionChangedError extends Error {
+   get kind(): "definition_changed" {
+      return "definition_changed";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "definition_changed";
+
+   constructor(
+      readonly sourceName: string,
+      readonly dispatched: string,
+      readonly compiled: string,
+   ) {
+      super(
+         `'${sourceName}' is not built: its definition changed underneath it at its origin (what it reads changed since the plan was read), so it no longer compiles to the address ${dispatched} it was dispatched for (it compiles to ${compiled} now). Read the build plan again and build the address it names`,
+      );
+      this.name = "DefinitionChangedError";
+   }
+}
+
+/**
  * A chained build reads a stored upstream whose manifest entry does not prove
  * it was built on the connection of the source being compiled: the entry
  * names no `connectionName` while another configured connection may share
@@ -1718,6 +1960,25 @@ export class FrozenConfigError extends Error {
       message = `Publisher config can't be updated when ${PUBLISHER_CONFIG_NAME} has { "frozenConfig": true }`,
    ) {
       super(message);
+   }
+}
+
+/**
+ * A write (or raw SQL) refused because it targets the built-in `logs`
+ * environment, which only the server writes. 403, like a frozen config's
+ * refusal, but its own kind: the config is not what refused it.
+ */
+export class BuiltinEnvironmentError extends Error {
+   get kind(): "builtin_environment" {
+      return "builtin_environment";
+   }
+
+   constructor(environmentName: string, action: string) {
+      super(
+         `The '${environmentName}' environment is built into Publisher and cannot be changed: ${action} is refused. ` +
+            `Its store is written only by the server; read it through the '${environmentName}' package.`,
+      );
+      this.name = "BuiltinEnvironmentError";
    }
 }
 
@@ -1912,21 +2173,21 @@ export class MaterializationNotFoundError extends Error {
 
 /**
  * Why an index query's source has no ready stored table
- * ({@link IndexSourceUnbuiltError}): `unbuilt` (none built yet, or none
+ * ({@link IndexSourceUnbuiltError}): `awaiting_build` (none built yet, or none
  * bound, the fallback when nothing more specific is known), `building` (a
  * build is in progress), `failed` (its last build failed) or `refused` (the
  * build plan refused the declaration). A client reads an absent value as
- * `unbuilt`.
+ * `awaiting_build`.
  */
 export type IndexSourceUnbuiltReason =
-   | "unbuilt"
+   | "awaiting_build"
    | "building"
    | "failed"
    | "refused";
 
 /** What each {@link IndexSourceUnbuiltReason} says, in the refusal's message. */
 const INDEX_SOURCE_UNBUILT_PHRASES: Record<IndexSourceUnbuiltReason, string> = {
-   unbuilt: "it has not been built yet, or is not bound to this version",
+   awaiting_build: "it has not been built yet, or is not bound to this version",
    building: "a build of it is in progress",
    failed: "its last build failed",
    refused:
@@ -2134,8 +2395,8 @@ export class MaterializationConflictError extends Error {
  * A caller's drop of a materialized table, refused: the table is in use
  * (`TABLE_IN_USE`), another's (`TABLE_OWNED_ELSEWHERE`), or not provably the
  * package's (`TABLE_OWNERSHIP_UNVERIFIED`). 409 with that `reason`: the
- * table's state, not the request, refuses it. A build refused for the same
- * ownership reasons answers 400 instead ({@link TableOwnershipError}).
+ * table's state, not the request, refuses it, as it does a build refused for
+ * the same ownership reasons ({@link TableOwnershipError}).
  */
 export class MaterializedTableDropRefusedError extends Error {
    get kind(): "materialized_table_drop_refused" {
@@ -2210,10 +2471,10 @@ export class WriteRolledBackError extends Error {
  * A build manifest set on a version (`PUT …/versions/{version}/manifest`) or
  * a package (`PATCH …/packages/{package}`) that could not be fetched or
  * bound. The caller's own input when `problem` says so: nothing at the
- * location (400 `MANIFEST_NOT_FOUND`), or what is there does not parse or is
- * not a manifest (422 `MANIFEST_INVALID`). Otherwise the server's (a fetch
- * that timed out or was refused, or a bind that threw on a manifest that
- * read): 500 `MANIFEST_BIND_FAILED`. Nothing of it is applied:
+ * location (400), or what is there does not parse or is not a manifest
+ * (422). Otherwise the server's (a fetch that timed out or was refused, or a
+ * bind that threw on a manifest that read): 500. Every one answers `reason`
+ * `MANIFEST_UNAVAILABLE`. Nothing of it is applied:
  * the `manifestLocation` stays what it was (a PATCH is undone whole), and
  * the package serves what it served before, the manifest it had bound or,
  * with none, live (or this server's own store, where it would restore from
@@ -2316,6 +2577,25 @@ export class ServiceUnavailableError extends Error {
    }
 }
 
+/**
+ * A query read an extract whose destination's catalog could not be read
+ * here, with no generation served here before to keep serving: what the
+ * catalog holds is not known, so the query is neither answered nor told
+ * the extract is unbuilt. A 503 to retry.
+ */
+export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
+   override get kind(): "extract_catalog_unreadable" {
+      return "extract_catalog_unreadable";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ExtractCatalogUnreadableError";
+   }
+}
+
 /** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 export function isRaisedRefusal(
    error: unknown,
@@ -2341,6 +2621,11 @@ export class DatabaseBusyError extends ServiceUnavailableError {
    readonly connectionName: string;
    /** The schema read's own error text: what the database said. */
    readonly detail: string;
+
+   /** Whether the read waited out this server's own session cap for the connection, not the database's room. */
+   get sessionCapReached(): boolean {
+      return databaseBusyMarker(this.detail) === NO_FREE_DATABASE_SESSION;
+   }
 
    constructor(connectionName: string, detail: string) {
       super(
@@ -2368,6 +2653,28 @@ export class DuckDBInstanceReplacingError extends ServiceUnavailableError {
    constructor(options?: ErrorOptions) {
       super(DUCKDB_REPLACING_MESSAGE, options);
       this.name = "DuckDBInstanceReplacingError";
+   }
+}
+
+/**
+ * A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its
+ * statement was interrupted (duckdb_statement_gate.ts): DuckDB 1.5.5 can spin
+ * forever in a streaming fetch. The connection is fine and serves the next
+ * statement, so a 503 to retry; a build reads it as retryable.
+ */
+export class DuckDBStreamStalledError extends ServiceUnavailableError {
+   override get kind(): "duckdb_stream_stalled" {
+      return "duckdb_stream_stalled";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(stalledMs: number, options?: ErrorOptions) {
+      super(
+         `A DuckDB stream returned no rows for ${Math.round(stalledMs / 1000)} s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.`,
+         options,
+      );
+      this.name = "DuckDBStreamStalledError";
    }
 }
 
@@ -2634,7 +2941,11 @@ export class PayloadTooLargeError extends Error {
       return "payload_too_large";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      /** Which result cap fired; absent for a request body over its limit. */
+      readonly capType?: QueryCapType,
+   ) {
       super(message);
       this.name = "PayloadTooLargeError";
    }
@@ -2650,7 +2961,7 @@ export class ResponseUnserializableError extends PayloadTooLargeError {
    }
 
    constructor(message: string) {
-      super(message);
+      super(message, "unserializable");
       // Explicit, so a bundler that mangles class names cannot make it log as its parent.
       this.name = "ResponseUnserializableError";
    }
@@ -2702,6 +3013,7 @@ type BadRequestKind =
    | "extract_refinement_refused"
    | "extract_timezone_refused"
    | "extract_describe_origin_refused"
+   | "extract_declarations_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -2722,7 +3034,9 @@ type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
    | "duckdb_instance_replacing"
+   | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
+   | "extract_catalog_unreadable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2733,7 +3047,6 @@ interface ErrorByKind {
    skill_sets_unavailable: SkillSetsUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
    version_registry_unbound: VersionRegistryUnboundError;
-   not_implemented: NotImplementedError;
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
@@ -2741,6 +3054,7 @@ interface ErrorByKind {
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
+   extract_declarations_refused: ExtractDeclarationsRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -2751,7 +3065,7 @@ interface ErrorByKind {
    environment_not_found: EnvironmentNotFoundError;
    package_not_found: PackageNotFoundError;
    model_not_found: ModelNotFoundError;
-   dashboard_not_found: DashboardNotFoundError;
+   report_not_found: ReportNotFoundError;
    skill_not_found: SkillNotFoundError;
    workflow_not_found: WorkflowNotFoundError;
    skill_set_not_found: SkillSetNotFoundError;
@@ -2773,6 +3087,7 @@ interface ErrorByKind {
    connection_auth: ConnectionAuthError;
    connection_setup_crashed: ConnectionSetupCrashedError;
    storage_access_denied: StorageAccessDeniedError;
+   stored_data_missing: StoredDataMissingError;
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
    version_files_missing: VersionFilesMissingError;
@@ -2782,10 +3097,12 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    schema_incompatible: SchemaIncompatibleError;
+   definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   builtin_environment: BuiltinEnvironmentError;
    simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
@@ -2807,7 +3124,9 @@ interface ErrorByKind {
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
+   duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
+   extract_catalog_unreadable: ExtractCatalogUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2818,13 +3137,20 @@ interface ErrorByKind {
    malloy: MalloyError;
    /** A request body body-parser refused (an http-errors error with `expose`). */
    body_parser: Error;
+   /**
+    * A refused filesystem access (EACCES, EPERM, EROFS) anywhere on the
+    * `cause` chain. It wins over the error's own kind: a PackageNotFoundError
+    * wrapping an EACCES would otherwise answer 404 and hide which path is
+    * unreadable.
+    */
+   filesystem_access: Error;
    /** Anything else, including a thrown non-Error. */
    unknown: unknown;
 }
 
 /** A stable name for what an error is, shared by every transport that answers it. */
 export type ErrorKind = keyof ErrorByKind;
-type ForeignKind = "malloy" | "body_parser" | "unknown";
+type ForeignKind = "malloy" | "body_parser" | "filesystem_access" | "unknown";
 type ClassKind = Exclude<ErrorKind, ForeignKind>;
 
 /**
@@ -2843,7 +3169,6 @@ const ERROR_CLASSES: {
    skill_sets_unavailable: SkillSetsUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
    version_registry_unbound: VersionRegistryUnboundError,
-   not_implemented: NotImplementedError,
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
@@ -2851,6 +3176,7 @@ const ERROR_CLASSES: {
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
+   extract_declarations_refused: ExtractDeclarationsRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -2861,7 +3187,7 @@ const ERROR_CLASSES: {
    environment_not_found: EnvironmentNotFoundError,
    package_not_found: PackageNotFoundError,
    model_not_found: ModelNotFoundError,
-   dashboard_not_found: DashboardNotFoundError,
+   report_not_found: ReportNotFoundError,
    skill_not_found: SkillNotFoundError,
    workflow_not_found: WorkflowNotFoundError,
    skill_set_not_found: SkillSetNotFoundError,
@@ -2883,6 +3209,7 @@ const ERROR_CLASSES: {
    connection_auth: ConnectionAuthError,
    connection_setup_crashed: ConnectionSetupCrashedError,
    storage_access_denied: StorageAccessDeniedError,
+   stored_data_missing: StoredDataMissingError,
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
    version_files_missing: VersionFilesMissingError,
@@ -2892,10 +3219,12 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    schema_incompatible: SchemaIncompatibleError,
+   definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   builtin_environment: BuiltinEnvironmentError,
    simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
@@ -2917,7 +3246,9 @@ const ERROR_CLASSES: {
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
+   duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
+   extract_catalog_unreadable: ExtractCatalogUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2933,6 +3264,7 @@ export const ERROR_CLASSES_FOR_TESTS: Readonly<
 /** What `error` is, for the error table. */
 export function errorKind(error: unknown): ErrorKind {
    if (error instanceof Error) {
+      if (filesystemAccessFailure(error)) return "filesystem_access";
       const kind = (error as { kind?: unknown }).kind;
       if (
          typeof kind === "string" &&
@@ -3006,6 +3338,10 @@ export interface ErrorMapping<E> {
    refusalReason?: (error: E) => string | undefined;
    /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
    extract?: (error: E) => ExtractUnavailableDetails | undefined;
+   /** The HTTP body's `extractFindings`: a declaration refusal's findings. */
+   extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
+   /** The HTTP body's `capType`, on a 413 for a result over a cap. */
+   capType?: (error: E) => QueryCapType | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3043,14 +3379,20 @@ export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
    "If this persists, raise the limit or scale up the pod.",
 ];
 
+/** Seconds an `ADMISSION_REFUSED` 503 asks a caller to wait, sent as Retry-After. */
+const ADMISSION_RETRY_AFTER = { "Retry-After": "5" } as const;
+
 const BACK_PRESSURE = {
    status: 503,
+   reason: "ADMISSION_REFUSED",
+   headers: () => ADMISSION_RETRY_AFTER,
    mcp: { advice: "fixed", suggestions: BACK_PRESSURE_SUGGESTIONS },
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;
 
 const TOO_LARGE = {
    status: 413,
+   capType: (error: PayloadTooLargeError) => error.capType,
    mcp: {
       advice: "fixed",
       // The message already says to refine the query; this adds that it is
@@ -3078,7 +3420,7 @@ const CONNECTION = {
    status: 502,
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres, see statementRejection), because ConnectionError does not
+   // Postgres and BigQuery, see statementRejection), because ConnectionError does not
    // distinguish a rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
@@ -3110,6 +3452,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   extract_declarations_refused: {
+      ...BAD_REQUEST,
+      extractFindings: (error) => error.findings,
+   },
    extract_describe_origin_refused: {
       status: 400,
       reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
@@ -3180,9 +3526,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    table_ownership: {
-      status: 400,
+      status: 409,
       reason: (error) =>
-         error.code === "table-ownership-unverified"
+         error.code === "table_ownership_unverified"
             ? "TABLE_OWNERSHIP_UNVERIFIED"
             : "TABLE_OWNED_ELSEWHERE",
       mcp: {
@@ -3217,6 +3563,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   builtin_environment: {
+      status: 403,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
+            "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment.",
+         ],
+      },
+   },
    simulation_active: {
       status: 409,
       reason: "SIMULATION_ACTIVE",
@@ -3249,7 +3605,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
-   dashboard_not_found: { status: 404, mcp: { advice: "internal" } },
+   report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
    workflow_not_found: {
       status: 404,
@@ -3299,8 +3655,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    malloy: {
       status: 400,
-      // A Malloy error can carry the driver's text, a storage URL with it.
-      message: (error) => redactStorageUrls(error.message),
       mcp: { advice: "malloy" },
    },
    table_not_found: {
@@ -3339,7 +3693,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    version_registry_unbound: {
-      status: 503,
+      status: 409,
+      reason: "VERSION_REGISTRY_UNBOUND",
       mcp: {
          advice: "fixed",
          suggestions: [
@@ -3376,7 +3731,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
-   // The message is fixed and names the error class only; a retry fails the same way and a restart reruns the same setup.
+   // The message is fixed and names the connection and the error class only; the retry and restart rule is on ConnectionSetupCrashedError.
    connection_setup_crashed: {
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",
@@ -3384,7 +3739,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
-            "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
+            "A server restart reruns the same setup, so a restart helps only when the cause was outside the connection's configuration (a file the setup reads, say). Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
          ],
       },
       mcpSetup: "resource",
@@ -3403,6 +3758,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          message: (error) => error.callerMessage,
          suggestions: (error) => error.suggestions,
          log: "Storage access denied",
+      },
+   },
+   stored_data_missing: {
+      // The message names no path; the driver's text stays on `cause`.
+      status: 409,
+      reason: "STORED_DATA_MISSING",
+      log: { summary: "Stored data file missing", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way, on every replica, until the table is rebuilt.",
+            "Report that a stored table's data is missing from its database's storage, so the operator rebuilds it (a materialization run).",
+         ],
+         log: "Stored data file missing",
       },
    },
    connection_failed: {
@@ -3446,14 +3815,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    model_compilation: {
       status: 424,
-      // A failed load can quote a driver's text, a storage URL with it.
-      message: (error) => redactStorageUrls(error.message),
       mcp: { advice: "malloy" },
       mcpSetup: "resource",
    },
    version_files_missing: { status: 424, mcp: { advice: "internal" } },
    package_manifest: {
-      status: 424,
+      status: (error) => error.status,
       mcp: {
          // An unusable publisher.json: neither "retry" (internal) nor
          // "check your .malloy files" (Malloy) applies.
@@ -3468,6 +3835,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    connection: CONNECTION,
    connection_pool_exhausted: {
       ...CONNECTION,
+      status: 503,
+      reason: "CONNECTION_POOL_EXHAUSTED",
+      headers: () => ADMISSION_RETRY_AFTER,
       mcp: {
          advice: "fixed",
          suggestions: [
@@ -3611,12 +3981,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
               : error.transient
                 ? 503
                 : 500,
-      reason: (error) =>
-         error.problem === "not_found"
-            ? "MANIFEST_NOT_FOUND"
-            : error.problem === "invalid"
-              ? "MANIFEST_INVALID"
-              : "MANIFEST_BIND_FAILED",
+      reason: "MANIFEST_UNAVAILABLE",
       // A transient failure's 503 says when to send it again: the database
       // retries back off from 2 s, so sooner only meets it still busy.
       headers: (error) =>
@@ -3625,11 +3990,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    service_unavailable: BACK_PRESSURE,
-   // A 503 like the others, but the room that ran out is the database's, not
-   // this server's, so the hints point there. Its message names the
-   // connection and the database's own words.
+   // A 503 like the others, but the room that ran out is the connection's:
+   // this server's session cap for it (CONNECTION_POOL_EXHAUSTED), or the
+   // database's own (DATABASE_BUSY). Its message names the connection and the
+   // database's own words.
    database_busy: {
       status: 503,
+      reason: (error) =>
+         error.sessionCapReached
+            ? "CONNECTION_POOL_EXHAUSTED"
+            : "DATABASE_BUSY",
+      headers: () => ADMISSION_RETRY_AFTER,
       mcp: {
          advice: "fixed",
          suggestions: [
@@ -3651,6 +4022,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "resource",
    },
+   duckdb_stream_stalled: {
+      status: 503,
+      reason: "DUCKDB_STREAM_STALLED",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry the same query: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+            "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off.",
+         ],
+      },
+   },
    // The same state and the same client action as an instance being replaced: retry.
    ducklake_catalog_unavailable: {
       status: 503,
@@ -3660,6 +4043,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   extract_catalog_unreadable: {
+      status: 503,
+      reason: "EXTRACT_CATALOG_UNREADABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
          ],
       },
       mcpSetup: "resource",
@@ -3685,9 +4080,14 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    // A feature the server does not have (e.g. `versionId`) is not an
    // internal failure; the OpenAPI spec documents 501 on those routes.
-   not_implemented: { status: 501, mcp: { advice: "internal" } },
    body_parser: {
       status: (error) => bodyParserClientStatus(error)!,
+      mcp: { advice: "internal" },
+   },
+   filesystem_access: {
+      status: 500,
+      message: filesystemAccessMessage,
+      log: { summary: "Filesystem access refused", level: "warn" },
       mcp: { advice: "internal" },
    },
    // No specific answer: a generalized 500, its detail only logged.
@@ -3695,6 +4095,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
+   definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,

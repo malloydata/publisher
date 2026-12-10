@@ -183,8 +183,11 @@ export interface ServeVerdict {
     * `serves`: bound, and queries can be answered from its table.
     * `awaiting_build`: nothing is bound yet; queries will be answered from
     * its table once a build binds it. `live`: no query will be, for `reason`.
+    * `extract`: it has no table of its own (refused as
+    * `extract_reader_stored`), and its queries are answered from the copy of
+    * the extract it reads, never live.
     */
-   verdict: "serves" | "awaiting_build" | "live";
+   verdict: "serves" | "awaiting_build" | "live" | "extract";
    reason?: ServeVerdictReason;
    /**
     * Each model that holds the source but does not read its table, with its
@@ -368,18 +371,27 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
       // A rollup's refusal may sit beside its own plan entry, which already
       // has a verdict.
       if (sourceID in sources) continue;
+      const origin = originOf(sourceID, isRollupOrigin(refused.origin), facts);
+      if (refused.reason === "extract_reader_stored") {
+         out.push({
+            sourceName: refused.name,
+            sourceID,
+            ...(refused.modelPath ? { modelPath: refused.modelPath } : {}),
+            origin,
+            tier: "database",
+            verdict: "extract",
+            message:
+               `Not built, so it has no table of its own: ${refused.message} ` +
+               `Its queries are answered from the extract's copy, never live.`,
+         });
+         continue;
+      }
       const base = facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
          ...(refused.modelPath ? { modelPath: refused.modelPath } : {}),
-         origin: originOf(
-            sourceID,
-            // `preaggregate` on `tier` is how a record before this release
-            // said rollup.
-            isRollupOrigin(refused.origin) || refused.tier === "preaggregate",
-            facts,
-         ),
+         origin,
          tier: "database",
          verdict: "live",
          reason: "refused",

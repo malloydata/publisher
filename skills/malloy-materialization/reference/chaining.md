@@ -37,7 +37,7 @@ A chained build (an extension with its own `#(materialize)`, or a legacy `#@ per
 
 ## Reading which happened
 
-A manifest entry for a chained build carries `upstreamReuse: "reused"`: every materialized upstream was read from its table, so the rows are a function of those snapshots. A chained build that cannot read its upstreams' tables is refused or fails, and carries no `upstreamReuse`. `upstreamReuse: "recomputed"` (with `upstreamRecomputeReason`) is retained in the API and no longer planned; an entry is not expected to carry it. A query-shaped `#(materialize)` source over another is not a chained build, so its entry carries neither: it was built from the warehouse, and its rows reflect the warehouse at _that build's_ time rather than the upstream's snapshot, so the two can disagree when their refresh cadences differ. The field is not a location and never names a table.
+A manifest entry for a chained build carries `upstreamReuse: "reused"`: every materialized upstream was read from its table, so the rows are a function of those snapshots. A chained build that cannot read its upstreams' tables is refused or fails, and carries no `upstreamReuse`. A query-shaped `#(materialize)` source over another is not a chained build, so its entry carries no `upstreamReuse`: it was built from the warehouse, and its rows reflect the warehouse at _that build's_ time rather than the upstream's snapshot, so the two can disagree when their refresh cadences differ. The field is not a location and never names a table.
 
 ## A limit to know
 

@@ -152,7 +152,9 @@ describe("Incremental refresh over REST", () => {
       );
       expect(res.status).toBe(400);
       const body = (await res.json()) as { message?: string };
-      expect(body.message).toContain("did you mean `merge_key=`?");
+      expect(body.message).toContain(
+         "did you mean `#(materialize) merge_key=`?",
+      );
       expect(body.message).toContain("[persist-unknown-key]");
    });
 
@@ -163,13 +165,17 @@ describe("Incremental refresh over REST", () => {
       expect(res.status).toBe(200);
       const pkg = (await res.json()) as {
          warnings?: { code?: string }[];
-         buildPlan?: { sources?: Record<string, { name?: string }> };
       };
       expect(
          (pkg.warnings ?? []).filter((w) => w.code === "persist-not-built"),
       ).toEqual([]);
-      expect(
-         Object.values(pkg.buildPlan?.sources ?? {}).map((s) => s.name),
-      ).toEqual(["daily_orders"]);
+      const plan = (await (
+         await fetch(
+            `${baseUrl}/api/v0/environments/${PROJECT_NAME}/packages/${INCREMENTAL_PACKAGE}/build-plan`,
+         )
+      ).json()) as { sources?: Record<string, { name?: string }> };
+      expect(Object.values(plan.sources ?? {}).map((s) => s.name)).toEqual([
+         "daily_orders",
+      ]);
    });
 });

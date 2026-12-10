@@ -263,6 +263,8 @@ describe("buildOneSource: incremental refresh", () => {
          physicalTableName: "orders_v1",
          coveredThrough: "2024-07-01",
          coveredThroughType: "date",
+         // The rule that placed it: a date's cap, twelve hours back.
+         markRule: "zoneless_clock_minus_12h",
          watermark: "order_date",
          strategy: "range_replace",
          sourceEntityId: "abcdef1234567890",
@@ -587,6 +589,7 @@ describe("buildOneSource: incremental refresh", () => {
          expect(entry.ledger).toEqual({
             ...ENTRY,
             coveredThrough: "2024-07-01",
+            markRule: "zoneless_clock_minus_12h",
             advancedBy: "run-1",
          });
       });

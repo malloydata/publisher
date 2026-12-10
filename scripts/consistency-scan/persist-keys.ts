@@ -1,375 +1,187 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Persist keys, storage= and bare route tags (#2318, #2319): a text-only scan
-// of Malloy packages for the annotations Publisher 0.19.1 fails at load, or
-// warns about and fails in the next release.
+// Persist keys and storage= (#2318, #2319): the annotations Publisher 0.19.1
+// fails at load, or warns about and will fail in a future release.
 //
-//   bun persist-keys.ts <dir> [<dir> ...] > findings.jsonl
+//   bun persist-keys.ts <publisher-checkout> <dir> [<dir> ...] > findings.jsonl
 //
-// Reads every .malloy and .malloynb file under each directory. No Publisher
-// imports, no compile: a line-level reading, so it can over-report (a `#`
-// line inside a SQL string it could not tell from code) but never needs the
-// package to compile. One JSON object per finding on stdout, then a summary
-// on stderr. Block notes (`#| … |#`, `##| … |##`) and block comments are
-// skipped whole; a note's position is the declaration after any blank lines,
-// comments and other notes between.
+// Reads every .malloy and .malloynb file under each directory, places each
+// note from Malloy's parse-step tokens (notes.ts), and reads each
+// declaration's notes on a route together, as Malloy merges them, so a
+// block note, a deletion (`-storage`) and a key on a later line mean what
+// they mean to the server. The rules are the server's own, imported from
+// the checkout. One JSON object per finding on stdout, then a summary on
+// stderr. Exit code 0, or 2 on a usage error or a crash.
 //
 // Rules:
-//   R1    `#@ persist` with any key besides `persist` on a view or a named
-//         query: persist-retired-key (fails the load), rewrite
-//         `#(materialize) <keys>`. A bare `#@ persist` stays valid.
-//   R2    The same on a source: deprecated-persist-keys, a warning in this
-//         release (the source builds as before), failing in the next one.
-//         The position is the next line that is not a note or blank:
-//         `source:` is R2, `view:` or `query:` is R1, anything else is
-//         reported as R1 with position "unknown".
-//   R3    `storage=`. On a source (`#@ persist` or `#(materialize)`), and on
-//         `#@ persist` on a view or query: storage-rewritten, a warning in this
-//         release (still rewritten to an extract, failing the next release),
-//         rewrite `#(extract) into="<connection>.<table>"`. On `#(materialize)`
-//         on a view or named query: materialize-retired-key (fails the load).
-//         On `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`: a non-empty
-//         value is storage-rewritten (dropped, with a warning); `storage=""`
-//         is rollup-invalid (fails the load).
-//   R4    A bare `#` or `##` tag whose first word is a route Publisher owns:
-//         <route>-invalid (`index-invalid` for index_values,
-//         `markdown-invalid` for text, `rollup-invalid` for preaggregate),
-//         rewrite `#(<route>) …`. Words the Malloy renderer reads as
-//         its own tags are exempt (EXEMPT below).
+//   `#@ persist` with a Publisher key (persistKeysRetiredFindings in
+//   annotation_reader.ts): persist-retired-key on a view or a named query,
+//   which fails the load; deprecated-persist-keys on a source, a warning.
+//   `storage=` on `#@ persist` or `#(materialize)`: on a source,
+//   storage-rewritten, a warning (still rewritten to an extract), when it
+//   names a destination, and persist-invalid or materialize-invalid when it
+//   names none; on a view or named query the load fails, persist-retired-key
+//   or materialize-retired-key. `#(materialize)` on a source: a key outside
+//   its closed set, deleted or written (`-bogus`, `bogus=`), is
+//   materialize-unknown-key, and a retired one written is
+//   materialize-retired-key (readRouteTag); deleting a key it reads or has
+//   retired declares nothing. On each `#(rollup)` declaration (a line, with
+//   any line that only deletes keys beside it: routeDeclarations): a
+//   non-empty value is storage-rewritten (dropped, with a warning);
+//   `storage=""` is rollup-invalid. On every route, a `key=` after a `-key`
+//   deleted it is annotation-deleted-key-reset, a warning
+//   (deletedKeyResets). The retired `#(preaggregate)` and
+//   `#@ preaggregate` fail the load whatever they hold, which
+//   annotation-placement.ts reports.
+// A `.malloynb` notebook is skipped: Publisher builds no table from one.
+// A bare `# doc …` tag named for an owned route is annotation-placement.ts's,
+// which runs the server's own check.
 
-import { readdirSync, readFileSync, statSync } from "fs";
-import { join } from "path";
+import { readFileSync } from "fs";
+import {
+  byTarget,
+  failLoudly,
+  malloyFiles,
+  openCheckout,
+  type PlacedNote,
+} from "./notes";
 
-/** Routes Publisher owns, each with the code a bare-tag spelling fails under. */
-const OWNED: Record<string, string> = {
-  authorize: "authorize-invalid",
-  access_filter: "access-filter-invalid",
-  classification: "classification-invalid",
-  carries: "carries-invalid",
-  secure: "secure-invalid",
-  index: "index-invalid",
-  index_values: "index-invalid",
-  dbmeta: "dbmeta-invalid",
-  doc: "doc-invalid",
-  markdown: "markdown-invalid",
-  text: "markdown-invalid",
-  materialize: "materialize-invalid",
-  rollup: "rollup-invalid",
-  preaggregate: "rollup-invalid",
-  extract: "extract-invalid",
-  test: "test-invalid",
-  dbt: "dbt-invalid",
-  ingest: "ingest-invalid",
-  contract: "contract-invalid",
-};
-
-/** Owned route words the Malloy renderer reads as its own bare tags. */
-const EXEMPT = new Set(["column"]);
+failLoudly();
 
 interface Finding {
   file: string;
   line: number;
-  rule: "R1" | "R2" | "R3" | "R4";
-  position?: string;
   code: string;
   text: string;
   rewrite: string;
 }
 
-function* malloyFiles(dir: string): Generator<string> {
-  for (const name of readdirSync(dir)) {
-    if (name === "node_modules" || name.startsWith(".")) continue;
-    const path = join(dir, name);
-    const st = statSync(path);
-    if (st.isDirectory()) yield* malloyFiles(path);
-    else if (/\.malloy(nb)?$/.test(name)) yield path;
-  }
+const [checkout, ...dirs] = process.argv.slice(2);
+if (!checkout || dirs.length === 0) {
+  console.error(
+    "usage: bun persist-keys.ts <publisher-checkout> <dir> [<dir> ...]",
+  );
+  process.exit(2);
 }
+const {
+  reader,
+  declaration,
+  annotationsOf,
+  fileNotes,
+  routeTag,
+  noteSetting,
+  persistKeyFindings,
+} = await openCheckout(checkout);
 
-/** Top-level `key` / `key.sub` / `key {` words of a MOTLY payload, strings skipped. */
-function keysOf(payload: string): string[] {
-  const keys: string[] = [];
-  let depth = 0;
-  let i = 0;
-  const s = payload;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === '"' || c === "'") {
-      const q = c;
-      i++;
-      while (i < s.length && s[i] !== q) i += s[i] === "\\" ? 2 : 1;
-      i++;
-      continue;
-    }
-    if (c === "{" || c === "[") depth++;
-    else if (c === "}" || c === "]") depth--;
-    else if (/[A-Za-z_-]/.test(c) && (i === 0 || /[\s{,]/.test(s[i - 1]))) {
-      const m = /^-?[A-Za-z_][\w]*/.exec(s.slice(i))!;
-      if (depth === 0) keys.push(m[0]);
-      i += m[0].length;
-      continue;
-    }
-    i++;
-  }
-  return keys;
-}
-
-/** The value of `storage=` in a payload, or undefined. */
-function storageValue(payload: string): string | undefined {
-  const m =
-    /(?:^|[\s{,])storage\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s}\]]+)/.exec(
-      payload,
-    );
-  return m?.[1];
-}
-
-/** Keys inside `persist { … }` in a `#@` payload. */
-function nestedPersistKeys(payload: string): string[] {
-  const m = /(?:^|\s)persist\s*\{([^}]*)\}/.exec(payload);
-  return m ? keysOf(m[1]) : [];
-}
-
-/** Statement keywords that name what a note attaches to. */
-const KEYWORD =
-  /^(source|query|view|dimension|measure|join_one|join_many|join_cross|primary_key|rename|except|group_by|aggregate|nest|select|calculate|where|having)\s*:/;
-
-/** The position keyword's word mapped to what `#@ persist` attaches to. */
-function positionOf(word: string): string {
-  return word === "source" || word === "query" || word === "view"
-    ? word
-    : "field";
-}
-
-/**
- * What the note on line `idx` attaches to, as the parser attaches it: the
- * first line after it that is not blank, a `//` or `--` comment, a block
- * comment, or another note (a multi-line triple-quoted `#(doc) """…"""`
- * included). A keyword there (`source:`, `view:`, `query:`) decides it; a
- * bare definition (`v is { … }`, inside `view:` or `source:` written once
- * for several definitions) takes the nearest keyword line before the note.
- */
-function positionAfter(lines: string[], idx: number): string {
-  let i = idx + 1;
-  let inBlock = false;
-  let inTripleNote = false;
-  let inBlockNote = false;
-  for (; i < lines.length; i++) {
-    const l = lines[i].trim();
-    if (inBlockNote) {
-      if (/^\|##?$/.test(l)) inBlockNote = false;
-      continue;
-    }
-    if (inTripleNote) {
-      if ((l.match(/"""/g) ?? []).length % 2 === 1) inTripleNote = false;
-      continue;
-    }
-    if (inBlock) {
-      if (l.includes("*/")) {
-        inBlock = false;
-        const after = l.slice(l.indexOf("*/") + 2).trim();
-        if (after === "") continue;
-        return classify(after, lines, idx);
-      }
-      continue;
-    }
-    if (l === "" || l.startsWith("//") || l.startsWith("--")) continue;
-    if (l.startsWith("/*")) {
-      if (!l.includes("*/")) {
-        inBlock = true;
-        continue;
-      }
-      const after = l.slice(l.indexOf("*/") + 2).trim();
-      if (after === "") continue;
-      return classify(after, lines, idx);
-    }
-    if (/^##?\|/.test(l)) {
-      inBlockNote = true;
-      continue;
-    }
-    if (l.startsWith("#")) {
-      if ((l.match(/"""/g) ?? []).length % 2 === 1) inTripleNote = true;
-      continue;
-    }
-    return classify(l, lines, idx);
-  }
-  return "unknown";
-}
-
-function classify(line: string, lines: string[], idx: number): string {
-  const keyword = KEYWORD.exec(line);
-  if (keyword) return positionOf(keyword[1]);
-  // A bare definition: the keyword line opening its list, before the note,
-  // past earlier definitions of the same list (their blocks skipped whole).
-  let depth = 0;
-  for (let j = idx - 1; j >= 0; j--) {
-    const l = lines[j].trim();
-    depth += (l.match(/\}/g) ?? []).length - (l.match(/\{/g) ?? []).length;
-    if (depth > 0) continue;
-    if (depth < 0) break;
-    if (
-      l === "" ||
-      l.startsWith("#") ||
-      l.startsWith("//") ||
-      l.startsWith("--")
-    )
-      continue;
-    const k = /(?:^|[\s{])(source|query|view|dimension|measure)\s*:\s*$/.exec(
-      l,
-    );
-    if (k) return positionOf(k[1]);
-    if (/^[A-Za-z_`][\w`]*\s+is\b/.test(l) || l.startsWith("}")) continue;
-    break;
-  }
-  return "unknown";
-}
+const EXTRACT_REWRITE = (value: string) =>
+  `#(extract) into="<connection>.<table>" (storage="${value}" is retired)`;
+const EMPTY_STORAGE_REWRITE =
+  'remove storage="": it names no destination. To copy the table into a lake, write #(extract) into="<connection>.<table>"';
 
 function scanFile(file: string, out: Finding[]): void {
-  const lines = readFileSync(file, "utf8").split("\n");
-  let inTriple = false;
-  let inBlockNote = false;
-  let inBlockComment = false;
-  lines.forEach((raw, idx) => {
-    const trimmed = raw.trim();
-    if (inBlockNote) {
-      if (/^\|##?$/.test(trimmed)) inBlockNote = false;
-      return;
-    }
-    if (inBlockComment) {
-      if (trimmed.includes("*/")) inBlockComment = false;
-      return;
-    }
-    if (/^##?\|/.test(trimmed)) {
-      // A block note's body is prose or a tag spread over lines, never code.
-      inBlockNote = true;
-      return;
-    }
-    if (trimmed.startsWith("/*") && !trimmed.includes("*/")) {
-      inBlockComment = true;
-      return;
-    }
-    const tripleCount = (raw.match(/"""/g) ?? []).length;
-    const wasInTriple = inTriple;
-    if (tripleCount % 2 === 1) inTriple = !inTriple;
-    if (wasInTriple) return;
-    const line = raw.trimStart();
-    if (!line.startsWith("#")) return;
-    const at = idx + 1;
-    const push = (
-      rule: Finding["rule"],
-      code: string,
-      rewrite: string,
-      position?: string,
-    ) =>
+  // Publisher builds no table from a `.malloynb` notebook, so a load reads
+  // none of these routes there.
+  if (file.endsWith(".malloynb")) return;
+  const notes = fileNotes(file, readFileSync(file, "utf8"));
+  if (!notes) return;
+  for (const group of byTarget(notes.filter((n) => !n.output))) {
+    const placement = group[0].placement;
+    const onRoute = (route: string) =>
+      group.filter((n) => reader.routeOfNote(n.text) === route);
+    const push = (note: PlacedNote, code: string, rewrite: string) => {
       out.push({
         file,
-        line: at,
-        rule,
+        line: note.line,
         code,
-        text: line.trimEnd(),
+        text: note.text.trim().split(/\r?\n/)[0],
         rewrite,
-        position: position ?? positionAfter(lines, idx),
       });
-    const rollupStorage = (value: string | undefined) => {
-      if (value === undefined) return;
-      if (value === '""' || value === "''") {
-        push(
-          "R3",
-          "rollup-invalid",
-          'remove storage="": it names nothing',
-          "rollup",
-        );
+    };
+    /** A source's `storage=`: an extract when it names a destination, a load failure when it names none. */
+    const sourceStorage = (
+      route: string,
+      notesOnRoute: readonly PlacedNote[],
+      invalidCode: string,
+    ) => {
+      const tag = routeTag(notesOnRoute, route);
+      if (!tag?.has("storage")) return;
+      const note = noteSetting(notesOnRoute, route, ["storage"]);
+      if (declaration.emptyStorageOf(tag)) {
+        push(note, invalidCode, EMPTY_STORAGE_REWRITE);
       } else {
         push(
-          "R3",
+          note,
           "storage-rewritten",
-          "remove storage=: the rollup is built in its base's own warehouse",
-          "rollup",
+          EXTRACT_REWRITE(declaration.storageOf(tag)),
         );
       }
     };
 
-    // `#@ …` / `##@ …`
-    const sigil = /^##?@\s*(.*)$/.exec(line);
-    if (sigil) {
-      const payload = sigil[1];
-      const keys = keysOf(payload);
-      if (keys[0] === "persist" || keys.includes("persist")) {
-        const storage = storageValue(payload);
-        if (storage !== undefined) {
-          push(
-            "R3",
-            "storage-rewritten",
-            `#(extract) into="<connection>.<table>" (storage=${storage} is retired)`,
-          );
-          out[out.length - 1].position = positionAfter(lines, idx);
-        }
-        const others = [
-          ...keys.filter((k) => k !== "persist"),
-          ...nestedPersistKeys(payload),
-        ].filter((k) => k !== "storage");
-        if (others.length > 0) {
-          const rest = payload
-            .replace(/(^|\s)persist(\s*\{([^}]*)\})?/, (_m, pre, _b, inner) =>
-              inner ? `${pre}${inner.trim()}` : pre,
-            )
-            .replace(
-              /(?:^|\s)storage\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s}\]]+)/,
-              "",
-            )
-            .trim();
-          const position = positionAfter(lines, idx);
-          const rewrite = `#(materialize) ${rest}`.trim();
-          if (position === "source") {
-            push("R2", "deprecated-persist-keys", rewrite);
-          } else {
-            push("R1", "persist-retired-key", rewrite);
-          }
-          out[out.length - 1].position = position;
-        }
-      } else if (keys.includes("preaggregate")) {
-        rollupStorage(storageValue(payload));
-      }
-      return;
+    const sigil = onRoute("@");
+    if (placement === "source" && routeTag(sigil, "@")?.has("persist")) {
+      sourceStorage("@", sigil, "persist-invalid");
+    }
+    for (const f of persistKeyFindings(group)) {
+      push(f.note, f.code, f.rewrite ?? f.message);
     }
 
-    // `#(route) …`
-    const routed = /^##?\(([^)]*)\)\s*(.*)$/.exec(line);
-    if (routed) {
-      const [, route, payload] = routed;
-      const storage = storageValue(payload);
-      if (storage === undefined) return;
-      if (route === "materialize") {
-        const position = positionAfter(lines, idx);
+    const materialize = onRoute("materialize");
+    if (placement === "view" || placement === "query") {
+      if (routeTag(materialize, "materialize")?.has("storage")) {
+        const note = noteSetting(materialize, "materialize", ["storage"]);
         push(
-          "R3",
-          position === "view" || position === "query"
-            ? "materialize-retired-key"
-            : "storage-rewritten",
-          `#(extract) into="<connection>.<table>" (storage=${storage} is retired)`,
+          note,
+          "materialize-retired-key",
+          EXTRACT_REWRITE(
+            routeTag(materialize, "materialize")?.text("storage") ?? "",
+          ),
         );
-        out[out.length - 1].position = position;
-      } else if (route === "rollup" || route === "preaggregate") {
-        rollupStorage(storage);
       }
-      return;
+    } else if (materialize.length > 0) {
+      for (const f of reader.readRouteTag(
+        annotationsOf(materialize),
+        "materialize",
+      ).findings) {
+        push(materialize[0], f.code, f.rewrite ?? f.message);
+      }
+      sourceStorage("materialize", materialize, "materialize-invalid");
     }
 
-    // Bare `# word …` / `## word …`
-    const bare = /^(##?)\s+([A-Za-z_][\w]*)(.*)$/.exec(line);
-    if (bare) {
-      const [, hashes, word, rest] = bare;
-      if (EXEMPT.has(word) || !(word in OWNED)) return;
-      push("R4", OWNED[word], `${hashes}(${word})${rest}`);
+    // Each `#(rollup)` line is its own rollup, a line that only deletes
+    // keys read with the line above it.
+    for (const rollup of reader.routeDeclarations(
+      onRoute("rollup"),
+      "rollup",
+    )) {
+      const tag = routeTag(rollup, "rollup");
+      if (!tag?.has("storage")) continue;
+      const note = noteSetting(rollup, "rollup", ["storage"]);
+      if (declaration.emptyStorageOf(tag)) {
+        push(note, "rollup-invalid", 'remove storage="": it names nothing');
+      } else {
+        push(
+          note,
+          "storage-rewritten",
+          "remove storage=: the rollup is built in its base's own warehouse",
+        );
+      }
     }
-  });
+
+    for (const route of new Set(group.map((n) => reader.routeOfNote(n.text)))) {
+      if (route === undefined) continue;
+      for (const f of reader.deletedKeyResets(onRoute(route), route)) {
+        const line = (f.at?.range.start.line ?? 0) + 1;
+        push(
+          group.find((n) => n.line === line) ?? group[0],
+          f.code,
+          f.rewrite ?? f.message,
+        );
+      }
+    }
+  }
 }
 
-const dirs = process.argv.slice(2);
-if (dirs.length === 0) {
-  console.error("usage: bun persist-keys.ts <dir> [<dir> ...]");
-  process.exit(2);
-}
 const findings: Finding[] = [];
 let files = 0;
 for (const dir of dirs) {
@@ -379,9 +191,8 @@ for (const dir of dirs) {
   }
 }
 for (const f of findings) console.log(JSON.stringify(f));
-const byRule: Record<string, number> = {};
-for (const f of findings)
-  byRule[`${f.rule} ${f.code}`] = (byRule[`${f.rule} ${f.code}`] ?? 0) + 1;
+const byCode: Record<string, number> = {};
+for (const f of findings) byCode[f.code] = (byCode[f.code] ?? 0) + 1;
 console.error(`${files} files, ${findings.length} findings`);
-for (const [k, n] of Object.entries(byRule).sort())
+for (const [k, n] of Object.entries(byCode).sort())
   console.error(`  ${k}: ${n}`);
