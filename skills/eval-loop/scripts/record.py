@@ -194,13 +194,16 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # outcomes the latest wins, whatever its kind (history_model.py
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed", "undecided", "key_read")
+          "confirmed", "answers_changed", "undecided", "key_read", "reopened")
+# reopened: a rejected or inconclusive quality candidate opened again (`R
+# candidate --reopen`) because the keep rule or a key it was decided on changed
+# since. Its status is read from the events after it, so it reads as open.
 # key_read: the key audit found that an agent of the run read a held-out answer key
 # (`key_audit.py`), so the run's candidates are void, whatever was measured.
 OUTCOMES = ("confirmed", "answers_changed", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
               "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud",
-              "key_read": "kr"}
+              "key_read": "kr", "reopened": "ro"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
 UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
@@ -211,7 +214,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
                 "retried": "failed once, then passed when it was run again",
-                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept",
+                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept", "reopened": "reopened",
                 "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
@@ -930,7 +933,7 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
-               ("set_audit", "label"): 400}
+               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000}
 CUT = " […]"
 
 
@@ -1767,7 +1770,9 @@ def resume(a) -> int:
     for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
         n = cand_n(r["candidate_id"])
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
-        if r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open")):
+        if r["event"] == "reopened":
+            c["last"] = "open"
+        elif r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open")):
             c["last"] = r["event"]
     kind = "latency" if any("latency" in TASK_KIND.get(t, "") for t in [*started.values(), st.get("last_task") or ""]) \
         else "quality"
@@ -3889,6 +3894,10 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
 def cmd_candidate(a) -> int:
     st = State.load(a.out)
     st.wf
+    if getattr(a, "reopen", None):
+        return reopen_candidate(a, st)
+    if not a.title:
+        raise Refused("a new candidate has a title.", '--title "<what the edit does>"')
     task = st.task()
     if not task.startswith("improve-"):
         raise Refused(f"a candidate belongs to an improve task, not {task}.",
@@ -3985,6 +3994,105 @@ def cmd_candidate(a) -> int:
         f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
+    return 0
+
+
+def rejudge_reopened(a, st: State, c: dict, qids: list[str], n: int) -> None:
+    """A reopened candidate's own runs, and any base rerun not judged again
+    since, judged again on the repaired questions under today's keys (copies
+    labelled <run>-ro<n>), so both sides read the same key. R repair already
+    did this for the base's check."""
+    bck = st["checks"].get(str(c.get("baseline_check") or "")) or {}
+    cck = st["checks"].get(str(c.get("check") or "")) or {}
+    reruns = c.get("reruns") or {}
+    mapped = st.get("rejudged") or {}
+    labels = [*(cck.get("a") or []), *(cck.get("b") or []), *reruns.get("candidate", []),
+              *(r for r in reruns.get("baseline", []) if r not in mapped)]
+    got = rejudge_runs(a, st, labels, qids, f"ro{n}")
+    print(f"# {c['id']}: its runs judged again on {', '.join(qids)} under the repaired key: "
+          + "; ".join(f"{q} passed {b} of {k} before, {f} of {k} after" for q, (b, f, k) in got.items()),
+          file=sys.stderr)
+
+
+def parse_at(t: str | None) -> datetime.datetime | None:
+    try:
+        d = datetime.datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def reopen_candidate(a, st: State) -> int:
+    """Open a decided quality candidate again (`R candidate --reopen <id>`),
+    when something it was decided on has changed since: the keep rule's
+    version (accept.KEEP_RULE_VERSION), or the key of a question it read,
+    repaired after the decision (R repair). Refused otherwise: a rerun of the
+    same decision is not a reason. The candidate keeps its check and the
+    reruns it has, so R decide reuses its recorded runs and asks only for the
+    tries still missing. The reason and what changed are stored on its
+    `reopened` event and in its notes."""
+    import accept
+    if st.task() != "improve-quality":
+        raise Refused("only a quality candidate is reopened, in an improve-quality step.",
+                      "R begin --task improve-quality")
+    want = str(a.reopen).strip()
+    found = [(k, c) for k, c in st.cands().items() if want in (c.get("id"), k, f"c{k}")]
+    if not found:
+        raise Refused(f"no candidate {want} in workflow run {st.wf}.",
+                      "name it by its id (R status lists them) or its number")
+    k, c = found[0]
+    if c.get("kind") != "quality":
+        raise Refused(f"{c['id']} is a {c.get('kind') or 'latency'} candidate; only a quality one is reopened.",
+                      "measure a new latency candidate instead")
+    oc = st.open_candidate()
+    if oc:
+        raise Refused(f"candidate {oc[1]['id']} is open.", "R decide or R reject it first")
+    if c.get("last") not in ("rejected", "inconclusive"):
+        raise Refused(f"{c['id']} is {c.get('last')}; only a rejected or inconclusive candidate is reopened.",
+                      "open a new candidate instead")
+    why = why_given(a)
+    if len(why) < 20:
+        raise Refused("a reopen says why, in a sentence: what changed since the decision.",
+                      '--why "<the rule or key that changed, and where>"')
+    decided = [d for d in stored_rows(a, "decision")
+               if d.get("candidate_id") == c["id"] and d.get("result") in ("rejected", "inconclusive")]
+    times = [t for t in (parse_at(d.get("at")) for d in decided) if t]
+    if not times:
+        raise Refused(f"{c['id']} has no keep-rule decision stored (one R reject closed is the conductor's "
+                      f"call, not the rule's), so nothing it was decided on can have changed.",
+                      "open a new candidate instead")
+    at = max(times)
+    changed = []
+    ver = int(c.get("rule_version") or 1)
+    if ver < accept.KEEP_RULE_VERSION:
+        changed.append(f"the keep rule changed (version {ver} decided it; it is {accept.KEEP_RULE_VERSION} now)")
+    read = {q.get("qid") for q in stored_rows(a, "decision_question") if q.get("candidate_id") == c["id"]}
+    read |= set(c.get("targets") or [])
+    repaired = sorted({g["qid"] for g in stored_rows(a, "golden")
+                       if g.get("status") == "repaired" and g.get("qid") in read
+                       and (parse_at(g.get("at")) or at) > at})
+    if repaired:
+        changed.append(f"key repaired after the decision: {', '.join(repaired)}")
+    if not changed:
+        raise Refused(f"nothing {c['id']} was decided on has changed since {at.isoformat()}: the same keep rule "
+                      f"(version {ver}) and no key it read repaired since.",
+                      "open a new candidate if the edit is different; rerunning the same decision is not a reason")
+    if repaired:
+        rejudge_reopened(a, st, c, repaired, len(c.get("reopened") or []) + 1)
+    c["last"] = "open"
+    c.pop("plan", None)
+    # The next decision is a new round, so it never overwrites the one that
+    # rejected it, and it gets the usual rerun rounds after it.
+    rounds = int(c.get("rounds") or 0) + 1
+    c.update(rounds=rounds, max_rounds=rounds + MAX_RERUN_ROUNDS)
+    c.setdefault("reopened", []).append({"at": now(), "why": why, "changed": changed})
+    event(a, st, c["id"], "reopened", reason=clip("candidate_event", "reason", f"{why} ({'; '.join(changed)})"))
+    notes(a, c["id"], f"Reopened: {why}. What changed since the decision: {'; '.join(changed)}.")
+    st.save()
+    print(f"# {c['id']} reopened: {'; '.join(changed)}. Serve its edit"
+          + (f" (it started from commit {c['base_commit'][:9]})" if c.get("base_commit") else "")
+          + ", then R decide: it reuses the candidate's recorded runs and asks only for the tries still missing.",
+          file=sys.stderr)
     return 0
 
 
@@ -4102,13 +4210,14 @@ def cmd_decide(a) -> int:
     if not c.get("base_labels") and base_is_origin(st, n):  # state was rebuilt
         c["base_labels"] = st["origin"]["a"] + st["origin"]["b"]
     base = rejudged(st, (c.get("base_labels") or bck["a"] + bck["b"]) + reruns.get("baseline", []))
-    cand = cck["a"] + cck["b"] + reruns.get("candidate", [])
+    cand = rejudged(st, cck["a"] + cck["b"] + reruns.get("candidate", []))
     if not base or not cand:
         raise Refused("the runs of these checks are not known here.", "measure the baseline again")
     base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in base]
     cand_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in cand]
     rounds = int(c.get("rounds") or 0)
-    final = rounds >= MAX_RERUN_ROUNDS
+    last_round = int(c.get("max_rounds") or MAX_RERUN_ROUNDS)
+    final = rounds >= last_round
     result = a.out / "accept" / f"{c['id']}_{rounds}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
@@ -4136,6 +4245,8 @@ def cmd_decide(a) -> int:
     if rc in (0, 1, 4, 5):
         write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
                        explanation=(a.explain or "").strip() if rc == 0 else "")
+        # What decided it, so R candidate --reopen can tell when that changed.
+        c["rule_version"] = int(read_result(result).get("ruleVersion") or 1)
     if rc in (0, 1, 5):
         record_change(a, st, c)
     if rc == 0:
@@ -4164,7 +4275,7 @@ def cmd_decide(a) -> int:
                      "candidate": want.get("candidate") or [], "done": {"baseline": 0, "candidate": 0}}
         runs = RERUNS * (bool(c["plan"]["baseline"]) + bool(c["plan"]["candidate"]))
         st.save()
-        print(f"# {c['id']}: more runs needed (round {rounds + 1} of {MAX_RERUN_ROUNDS}). "
+        print(f"# {c['id']}: more runs needed (round {rounds + 1} of {last_round}). "
               f"Next: R measure --rerun, {runs} times, then R decide.", file=sys.stderr)
         return 0
     elif rc == 5:
@@ -5512,52 +5623,68 @@ def rejudged(st: State, labels: list[str]) -> list[str]:
     return out
 
 
+def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) -> dict[str, tuple[int, int, int]]:
+    """Copy each run (its latest judged copy) to <label>-<suffix> and judge
+    it again on `qids` alone, under the set's keys now. Each copy judged is
+    mapped in st["rejudged"], so comparisons read it from then on. Returns
+    {qid: (passed before, passed after, runs judged)}; a run that could not
+    be judged again is left out and says so."""
+    import shutil
+    import accept
+    m = dict(st.get("rejudged") or {})
+    tally = {q: [0, 0, 0] for q in qids}
+    missing = []
+    for lab in dict.fromkeys(rejudged(st, labels)):
+        src = run_dir(a, lab)
+        if not (src / "run.json").is_file():
+            missing.append(lab)
+            continue
+        new = f"{lab}-{suffix}"
+        dst = run_dir(a, new)
+        if not dst.exists():
+            shutil.copytree(src, dst)
+            rc, _ = call(["EVAL", "run", "--set", str(a.set_dir), "--label", new, "--rejudge", "--only",
+                          ",".join(qids), "--skip-golden-check", "--no-coverage"], a.env_file)
+            if rc != 0:
+                shutil.rmtree(dst, ignore_errors=True)
+                missing.append(lab)
+                continue
+        v0, v1 = accept.verdicts(src), accept.verdicts(dst)
+        if not any((v1.get(q) or {}).get("verdict") is not None for q in qids):
+            missing.append(lab)
+            continue
+        for q in qids:
+            if (v1.get(q) or {}).get("verdict") is None:
+                continue
+            t = tally[q]
+            t[0] += (v0.get(q) or {}).get("passed") is True
+            t[1] += (v1.get(q) or {}).get("passed") is True
+            t[2] += 1
+        m[lab] = new
+    st["rejudged"] = m
+    st.save()
+    if missing:
+        print(f"# not judged again (not on this machine, or the judge failed): {', '.join(missing)}; those runs "
+              f"set the question aside.", file=sys.stderr)
+    return {q: tuple(t) for q, t in tally.items()}
+
+
 def rejudge_base(a, st: State, qid: str, k: int, changed: str, reason: str) -> None:
     """After a key or rubric repair, judge the base's answers to that question
     again under it: each base run is copied to <run>-rp<k> and judged on that
     question alone. The base side then reads those copies, and the repair's
     gain (how often the base passed it before and after) is stored apart
     from any edit's."""
-    import shutil
-    import accept
     bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
     origin = st.get("origin") or {}
-    labels = list(dict.fromkeys(rejudged(st, (st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or []))
-                                         + (origin.get("a") or []) + (origin.get("b") or []))))
-    m = dict(st.get("rejudged") or {})
-    before = after = n = 0
-    missing = []
-    for lab in labels:
-        src = run_dir(a, lab)
-        if not (src / "run.json").is_file():
-            missing.append(lab)
-            continue
-        new = f"{lab}-rp{k}"
-        dst = run_dir(a, new)
-        if not dst.exists():
-            shutil.copytree(src, dst)
-            rc, _ = call(["EVAL", "run", "--set", str(a.set_dir), "--label", new, "--rejudge", "--only", qid,
-                          "--skip-golden-check", "--no-coverage"], a.env_file)
-            if rc != 0:
-                shutil.rmtree(dst, ignore_errors=True)
-                missing.append(lab)
-                continue
-        v0, v1 = accept.verdicts(src).get(qid) or {}, accept.verdicts(dst).get(qid) or {}
-        if v1.get("verdict") is None:
-            missing.append(lab)
-            continue
-        n += 1
-        before += v0.get("passed") is True
-        after += v1.get("passed") is True
-        m[lab] = new
-    st["rejudged"] = m
-    st.setdefault("repairs", []).append({"qid": qid, "changed": changed, "reason": reason,
+    labels = list(dict.fromkeys((st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or []))
+                                + (origin.get("a") or []) + (origin.get("b") or [])))
+    before, after, n = rejudge_runs(a, st, labels, [qid], f"rp{k}")[qid]
+    st.setdefault("repairs", []).append({"qid": qid, "changed": changed, "reason": reason, "at": now(),
                                          "base_before": before, "base_after": after, "base_runs": n})
     st.save()
     print(f"# {qid}: the base's answers judged again under the new key: passed {before} of {n} before the "
-          f"repair, {after} of {n} after. That is the repair's gain, counted apart from any edit."
-          + (f" Not judged again (not on this machine, or the judge failed): {', '.join(missing)}; "
-             f"those runs set the question aside." if missing else ""), file=sys.stderr)
+          f"repair, {after} of {n} after. That is the repair's gain, counted apart from any edit.", file=sys.stderr)
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:
@@ -6117,7 +6244,10 @@ def parser() -> argparse.ArgumentParser:
     cd = P("candidate", "open the next candidate")
     cd.add_argument("--targets", default="", help="quality: the qids it targets, comma-separated")
     cd.add_argument("--option", default="", help="latency: the simulated option it writes")
-    cd.add_argument("--title", required=True)
+    cd.add_argument("--title", default="")
+    cd.add_argument("--reopen", default="", metavar="CANDIDATE",
+                    help="quality: open a rejected or inconclusive candidate again, when the keep rule or a "
+                         "key it was decided on changed since; needs --why. R decide then reuses its runs")
     cd.add_argument("--what", default="")
     cd.add_argument("--max-tries", type=int, default=MAX_TRIES,
                     help=f"past {MAX_TRIES} needs --why")

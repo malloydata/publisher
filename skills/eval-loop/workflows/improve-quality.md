@@ -136,6 +136,12 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       - **inconclusive**: say so in its note. Back to 1. It is not a reason
         to avoid that edit later.
 
+      A rejected candidate can be decided again when the keep rule changed
+      or a key it read was repaired after the decision: `R candidate
+      --reopen <candidate> --why "..."`, then serve its edit and `R decide`.
+      It reuses the candidate's runs and reruns only the missing tries
+      (`../reference/keep-rule.md`, "Reopening a rejected candidate").
+
       When it says a question is **held for repair**, the judge doubted its
       key, before this edit or only with it, and the decision did not hinge
       on it. Start the repair agent for it

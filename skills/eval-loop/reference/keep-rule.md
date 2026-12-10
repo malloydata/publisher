@@ -106,3 +106,23 @@ rose with too few target tries is **inconclusive**, not a rejection.
 Rerunning is measurement, never the fix (`../workflows/improve-quality.md`, 2.1).
 The test split never decides. A set with no test group, the usual case under about 100
 questions (`sizing-a-set.md`), is decided the same way.
+
+## Reopening a rejected candidate
+
+A rejection can rest on something that later changes: the keep rule itself,
+or a key the judge doubted and someone then repaired. Then the edit can be
+decided again on the runs it already has:
+
+    R candidate --reopen <candidate> --why "<what changed, and where>"
+
+`R` allows it only when the keep rule's version (`KEEP_RULE_VERSION` in
+`accept.py`) is newer than the one that decided it, or a key of a question
+the decision read was repaired after the decision. Otherwise it refuses:
+running the same decision again is not a reason. A candidate closed with
+`R reject` was never decided by the rule, so it is not reopened.
+
+The reason and what changed are stored on the candidate's `reopened` event
+and in its notes. Its runs are judged again on any repaired question, under
+the new key. Then `R decide` reads its check and reruns again, asks only for
+the tries still missing, and writes a new decision round. The old rejection
+stays in the history.

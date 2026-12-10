@@ -340,7 +340,15 @@ IS_OUTCOME = "event in (" + ", ".join(f"'{e}'" for e in OUTCOMES) + ")"
 # `undecided`: still open although its run is no longer running, so the run
 # stopped before the keep rule decided it; `stop_reason_label` says why, when
 # the run stored a reason. Its status stays `open`.
-CANDIDATE_STATUS = """with ev as (
+CANDIDATE_STATUS = """with ro as (
+      select candidate_id, max("at") as reopened_at from ({candidate_event})
+      where event = 'reopened' group by candidate_id),
+    -- a reopened candidate is read from the events after its last reopening
+    -- (and its `open`), so it reads as open until it is decided again
+    ce as (
+      select e.* from ({candidate_event}) e left join ro using (candidate_id)
+      where e.event <> 'reopened' and (ro.reopened_at is null or e."at" >= ro.reopened_at or e.event = 'open')),
+    ev as (
       select candidate_id,
         coalesce(arg_max(event, "at") filter (where {is_outcome}), arg_max(event, {rank})) as status,
         arg_max(nullif(reason, ''), "at") filter (where {is_outcome}) as outcome_reason,
@@ -353,7 +361,7 @@ CANDIDATE_STATUS = """with ev as (
         arg_max(nullif(version, ''), "at") filter (where nullif(version, '') is not null) as version,
         arg_max(nullif(reason, ''), "at") filter (where event = 'rejected') as rejected_because,
         max("at") as last_event_at
-      from ({candidate_event}) group by candidate_id),
+      from ce group by candidate_id),
     -- the questions a candidate screened on `focus` answered: its effect is
     -- counted on those alone, on the base and with it, so both sides are the
     -- same questions
@@ -1152,8 +1160,10 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
           when 'answers_changed' then 'tried, not kept: an answer changed with its tables'
           when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
+          when 'reopened' then 'reopened: what it was decided on changed'
           else e.event end),
       case e.event when 'open' then c.title when 'rejected' then {reason_words}
+                   when 'reopened' then e.reason
                    when 'key_read' then e.reason
                    when 'pr_opened' then e.pr_url when 'published' then nullif(e.version, '') end,
       null, null, null, null,

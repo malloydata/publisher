@@ -26,6 +26,7 @@ sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import record  # noqa: E402
 
@@ -63,7 +64,10 @@ class FakeEval:
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
         self.accept_rc = 0
         self.accept_out = ""
+        self.real_accept = False  # True: run accept.py itself over the fixture runs
+        self.run_meta: dict[str, dict] = {}  # label -> extra run.json fields (the model it served)
         self.accept_rerun = {"baseline": ["q1"], "candidate": ["q1", "q4"]}
+        self.rule_version = None  # the keep rule's version accept writes; None: today's
         self.rc_for: dict[str, int] = {}
         self.no_run: set[str] = set()
         self.classes: dict[str, str] = {}
@@ -107,7 +111,8 @@ class FakeEval:
                                                     "judgeCostUsd": 0.5,
                                                     "doubtedGoldens": [{"qid": q} for q in
                                                                        self.doubted.get(label, [])],
-                                                    "recovered": self.recovered.get(label, [])}))
+                                                    "recovered": self.recovered.get(label, []),
+                                                    **self.run_meta.get(label, {})}))
             for q in self.recovered.get(label, []):
                 (d / "voided" / q).mkdir(parents=True, exist_ok=True)
                 (d / "voided" / q / "recovered.json").write_text(json.dumps({"reason": "truncated"}))
@@ -158,6 +163,15 @@ class FakeEval:
                                             "class": self.classes.get(q, "model_ambiguous"),
                                             "dimension": "period"}) + "\n")
             return 0, ""
+        if words[:2] == ["EVAL", "accept"] and self.real_accept:
+            # The real keep rule over the fixture runs this fake wrote.
+            import accept
+            import config
+            out = io.StringIO()
+            work = self.work
+            with contextlib.redirect_stdout(out), mock.patch.object(config.Config, "workdir", lambda _: work):
+                rc = accept.main(words[2:])
+            return rc, out.getvalue()
         if words[:2] == ["EVAL", "accept"]:
             if flag("--result"):
                 res = pathlib.Path(flag("--result"))
@@ -172,6 +186,7 @@ class FakeEval:
                                            "score": {"rise": 0.25, "gained": ["q1"], "lost": ["q3"], "net": 0},
                                            "regressions": ["q3 (2 of 2 candidate attempts failed)"],
                                            "explain": self.accept_explain,
+                                           "ruleVersion": self.rule_version or accept_py.KEEP_RULE_VERSION,
                                            "questions": self.accept_questions or [
                                                {"qid": "q1", "split": "dev", "role": "target", "moved": "gained",
                                                 "baseFailures": 2, "baseAttempts": 2,
@@ -3034,6 +3049,152 @@ class RepairBaseTest(Base):
         self.assertTrue(bases and all(b.endswith("-rp1") for b in bases), bases)
 
 
+class ReopenTest(Base):
+    """R candidate --reopen: a rejected candidate opened again only when the
+    keep rule or a key it was decided on changed since, and decided again on
+    the runs it has plus the missing tries."""
+    WHY = "the keep rule changed, and a key it read was repaired"
+    repair_argv = RepairBaseTest.repair_argv
+
+    def setUp(self):
+        super().setUp()
+        self.clock = datetime.datetime(2026, 12, 10, 4, 0, tzinfo=datetime.timezone.utc)
+
+        def tick():
+            self.clock += datetime.timedelta(seconds=1)
+            return self.clock
+        record.utcnow = tick
+
+    def rejected(self, rule_version=None):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc, self.fake.rule_version = 1, rule_version
+        self.R("decide")
+        self.fake.rule_version = None
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "rejected")
+        return self.state()["workflow"]
+
+    def runs(self):
+        return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+    def test_refused_unless_what_decided_it_changed(self):
+        wf = self.rejected()
+        err = self.refused("candidate", "--reopen", f"{wf}_c1", "--why", self.WHY)
+        self.assertIn("nothing", err)
+        self.assertIn("rerunning the same decision is not a reason", err)
+        self.assertIn("says why", self.refused("candidate", "--reopen", "1", "--why", "x"))
+        self.assertIn("no candidate c9", self.refused("candidate", "--reopen", "c9", "--why", self.WHY))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "rejected")
+        # One the conductor rejected by hand was never decided by the rule.
+        self.R("candidate", "--targets", "q2", "--title", "t2")
+        self.R("reject", "--reason", "other")
+        self.fake.rule_version = 1
+        self.assertIn("no keep-rule decision", self.refused("candidate", "--reopen", "2", "--why", self.WHY))
+
+    def test_a_new_keep_rule_reopens_it_and_only_the_missing_tries_run(self):
+        wf = self.rejected(rule_version=1)
+        self.R("candidate", "--reopen", "c1", "--why", self.WHY)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c["rounds"], c["max_rounds"]), ("open", 1, 3))
+        self.assertIn("keep rule changed (version 1 decided it; it is 2 now)", c["reopened"][0]["changed"][0])
+        ev = next(r for r in self.rows("opt_candidate_event__") if r["event"] == "reopened")
+        self.assertTrue(ev["reason"].startswith(self.WHY))
+        self.assertIn("keep rule changed", (self.out / "notes" / f"{wf}_c1.md").read_text())
+        # Still open: no other candidate, and nothing new is answered on reopening.
+        n = len(self.runs())
+        self.assertIn("is still open", self.refused("candidate", "--targets", "q2", "--title", "t2"))
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.assertEqual(len(self.runs()), n)
+        self.assertTrue((self.out / "accept" / f"{wf}_c1_1.json").is_file())
+        self.assertTrue((self.out / "accept" / f"{wf}_c1_0.json").is_file())  # the rejection is kept
+        for _ in range(6):
+            self.assertEqual(self.R("measure", "--rerun")[0], 0)
+        labels = [r[r.index("--label") + 1] for r in self.runs()[n:]]
+        self.assertEqual(labels, [f"q-{wf}-c1r2c{i}" for i in (1, 2, 3)] + [f"q-{wf}-c1r2b{i}" for i in (1, 2, 3)])
+        self.assertTrue(all("--only" in r for r in self.runs()[n:]))
+        self.fake.accept_rc = 0
+        self.R("decide")
+        acc = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
+        cands = [pathlib.Path(acc[i + 1]).name for i, w in enumerate(acc) if w == "--run"]
+        self.assertEqual(cands, [f"q-{wf}-2a", f"q-{wf}-2b"] + [f"q-{wf}-c1r2c{i}" for i in (1, 2, 3)])
+        self.assertNotIn("--final", acc)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        rounds = sorted((r["round"], r["result"]) for r in self.rows("opt_decision__"))
+        self.assertEqual(rounds, [("0", "rejected"), ("1", "more_runs"), ("2", "kept")])
+        # Kept now: nothing to reopen.
+        self.assertIn("kept", self.refused("candidate", "--reopen", "c1", "--why", self.WHY))
+
+    def test_a_key_repaired_after_the_decision_reopens_it_on_today_keys(self):
+        wf = self.rejected()
+        self.R(*self.repair_argv("q1"))
+        n = len(self.runs())
+        self.R("candidate", "--reopen", f"{wf}_c1", "--why", self.WHY)
+        self.assertIn("key repaired after the decision: q1", self.err)
+        rj = self.runs()[n:]
+        self.assertEqual(sorted(r[r.index("--label") + 1] for r in rj), [f"q-{wf}-2a-ro1", f"q-{wf}-2b-ro1"])
+        self.assertTrue(all("--rejudge" in r and r[r.index("--only") + 1] == "q1" for r in rj))
+        self.fake.accept_rc = 0
+        self.R("decide")
+        acc = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
+        names = lambda f: [pathlib.Path(acc[i + 1]).name for i, w in enumerate(acc) if w == f]  # noqa: E731
+        self.assertEqual(names("--run"), [f"q-{wf}-2a-ro1", f"q-{wf}-2b-ro1"])
+        self.assertEqual(names("--baseline"), [f"q-{wf}-1a-rp1", f"q-{wf}-1b-rp1"])
+        # A repair before the decision is no reason.
+        self.R("candidate", "--targets", "q2", "--title", "t2")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 1
+        self.R("decide")
+        self.assertIn("nothing", self.refused("candidate", "--reopen", "c2", "--why", self.WHY))
+
+    def test_reopen_reruns_and_keeps_it_with_the_real_rule(self):
+        # End to end on fixture runs, no model call: rejected by the old rule
+        # (the fake), reopened, then the real accept.py asks only for the
+        # missing tries of the target, the reruns run, and it keeps the edit.
+        # q3 failed with the edit where the judge doubted its key: it counts
+        # as a loss, is never rerun, and is held for repair.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        base_fail = {**{q: "match" for q in QIDS}, "q1": "no_match", "q5": "no_match", "q6": "no_match"}
+        cand = {**{q: "match" for q in QIDS}, "q3": "no_match"}
+        for lab in ("1a", "1b"):
+            self.fake.verdicts[f"q-{wf}-{lab}"] = base_fail
+        for lab in ("2a", "2b"):
+            self.fake.verdicts[f"q-{wf}-{lab}"] = cand
+            self.fake.doubted[f"q-{wf}-{lab}"] = ["q3"]
+        reruns = [f"c1r{r}{side}{i}" for r in (1, 2) for side in "bc" for i in (1, 2, 3)]
+        for lab in reruns:
+            if "b" in lab[3:]:
+                self.fake.verdicts[f"q-{wf}-{lab}"] = base_fail
+        for lab in ("1a", "1b", *(x for x in reruns if "b" in x[3:])):
+            self.fake.run_meta[f"q-{wf}-{lab}"] = {"modelSha": "base", "modelGitSha": "base"}
+        for lab in ("2a", "2b", *(x for x in reruns if "c" in x[3:])):
+            self.fake.run_meta[f"q-{wf}-{lab}"] = {"modelSha": "edit", "modelGitSha": "edit"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc, self.fake.rule_version = 1, 1
+        self.R("decide")
+        self.fake.real_accept = True
+        self.R("candidate", "--reopen", "1", "--why", self.WHY)
+        self.assertEqual(self.R("decide")[0], 0)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c["plan"]["baseline"], c["plan"]["candidate"]), ("open", ["q1"], ["q1"]))
+        for _ in range(6):
+            self.assertEqual(self.R("measure", "--rerun")[0], 0)
+        self.assertEqual(self.R("decide")[0], 0)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c["rule_version"]), ("kept", 2))
+        r = json.loads((self.out / "accept" / f"{wf}_c1_2.json").read_text())
+        self.assertEqual((r["decision"], r["score"]["net"], r["score"]["lost"]), ("kept", 2, ["q3"]))
+        self.assertEqual((r["heldForRepair"], r["heldWhy"]), (["q3"], {"q3": "doubted only with the edit"}))
+        self.assertEqual({e["event"] for e in self.rows("opt_candidate_event__")}, {"open", "rejected", "reopened", "kept"})
+        # Only q1 was rerun: the recorded check was reused, q3 was not asked for.
+        runs = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"]]
+        self.assertEqual({w[w.index("--only") + 1] for w in runs if "--only" in w}, {"q1"})
+
+
 class ReviewTest(Base):
     """A person's decisions on the set: the only writer of a review and of a
     case's state."""
@@ -4694,7 +4855,7 @@ class SchemaTest(unittest.TestCase):
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
-                                ("set_audit", "skip_reason")},
+                                ("set_audit", "skip_reason"), ("candidate_event", "reason")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)

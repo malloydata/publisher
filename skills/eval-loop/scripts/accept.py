@@ -224,6 +224,12 @@ def unstable_cases(B: dict[str, dict[str, Any]], A2: dict[str, dict[str, Any]]) 
                   and B[q]["passed"] != A2[q]["passed"])
 
 
+# The keep rule's version. Bump it when a change can decide a recorded
+# candidate differently: R candidate --reopen allows a candidate decided by an
+# older version to be decided again. 2: a key doubted only with the edit
+# counts as its loss and halts only when the decision hinges on it.
+KEEP_RULE_VERSION = 2
+
 # The keep rule's numbers (reference/acceptance-check.md states them).
 MIN_ATTEMPTS = 3              # tries of each target on each side before the rate is read
 MIN_ATTEMPTS_ONE_TARGET = 5   # the same, when the edit has a single target
@@ -566,7 +572,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                       "candidateAttempts": snc, "rise": round(srise, 6) if srise is not None else None,
                       "gained": gained, "lost": lost, "net": net},
             "explain": triggers,
-            "rules": rules, "decision": decision, "questions": questions,
+            "rules": rules, "decision": decision, "questions": questions, "ruleVersion": KEEP_RULE_VERSION,
             "accepted": decision == "kept"}
 
 
