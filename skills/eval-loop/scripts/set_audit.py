@@ -13,9 +13,9 @@ The checks, each `ok`, `gap` or `not_run`:
 - tagged: every measured case has a `patterns` list, and a `family` when the
   set has more than one group.
 - groups: the group sizes fit the set's tier (`tier()`): under 100 questions,
-  one group (every question working, the recommended setup) or working and
-  holdout about 70/30; from 300, working, holdout and test, about 30/20/50;
-  between, two or three groups.
+  one group (every question working, the default) or working and holdout
+  about 70/30 (to show that an edit carries over, as in a demo); from 300,
+  working, holdout and test, about 30/20/50; between, two or three groups.
 - coverage: with one group, every pattern has at least 2 questions. With
   more, every pattern a holdout or test question has also has at least 2
   working questions: a held-out failure on a pattern with no working
@@ -173,7 +173,8 @@ def label(counts: dict[str, int]) -> str:
                 f"claim (that needs about {RELIABILITY_FROM}). Even {n} of {n} right shows only at least "
                 f"{lower_bound(n, n):.1%} at 95% confidence.")
     if t == "regression":
-        return (f"{head} This checks for regressions; it can't support a reliability claim "
+        return (f"{head} This checks for regressions, and the holdout shows whether a kept edit carries "
+                f"over to questions the loop never read; it can't support a reliability claim "
                 f"(that needs about {RELIABILITY_FROM}).")
     if t == "growing" or not counts.get("test"):
         return (f"{head} This checks for regressions and can show large changes; a 99% claim "

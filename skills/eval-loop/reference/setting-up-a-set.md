@@ -78,7 +78,8 @@ python3 skills/eval-import/scripts/import_cases.py --set <set> --stamp
 ```
 
 Tag each case with `patterns` and a `family`. Under about 100 questions, put
-every case in one working group (`split: dev`); from about 100, split by
+every case in one working group (`split: dev`), or split off a holdout of
+about a third to show that edits carry over; from about 100, split by
 family into working and holdout, about 70/30 (`reference/sizing-a-set.md`,
 which also says how to grow the set). Then
 `python3 skills/eval-loop/scripts/set_audit.py --set <set>` names any gap in

@@ -43,8 +43,9 @@ class Checks(unittest.TestCase):
     def test_a_clean_two_group_set(self):
         r = A.audit(two_groups())
         self.assertTrue(r["ok"], r["gaps"])
-        self.assertEqual(r["label"], "40 questions: 28 working, 12 holdout. This checks for regressions; "
-                                     "it can't support a reliability claim (that needs about 300).")
+        self.assertEqual(r["label"], "40 questions: 28 working, 12 holdout. This checks for regressions, and "
+                                     "the holdout shows whether a kept edit carries over to questions the loop "
+                                     "never read; it can't support a reliability claim (that needs about 300).")
         self.assertEqual(r["checks"]["parity"]["status"], "not_run")
         self.assertEqual(r["checks"]["traffic"]["status"], "not_run")
 

@@ -56,8 +56,8 @@ Two things about a target can be optimized:
   - **holdout**: scored, its key never read; it guards the keep rule;
   - **test**: reported on every run, its key never read, never used to
     choose or keep an edit.
-  Under about 100 questions, every question is dev and the holdout
-  checks are skipped (`../reference/sizing-a-set.md`).
+  Under about 100 questions, every question is usually dev, and the
+  holdout checks skipped (`../reference/sizing-a-set.md`).
 - **golden**: a question's answer key; the history app calls it a **key**.
   It is scored only once it is verified (Set states, below). You read the
   dev keys and never a holdout or test key (Who reads which key, below). A

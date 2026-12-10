@@ -421,8 +421,9 @@ phrasing are what move a measurement.
 Propose `patterns` and a `family` for each case as you import it
 (`reference/case-format.md`), and choose the split by family, balanced by
 pattern: a paraphrase and its original always share a split. Under about 100
-questions, put every case in one working group (`dev`); from about 100, use
-dev and holdout, about 70/30. Then run
+questions, put every case in one working group (`dev`), or use dev and
+holdout to show that edits carry over; from about 100, use dev and holdout,
+about 70/30. Then run
 `python3 skills/eval-loop/scripts/set_audit.py --set <set>` and fix what it
 names. `skill:eval-loop` `reference/sizing-a-set.md` has the sizes, the
 audit, and how to grow a set that is too small for the claim wanted.

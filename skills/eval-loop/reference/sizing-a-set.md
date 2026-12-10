@@ -14,7 +14,7 @@ set audit (`scripts/set_audit.py`) checks before every quality run.
 
 | Questions | Groups | What a score is |
 |---|---|---|
-| under about 100 | one group: every question working (recommended) | a regression check, not a reliability claim |
+| under about 100 | one group: every question working (the default); or working and holdout, about 2/3 and 1/3, to show that edits carry over | a regression check, not a reliability claim |
 | 100 to 299 | working and holdout, about 70/30, or the three below | a regression check; a test group can show about 95% |
 | about 300 and more | working about 30%, holdout about 20%, test about 50% | a reliability claim, made on the test group alone |
 
@@ -23,11 +23,11 @@ from a set under 300 "a regression check, not a reliability claim", with its
 lower bound: 40 of 40 right shows only at least 92.8% at 95% confidence. The
 history app and `R begin` print that label for you.
 
-### One group, under about 100 questions
+### Under about 100 questions: one group, or two
 
-Under about 100 questions, put every question in one working group. A
-holdout of 12 or 15 questions is too small to catch much, and it hides
-failures the loop could learn from. With one group:
+Under about 100 questions, one working group is the default. A holdout of
+12 or 15 questions is too small to catch much, and it hides failures the
+loop could learn from. With one group:
 
 - The loop sees every failure.
 - The keep rule keeps an edit when its net gain over all questions is above
@@ -44,7 +44,20 @@ questions:
 3. Each candidate is measured on the whole set, so an edit that helps its
    targets and breaks others loses net.
 
-When the set passes about 100 questions, split off a holdout (below).
+Two groups are also sound at this size, when you want to show that an edit
+carries over to questions the loop never read, as in a demo. Give the
+holdout about a third of the set and at least 20 questions; a smaller one
+says too little. Then:
+
+- The loop reads only working failures, and a kept edit must not break a
+  holdout question that passed before (`keep-rule.md`).
+- Put each known trap in both groups, in different families, so a fix
+  learned on a working question can be seen to carry over to a holdout one.
+- A holdout pass shows the edit generalized. It is not a reliability claim:
+  25 of 25 right shows only at least 88.7% at 95% confidence.
+
+When the set passes about 100 questions, split off a holdout if it has none
+(below).
 
 ### Why 99% needs about 300 questions
 
@@ -74,8 +87,9 @@ Three consequences:
   questions: if a question fails every time, its repeats add nothing. Size the
   set as if repeats add nothing until the data shows otherwise.
 
-Today's 40-question FeederWatch set can show at best about 92% (40 of 40) or
-82% (37 of 40) at 95% confidence.
+The FeederWatch set has 75 questions: 50 working and 25 holdout. At best it
+can show about 96% (75 of 75) at 95% confidence, and its holdout about 89%
+(25 of 25).
 
 ## "The set is too small" is never the end of the story
 
@@ -127,8 +141,9 @@ gives 320 to 400 questions.
 
 ## Splitting
 
-A set under about 100 questions stays in one group, and needs no split. From
-about 100, split by family, never by single question, so a paraphrase and its original
+A set under about 100 questions needs no split, unless you want a holdout to
+show that edits carry over (above). Whenever you split, split by family,
+never by single question, so a paraphrase and its original
 always land in the same group. Within that, balance by pattern, so each
 pattern's questions are spread across the groups in about the groups'
 proportions. Choose the split once, before the first run, and freeze it
