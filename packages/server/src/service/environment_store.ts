@@ -2613,6 +2613,17 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // The binding check's findings (docs/inputs.md, §4): reported only.
+      // Absent, not empty, when every checked version matches its contract.
+      const inputFindings = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .inputFindingsForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (inputFindings.length > 0) {
+         status.inputFindings = inputFindings;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;

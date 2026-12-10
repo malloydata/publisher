@@ -71,3 +71,5 @@ export {
    dryRunResult,
 } from "./serve/collation/bigquery";
 export { unfinalizedPostgresSQL } from "./serve/collation/postgres";
+export { typeDeclaration } from "./serve/served_copy";
+export type { ServedColumn } from "./serve/served_copy";

@@ -5509,6 +5509,29 @@ components:
             before it answers at all. A package or
             environment that fails to load is reported under loadErrors
             instead. Fix the cause and restart.
+        inputFindings:
+          type: array
+          description: >-
+            The binding check's findings (docs/inputs.md, §4) for each loaded
+            published version whose inputs do not match their contract: a
+            table or column gone, a type changed or widened, a declared number
+            over a column wider than it reads exactly. Reported only, in this
+            release: nothing is refused and nothing changes what is served.
+            Absent when every checked version's inputs match.
+          items:
+            type: object
+            required: [environment, package, findings]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
+              versionId:
+                type: string
+              findings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LoadFinding"
         loadErrors:
           type: array
           readOnly: true
@@ -6260,6 +6283,85 @@ components:
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
+    LoadFinding:
+      type: object
+      description: >-
+        One finding of a load (docs/inputs.md, §4), in the shared check
+        format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
+        `message` names sources as the model writes them; physical names are
+        only in the operator-only `detail`.
+      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      properties:
+        id:
+          type: string
+          description: >-
+            Stable across loads, restarts and replicas: the first 16 hex
+            characters of the SHA-256 of the JSON array `[environment,
+            package, versionId, scope, code, subject, location.file,
+            location.line, location.character, location.column, connection]`,
+            serialized with no whitespace and non-ASCII written as itself, an
+            absent value `null` in its position. For a contract finding the
+            subject is the source and the handle is not in it, so a rebind
+            to another broken table keeps the same `id`; `connection` is set
+            only for a finding about a connection.
+        scope:
+          type: string
+          enum: [package, model, source, extract, field]
+          description: What the finding is about. An open set.
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: >-
+            `origin`: a table or column the version reads is gone or changed.
+            `connection`: a connection cannot be opened, or refuses to read
+            what the version reads. `model_text`: the package's own text.
+        code:
+          type: string
+          description: >-
+            Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
+            `load-type-field-widened`, `load-type-field-precision`,
+            `load-table-missing`, `load-table-unreadable`,
+            `load-connection-unavailable` or `load-contract-large`. An open set.
+        severity:
+          type: string
+          enum: [error, warn]
+          description: >-
+            `error` for a finding that would refuse what it breaks once
+            refusal ships; `warn` refuses nothing (`load-type-field-widened`,
+            `load-type-field-precision`, `load-contract-large`). In this
+            release no finding refuses anything.
+        message:
+          type: string
+          description: What is wrong, for a person, in model names only.
+        why:
+          type: string
+          description: >-
+            Why it matters and what fixes it; for a declared contract,
+            Malloy's message as written, never parsed for a field name.
+        location:
+          type: object
+          description: Where, in model names.
+          properties:
+            sourceName:
+              type: string
+        phase:
+          type: string
+          enum: [load, query]
+          description: Whether a load found it, or a query's check.
+        detectedAt:
+          type: string
+          format: date-time
+          description: When this server process found it. Not persisted.
+        detail:
+          type: object
+          additionalProperties: true
+          description: >-
+            Operator-only. On a finding about one input, `provider` (what
+            supplied it: `runtime-default` today), `virtualName` (its handle),
+            `contractOrigin` (`declared` or `inferred`), `connection`,
+            `table` and `tableColumns` (the contract columns concerned);
+            `compilerCode`, Malloy's code, for a declared contract. On
+            `load-contract-large`, `columns` and `tables`.
     InferredContract:
       type: object
       description: >-
@@ -6341,6 +6443,15 @@ components:
           description: >-
             `declared` for a `virtual()::T` handle, whose author wrote the
             type; `inferred` for one Publisher inferred at publish.
+        findings:
+          type: array
+          description: >-
+            What the binding check found when this load held the input to its
+            contract (docs/inputs.md, §4); absent when the load checked
+            nothing (a load that captured the contract). Reported only, in this
+            release: nothing is refused.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
     ServeVerdict:
       type: object
       description: >-

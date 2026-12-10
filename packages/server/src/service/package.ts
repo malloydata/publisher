@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   finishFinding,
+   INPUT_CHECK_MODE,
+   type LoadFinding,
+} from "./inputs/binding_check";
 import type { LoadInputsResult } from "../package_load/protocol";
 import {
    contractForms,
@@ -730,6 +735,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
+   /** The binding check's findings at this load; reported only (observe mode). */
+   private inputFindings: LoadFinding[] = [];
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -2170,6 +2177,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ? { contract: inputs.contract }
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
+      // The binding check's findings (docs/inputs.md, §4). Observe mode:
+      // reported on the load's answer and /status, never refused.
+      const detectedAt = new Date();
+      pkg.inputFindings = (outcome.inputs?.findings ?? []).map((draft) =>
+         finishFinding(
+            draft,
+            { environment: environmentName, package: packageName, versionId },
+            detectedAt,
+         ),
+      );
+      if (pkg.inputFindings.length > 0) {
+         logger.warn("A published version's inputs do not match its contract", {
+            packageName,
+            versionId,
+            mode: INPUT_CHECK_MODE,
+            codes: [...new Set(pkg.inputFindings.map((f) => f.code))],
+         });
+      }
       if (outcome.inputs?.captureError !== undefined) {
          logger.warn("A published version's input contract was not captured", {
             packageName,
@@ -2320,20 +2345,36 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public inputsAnswer(): {
       inferredContracts?: InferredContractWire[];
-      inputs?: InputRowWire[];
+      /** Each with the binding check's findings, when this load checked it. */
+      inputs?: (InputRowWire & { findings?: LoadFinding[] })[];
       contract?: ContractForms;
    } {
       const contract = this.getInputContract();
       if (!contract) return {};
+      const checked = !this.capturedContract;
       return {
          inferredContracts: inferredContractsOf(contract),
-         inputs: inputRowsOf(contract),
+         inputs: inputRowsOf(contract).map((row) =>
+            checked
+               ? {
+                    ...row,
+                    findings: this.inputFindings.filter(
+                       (f) => f.detail?.virtualName === row.handle,
+                    ),
+                 }
+               : row,
+         ),
          // The load that captured it returns it in both forms, for a host
          // to keep (docs/inputs.md, §2).
          ...(this.capturedContract
             ? { contract: contractForms(contract) }
             : {}),
       };
+   }
+
+   /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
+   public getInputFindings(): readonly LoadFinding[] {
+      return this.inputFindings;
    }
 
    /** Whether this load captured its contract (a strict load), rather than being handed one. */

@@ -36,6 +36,7 @@
  */
 
 import type { VersionContract } from "../service/inputs/contract";
+import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type { PhysicalTableRead } from "../service/physical_table_reads";
@@ -155,6 +156,12 @@ export interface LoadInputsResult {
    contract?: VersionContract;
    /** Why a capture that was asked for returned no contract; the load itself stands. */
    captureError?: string;
+   /**
+    * The binding check's findings, for a load handed a contract
+    * (docs/inputs.md, §4); the main thread gives each its `id`. Reported
+    * only: nothing is refused.
+    */
+   findings?: FindingDraft[];
 }
 
 // ──────────────────────────────────────────────────────────────────────

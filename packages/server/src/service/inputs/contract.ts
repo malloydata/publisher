@@ -55,8 +55,8 @@ export interface InputContract {
    wholeRelation?: true;
    /**
     * The serialized schema Malloy compiled the read against at capture: a
-    * table's `TableSourceDef`, an `.sql()` source's `SQLSourceDef`. Absent for
-    * a `virtual()` handle, whose type is in the model.
+    * table's `TableSourceDef`, an `.sql()` source's `SQLSourceDef`; for a
+    * `virtual()` handle, its declared type's fields as compiled.
     */
    schema?: unknown;
    /** For an `.sql()` source, the SELECT the schema answers. */
@@ -155,6 +155,9 @@ export function buildContract(
             kind: "virtual",
             origin: "declared",
             columns,
+            // The declared type's fields, as compiled: what the check file
+            // declares again.
+            schema: { fields: read.declaredFields ?? [] },
          });
          continue;
       }
@@ -218,7 +221,7 @@ export function buildContract(
 }
 
 /** A contract column's Malloy type as `type:` text, or undefined when none writes it. */
-function typeText(field: SchemaField): string | undefined {
+export function typeText(field: SchemaField): string | undefined {
    switch (field.type) {
       case "number":
       case "string":

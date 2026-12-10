@@ -7,6 +7,7 @@ import {
    type PackageLoadInputs,
 } from "./inputs/contract";
 import { readContractLocation } from "./inputs/contract_location";
+import type { LoadFinding } from "./inputs/binding_check";
 import type {
    StoredVersionContract,
    VersionContractStore,
@@ -3547,6 +3548,7 @@ export class Environment {
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
+               this.versionInputFindings.delete(`${packageName}@${versionId}`);
                // Its contract goes with it.
                void this.contractStore
                   ?.deleteVersionContract(environmentId, packageName, versionId)
@@ -3599,6 +3601,31 @@ export class Environment {
    private boundEnvironmentId: string | null = null;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
+   /**
+    * Each loaded version's binding-check findings (docs/inputs.md, §4), by
+    * `<package>@<version>`, for `/status` `inputFindings`. Reported only.
+    */
+   private readonly versionInputFindings = new Map<
+      string,
+      {
+         packageName: string;
+         versionId: string;
+         findings: readonly LoadFinding[];
+      }
+   >();
+
+   /** `/status` `inputFindings` for this environment's loaded versions. */
+   public inputFindingsForStatus(): {
+      package: string;
+      versionId: string;
+      findings: LoadFinding[];
+   }[] {
+      return [...this.versionInputFindings.values()].map((v) => ({
+         package: v.packageName,
+         versionId: v.versionId,
+         findings: [...v.findings],
+      }));
+   }
 
    /**
     * Record where a version's host keeps its input contract, named on a bind
@@ -3888,6 +3915,17 @@ export class Environment {
             loaded,
             inputs.location,
          );
+         const findings = loaded.getInputFindings();
+         const findingsKey = `${packageName}@${version.versionId}`;
+         if (findings.length > 0) {
+            this.versionInputFindings.set(findingsKey, {
+               packageName,
+               versionId: version.versionId,
+               findings,
+            });
+         } else {
+            this.versionInputFindings.delete(findingsKey);
+         }
          this.attachDeploymentFacts(loaded);
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,

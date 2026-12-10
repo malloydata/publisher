@@ -223,6 +223,8 @@ const ENTRY_EXPORTS = [
    "./run/extract_catalog:snapshotsChangingTables",
    "./run/manifest_loader:isUsableTableName",
    "./run/manifest_loader:readManifestBytes",
+   "./serve/served_copy:ServedColumn",
+   "./serve/served_copy:typeDeclaration",
    "./run/materialization_build_session:removeStaleBuildDirs",
    "./run/materialization_scheduler:MaterializationScheduler",
    "./run/materialization_service:MaterializationService",

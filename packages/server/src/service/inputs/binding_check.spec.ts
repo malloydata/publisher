@@ -1,0 +1,203 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The binding check, in observe mode (docs/inputs.md, §4): a version loaded
+// against its contract holds each input to it and reports what changed,
+// with the Appendix A codes, and refuses nothing.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MalloyConfig } from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { Package } from "../package";
+import {
+   usePackageLoadPool,
+   writeTempPackage,
+} from "../../test_helpers/temp_package";
+import {
+   INPUT_CHECK_MODE,
+   loadFindingId,
+   nativeChange,
+   type LoadFinding,
+} from "./binding_check";
+import type { PackageLoadInputs, VersionContract } from "./contract";
+import { typeDeclaration } from "../materialization";
+
+usePackageLoadPool();
+
+const temp = writeTempPackage(
+   {
+      "orders.malloy": `##! experimental.virtual_source
+type: EventT is { n :: number, s :: string }
+source: orders is duckdb.table('data/orders.parquet')
+source: events is duckdb.virtual('data/events.parquet')::EventT
+source: gone is duckdb.table('data/gone.parquet')
+`,
+   },
+   { name: "shop" },
+);
+const data = path.join(temp.dir, "data");
+const loaded: Package[] = [];
+let writer: DuckDBConnection;
+
+/** Write `select` to `data/<name>.parquet`. */
+async function parquet(name: string, select: string): Promise<void> {
+   await writer.runSQL(
+      `COPY (${select}) TO '${path.join(data, `${name}.parquet`)}' (FORMAT PARQUET)`,
+   );
+}
+
+async function load(inputs?: PackageLoadInputs): Promise<Package> {
+   const pkg = await Package.create(
+      "env",
+      "shop",
+      temp.dir,
+      new MalloyConfig({ connections: {} }),
+      false,
+      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+   );
+   loaded.push(pkg);
+   return pkg;
+}
+
+const codes = (findings: readonly LoadFinding[], handle: string) =>
+   findings
+      .filter((f) => f.detail?.virtualName === handle)
+      .map((f) => [f.code, f.severity, f.detail?.tableColumns])
+      .sort();
+
+let contract: VersionContract;
+// A table read's handle is its table path as Malloy canonicalizes it.
+const ORDERS = "'data/orders.parquet'";
+const GONE = "'data/gone.parquet'";
+
+beforeAll(async () => {
+   fs.mkdirSync(data, { recursive: true });
+   writer = new DuckDBConnection("writer", ":memory:");
+   await parquet(
+      "orders",
+      "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
+   );
+   await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+   await parquet("gone", "SELECT 1 AS k");
+   contract = (await load()).getInputContract()!;
+});
+
+afterAll(async () => {
+   for (const p of loaded) await p.releaseConnections();
+   await writer.close();
+   temp.cleanup();
+});
+
+describe("the binding check, observe mode", () => {
+   it("is in observe mode", () => {
+      expect(INPUT_CHECK_MODE).toBe("observe");
+   });
+
+   it("finds nothing when the inputs match their contract", async () => {
+      const pkg = await load({ contract });
+      expect(pkg.getInputFindings()).toEqual([]);
+      expect(
+         pkg.inputsAnswer().inputs?.every((r) => r.findings?.length === 0),
+      ).toBe(true);
+   });
+
+   it("reports each change with its code, and refuses nothing", async () => {
+      await parquet(
+         "orders",
+         // id widened, amount widened, region retyped, rate dropped.
+         "SELECT 1::BIGINT AS id, 2.5::DECIMAL(18,2) AS amount, 7 AS region",
+      );
+      await parquet("events", "SELECT 9007199254740993::BIGINT AS n");
+      fs.rmSync(path.join(data, "gone.parquet"));
+      try {
+         const pkg = await load({ contract });
+         const findings = pkg.getInputFindings();
+         expect(codes(findings, ORDERS)).toEqual([
+            ["load-type-field-mismatch", "error", ["region"]],
+            ["load-type-field-missing", "error", ["rate"]],
+            ["load-type-field-widened", "warn", ["id", "amount"]],
+         ]);
+         expect(codes(findings, GONE)).toEqual([
+            ["load-table-missing", "error", undefined],
+         ]);
+         // The declared type, checked by its check file: s is gone, and a
+         // declared number reads a bigint.
+         const events = findings.filter(
+            (f) => f.detail?.virtualName === "data/events.parquet",
+         );
+         expect(events.map((f) => f.code).sort()).toEqual([
+            "load-type-field-missing",
+            "load-type-field-precision",
+         ]);
+         const missing = events.find(
+            (f) => f.code === "load-type-field-missing",
+         )!;
+         expect(missing.detail?.contractOrigin).toBe("declared");
+         expect(missing.detail?.compilerCode).toBe("user-type-field-missing");
+         // Each names its source, provider and contract's origin.
+         const first = findings[0];
+         expect(first.location?.sourceName).toBeDefined();
+         expect(first.detail?.provider).toBe("runtime-default");
+         expect(first.phase).toBe("load");
+         // Observe mode: the version loaded and serves every source.
+         expect(
+            pkg
+               .getModel("orders.malloy")!
+               .getSources()
+               ?.map((s) => s.name)
+               .sort(),
+         ).toEqual(["events", "gone", "orders"]);
+         // The load's answer carries them on each input's row.
+         const row = pkg.inputsAnswer().inputs?.find((r) => r.handle === GONE);
+         expect(row?.findings?.map((f) => f.code)).toEqual([
+            "load-table-missing",
+         ]);
+      } finally {
+         await parquet(
+            "orders",
+            "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
+         );
+         await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+         await parquet("gone", "SELECT 1 AS k");
+      }
+   });
+});
+
+describe("the binding check's rules", () => {
+   it("tells a widening from a change", () => {
+      expect(nativeChange("INTEGER", "BIGINT")).toBe("widened");
+      expect(nativeChange("BIGINT", "INTEGER")).toBe("changed");
+      expect(nativeChange("DECIMAL(10,2)", "DECIMAL(18,2)")).toBe("widened");
+      expect(nativeChange("DECIMAL(10,2)", "DECIMAL(10,4)")).toBe("changed");
+      expect(nativeChange("DECIMAL(18,2)", "DOUBLE")).toBe("changed");
+      expect(nativeChange("FLOAT", "DOUBLE")).toBe("widened");
+      expect(nativeChange("decimal(10, 2)", "DECIMAL(10,2)")).toBe("same");
+   });
+
+   it("hashes a finding's id as the published test vector says", () => {
+      expect(
+         loadFindingId({
+            environment: "prod",
+            package: "sales",
+            versionId: "1.4.0",
+            scope: "source",
+            code: "load-compile-failed",
+            subject: "orders",
+            location: { file: "orders.malloy", line: 8, character: 0 },
+         }),
+      ).toBe("3f8966d3fcfcbad3");
+   });
+
+   it("declares a sql native column in the check file's type, quoted", () => {
+      expect(
+         typeDeclaration({
+            typeName: "chk_0_type",
+            columns: [
+               { name: "n", type: "", declaredType: "number" },
+               { name: "j", type: "JSON", sqlNative: true },
+            ],
+         }),
+      ).toBe("type: chk_0_type is {\n   n::number,\n   j::'JSON'\n}");
+   });
+});
