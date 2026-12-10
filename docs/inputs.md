@@ -1,7 +1,7 @@
 # Inputs: interfaces, providers and one resolution order
 
 > **Status: proposed. A design; nothing in it ships.** Every tag, code, route and event below is a
-> sketch until it is built. It is the one rule that the [testing design](https://github.com/malloydata/publisher/blob/docs/testing-design/docs/testing-design.md), the
+> sketch until it is built. It is the one rule that the [testing design](testing-design.md), the
 > [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
 > source's data. Each of them cites this page rather than restating it.
 
@@ -28,8 +28,9 @@ lists them is `…/inputs` ([one read](#7-one-read)).
 | **Input** | resolved, never written in a query | `{connection, handle} → relation`, with its provider, its scope and its contract verdict | |
 
 **Interfaces carry no producer.** Two dlt syncs, a dbt model and a fixture can each implement one
-`ChargesT`, so the type names none of them. Shared types live in a contracts file, or a contracts
-package, that providers and readers both import.
+`ChargesT`, so the type names none of them. Shared types live in a contracts file in the package,
+which providers and readers both import. A contracts package shared across packages would be a
+cross-package reference, which is on ice.
 
 **A constraint on the type binds every provider.** `#(column) type="decimal(10,2)"` on a type's
 field is written by the type's author, or by `malloy-pub dbt import`, never by a provider. Every
@@ -37,7 +38,7 @@ provider must meet it: the load checks a dbt relation against it, and ingest and
 their staged rows against it before they commit ([§5](#5-one-contract-check-one-code-family)). A
 provider whose own types differ (an origin's types, say) fails that check; it does not widen the
 type. An ingest goes further: it passes the type's columns and types to dlt as column hints, so the
-table is created in the declared types from its first run ([§9](#9-open), item 3).
+table is created in the declared types from its first run ([§9](#9-decided-and-open), item 2).
 
 ```malloy
 // contracts/orders.malloy
@@ -148,8 +149,10 @@ the same question and shares the codes. Each finding carries `detail.provider`:
 
 A failed input refuses the sources that read its handle, and the rest of the package serves. A dbt
 input reports these codes with `detail.provider: "dbt"`. Provider codes (`dbt-*`, `ingest-*`,
-`extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` covers a
-fixture's own check in a test run. Findings use the [check format](check-format.md).
+`extract-*`) cover only a provider's own declaration and build failures. A fixture has two checks:
+`fixture-*` reports a fixture file checked against its type on its own, when it is captured or
+edited and by the static check; once a test run loads with it, its contract check reports `load-*`,
+as for any provider. Findings use the [check format](check-format.md).
 
 **A provider that writes a table checks before it commits.** Ingest and extracts check the staged
 data against the type and fail that build with their own code, so a mismatch never lands in a table
@@ -196,32 +199,29 @@ Each plan that uses this rule waits on the same Malloy work:
 - integer types, so an id wider than 2^53 can be declared without losing precision;
 - for extracts, a snapshot-pinned relation in a virtual map ([§3](#3-one-resolution-order)).
 
-## 9. Open
-
-To confirm (open, for Kyle):
-
-1. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
-   `string` until Malloy carries integer types, or the load refuses it. The alternative exempts
-   ingest until then.
+## 9. Decided, and open
 
 Decided:
 
-2. **A package's own provider comes before the environment** (steps 2 and 3). An environment
+1. **A package's own provider comes before the environment** (steps 2 and 3). An environment
    binding of a handle the package provides is a load warning, not an error: visible configuration
    drift, while the package's readers keep reading what the package wrote. Environment bindings are
    for handles no package provides.
-3. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
+2. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
    column hints, so the table is created in the declared types from the first run, and a field
    declared `string` lands as a string. Two guards: the sync sets dlt's schema contract to
    `data_type: "freeze"`, so a value that does not fit a hinted column fails the run rather than
    landing in a variant column (`amount__v_text`); and the check before commit still runs, for a
    declared column the source never sent and for nullability. Hinting only where dlt's own type is
    wider was rejected, because the table's types would then depend on the first batch.
-4. **Cross-package references are on ice.** No reader resolves another package's provider, so no
-   resolution step and no spelling exists for one.
+3. **Cross-package references are on ice.** No reader resolves another package's provider, so no
+   resolution step and no spelling exists for one. A contracts package shared across packages waits
+   with them.
 
 Open:
 
-5. A contracts package: a convention only, or a package kind with its own versioning?
-6. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
+4. **The precision rule and ingest.** Applied to ingest, an integer id from a sync is declared
+   `string` until Malloy carries integer types, or the load refuses it. The alternative exempts
+   ingest until then.
+5. Freshness and schedule keys on providers, and which checks subscribe to "new data arrived", wait
    for the annotation pass.
