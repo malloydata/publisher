@@ -353,7 +353,12 @@ const FILESYSTEM_ACCESS_DESCRIPTIONS: Record<string, string> = {
    EACCES: "permission denied",
    EPERM: "operation not permitted",
    EROFS: "read-only file system",
+   ENOSPC: "no space left on device",
+   EDQUOT: "disk quota exceeded",
 };
+
+/** The failures above that a full volume or a quota causes, not a permission. */
+const OUT_OF_SPACE_CODES = new Set(["ENOSPC", "EDQUOT"]);
 
 /**
  * The refused filesystem access behind `error`, if there is one: the error
@@ -514,6 +519,24 @@ export function describeFilesystemAccessFailure(
    const code = errno.code ?? "";
    const target = errno.path ? ` '${errno.path}'` : "";
    return `${code}: ${FILESYSTEM_ACCESS_DESCRIPTIONS[code] ?? code}, ${errno.syscall}${target}`;
+}
+
+/**
+ * `error`, with `path` set to `target` when it is a Node errno error that names
+ * none: a write to an open file fails at `write`, whose error carries no path,
+ * so the answer could not say which file it was.
+ */
+export function withFilesystemPath(error: unknown, target: string): unknown {
+   const errno = error as NodeJS.ErrnoException;
+   if (
+      error instanceof Error &&
+      typeof errno.code === "string" &&
+      typeof errno.syscall === "string" &&
+      errno.path === undefined
+   ) {
+      errno.path = target;
+   }
+   return error;
 }
 
 /**
@@ -680,10 +703,41 @@ export function internalFailureText(
  */
 function filesystemAccessMessage(error: Error): string {
    const access = filesystemAccessFailure(error)!;
+   const described = describeFilesystemAccessFailure(access);
+   const outOfSpace = OUT_OF_SPACE_CODES.has(access.code ?? "");
+   if (error instanceof WriteRollbackFailedError) {
+      // The new text landed and putting the old back failed: fixing the
+      // volume does not undo the write, so the reload-and-check
+      // instructions stay.
+      return (
+         `${error.message} The restore failed (${described}). ` +
+         (outOfSpace
+            ? `Free space on that volume, or raise its quota, before reloading.`
+            : `Give the user the server runs as access to it before reloading.`)
+      );
+   }
+   if (outOfSpace) {
+      return (
+         `The server ran out of space writing a path it needs (${described}). ` +
+         `Free space on that volume, or raise its quota, and retry.`
+      );
+   }
    return (
-      `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
+      `The server cannot access a path it needs (${described}). ` +
       `Give the user the server runs as access to it.`
    );
+}
+
+/**
+ * What a filesystem failure logs. A failed rollback is logged where the
+ * rollback failed, so it is not logged again here.
+ */
+function filesystemAccessLog(error: Error): LogLine | undefined {
+   if (error instanceof WriteRollbackFailedError) return undefined;
+   const access = filesystemAccessFailure(error)!;
+   return OUT_OF_SPACE_CODES.has(access.code ?? "")
+      ? { summary: "Filesystem out of space", level: "warn" }
+      : { summary: "Filesystem access refused", level: "warn" };
 }
 
 /**
@@ -4125,7 +4179,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    filesystem_access: {
       status: 500,
       message: filesystemAccessMessage,
-      log: { summary: "Filesystem access refused", level: "warn" },
+      log: filesystemAccessLog,
       mcp: { advice: "internal" },
    },
    // No specific answer: a generalized 500, its detail only logged.
