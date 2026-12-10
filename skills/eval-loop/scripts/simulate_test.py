@@ -400,15 +400,27 @@ class RouterRules(unittest.TestCase):
 
 
 class ModelChanges(unittest.TestCase):
-    def test_a_model_change_is_shown_but_never_picked_unless_allowed(self):
+    def test_a_hand_written_model_change_is_shown_but_never_picked_unless_allowed(self):
+        r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
+             "unmergeable": ["species_richness is a distinct count (count(x))"]}
+        tables = sim.hand_tables([{"kind": "materialized", "source": "summary", "rows": 37, "answers": ["q"]}])
+        self.assertTrue(tables[0]["model_change"])
+        got, _ = sim.choose([r], tables, OBJ)
+        self.assertEqual(got, [])
+        got, _ = sim.choose([r], tables, {**OBJ, "allow_model_changes": True})
+        self.assertEqual([t["kind"] for t in got], ["materialized"])
+
+    def test_a_stored_result_is_a_model_change_picked_by_default(self):
+        # Proposed by default (stored_results), so allow_model_changes does
+        # not hold it back; it still says it changes the model's shape.
         r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
              "unmergeable": ["species_richness is a distinct count (count(x))"]}
         tables = sim.answer_tables([r])
         self.assertTrue(tables[0]["model_change"])
         got, _ = sim.choose([r], tables, OBJ)
-        self.assertEqual(got, [])
-        got, _ = sim.choose([r], tables, {**OBJ, "allow_model_changes": True})
         self.assertEqual([t["kind"] for t in got], ["answer"])
+        opt, _ = sim.score([r], got, OBJ, "x")
+        self.assertTrue(opt["changes_shape"])
 
     def test_the_greedy_search_ends_with_no_table_another_makes_redundant(self):
         # `wide` answers both queries and `narrow` only one: whatever order the
@@ -753,6 +765,30 @@ class Main(unittest.TestCase):
         self.assertTrue(printed.rstrip().endswith(str(sims / "sim-perf-01-candidate" / "options.json")))
         # --label still names the folder outright.
         self.assertEqual(sim.sim_label("perf-01", candidate=True), "sim-perf-01-candidate")
+
+    def test_stored_results_and_the_pareto_front_are_written_and_can_be_turned_off(self):
+        rows = [{**distinct("slow", ["season"], 3000, 10, source="order_items"), "surfaces": {"dashboard": 10}}]
+        (self.root / "w" / "runs" / "perf-01" / "results.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows))
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
+                                            .replace('"weighted_ms"', '"latency"'))
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            sim.main(["--set", str(self.set), "--from", "perf-01"])
+        got = json.loads((self.root / "w" / "simulations" / "sim-perf-01" / "options.json").read_text())
+        fastest = next(o for o in got["options"] if o["option"] == "fastest")
+        self.assertEqual([t["name"] for t in fastest["tables"]], ["stored result of slow"])
+        self.assertEqual(fastest["surfaces"][0]["surface"], "dashboard")
+        self.assertIn([], [p["tables"] for p in got["pareto"]])
+        self.assertIn("Pareto front of the fastest search", out.getvalue())
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            sim.main(["--set", str(self.set), "--from", "perf-01", "--no-answers", "--label", "off"])
+        got = json.loads((self.root / "w" / "simulations" / "off" / "options.json").read_text())
+        self.assertFalse(any(t["kind"] == "answer" for o in got["options"] for t in o.get("tables") or []))
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text() + "stored_results = false\n")
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            sim.main(["--set", str(self.set), "--from", "perf-01", "--label", "off2"])
+        got = json.loads((self.root / "w" / "simulations" / "off2" / "options.json").read_text())
+        self.assertFalse(any(t["kind"] == "answer" for o in got["options"] for t in o.get("tables") or []))
 
     def test_a_bad_objective_names_the_fix(self):
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
@@ -2103,6 +2139,287 @@ class RouterOrderTest(unittest.TestCase):
         by = {p["qid"]: p["table"] for p in preds}
         self.assertEqual(by["by_category"], "r")
         self.assertEqual(by["by_brand"], "c")
+
+
+
+SLOWOBJ = {**OBJ, "objective": "latency", "max_staleness_hours": 24.0, "max_build_ms_per_day": 3_600_000.0,
+           "slow_query_ms": 1000.0, "latency_band": 0.2, "usd_per_compute_hour": None}
+
+
+def distinct(qid, grouped, ms, count=1, query=None, source="observations", n_rows=10):
+    """A slow distinct count no coarse rollup holds: its grain needs SUB_ID."""
+    return {**row(qid, grouped, ["checklist_count"], ms, count, source=source),
+            "needs_grain": sorted({*grouped, "SUB_ID"}), "n_rows": n_rows,
+            "query": query or f"run: {source} -> {{ group_by: {', '.join(grouped)}; aggregate: checklist_count }}"}
+
+
+class StoredResults(unittest.TestCase):
+    """An exact stored result for each slow live query no rollup or copy
+    serves, proposed by default: `#(materialize)` on the view it calls, else
+    the query as a named query with `#(materialize)`."""
+
+    MODEL = ('source: observations is duckdb.table("o.parquet") extend {\n'
+             '  measure: checklist_count is count(SUB_ID)\n'
+             '  view: by_season is {\n'
+             '    group_by: season\n'
+             '    aggregate: checklist_count\n'
+             '  }\n'
+             '  view: profile is {\n'
+             '    group_by: state\n'
+             '    nest: by_decade is { group_by: decade; aggregate: checklist_count }\n'
+             '  }\n'
+             '}\n'
+             '#(access_filter) "state = $STATE"\n'
+             'source: private_obs is duckdb.table("p.parquet") extend {\n'
+             '  view: by_season is { group_by: season; aggregate: n is count() }\n'
+             '}\n'
+             'source: obs_view is private_obs extend {}\n')
+
+    def setUp(self):
+        self.repo = pathlib.Path(tempfile.mkdtemp())
+        (self.repo / "m.malloy").write_text(self.MODEL)
+        self.obj = {**SLOWOBJ, "model_definitions": sim.model_definitions(self.repo),
+                    "gated_sources": sim.gated_sources(self.repo), "target_model": "m.malloy"}
+
+    def tearDown(self):
+        shutil.rmtree(self.repo, ignore_errors=True)
+
+    def test_a_view_called_as_written_is_stored_with_materialize_on_the_view(self):
+        rows = [distinct("a", ["season"], 3000, 5, query="run: observations -> by_season"),
+                distinct("b", ["season"], 2800, 2, query="run: observations -> by_season")]
+        [t] = sim.stored_results(rows, [], self.obj)
+        self.assertEqual((t["form"], t["kind"], t["answers"], t["annotation"], t["file"], t["line"]),
+                         ("view", "answer", ["a", "b"], "#(materialize)", "m.malloy", 3))
+        self.assertEqual((t["build_ms"], t["rows"], t["tier"], t["model_change"]), (3000, 10, "model change", True))
+        self.assertIn("on the line above `view: by_season is` in m.malloy:3", t["change"])
+        opt, preds = sim.score(rows, [t], self.obj, "x")
+        self.assertEqual([p["predicted_ms"] for p in preds], [10.0, 10.0])
+        self.assertTrue(opt["changes_shape"])
+
+    def test_an_ad_hoc_query_becomes_a_named_query_with_materialize(self):
+        q = "run: observations -> { group_by: season; aggregate: checklist_count }"
+        [t] = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [], self.obj)
+        self.assertEqual(t["form"], "answer")
+        self.assertEqual(t["annotation"], "#(materialize)\nquery: stored_dash_season is observations -> "
+                                          "{ group_by: season; aggregate: checklist_count }")
+        self.assertIn("rewrite the caller of dash-season to `run: stored_dash_season`", t["change"])
+        self.assertNotIn("export list", t["change"])
+
+    def test_a_target_with_an_export_list_is_told_to_export_the_new_query(self):
+        # FeederWatch: index.malloy ends `export { observations, ... }`, and the
+        # three proposed queries built nothing ("materializes nothing it can
+        # name here") until they were added to it.
+        q = "run: observations -> { group_by: season; aggregate: checklist_count }"
+        [t] = sim.stored_results([distinct("dash-season", ["season"], 3800, 40, query=q)], [],
+                                 {**self.obj, "target_exports": True})
+        self.assertIn("add stored_dash_season to its export list", t["change"])
+
+    def test_a_stored_result_over_an_inherited_where_is_predicted_refused(self):
+        # FeederWatch: a stored `observations -> {...}` was refused 403
+        # INHERITED_FILTER_UNVERIFIED, like the rollup, until index.malloy
+        # imported observations_base.malloy.
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "observations_base.malloy").write_text(
+            "source: observations_base is duckdb.table('o.parquet') extend {\n  where: VALID = 1\n}\n")
+        (d / "feederwatch.malloy").write_text(
+            'import "observations_base.malloy"\n'
+            "source: observations is observations_base extend {\n  dimension: y is 1\n}\n")
+        (d / "index.malloy").write_text('import "feederwatch.malloy"\n')
+        obj = {"source_filters": sim.source_filters(d), "extends": sim.model_extends(d),
+               "target_model": "index.malloy",
+               "target_imports": sorted(sim.model_imports(d, "index.malloy"))}
+        t = {"kind": "answer", "source": "observations", "name": "stored result of dash-season"}
+        sim.predicted_refusals([t], obj)
+        (p,) = t["predicted_refusals"]
+        self.assertEqual(p["fix"], 'import "observations_base.malloy"')
+        self.assertIn("a stored result on observations", p["why"])
+
+    def test_a_nested_result_a_given_and_a_gated_source_are_never_proposed(self):
+        rows = [distinct("nests", ["state"], 3000, query="run: observations -> profile"),
+                distinct("adhoc-nest", ["state"], 3000,
+                         query="run: observations -> { group_by: state; nest: x is { group_by: season } }"),
+                {**distinct("given", ["season"], 3000), "givens": {"STATE": "NY"}},
+                distinct("gated", ["season"], 3000, source="private_obs",
+                         query="run: private_obs -> by_season"),
+                distinct("extends-gated", ["season"], 3000, source="obs_view")]
+        self.assertEqual(sim.stored_results(rows, [], self.obj), [])
+        said = "\n".join(self.obj["result_skips"])
+        self.assertIn("nests: its result nests (nested_result)", said)
+        self.assertIn("adhoc-nest: its result nests", said)
+        self.assertIn("given: it reads a given", said)
+        self.assertIn("gated: private_obs has a row-level gate (#(access_filter))", said)
+        self.assertIn("extends-gated: obs_view has it derives from private_obs", said)
+
+    def test_only_slow_queries_no_fast_rollup_or_copy_serves_and_it_can_be_turned_off(self):
+        fast = distinct("fast", ["season"], 400)
+        served = {**row("served", ["season"], ["total"], 3000, source="observations"), "n_rows": 3}
+        roll = {"kind": "rollup", "source": "observations", "grain": ["season"], "measures": ["total"],
+                "rows": 50}
+        slow = distinct("slow", ["season"], 3000)
+        got = sim.stored_results([fast, served, slow], [roll], self.obj)
+        self.assertEqual([t["answers"] for t in got], [["slow"]])
+        self.assertIn("served: rollup of observations by season serves it in about 10 ms",
+                      self.obj["result_skips"])
+        self.assertEqual(sim.stored_results([slow], [], {**self.obj, "stored_results": False}), [])
+
+    def test_several_stored_results_on_one_source_are_separate_options(self):
+        rows = [distinct("a", ["season"], 3000), distinct("b", ["decade"], 3000)]
+        tables = sim.stored_results(rows, [], self.obj)
+        opts, _ = sim.options(rows, tables, self.obj, candidate=False)
+        names = [o["option"] for o in opts]
+        self.assertIn("answer-stored-result-of-a", names)
+        self.assertIn("answer-stored-result-of-b", names)
+
+    def test_the_report_shows_each_stored_results_diff(self):
+        rows = [distinct("a", ["season"], 3000, 5, query="run: observations -> by_season")]
+        tables = sim.stored_results(rows, [], self.obj)
+        opts, preds = sim.options(rows, tables, self.obj, candidate=False)
+        said = sim.report({"objective": self.obj, "options": opts, "predictions": preds,
+                           "assumptions": [], "label": "s"})
+        self.assertIn("fastest: model changes (changes_shape: true), for each stored result:", said)
+        self.assertIn("    + #(materialize)", said)
+
+
+class Lattice(unittest.TestCase):
+    """Rollup grains: each query's own, and unions of pairs and triples of
+    mergeable queries' grains, pruned by dominance and a per-source cap."""
+
+    def test_a_field_a_distinct_count_needs_never_widens_a_union(self):
+        rows = [row("a", ["season"], ["total"], 900), row("b", ["state"], ["total"], 900),
+                distinct("c", ["season"], 900, source="order_items")]
+        grains = [t["grain"] for t in sim.proposed_tables(rows) if t["kind"] == "rollup"]
+        self.assertIn(["season", "state"], grains)
+        # Its own grain is still tried, but SUB_ID is in no union.
+        self.assertIn(["SUB_ID", "season"], grains)
+        self.assertNotIn(["SUB_ID", "season", "state"], grains)
+
+    def test_unions_are_pairs_and_triples_and_say_where_they_came_from(self):
+        rows = [row(q, [g], ["total"], 900) for q, g in (("a", "w"), ("b", "x"), ("c", "y"), ("d", "z"))]
+        got = {tuple(t["grain"]): t["lattice"] for t in sim.proposed_tables(rows) if t["kind"] == "rollup"}
+        self.assertEqual(got[("w", "x")], "pair")
+        self.assertEqual(got[("w", "x", "y")], "triple")
+        self.assertNotIn(("w", "x", "y", "z"), got)
+        self.assertEqual(got[("w",)], "query")
+
+    def test_a_wider_grain_that_covers_the_same_queries_is_dominated(self):
+        # b's grain holds a's and covers only what a's does (c's measure is
+        # not held at a grain without region, and b's filter needs status).
+        a = {"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["m"]}
+        b = {"kind": "rollup", "source": "s", "grain": ["x", "y"], "measures": ["m"]}
+        rs = [row("q", ["x"], ["m"], 900, source="s")]
+        kept, cut = sim.prune_lattice([a, b], rs)
+        self.assertEqual((kept, cut), ([a], []))
+        self.assertEqual(a["covers"], ["q"])
+
+    def test_the_cap_keeps_the_rollups_covering_the_most_live_time_and_says_what_it_cut(self):
+        rows = [row(f"q{i}", [f"f{i}"], ["total"], 100 * (i + 1)) for i in range(6)]
+        obj = {}
+        with unittest.mock.patch.object(sim, "LATTICE_CAP", 3):
+            tables = sim.proposed_tables(rows, obj)
+        rollups = [t for t in tables if t["kind"] == "rollup"]
+        self.assertEqual(len(rollups), 3)
+        # The triple of the three slowest queries covers the most time.
+        self.assertEqual(rollups[0]["grain"], ["f3", "f4", "f5"])
+        self.assertGreater(len(obj["lattice_cut"]["order_items"]), 0)
+
+
+class Surfaces(unittest.TestCase):
+    def test_each_surface_has_its_p95_slow_share_and_open_time(self):
+        rows = [{**row("d1", ["x"], ["total"], 2000, 40), "surfaces": {"dashboard": 40}},
+                {**row("d2", ["y"], ["total"], 600, 40), "surfaces": {"dashboard": 40}},
+                {**row("adhoc", ["z"], ["total"], 300, 2), "surfaces": {"adhoc": 2}}]
+        t = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 9}
+        targets = sim.domains.settings(lambda k: None)
+        serial = {**SLOWOBJ, "targets": {**targets, "warehouse_serial": True}}
+        opt, _ = sim.score(rows, [t], serial, "x")
+        dash = next(x for x in opt["surfaces"] if x["surface"] == "dashboard")
+        self.assertEqual((dash["queries"], dash["runs"], dash["slow_share_before"], dash["slow_share_after"]),
+                         (2, 80, 0.5, 0.0))
+        self.assertEqual((dash["p95_before_ms"], dash["p95_after_ms"]), (2000, 600))
+        # On DuckDB the tiles run one after another: the open time is the sum.
+        self.assertEqual((dash["open_before_ms"], dash["open_after_ms"]), (2600, 610))
+        parallel, _ = sim.score(rows, [t], {**SLOWOBJ, "targets": targets}, "x")
+        self.assertEqual(next(x for x in parallel["surfaces"] if x["surface"] == "dashboard")["open_before_ms"],
+                         2000)
+        said = "\n".join(sim.surface_lines({**opt, "option": "fastest"}))
+        self.assertIn("serial: the package's own DuckDB", said)
+
+    def test_a_duckdb_model_serializes_and_a_warehouse_does_not(self):
+        self.assertTrue(sim.serial_dialects({"duckdb"}))
+        self.assertFalse(sim.serial_dialects({"duckdb", "bigquery"}))
+        self.assertFalse(sim.serial_dialects({None}))
+        self.assertFalse(sim.serial_dialects(None))
+
+
+class MinimumGain(unittest.TestCase):
+    """A table in the fastest set must earn its place: not a rollup that
+    saves 64 ms a run over a copy that already serves its queries."""
+
+    def test_a_rollup_that_saves_little_over_a_table_already_chosen_is_not_added(self):
+        # A copy serves both queries in about 104 ms; the rollup saves 64 ms
+        # on 40 runs, 2.6 s a day, under the 10 s floor, and moves no run
+        # under slow_query_ms.
+        rows = [row("slow", ["x"], ["total"], 5000, 40, source="s"),
+                row("other", ["y"], ["total"], 5000, 40, source="s")]
+        copy_ = {**copy_of("s", 4_000_000), "name": "copy of s"}
+        roll = {"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["total"], "rows": 50}
+        obj = {**SLOWOBJ, "table_read_ms": 40.0}
+        got, how = sim.choose(rows, [copy_, roll], obj)
+        self.assertEqual([t["kind"] for t in got], ["materialized"], how)
+        # With the floor lowered, it earns its place again.
+        got, _ = sim.choose(rows, [copy_, roll], {**obj, "min_table_saved_ms_per_day": 1000})
+        self.assertEqual(sorted(t["kind"] for t in got), ["materialized", "rollup"])
+
+    def test_a_table_earns_by_time_a_day_by_runs_under_the_slow_line_or_by_the_objective(self):
+        base = {"feasible": True, "slow_runs_after": 0, "objective_after": 100.0, "saved_ms_per_day": 0.0}
+        self.assertFalse(sim.earns({**base, "saved_ms_per_day": 9000.0}, base, SLOWOBJ))
+        self.assertTrue(sim.earns({**base, "saved_ms_per_day": 10000.0}, base, SLOWOBJ))
+        self.assertTrue(sim.earns(base, {**base, "slow_runs_after": 1}, SLOWOBJ))
+        # The objective worse by more than the band (latency_band 0.2) without it.
+        self.assertTrue(sim.earns(base, {**base, "objective_after": 121.0}, SLOWOBJ))
+        self.assertFalse(sim.earns(base, {**base, "objective_after": 119.0}, SLOWOBJ))
+        # Another table needs it.
+        self.assertTrue(sim.earns(base, {**base, "feasible": False}, SLOWOBJ))
+
+
+class Pareto(unittest.TestCase):
+    def test_the_fastest_search_keeps_the_sets_no_other_beats_on_all_three(self):
+        rows = [row("a", ["x"], ["total"], 3000, 10), row("b", ["y"], ["total"], 2000, 10)]
+        ta = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5}
+        tb = {"kind": "rollup", "source": "order_items", "grain": ["y"], "measures": ["total"], "rows": 5}
+        tab = {"kind": "rollup", "source": "order_items", "grain": ["x", "y"], "measures": ["total"],
+               "rows": 25, "build_ms": 99_000.0}
+        opts, _ = sim.options(rows, [ta, tb, tab], SLOWOBJ, candidate=False)
+        front = next(o for o in opts if o["option"] == "fastest")["pareto"]
+        sets = [sorted(p["tables"]) for p in front]
+        self.assertIn([], sets)
+        self.assertIn(["rollup of order_items by x"], sets)
+        self.assertIn(["rollup of order_items by x", "rollup of order_items by y"], sets)
+        # Each point beats every other on at least one of the three.
+        for p in front:
+            for q in front:
+                if p is not q:
+                    self.assertFalse(q["table_count"] <= p["table_count"]
+                                     and q["build_ms_per_day"] <= p["build_ms_per_day"]
+                                     and (q["slow_share_after"], q["p95_after_ms"], q["p50_after_ms"],
+                                          q["mean_after_ms"]) <= (p["slow_share_after"], p["p95_after_ms"],
+                                                                  p["p50_after_ms"], p["mean_after_ms"]))
+        said = "\n".join(sim.pareto_lines(front, True))
+        self.assertIn("Pareto front of the fastest search", said)
+
+    def test_pareto_front_drops_a_point_another_beats_on_all_three(self):
+        pts = [{"key": (1,), "tables": 1, "build": 10}, {"key": (2,), "tables": 1, "build": 20},
+               {"key": (0,), "tables": 3, "build": 5}]
+        self.assertEqual([p["key"] for p in sim.pareto_front(pts)], [(0,), (1,)])
+
+    def test_pareto_front_compares_each_dimension_not_the_whole_key(self):
+        # Same share over 1 s and p95, more build: dominated, whatever the
+        # p50 or mean. Better share but worse p95: a trade-off, so kept.
+        pts = [{"key": (0.39, 11600.0), "tables": 1, "build": 1130},
+               {"key": (0.39, 11600.0), "tables": 1, "build": 2030},
+               {"key": (0.31, 12000.0), "tables": 1, "build": 3600}]
+        self.assertEqual([p["build"] for p in sim.pareto_front(pts)], [3600, 1130])
 
 
 if __name__ == "__main__":

@@ -49,9 +49,14 @@ table may be built. It is not yours to change.
    refinement of it. A view or query whose result nests is never built, and
    neither is one that reaches a row-level gate or reads a given: the
    `malloy-materialization` skill's `reference/annotation.md`. `simulate`
-   does not propose this form: when the workload calls a flat view or named
-   query by name and it is among the slowest, propose it yourself and dry-run
-   it like any other candidate.
+   proposes this form by default for each slow query (over `slow_query_ms`)
+   that no rollup or stored copy serves fast: on the view or named query the
+   query calls as written, and otherwise as the query made a named query
+   with `#(materialize)` and its caller rewritten to `run:` it. That last is
+   a change to the model's shape (`changes_shape: true`); the report prints
+   the lines to add. It skips nested results, givens and gated sources, and
+   says which queries it left out. Dry-run the edit like any other
+   candidate.
 4. Never `#(extract)` here.
 
 All three fall back to a live query when the table cannot answer, so a wrong
@@ -122,7 +127,19 @@ list, a measured read speed.
 
 **What every option reports**: each query's predicted time before and after,
 the p50 and p95 before and after, the build time of one refresh, the refresh
-cadence, the day's build time against the budget, and the stored size.
+cadence, the day's build time against the budget, the stored size, and per
+surface the workload names, its p95, its share of runs over `slow_query_ms`
+and its open time. On a package's own DuckDB, queries run one at a time, so
+a dashboard's open time is the sum of its tiles, not its slowest tile; on a
+warehouse its tiles load in waves on parallel slots.
+
+**A table earns its place.** `fastest` keeps a table only when, without it,
+some run is back over `slow_query_ms`, the objective is worse by more than
+the noise band, or the workload loses at least `min_table_saved_ms_per_day`
+(10 s) a day. A rollup that shaves 64 ms off queries a copy already serves in
+about 100 ms is not worth a build. `pareto` in the options lists the sets that
+trade speed against table count and build time; choose the smallest that is
+fast enough.
 
 **How a stored copy's time is known.** Publisher cannot simulate a read of a
 stored source: its dry run says whether the table would build and serve, and

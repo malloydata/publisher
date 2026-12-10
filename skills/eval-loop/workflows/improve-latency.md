@@ -59,13 +59,20 @@ effect is measured by a confirm replay over the built tables.
       (it stores each option, and each option's forecast for each query,
       which the app's page of one query reads).
       The simulator scores the forms `serving` allows: per source, a stored
-      copy and rollups in the warehouse, an extract in the lake, or both
+      copy and rollups in the warehouse (each query's grain and unions of
+      pairs and triples of mergeable queries' grains, at most 12 a source),
+      an extract in the lake, or both, and by default an exact stored result
+      for each slow query no rollup or copy serves fast
       (`../reference/latency-concepts.md`). It picks `fastest`: the set of tables with the lowest
-      latency inside the limits, with the fewest tables among equals. It
+      latency inside the limits, with the fewest tables among equals, each
+      table earning its place (`min_table_saved_ms_per_day`,
+      `min_table_gain`). It
       prints each option's p50 and p95 before and after, its build time a
       refresh and a day against the budget, its stored size, and why an
-      option is out; then `fastest` query by query. `--count-rows` counts
-      each source once: without it a stored copy is never chosen. Read the
+      option is out; then `fastest` query by query, each surface's p95, slow
+      share and open time, and the Pareto front of what it scored.
+      `--count-rows` counts each candidate once, after the per-source cap:
+      without it a stored copy is never chosen. Read the
       rejected candidates for this target first.
       When the replay ran on a Publisher you started, add `--server-log
       <its publisher.log>`. When Publisher's collation probe of a BigQuery
@@ -93,13 +100,13 @@ effect is measured by a confirm replay over the built tables.
       alone is refreshed by the host's scheduler; a package-level
       `materialization.schedule` cannot be combined with sources that declare
       freshness. Never write `storage=`: it is retired, and a host refuses
-      a version that adds it. **Before a `#(rollup)`, follow the source's
+      a version that adds it. **Before a `#(rollup)` or a stored view or query, follow the source's
       `where:`.** When the source, or a source it is built from (an
       `extend`, or a query of it), inherits a `where:` from a base declared
       in another file, add a bare `import` of that file to the target's model
       path (set.json `targetModelPath`, usually `index.malloy`) in the same
       edit, unexported. Without it, Publisher refuses every query routed to
-      the rollup (403 `INHERITED_FILTER_UNVERIFIED`), and no dry run shows
+      the table (403 `INHERITED_FILTER_UNVERIFIED`), and no dry run shows
       it. `simulate` predicts it and prints the line to add
       (`inherited_filter_unverified`); the `malloy-materialization` skill's
       Gotchas explain it. The import is the one edit here that is not an
@@ -107,7 +114,14 @@ effect is measured by a confirm replay over the built tables.
       does not allow is rejected: `R reject --reason serving_rule`. Never add,
       split or restructure a source; if only a shape change would help (an
       extract of a source written on a table), say so in the reply as a
-      proposal for a person.
+      proposal for a person. A stored result `fastest` picks on a view or
+      named query the workload already calls is `#(materialize)` on that
+      definition: an annotation, written here. One in the answer form (a new
+      named query, with its caller rewritten to `run:` it) is a model change
+      (`changes_shape: true`): leave it out of this edit and put the lines
+      the report prints under `model changes` in the reply, for a person
+      to approve. Re-simulate with `--no-answers` to see `fastest` without
+      them.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
       replay> --candidate <copy dir> --count-rows`. It loads the copy on the
       local server without building anything, and says whether each table
