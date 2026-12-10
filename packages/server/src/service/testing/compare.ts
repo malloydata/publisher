@@ -1,0 +1,418 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Comparing a query's rows with what a test expects (testing design, 3.3 and
+ * open question 12):
+ *
+ *  - strings, integers, dates and timestamps compare exactly; a non-integer
+ *    number compares within `tolerance.abs=` or `tolerance.rel=` (a value
+ *    within either passes), and within a relative `1e-9` by default;
+ *  - null equals null;
+ *  - rows are a multiset unless the query writes an `order_by:`;
+ *  - an expectation names the columns it checks: a result column it does not
+ *    name is not compared.
+ *
+ * A difference is reported key-aligned, as table-diff tools do: rows matched
+ * by the query's `group_by:` columns, each missing and each extra row shown,
+ * and for a matched row only the cells that differ. A 5,000-row golden that
+ * differs in one cell reports one cell.
+ */
+
+export type Cell = unknown;
+export type Row = Record<string, Cell>;
+
+export interface Tolerance {
+   abs?: number;
+   rel?: number;
+}
+
+export const DEFAULT_REL_TOLERANCE = 1e-9;
+
+/** One line of a difference, for a person. */
+export type DiffEntry =
+   | { kind: "missing"; row: Row }
+   | { kind: "extra"; row: Row }
+   | {
+        kind: "changed";
+        key: Row;
+        cells: { column: string; expected: Cell; actual: Cell }[];
+     }
+   | { kind: "moved"; index: number; expected: Row; actual: Row }
+   | { kind: "column"; column: string };
+
+export interface Comparison {
+   equal: boolean;
+   /** How many rows differ: the test's failure count. */
+   failures: number;
+   diff: DiffEntry[];
+}
+
+/** A cell read as a time, when both sides are one: an ISO string or a Date. */
+function asTime(v: Cell): number | undefined {
+   if (v instanceof Date) return v.getTime();
+   if (typeof v !== "string") return undefined;
+   if (
+      !/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(
+         v,
+      )
+   ) {
+      return undefined;
+   }
+   const iso = v.length === 10 ? `${v}T00:00:00Z` : v.replace(" ", "T");
+   const withZone = /Z|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`;
+   const t = Date.parse(withZone);
+   return Number.isNaN(t) ? undefined : t;
+}
+
+function asNumber(v: Cell): number | undefined {
+   if (typeof v === "number") return v;
+   if (typeof v === "bigint") return Number(v);
+   if (typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v))) {
+      return Number(v);
+   }
+   return undefined;
+}
+
+function isNullish(v: Cell): boolean {
+   return v === null || v === undefined || v === "";
+}
+
+/**
+ * Whether an actual cell matches an expected one. `loose` reads an expected
+ * string as the number, time or boolean it spells (a CSV golden's cells are
+ * all text).
+ */
+export function cellsEqual(
+   expected: Cell,
+   actual: Cell,
+   tolerance: Tolerance = {},
+   loose = false,
+): boolean {
+   const expectNull =
+      expected === null || expected === undefined || (loose && expected === "");
+   if (expectNull) return actual === null || actual === undefined;
+   if (actual === null || actual === undefined) return false;
+   const e =
+      typeof expected === "number" || loose ? asNumber(expected) : undefined;
+   const a = asNumber(actual);
+   if (
+      e !== undefined &&
+      a !== undefined &&
+      (typeof expected === "number" || typeof actual !== "string")
+   ) {
+      if (
+         Number.isInteger(e) &&
+         Number.isInteger(a) &&
+         tolerance.abs === undefined &&
+         tolerance.rel === undefined
+      ) {
+         return e === a;
+      }
+      const diff = Math.abs(e - a);
+      if (diff === 0) return true;
+      const abs = tolerance.abs;
+      const rel =
+         tolerance.rel ??
+         (abs === undefined ? DEFAULT_REL_TOLERANCE : undefined);
+      if (abs !== undefined && diff <= abs) return true;
+      if (
+         rel !== undefined &&
+         diff <= rel * Math.max(Math.abs(e), Math.abs(a))
+      ) {
+         return true;
+      }
+      return false;
+   }
+   const et = asTime(expected);
+   const at = asTime(actual);
+   if (et !== undefined && at !== undefined) return et === at;
+   if (typeof actual === "boolean") {
+      if (typeof expected === "boolean") return expected === actual;
+      if (loose && typeof expected === "string") {
+         return expected.toLowerCase() === String(actual);
+      }
+      return false;
+   }
+   return String(expected) === String(actual);
+}
+
+/** The columns an expectation names, in the order first written. */
+export function expectedColumns(rows: readonly Row[]): string[] {
+   const out: string[] = [];
+   for (const row of rows) {
+      for (const k of Object.keys(row)) if (!out.includes(k)) out.push(k);
+   }
+   return out;
+}
+
+function project(row: Row, columns: readonly string[]): Row {
+   const out: Row = {};
+   for (const c of columns) out[c] = row[c];
+   return out;
+}
+
+function rowsEqual(
+   expected: Row,
+   actual: Row,
+   columns: readonly string[],
+   tolerance: Tolerance,
+   loose: boolean,
+): boolean {
+   return columns.every((c) =>
+      cellsEqual(expected[c], actual[c], tolerance, loose),
+   );
+}
+
+/**
+ * Compare `actual` with `expected`. `keys` are the query's grouping columns,
+ * used to align rows when every one is among the expected columns;
+ * `ordered` when the query writes an `order_by:`.
+ */
+export function compareRows(
+   expected: readonly Row[],
+   actual: readonly Row[],
+   options: {
+      keys?: readonly string[];
+      ordered?: boolean;
+      tolerance?: Tolerance;
+      /** Expected cells are text (a CSV golden). */
+      loose?: boolean;
+      /** Compare these columns; default, the ones the expectation names. */
+      columns?: readonly string[];
+   } = {},
+): Comparison {
+   const tolerance = options.tolerance ?? {};
+   const loose = options.loose ?? false;
+   const columns = options.columns ?? expectedColumns(expected);
+   const diff: DiffEntry[] = [];
+   const actualColumns = new Set(actual.flatMap((r) => Object.keys(r)));
+   if (actual.length > 0) {
+      for (const c of columns) {
+         if (!actualColumns.has(c)) diff.push({ kind: "column", column: c });
+      }
+   }
+   if (diff.length > 0) {
+      return { equal: false, failures: Math.max(expected.length, 1), diff };
+   }
+
+   if (options.ordered) {
+      const n = Math.max(expected.length, actual.length);
+      let failures = 0;
+      for (let i = 0; i < n; i++) {
+         const e = expected[i];
+         const a = actual[i];
+         if (e === undefined) {
+            diff.push({ kind: "extra", row: project(a!, columns) });
+            failures++;
+         } else if (a === undefined) {
+            diff.push({ kind: "missing", row: e });
+            failures++;
+         } else if (!rowsEqual(e, a, columns, tolerance, loose)) {
+            diff.push({
+               kind: "moved",
+               index: i,
+               expected: e,
+               actual: project(a, columns),
+            });
+            failures++;
+         }
+      }
+      return { equal: failures === 0, failures, diff };
+   }
+
+   const keys = (options.keys ?? []).filter((k) => columns.includes(k));
+   const keyed =
+      keys.length > 0 &&
+      keys.length < columns.length &&
+      keysAreUnique(expected, keys);
+   if (keyed) {
+      const keyOf = (row: Row) =>
+         JSON.stringify(keys.map((k) => normalizeKey(row[k])));
+      const actualByKey = new Map<string, Row[]>();
+      for (const a of actual) {
+         const k = keyOf(a);
+         actualByKey.set(k, [...(actualByKey.get(k) ?? []), a]);
+      }
+      let failures = 0;
+      for (const e of expected) {
+         const k = keyOf(e);
+         const matches = actualByKey.get(k);
+         const a = matches?.shift();
+         if (!a) {
+            diff.push({ kind: "missing", row: e });
+            failures++;
+            continue;
+         }
+         const cells = columns
+            .filter((c) => !keys.includes(c))
+            .filter((c) => !cellsEqual(e[c], a[c], tolerance, loose))
+            .map((c) => ({ column: c, expected: e[c], actual: a[c] }));
+         if (cells.length > 0) {
+            diff.push({ kind: "changed", key: project(e, keys), cells });
+            failures++;
+         }
+      }
+      for (const rest of actualByKey.values()) {
+         for (const a of rest) {
+            diff.push({ kind: "extra", row: project(a, columns) });
+            failures++;
+         }
+      }
+      return { equal: failures === 0, failures, diff };
+   }
+
+   // A multiset of whole rows.
+   const unmatched = [...actual];
+   let failures = 0;
+   for (const e of expected) {
+      const i = unmatched.findIndex((a) =>
+         rowsEqual(e, a, columns, tolerance, loose),
+      );
+      if (i >= 0) unmatched.splice(i, 1);
+      else {
+         diff.push({ kind: "missing", row: e });
+         failures++;
+      }
+   }
+   // One row expected and one returned, unequal: say which cells differ.
+   const missing = diff.filter((d) => d.kind === "missing");
+   if (
+      missing.length === 1 &&
+      unmatched.length === 1 &&
+      expected.length === 1
+   ) {
+      const e = (missing[0] as { row: Row }).row;
+      const a = unmatched[0];
+      return {
+         equal: false,
+         failures: 1,
+         diff: [
+            {
+               kind: "changed",
+               key: {},
+               cells: columns
+                  .filter((c) => !cellsEqual(e[c], a[c], tolerance, loose))
+                  .map((c) => ({ column: c, expected: e[c], actual: a[c] })),
+            },
+         ],
+      };
+   }
+   for (const a of unmatched) {
+      diff.push({ kind: "extra", row: project(a, columns) });
+      failures++;
+   }
+   return { equal: failures === 0, failures, diff };
+}
+
+function normalizeKey(v: Cell): unknown {
+   if (isNullish(v)) return null;
+   const t = asTime(v);
+   if (t !== undefined) return `t${t}`;
+   const n = asNumber(v);
+   if (n !== undefined) return n;
+   return String(v);
+}
+
+function keysAreUnique(rows: readonly Row[], keys: readonly string[]): boolean {
+   const seen = new Set<string>();
+   for (const r of rows) {
+      const k = JSON.stringify(keys.map((c) => normalizeKey(r[c])));
+      if (seen.has(k)) return false;
+      seen.add(k);
+   }
+   return true;
+}
+
+/** A cell as a person reads it in a diff. */
+export function showCell(v: Cell): string {
+   if (v === null || v === undefined) return "null";
+   if (v instanceof Date) return v.toISOString();
+   if (typeof v === "string") return JSON.stringify(v);
+   return String(v);
+}
+
+/** `region="emea" revenue=42.5` */
+export function showRow(row: Row): string {
+   return Object.entries(row)
+      .map(([k, v]) => `${k}=${showCell(v)}`)
+      .join(" ");
+}
+
+// ── CSV, for golden files ───────────────────────────────────────────────
+
+/** Parse a CSV with a header row into rows of text (RFC 4180 quoting). */
+export function parseCsv(text: string): { columns: string[]; rows: Row[] } {
+   const records: string[][] = [];
+   let field = "";
+   let record: string[] = [];
+   let quoted = false;
+   let i = 0;
+   const src = text.replace(/^\uFEFF/, "");
+   while (i < src.length) {
+      const ch = src[i];
+      if (quoted) {
+         if (ch === '"') {
+            if (src[i + 1] === '"') {
+               field += '"';
+               i += 2;
+               continue;
+            }
+            quoted = false;
+            i++;
+            continue;
+         }
+         field += ch;
+         i++;
+         continue;
+      }
+      if (ch === '"' && field === "") {
+         quoted = true;
+         i++;
+      } else if (ch === ",") {
+         record.push(field);
+         field = "";
+         i++;
+      } else if (ch === "\n" || ch === "\r") {
+         record.push(field);
+         records.push(record);
+         record = [];
+         field = "";
+         i += ch === "\r" && src[i + 1] === "\n" ? 2 : 1;
+      } else {
+         field += ch;
+         i++;
+      }
+   }
+   if (field !== "" || record.length > 0) {
+      record.push(field);
+      records.push(record);
+   }
+   const nonEmpty = records.filter((r) => !(r.length === 1 && r[0] === ""));
+   const [header = [], ...body] = nonEmpty;
+   return {
+      columns: header,
+      rows: body.map((r) =>
+         Object.fromEntries(header.map((h, j) => [h, r[j] ?? ""])),
+      ),
+   };
+}
+
+function csvCell(v: Cell): string {
+   if (v === null || v === undefined) return "";
+   const s = v instanceof Date ? v.toISOString() : String(v);
+   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Rows as CSV, with a header of `columns`. */
+export function toCsv(
+   columns: readonly string[],
+   rows: readonly Row[],
+): string {
+   return [
+      columns.map(csvCell).join(","),
+      ...rows.map((r) => columns.map((c) => csvCell(r[c])).join(",")),
+   ]
+      .map((line) => `${line}\n`)
+      .join("");
+}

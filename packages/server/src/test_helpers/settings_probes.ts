@@ -105,6 +105,13 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    watchEnvironments: () => settings.get("watchEnvironments"),
    check: () => settings.get("check"),
    checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
+   checkTests: () => settings.get("checkTests"),
+   checkTestsOn: () => settings.get("checkTestsOn"),
+   checkTestsSelect: () => settings.get("checkTestsSelect"),
+   checkTestsSeed: () => settings.get("checkTestsSeed"),
+   checkTestsUpdate: () => settings.get("checkTestsUpdate"),
+   checkTestsJunit: () => settings.get("checkTestsJunit"),
+   checkTestsJson: () => settings.get("checkTestsJson"),
 
    "logs.enabled": () => settings.get("logs.enabled"),
    "logs.retentionDays": () => settings.get("logs.retentionDays"),

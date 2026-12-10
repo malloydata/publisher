@@ -45,6 +45,8 @@ export function pinnedLoadSettings(
    loaded: Settings,
    root: string,
    configPath: string,
+   /** More settings the mode pins (a test run's fixture connections need setupSQL). */
+   extra: Record<string, unknown> = {},
 ): Settings {
    const data = loaded.toWorkerData();
    const pinned: Record<string, unknown> = {
@@ -53,6 +55,7 @@ export function pinnedLoadSettings(
       useBundledDefault: false,
       initializeStorage: false,
       watchEnvironments: [],
+      ...extra,
    };
    return Settings.fromWorkerData({
       ...data,
@@ -182,7 +185,17 @@ export async function withTemporaryLoad<T>(
    loaded: Settings,
    configPath: string,
    mode: TemporaryLoadMode,
-   body: (store: EnvironmentStore) => Promise<T>,
+   body: (store: EnvironmentStore, root: string) => Promise<T>,
+   options: {
+      /**
+       * Runs once the temporary root exists, before anything loads: writes
+       * what the load reads (a test run's fixture databases and its config),
+       * and returns the config to load in place of `configPath`.
+       */
+      prepare?: (root: string) => Promise<string | undefined>;
+      /** Settings the mode pins beside the root and config. */
+      pins?: Record<string, unknown>;
+   } = {},
 ): Promise<T> {
    let root: string | undefined;
    // Guarded before the root exists, so no signal finds it unguarded.
@@ -192,13 +205,16 @@ export async function withTemporaryLoad<T>(
       root = fs.mkdtempSync(
          path.join(os.tmpdir(), `${mode.prefix}${process.pid}-`),
       );
-      Settings.install(pinnedLoadSettings(loaded, root, configPath));
+      const prepared = (await options.prepare?.(root)) ?? configPath;
+      Settings.install(
+         pinnedLoadSettings(loaded, root, prepared, options.pins),
+      );
       const { prepareBoot } = await import("./main_server");
       const { assertDuckDBResourceConfig } = await import("./config");
       const { EnvironmentStore } = await import("./service/environment_store");
       prepareBoot();
       assertDuckDBResourceConfig();
-      return await body(new EnvironmentStore(root));
+      return await body(new EnvironmentStore(root), root);
    } finally {
       try {
          const { getPackageLoadPool } = await import(

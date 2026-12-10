@@ -1,0 +1,13 @@
+{
+  "now": "2026-03-01T09:00:00Z",
+  "timezone": "Europe/Berlin",
+  "defaults": {
+    "shop.orders": {
+      "customer_id": "c1",
+      "region": "EMEA",
+      "status": "complete",
+      "ordered_at": "2026-02-28 12:00:00",
+      "loaded_at": "2026-03-01 08:00:00"
+    }
+  }
+}

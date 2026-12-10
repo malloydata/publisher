@@ -1,0 +1,1119 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The test runner: `publisher --check --check-tests` (testing design, open
+ * question 7: the runner lives in the server, so the skip rule, the note
+ * checks and the query path are the load's own).
+ *
+ * A fixture run (the default) is hermetic: no credentials, no warehouse.
+ *
+ *  1. Discover. Each package's models, test files included, are compiled
+ *     against its fixture tables, and every `#(test)` note is read.
+ *  2. Group. Tests that need the same data and clock share an environment:
+ *     a fixture set, a test's own `fixture_rows=`, its `now=` and
+ *     `timezone=`. Each group's databases are built once, read-only, so
+ *     every test sees its set as written and nothing another test did.
+ *  3. Load. One temporary server root holds an environment per group, each
+ *     with the config's connections replaced by DuckDB connections of the
+ *     same name over that group's databases. The load is check mode's: its
+ *     findings are reported as `--check` reports them.
+ *  4. Run. Tests run in a shuffled order whose seed is printed, through
+ *     Publisher's own query path: the gates, the givens and the access
+ *     record apply as they do to any caller (D6).
+ *
+ * A data run (`--check-tests-on data`) skips 2 and loads the config as
+ * written, with its real connections, and runs the `on="data"` tests.
+ */
+
+import { Runtime, type ModelDef } from "@malloydata/malloy";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import { PUBLISHER_DATA_DIR } from "../../constants";
+import { internalErrorToHttpError } from "../../errors";
+import { outcomeOf } from "../access_record";
+import type { EnvironmentStore } from "../environment_store";
+import { parseEnvironmentName, parsePackageName } from "../identity";
+import { QuerySlots } from "../../query_concurrency";
+import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
+import { affectsReader } from "./affects";
+import type { Row } from "./compare";
+import {
+   executeTest,
+   type QueryAnswer,
+   type QueryPort,
+   type QueryRequest,
+   type TestContext,
+} from "./execute";
+import {
+   buildFixtureDatabases,
+   DEFAULT_FIXTURE_SET,
+   readFixtureSets,
+   type FixtureProblem,
+   type FixtureSet,
+} from "./fixtures";
+import type { RunProblem, RunSummary, TestResult } from "./results";
+import {
+   isTestPath,
+   isUnderTestsDirectory,
+   TEST_FILE_SUFFIX,
+} from "./test_files";
+import { authoredNotes } from "../annotation_near_miss";
+import { readTestNotes } from "./test_discovery";
+
+/** The tests a compiled model declares in its own file. */
+function modelTests(modelDef: ModelDef) {
+   return readTestNotes(authoredNotes(modelDef));
+}
+import type { TestDeclaration, TestScalar } from "./test_note";
+import { publisherRouteOf, type AnnotationFinding } from "../annotation_reader";
+
+export interface TestRunOptions {
+   on: "fixtures" | "data";
+   select: readonly string[];
+   seed: number;
+   update: boolean;
+   /** Running under CI (`CI` set): `--update` is refused, a `.new` file fails. */
+   ci: boolean;
+   cwd: string;
+}
+
+/** A package the config names, as the runner reads it. */
+interface PackagePlan {
+   environment: string;
+   name: string;
+   dir: string;
+   connections: string[];
+   manifest: TestsManifest;
+   sets: Map<string, FixtureSet>;
+   models: DiscoveredModel[];
+   /** Tests that run, each with its group key. */
+   planned: { test: TestDeclaration; model: DiscoveredModel; group: string }[];
+   results: TestResult[];
+}
+
+interface DiscoveredModel {
+   path: string;
+   inTestFile: boolean;
+   tests: TestDeclaration[];
+   ordered: (queryName: string) => boolean;
+   affects: (subject: string) => string[];
+   secureGivens: Set<string>;
+}
+
+/** `publisher.json`'s `tests` block: defaults a deployment sets without editing the model. */
+interface TestsManifest {
+   fixtures?: string;
+   givens: Record<string, TestScalar>;
+   overrides: Record<
+      string,
+      { severity?: "error" | "warn"; max_failures?: number }
+   >;
+}
+
+/** One environment the run loads: a package, in one group's data and clock. */
+interface GroupEnvironment {
+   name: string;
+   plan: PackagePlan;
+   key: string;
+   set?: FixtureSet;
+   inline: TestDeclaration["setup"]["fixtureRows"];
+   now?: string;
+   timezone?: string;
+   base: boolean;
+}
+
+/** A seeded shuffle (mulberry32), so `--check-tests-seed` replays an order. */
+export function shuffle<T>(items: readonly T[], seed: number): T[] {
+   let a = seed >>> 0;
+   const next = () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+   };
+   const out = [...items];
+   for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(next() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+   }
+   return out;
+}
+
+/** Whether a test matches a `--check-tests-select` entry. */
+export function selects(
+   entry: string,
+   test: TestDeclaration,
+   model: string,
+): boolean {
+   const glob = (pattern: string, text: string) =>
+      new RegExp(
+         `^${pattern
+            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+            .replace(/\*/g, ".*")
+            .replace(/\?/g, ".")}$`,
+      ).test(text);
+   if (entry.startsWith("tag:")) return test.tags.includes(entry.slice(4));
+   if (entry.startsWith("path:")) return glob(entry.slice(5), model);
+   if (entry.startsWith("source:")) {
+      const s = entry.slice(7);
+      return test.subject === s || test.subject.startsWith(`${s}.`);
+   }
+   return glob(entry, test.name);
+}
+
+function readManifest(
+   dir: string,
+   problems: RunProblem[],
+   where: Pick<RunProblem, "environment" | "package">,
+): TestsManifest {
+   const manifest: TestsManifest = { givens: {}, overrides: {} };
+   const file = path.join(dir, "publisher.json");
+   let raw: unknown;
+   try {
+      raw = JSON.parse(fs.readFileSync(file, "utf8"));
+   } catch {
+      return manifest;
+   }
+   const tests = (raw as { tests?: unknown })?.tests;
+   if (tests === undefined) return manifest;
+   if (typeof tests !== "object" || tests === null) {
+      problems.push({
+         severity: "error",
+         code: "test-config-invalid",
+         message:
+            "publisher.json `tests` holds { fixtures, givens, overrides }",
+         ...where,
+      });
+      return manifest;
+   }
+   const t = tests as Record<string, unknown>;
+   for (const key of Object.keys(t)) {
+      if (!["fixtures", "givens", "overrides"].includes(key)) {
+         problems.push({
+            severity: "error",
+            code: "test-config-invalid",
+            message: `publisher.json tests.${key} is not read (it reads fixtures, givens and overrides)`,
+            ...where,
+         });
+      }
+   }
+   if (typeof t.fixtures === "string") manifest.fixtures = t.fixtures;
+   if (t.givens && typeof t.givens === "object") {
+      manifest.givens = t.givens as Record<string, TestScalar>;
+   }
+   if (t.overrides && typeof t.overrides === "object") {
+      for (const [name, o] of Object.entries(
+         t.overrides as Record<string, Record<string, unknown>>,
+      )) {
+         const severity = o?.severity;
+         const max = o?.max_failures;
+         if (
+            severity !== undefined &&
+            severity !== "error" &&
+            severity !== "warn"
+         ) {
+            problems.push({
+               severity: "error",
+               code: "test-config-invalid",
+               message: `tests.overrides["${name}"].severity is "error" or "warn"`,
+               ...where,
+            });
+            continue;
+         }
+         if (
+            max !== undefined &&
+            (typeof max !== "number" || !Number.isInteger(max) || max < 0)
+         ) {
+            problems.push({
+               severity: "error",
+               code: "test-config-invalid",
+               message: `tests.overrides["${name}"].max_failures is a whole number`,
+               ...where,
+            });
+            continue;
+         }
+         manifest.overrides[name] = {
+            ...(severity ? { severity: severity as "error" | "warn" } : {}),
+            ...(max !== undefined ? { max_failures: max as number } : {}),
+         };
+      }
+   }
+   return manifest;
+}
+
+/** Every model file a test run compiles, package-relative. */
+function modelFiles(dir: string): string[] {
+   const out: string[] = [];
+   const walk = (rel: string) => {
+      for (const entry of fs.readdirSync(path.join(dir, rel), {
+         withFileTypes: true,
+      })) {
+         if (entry.name.startsWith(".") || entry.name === "node_modules")
+            continue;
+         const next = rel ? `${rel}/${entry.name}` : entry.name;
+         if (entry.isDirectory()) {
+            if (next === "tests/fixtures" || next === "tests/expected")
+               continue;
+            walk(next);
+         } else if (entry.name.endsWith(".malloy")) out.push(next);
+      }
+   };
+   walk("");
+   return out.sort();
+}
+
+/** The model's `#(secure)` givens, by name. */
+function secureGivensOf(modelDef: ModelDef): Set<string> {
+   const out = new Set<string>();
+   for (const given of Object.values(modelDef.givens ?? {})) {
+      const a = given.annotations as
+         | { notes?: { text: string }[]; blockNotes?: { text: string }[] }
+         | undefined;
+      const notes = [...(a?.notes ?? []), ...(a?.blockNotes ?? [])];
+      // The route as the registry reads it, never a match in another note's text.
+      if (
+         notes.some((n) => publisherRouteOf(n.text.trimStart()) === "secure")
+      ) {
+         out.add(given.name);
+      }
+   }
+   return out;
+}
+
+/**
+ * Each `#(test)` note written above `primary_key:`, which Malloy drops
+ * without a word (testing design, open question 14): a key test there would
+ * silently check nothing.
+ */
+export function primaryKeyNoteProblems(
+   text: string,
+): { line: number; column: number }[] {
+   const lines = text.split(/\r?\n/);
+   const out: { line: number; column: number }[] = [];
+   for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*primary_key\s*:/.test(lines[i])) continue;
+      for (let j = i - 1; j >= 0; j--) {
+         const prev = lines[j].trim();
+         if (prev === "" || prev.startsWith("//") || prev.startsWith("--")) {
+            continue;
+         }
+         // The note right above: a line note, or the opening of a block
+         // note that ends there. Its route is the registry's to read.
+         const opens =
+            prev === "|#"
+               ? lines
+                    .slice(0, j)
+                    .findLastIndex((l) => l.trimStart().startsWith("#|"))
+               : j;
+         if (opens >= 0) {
+            const note = lines
+               .slice(opens, j + 1)
+               .join("\n")
+               .trimStart();
+            if (publisherRouteOf(note) === "test") {
+               out.push({
+                  line: opens + 1,
+                  column: lines[opens].indexOf("#") + 1,
+               });
+            }
+         }
+         break;
+      }
+   }
+   return out;
+}
+
+/** Whether a named query writes its own `order_by:` (Malloy's default order does not count). */
+function orderedReader(modelDef: ModelDef): (name: string) => boolean {
+   return (name: string) => {
+      const entry = (
+         modelDef.contents as Record<
+            string,
+            {
+               type?: string;
+               pipeline?: { orderBy?: unknown[]; defaultOrderBy?: boolean }[];
+            }
+         >
+      )[name];
+      if (entry?.type !== "query" || !entry.pipeline?.length) return false;
+      const last = entry.pipeline[entry.pipeline.length - 1];
+      return (
+         Array.isArray(last.orderBy) &&
+         last.orderBy.length > 0 &&
+         !last.defaultOrderBy
+      );
+   };
+}
+
+function discovered(
+   modelPath: string,
+   modelDef: ModelDef,
+   onFinding?: (finding: AnnotationFinding) => void,
+): DiscoveredModel {
+   const { tests, findings } = modelTests(modelDef);
+   // A model file's findings fail its load, which reports them; a test
+   // file's are the run's (the load skips the file).
+   if (isTestPath(modelPath)) for (const f of findings) onFinding?.(f);
+   return {
+      path: modelPath,
+      inTestFile: isTestPath(modelPath),
+      tests,
+      ordered: orderedReader(modelDef),
+      affects: affectsReader(modelDef),
+      secureGivens: secureGivensOf(modelDef),
+   };
+}
+
+/**
+ * Compile each model of a package against `connections` to read its tests.
+ * A file that does not compile declares nothing here; the load reports why.
+ */
+async function discoverOnFixtures(
+   plan: PackagePlan,
+   setupSQL: Map<string, string>,
+   problems: RunProblem[],
+): Promise<void> {
+   const opened = new Map<string, DuckDBConnection>();
+   const lookupConnection = async (name?: string) => {
+      const key = name ?? "duckdb";
+      let conn = opened.get(key);
+      if (!conn) {
+         conn =
+            key === "duckdb"
+               ? new DuckDBConnection({
+                    name: "duckdb",
+                    workingDirectory: plan.dir,
+                 })
+               : new DuckDBConnection({
+                    name: key,
+                    setupSQL: setupSQL.get(key) ?? "",
+                 });
+         opened.set(key, conn);
+      }
+      return conn;
+   };
+   const runtime = new Runtime({
+      urlReader: {
+         readURL: async (url: URL) =>
+            fs.promises.readFile(fileURLToPath(url), "utf8"),
+      },
+      connections: { lookupConnection },
+   });
+   try {
+      for (const rel of modelFiles(plan.dir)) {
+         const url = pathToFileURL(path.join(plan.dir, rel));
+         const text = await fs.promises.readFile(
+            path.join(plan.dir, rel),
+            "utf8",
+         );
+         for (const at of primaryKeyNoteProblems(text)) {
+            problems.push({
+               severity: "error",
+               code: "test-invalid",
+               message:
+                  'a #(test) note above primary_key: is dropped by Malloy, so it checks nothing; write unique=["<key>"] on the source, or unique on the key\'s dimension',
+               environment: plan.environment,
+               package: plan.name,
+               file: displayPath(plan, rel),
+               ...at,
+            });
+         }
+         try {
+            const model = await runtime.loadModel(url).getModel();
+            plan.models.push(
+               discovered(rel, model._modelDef, (f) =>
+                  problems.push({
+                     severity: "error",
+                     code: f.code,
+                     message: `${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
+                     environment: plan.environment,
+                     package: plan.name,
+                     file: displayPath(plan, rel),
+                     ...(f.at
+                        ? {
+                             line: f.at.range.start.line + 1,
+                             column: f.at.range.start.character + 1,
+                          }
+                        : {}),
+                  }),
+               ),
+            );
+         } catch (error) {
+            const message =
+               error instanceof Error ? error.message : String(error);
+            problems.push({
+               severity: "error",
+               code: "test-not-run",
+               message: `${rel} does not compile on fixtures, so its tests did not run: ${firstLine(message)}${missingTableHint(message)}`,
+               environment: plan.environment,
+               package: plan.name,
+               file: displayPath(plan, rel),
+            });
+         }
+      }
+   } finally {
+      for (const conn of opened.values()) await conn.close().catch(() => {});
+   }
+}
+
+function firstLine(text: string): string {
+   return (
+      text
+         .split("\n")
+         .map((l) => l.trim())
+         .find(
+            (l) =>
+               l !== "" &&
+               !/^error\(s\) compiling model/i.test(l) &&
+               !/^FILE:/.test(l),
+         ) ?? text
+   );
+}
+
+/** A friendlier word for the one compile error a missing fixture causes. */
+function missingTableHint(message: string): string {
+   const m = /Table with name (\S+) does not exist/i.exec(message);
+   return m
+      ? `; no fixture stands in for table ${m[1].replace(/[!"]/g, "")}: add tests/fixtures/<set>/<connection>.${m[1].replace(/[!"]/g, "")}.csv`
+      : "";
+}
+
+function displayPath(
+   plan: { dir: string },
+   rel: string,
+   cwd = process.cwd(),
+): string {
+   const p = path.relative(cwd, path.join(plan.dir, rel));
+   return p.startsWith("..") ? path.join(plan.dir, rel) : p;
+}
+
+/** The set a test runs in: its own `fixtures=`, the package's, `default`, or the only one. */
+function setFor(
+   test: TestDeclaration,
+   plan: PackagePlan,
+): { set?: FixtureSet; missing?: string } {
+   const named = test.setup.fixtures ?? plan.manifest.fixtures;
+   if (named !== undefined) {
+      const set = plan.sets.get(named);
+      return set ? { set } : { missing: named };
+   }
+   const fallback =
+      plan.sets.get(DEFAULT_FIXTURE_SET) ??
+      (plan.sets.size === 1 ? [...plan.sets.values()][0] : undefined);
+   return { set: fallback };
+}
+
+function baseSet(plan: PackagePlan): FixtureSet | undefined {
+   if (plan.manifest.fixtures) return plan.sets.get(plan.manifest.fixtures);
+   return (
+      plan.sets.get(DEFAULT_FIXTURE_SET) ??
+      (plan.sets.size === 1 ? [...plan.sets.values()][0] : undefined)
+   );
+}
+
+function groupKey(
+   set: FixtureSet | undefined,
+   inline: unknown,
+   now?: string,
+   tz?: string,
+): string {
+   return JSON.stringify([set?.name ?? null, inline, now ?? null, tz ?? null]);
+}
+
+/** A result for a test that never reached the executor. */
+function resultOf(
+   test: TestDeclaration,
+   plan: PackagePlan,
+   model: string,
+   on: "fixtures" | "data",
+   over: Partial<TestResult>,
+): TestResult {
+   const override = plan.manifest.overrides[test.name] ?? {};
+   const line = test.at ? test.at.range.start.line + 1 : undefined;
+   const column = test.at ? test.at.range.start.character + 1 : undefined;
+   return {
+      name: test.name,
+      subject: test.subject,
+      kind: test.check.kind === "query" ? "query" : test.check.check.kind,
+      status: "not_run",
+      severity: override.severity ?? test.severity,
+      failures: 0,
+      maxFailures: override.max_failures ?? test.maxFailures,
+      ...(test.description ? { description: test.description } : {}),
+      audience: test.audience,
+      runAs: test.runAs,
+      on,
+      tags: test.tags,
+      environment: plan.environment,
+      package: plan.name,
+      model,
+      file: displayPath(plan, model),
+      ...(line !== undefined ? { line, column } : {}),
+      ...(test.caseId ? { caseId: test.caseId } : {}),
+      durationMs: 0,
+      details: [],
+      affects: [],
+      ...over,
+   };
+}
+
+/** Read the config a run starts from: its environments' local packages. */
+function readConfig(
+   configPath: string,
+   problems: RunProblem[],
+): {
+   environments: {
+      name: string;
+      packages: { name: string; dir: string }[];
+      connections: string[];
+   }[];
+} {
+   const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      environments?: {
+         name: string;
+         packages?: { name: string; location: string }[];
+         connections?: { name: string }[];
+      }[];
+   };
+   const base = path.dirname(path.resolve(configPath));
+   return {
+      environments: (raw.environments ?? []).map((env) => ({
+         name: env.name,
+         connections: (env.connections ?? []).map((c) => c.name),
+         packages: (env.packages ?? []).flatMap((p) => {
+            const loc = p.location ?? "";
+            if (
+               /^[a-z][a-z0-9+.-]*:\/\//i.test(loc) &&
+               !loc.startsWith("file://")
+            ) {
+               problems.push({
+                  severity: "warning",
+                  code: "test-not-run",
+                  message: `${env.name}/${p.name} is read from ${loc}; a test run reads a package from a local directory, so its tests did not run`,
+                  environment: env.name,
+                  package: p.name,
+               });
+               return [];
+            }
+            const dir = loc.startsWith("file://")
+               ? fileURLToPath(loc)
+               : path.resolve(base, loc);
+            return [{ name: p.name, dir }];
+         }),
+      })),
+   };
+}
+
+/**
+ * Plan a run: read every local package's tests and fixtures, and, on
+ * fixtures, the environments the load needs. Writes nothing.
+ */
+export async function planRun(
+   configPath: string,
+   options: TestRunOptions,
+   scratch: string,
+): Promise<{
+   plans: PackagePlan[];
+   groups: GroupEnvironment[];
+   problems: RunProblem[];
+}> {
+   const problems: RunProblem[] = [];
+   const config = readConfig(configPath, problems);
+   const plans: PackagePlan[] = [];
+   for (const env of config.environments) {
+      for (const pkg of env.packages) {
+         const where = { environment: env.name, package: pkg.name };
+         const plan: PackagePlan = {
+            environment: env.name,
+            name: pkg.name,
+            dir: pkg.dir,
+            connections: env.connections,
+            manifest: readManifest(pkg.dir, problems, where),
+            sets: new Map(),
+            models: [],
+            planned: [],
+            results: [],
+         };
+         if (options.on === "fixtures") {
+            const read = readFixtureSets(pkg.dir);
+            plan.sets = read.sets;
+            problems.push(...read.problems.map((p) => fixtureProblem(p, plan)));
+            // Discovery reads schemas only: the union of every set's tables.
+            const union: FixtureSet = {
+               name: "__discovery",
+               dir: "",
+               tables: new Map(),
+               defaults: {},
+            };
+            for (const set of plan.sets.values()) {
+               for (const [k, t] of set.tables)
+                  if (!union.tables.has(k)) union.tables.set(k, t);
+               Object.assign(union.defaults, set.defaults);
+            }
+            const built = await buildFixtureDatabases(
+               { set: union, inline: [] },
+               plan.connections,
+               path.join(scratch, "discovery", env.name, pkg.name),
+               {},
+            );
+            await discoverOnFixtures(
+               plan,
+               new Map(
+                  built.connections.map((c) => [c.connection, c.setupSQL]),
+               ),
+               problems,
+            );
+         }
+         plans.push(plan);
+      }
+   }
+   const groups: GroupEnvironment[] = [];
+   if (options.on === "fixtures") {
+      const multi = new Map<string, number>();
+      for (const p of plans)
+         multi.set(p.environment, (multi.get(p.environment) ?? 0) + 1);
+      for (const plan of plans) {
+         const base = baseSet(plan);
+         const baseName =
+            multi.get(plan.environment) === 1
+               ? plan.environment
+               : `${plan.environment}__${plan.name}`;
+         const baseKey = groupKey(base, [], base?.now, base?.timezone);
+         const byKey = new Map<string, GroupEnvironment>([
+            [
+               baseKey,
+               {
+                  name: baseName,
+                  plan,
+                  key: baseKey,
+                  set: base,
+                  inline: [],
+                  now: base?.now,
+                  timezone: base?.timezone,
+                  base: true,
+               },
+            ],
+         ]);
+         for (const model of plan.models) {
+            for (const test of model.tests) {
+               if (!runsOn(test, "fixtures")) continue;
+               if (
+                  options.select.length > 0 &&
+                  !options.select.some((s) => selects(s, test, model.path))
+               )
+                  continue;
+               const { set, missing } = setFor(test, plan);
+               if (missing !== undefined) {
+                  plan.results.push(
+                     resultOf(test, plan, model.path, "fixtures", {
+                        status: "invalid",
+                        message: `it names fixture set "${missing}", and ${plan.name} has ${plan.sets.size === 0 ? "none" : [...plan.sets.keys()].map((n) => `"${n}"`).join(", ")}`,
+                     }),
+                  );
+                  continue;
+               }
+               const now = test.setup.now ?? set?.now;
+               const timezone = test.setup.timezone ?? set?.timezone;
+               const key = groupKey(set, test.setup.fixtureRows, now, timezone);
+               if (!byKey.has(key)) {
+                  byKey.set(key, {
+                     name: `${baseName}__t${byKey.size}`,
+                     plan,
+                     key,
+                     set,
+                     inline: test.setup.fixtureRows,
+                     now,
+                     timezone,
+                     base: false,
+                  });
+               }
+               plan.planned.push({ test, model, group: key });
+            }
+         }
+         groups.push(...byKey.values());
+      }
+   }
+   return { plans, groups, problems };
+}
+
+function runsOn(test: TestDeclaration, on: "fixtures" | "data"): boolean {
+   return test.on === "both" || test.on === on;
+}
+
+function fixtureProblem(p: FixtureProblem, plan: PackagePlan): RunProblem {
+   return {
+      severity: "error",
+      code: p.code,
+      message: p.set ? `fixture set ${p.set}: ${p.message}` : p.message,
+      environment: plan.environment,
+      package: plan.name,
+      ...(p.file
+         ? { file: displayPath(plan, path.relative(plan.dir, p.file)) }
+         : {}),
+   };
+}
+
+/**
+ * Write each group's fixture databases under the temporary root, and the
+ * config that loads them. Returns the config's path.
+ */
+export async function prepareFixtureLoad(
+   root: string,
+   groups: GroupEnvironment[],
+   problems: RunProblem[],
+   groupProblems: Map<string, string[]>,
+): Promise<string> {
+   const environments = [];
+   for (const group of groups) {
+      const dir = path.join(root, PUBLISHER_DATA_DIR, group.name, ".fixtures");
+      const built = await buildFixtureDatabases(
+         { set: group.set, inline: group.inline },
+         group.plan.connections,
+         dir,
+         { now: group.now, timezone: group.timezone },
+      );
+      if (built.problems.length > 0) {
+         // A problem with a test's own rows fails that group's tests only.
+         if (group.base)
+            problems.push(
+               ...built.problems.map((p) => fixtureProblem(p, group.plan)),
+            );
+         else
+            groupProblems.set(
+               group.key,
+               built.problems.map((p) => p.message),
+            );
+      }
+      environments.push({
+         name: group.name,
+         packages: [{ name: group.plan.name, location: group.plan.dir }],
+         connections: built.connections.map((c) => ({
+            name: c.connection,
+            type: "duckdb",
+            duckdbConnection: { setupSQL: c.setupSQL },
+         })),
+      });
+   }
+   const configPath = path.join(root, "publisher.test.config.json");
+   fs.writeFileSync(
+      configPath,
+      JSON.stringify({ frozenConfig: true, environments }, null, 2),
+   );
+   return configPath;
+}
+
+/** Publisher's own query path, as a test sees it. */
+function queryPort(
+   store: EnvironmentStore,
+   environmentName: string,
+   packageName: string,
+): QueryPort {
+   const useCase = new QueryUseCase(store, new QuerySlots());
+   return {
+      async run(request: QueryRequest): Promise<QueryAnswer> {
+         try {
+            return await useCase.run(
+               {
+                  environmentName,
+                  packageName,
+                  modelPath: request.modelPath,
+                  ...(request.queryName
+                     ? { queryName: request.queryName }
+                     : {}),
+                  ...(request.query ? { query: request.query } : {}),
+                  ...(request.sourceName
+                     ? { sourceName: request.sourceName }
+                     : {}),
+                  givens: request.givens as never,
+                  bypassAuthorize: request.system,
+                  includeHiddenFilesAndSources: request.liftSurface,
+                  identity: {},
+               },
+               {
+                  ...REST_QUERY_OPTIONS,
+                  shape: "compact",
+                  querySlotLabel: "test",
+               },
+               ({ result }) => {
+                  const keys: string[] = [];
+                  for (const f of result.result.schema?.fields ?? []) {
+                     if (f.kind === "dimension") keys.push(f.name);
+                  }
+                  return {
+                     rows: (result.compactResult ?? []) as Row[],
+                     sql: result.result.sql,
+                     keys,
+                  };
+               },
+            );
+         } catch (error) {
+            const { status, json } = internalErrorToHttpError(error as Error, {
+               log: false,
+            });
+            const body = json as unknown as {
+               reason?: unknown;
+               message?: string;
+            };
+            const code =
+               typeof body.reason === "string"
+                  ? body.reason
+                  : (error as { code?: unknown }).code;
+            return {
+               refused: {
+                  outcome: outcomeOf(error, status),
+                  ...(typeof code === "string" ? { code } : {}),
+                  message:
+                     body.message ??
+                     (error instanceof Error ? error.message : String(error)),
+               },
+            };
+         }
+      },
+   };
+}
+
+/** Run every planned test against a loaded store. */
+export async function runPlanned(
+   store: EnvironmentStore,
+   plans: PackagePlan[],
+   groups: GroupEnvironment[],
+   options: TestRunOptions,
+   groupProblems: Map<string, string[]>,
+   loadErrors: Map<string, string>,
+   problems: RunProblem[],
+): Promise<RunSummary> {
+   const started = performance.now();
+   const goldensRead = new Map<PackagePlan, Set<string>>();
+   const work: {
+      plan: PackagePlan;
+      test: TestDeclaration;
+      model: DiscoveredModel;
+      environment: string;
+      group?: GroupEnvironment;
+   }[] = [];
+   if (options.on === "fixtures") {
+      const byKey = new Map(
+         groups.map((g) => [
+            `${g.plan.environment}/${g.plan.name}/${g.key}`,
+            g,
+         ]),
+      );
+      for (const plan of plans) {
+         for (const p of plan.planned) {
+            const group = byKey.get(
+               `${plan.environment}/${plan.name}/${p.group}`,
+            )!;
+            work.push({
+               plan,
+               test: p.test,
+               model: p.model,
+               environment: group.name,
+               group,
+            });
+         }
+      }
+   } else {
+      // Data: discover from the loaded models themselves.
+      for (const plan of plans) {
+         const env = await store
+            .getEnvironment(parseEnvironmentName(plan.environment))
+            .catch(() => undefined);
+         const pkg = env
+            ? await env
+                 .getPackage(parsePackageName(plan.name), false)
+                 .catch(() => undefined)
+            : undefined;
+         if (!pkg) continue;
+         for (const rel of pkg.getModelPaths()) {
+            const def = pkg.getModel(rel)?.getModelDef();
+            if (!def || !rel.endsWith(".malloy")) continue;
+            const model = discovered(rel, def);
+            plan.models.push(model);
+            for (const test of model.tests) {
+               if (!runsOn(test, "data")) continue;
+               if (
+                  options.select.length > 0 &&
+                  !options.select.some((s) => selects(s, test, rel))
+               )
+                  continue;
+               work.push({ plan, test, model, environment: plan.environment });
+            }
+         }
+      }
+   }
+
+   for (const item of shuffle(work, options.seed)) {
+      const { plan, test, model } = item;
+      const t0 = performance.now();
+      const loadError = loadErrors.get(item.environment);
+      const ownRows = item.group
+         ? groupProblems.get(item.group.key)
+         : undefined;
+      let result: TestResult;
+      if (loadError !== undefined || ownRows) {
+         // The load's own finding says why, once; each test says only that.
+         result = resultOf(test, plan, model.path, options.on, {
+            status: ownRows ? "invalid" : "not_run",
+            message: ownRows
+               ? `its fixture rows do not load: ${ownRows.join("; ")}`
+               : item.group && !item.group.base
+                 ? `${plan.name} did not load on this test's fixtures: ${truncate(loadError ?? "", 160)}`
+                 : `${plan.name} did not load (see its load error above)`,
+         });
+      } else {
+         const reads = goldensRead.get(plan) ?? new Set<string>();
+         goldensRead.set(plan, reads);
+         const override = plan.manifest.overrides[test.name] ?? {};
+         const effective: TestDeclaration = {
+            ...test,
+            severity: override.severity ?? test.severity,
+            maxFailures: override.max_failures ?? test.maxFailures,
+         };
+         const ctx: TestContext = {
+            mode: options.on,
+            packageDir: plan.dir,
+            modelPath: model.path,
+            inTestFile: model.inTestFile,
+            ordered: model.ordered,
+            affects: model.affects,
+            ...(item.group?.now ? { now: item.group.now } : {}),
+            ...(item.group?.set ? { fixtureSet: item.group.set.name } : {}),
+            defaultGivens: options.on === "data" ? plan.manifest.givens : {},
+            secureGivens: model.secureGivens,
+            update: options.update && !options.ci,
+            goldensRead: reads,
+         };
+         const outcome = await executeTest(
+            effective,
+            ctx,
+            queryPort(store, item.environment, plan.name),
+         );
+         result = resultOf(effective, plan, model.path, options.on, {
+            ...outcome,
+            ...(item.group?.set ? { fixtureSet: item.group.set.name } : {}),
+            affects:
+               outcome.status === "failed" ||
+               outcome.status === "passed" ||
+               outcome.status === "xfailed"
+                  ? model.affects(test.subject)
+                  : [],
+         });
+      }
+      result.durationMs = performance.now() - t0;
+      plan.results.push(result);
+   }
+
+   // An override that names no test changes nothing: say so.
+   for (const plan of plans) {
+      if (plan.models.length === 0) continue;
+      const names = new Set(
+         plan.models.flatMap((m) => m.tests.map((t) => t.name)),
+      );
+      for (const name of Object.keys(plan.manifest.overrides)) {
+         if (names.has(name)) continue;
+         const near = [...names].find(
+            (n) => n.split(".").slice(-1)[0] === name.split(".").slice(-1)[0],
+         );
+         problems.push({
+            severity: "warning",
+            code: "test-override-unmatched",
+            message: `publisher.json tests.overrides["${name}"] names no test, so it changes nothing${near ? ` (did you mean "${near}"?)` : ""}`,
+            environment: plan.environment,
+            package: plan.name,
+            file: displayPath(plan, "publisher.json"),
+         });
+      }
+   }
+
+   // Goldens: orphans, and leftovers under CI. An orphan is a file no
+   // declared test names, whether or not that test ran.
+   for (const plan of plans) {
+      const expected = path.join(plan.dir, "tests", "expected");
+      if (!fs.existsSync(expected)) continue;
+      const read = new Set<string>(
+         plan.models.flatMap((m) =>
+            m.tests.flatMap((t) =>
+               t.check.kind === "query" && t.check.expect.kind === "file"
+                  ? [t.check.expect.file]
+                  : [],
+            ),
+         ),
+      );
+      for (const file of walkFiles(expected)) {
+         const rel = path.relative(plan.dir, file).split(path.sep).join("/");
+         const where = {
+            environment: plan.environment,
+            package: plan.name,
+            file: displayPath(plan, rel),
+         };
+         if (rel.endsWith(".new")) {
+            if (options.ci) {
+               problems.push({
+                  severity: "error",
+                  code: "test-golden-pending",
+                  message: `${rel} is an expectation nobody reviewed: accept it by renaming it over the golden, or delete it`,
+                  ...where,
+               });
+            }
+            continue;
+         }
+         if (
+            options.on === "fixtures" &&
+            plan.models.length > 0 &&
+            !read.has(rel)
+         ) {
+            problems.push({
+               severity: "error",
+               code: "test-golden-orphan",
+               message: `${rel} is named by no test, so it checks nothing: delete it, or point a test's expect.file at it`,
+               ...where,
+            });
+         }
+      }
+   }
+
+   return {
+      seed: options.seed,
+      on: options.on,
+      durationMs: performance.now() - started,
+      results: plans.flatMap((p) => p.results),
+      problems,
+   };
+}
+
+function walkFiles(dir: string): string[] {
+   const out: string[] = [];
+   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkFiles(full));
+      else out.push(full);
+   }
+   return out;
+}
+
+/** A fresh seed when none is given. */
+export function freshSeed(): number {
+   return crypto.randomInt(1, 1_000_000);
+}
+
+/** A run id for the result records. */
+export function runId(): string {
+   return crypto.randomUUID();
+}
+
+/** A scratch directory the planner writes discovery databases into. */
+export function scratchDirectory(): string {
+   return fs.mkdtempSync(path.join(os.tmpdir(), "publisher-test-plan-"));
+}
+
+export { TEST_FILE_SUFFIX, isUnderTestsDirectory };
+
+function truncate(text: string, max: number): string {
+   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}

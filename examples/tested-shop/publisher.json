@@ -1,0 +1,11 @@
+{
+  "name": "tested-shop",
+  "version": "1.0.0",
+  "description": "A small shop model with its tests beside it: #(test) notes on the model, unit and access tests in a *.test.malloy file, and a fixture set, so `publisher --check --check-tests` runs them with no warehouse.",
+  "tests": {
+    "fixtures": "small_shop",
+    "overrides": {
+      "orders.recency": { "severity": "warn" }
+    }
+  }
+}

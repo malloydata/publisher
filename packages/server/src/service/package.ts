@@ -274,6 +274,7 @@ import {
    MALLOYNB_CELL_REFUSED,
    MALLOYNB_CELLS_LISTED,
 } from "./deprecated/malloynb";
+import { isUnderTestsDirectory } from "./testing/test_files";
 import {
    EXPLORES_IMPORTER,
    exploresSurfaceFiles,
@@ -6393,6 +6394,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (path.basename(modelPath).startsWith("~$")) {
                return false;
             }
+            // A fixture or an expected result is a test's, not data
+            // (the skip rule, service/testing/test_files.ts).
+            if (isUnderTestsDirectory(modelPath)) return false;
             return (
                modelPath.endsWith(".parquet") ||
                modelPath.endsWith(".csv") ||

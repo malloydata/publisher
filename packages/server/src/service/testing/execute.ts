@@ -1,0 +1,635 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Running one test. A test is a query (principle 4): a named query's test
+ * runs the query; a field or source test runs the Malloy this module writes
+ * for its check, on the source that declares it. Every query goes through a
+ * {@link QueryPort}, which the runner backs with Publisher's own query path,
+ * so a test sees what a caller sees: the gates, the givens and the access
+ * record (D6).
+ *
+ * Nothing here decides a load, a publish or serving (D1): it returns a result.
+ */
+
+import fs from "fs";
+import path from "path";
+import {
+   cellsEqual,
+   compareRows,
+   expectedColumns,
+   parseCsv,
+   showCell,
+   showRow,
+   toCsv,
+   type DiffEntry,
+   type Row,
+} from "./compare";
+import { quotedIdentifier } from "../malloy_text";
+import { checkQueries, splitSubject } from "./check_queries";
+import type { TestResult, TestStatus } from "./results";
+import type { FieldCheck, TestDeclaration, TestScalar } from "./test_note";
+
+/** What a query answered: its rows, or a refusal. */
+export type QueryAnswer =
+   | {
+        rows: Row[];
+        /** The SQL that ran, to find a clock the run did not pin. */
+        sql?: string;
+        /** The result's columns that were dimensions: the keys a diff aligns on. */
+        keys: string[];
+     }
+   | { refused: { outcome: string; code?: string; message: string } };
+
+export interface QueryRequest {
+   modelPath: string;
+   queryName?: string;
+   query?: string;
+   sourceName?: string;
+   givens: Record<string, TestScalar>;
+   /** Run as the system: `#(authorize)` skipped through the bypass (D6). */
+   system: boolean;
+   /** Lift the package's surface: a test file's own queries are never published. */
+   liftSurface: boolean;
+}
+
+export interface QueryPort {
+   run(request: QueryRequest): Promise<QueryAnswer>;
+}
+
+/** What the runner knows about the model a test is declared in. */
+export interface TestContext {
+   mode: "fixtures" | "data";
+   packageDir: string;
+   modelPath: string;
+   /** Declared in a `*.test.malloy` file, which no load publishes. */
+   inTestFile: boolean;
+   /** The named query writes its own `order_by:`. */
+   ordered: (queryName: string) => boolean;
+   /** What a failure on `subject` affects. */
+   affects: (subject: string) => string[];
+   /** The frozen clock, when one is set (fixtures only). */
+   now?: string;
+   fixtureSet?: string;
+   /** Default givens for data tests (`publisher.json` `tests.givens`). */
+   defaultGivens: Record<string, TestScalar>;
+   /** The model's `#(secure)` givens, which a system run may not set (D6). */
+   secureGivens: ReadonlySet<string>;
+   /** `--check-tests-update`, honored outside CI. */
+   update: boolean;
+   /** Golden files a test named in this run, package-relative. */
+   goldensRead: Set<string>;
+}
+
+/** A result's shape before the runner adds where it ran. */
+export type Outcome = Pick<
+   TestResult,
+   "status" | "failures" | "message" | "details" | "reproduce"
+> & {
+   /** Who it ran as, when the run decided it (a secure given: D6). */
+   runAs?: TestResult["runAs"];
+};
+
+export { valueLiteral as malloyLiteral } from "./check_queries";
+
+/** Run one test and judge it. Never throws: a crash is `not_run`. */
+export async function executeTest(
+   test: TestDeclaration,
+   ctx: TestContext,
+   port: QueryPort,
+): Promise<Outcome> {
+   if (test.setup.skip !== undefined) {
+      return {
+         status: "skipped",
+         failures: 0,
+         message: test.setup.skip,
+         details: [],
+      };
+   }
+   const givens = { ...ctx.defaultGivens, ...test.setup.givens };
+   // D6: a test that sets a `#(secure)` given runs as a caller, since it
+   // asks for the gates; written as a system run, it is refused.
+   const secure = Object.keys(test.setup.givens).filter((g) =>
+      ctx.secureGivens.has(g),
+   );
+   if (secure.length > 0 && test.runAs === "system") {
+      if (test.runAsWritten) {
+         return {
+            status: "invalid",
+            failures: 0,
+            message: `it sets the #(secure) given ${secure.join(", ")} but writes run_as="system"; a secure given is the caller's, so write run_as="caller"`,
+            details: [],
+         };
+      }
+      test = { ...test, runAs: "caller" };
+   }
+   let outcome: Outcome;
+   try {
+      outcome =
+         test.check.kind === "query"
+            ? await runQueryTest(test, test.check.expect, givens, ctx, port)
+            : await runFieldTest(test, test.check.check, givens, ctx, port);
+   } catch (error) {
+      outcome = {
+         status: "not_run",
+         failures: 0,
+         message: `the run failed: ${firstLine(error instanceof Error ? error.message : String(error))}`,
+         details: [],
+      };
+   }
+   return { ...applyXfail(test, outcome), runAs: test.runAs };
+}
+
+function firstLine(text: string): string {
+   return (
+      text
+         .split("\n")
+         .find((l) => l.trim() !== "")
+         ?.trim() ?? text
+   );
+}
+
+/** Strict xfail: a failure is expected, and a pass fails the run. */
+function applyXfail(test: TestDeclaration, outcome: Outcome): Outcome {
+   const reason = test.setup.xfail;
+   if (reason === undefined) return outcome;
+   if (outcome.status === "failed") {
+      return {
+         ...outcome,
+         status: "xfailed",
+         message: `${reason} (${outcome.message ?? "failed as expected"})`,
+      };
+   }
+   if (outcome.status === "passed") {
+      return {
+         ...outcome,
+         status: "xpassed",
+         message: `it passes, so its xfail="${reason}" is stale: remove the marker`,
+      };
+   }
+   return outcome;
+}
+
+/** The answer a run of a clock-reading query cannot be trusted with, or undefined. */
+function clockProblem(
+   sql: string | undefined,
+   ctx: TestContext,
+): string | undefined {
+   if (ctx.mode !== "fixtures" || !sql) return undefined;
+   if (/\bLOCALTIMESTAMP\b/i.test(sql) && !ctx.now) {
+      return 'the query reads the clock (Malloy\'s now), so its answer changes from day to day; set now="<ISO timestamp>" on the test, its case or its fixture set';
+   }
+   if (
+      /\b(current_timestamp|current_date|now\s*\(\s*\)|get_current_timestamp\s*\(\s*\))/i.test(
+         sql,
+      )
+   ) {
+      return "the query reads the clock inside hand-written SQL, which now= cannot pin";
+   }
+   return undefined;
+}
+
+async function runQueryTest(
+   test: TestDeclaration,
+   expect: Extract<TestDeclaration["check"], { kind: "query" }>["expect"],
+   givens: Record<string, TestScalar>,
+   ctx: TestContext,
+   port: QueryPort,
+): Promise<Outcome> {
+   const answer = await port.run({
+      modelPath: ctx.modelPath,
+      queryName: test.subject,
+      givens,
+      system: test.runAs === "system",
+      liftSurface: ctx.inTestFile,
+   });
+   const reproduce = `run: ${quotedIdentifier(test.subject)}`;
+   if ("refused" in answer) {
+      const { outcome, code, message } = answer.refused;
+      if (expect.kind === "refused") {
+         const outcomeOk =
+            expect.outcome === undefined || expect.outcome === outcome;
+         const codeOk = expect.error === undefined || expect.error === code;
+         if (outcomeOk && codeOk) {
+            return { status: "passed", failures: 0, details: [] };
+         }
+         return {
+            status: "failed",
+            failures: 1,
+            message:
+               `refused as ${outcome}${code ? ` (${code})` : ""}, not ${expect.outcome ?? ""}${expect.error ? ` (${expect.error})` : ""}`.trim(),
+            details: [firstLine(message)],
+         };
+      }
+      if (outcome === "refused_surface" && !ctx.inTestFile) {
+         return notApplicable();
+      }
+      return {
+         status: "not_run",
+         failures: 0,
+         message: `the query was refused (${outcome}${code ? `, ${code}` : ""}): ${firstLine(message)}`,
+         details: [],
+      };
+   }
+   const clock = clockProblem(answer.sql, ctx);
+   if (clock)
+      return { status: "not_run", failures: 0, message: clock, details: [] };
+   if (expect.kind === "refused") {
+      return {
+         status: "failed",
+         failures: 1,
+         message: `it answered ${answer.rows.length} row${answer.rows.length === 1 ? "" : "s"}; expected a refusal${expect.outcome ? ` (${expect.outcome})` : ""}`,
+         details: [],
+         reproduce,
+      };
+   }
+   if (expect.kind === "empty") {
+      const n = answer.rows.length;
+      return judge(test, n, {
+         message: `it returned ${n} row${n === 1 ? "" : "s"}; expected none`,
+         details:
+            ctx.mode === "fixtures" ? sample(answer.rows, test.limit) : [],
+         reproduce,
+      });
+   }
+   const ordered = ctx.ordered(test.subject);
+   const tolerance = test.setup.tolerance;
+   if (expect.kind === "rows") {
+      const cmp = compareRows(expect.rows, answer.rows, {
+         keys: answer.keys,
+         ordered,
+         tolerance,
+      });
+      return judge(test, cmp.failures, {
+         message: `${cmp.failures === 1 ? "1 row differs" : `${cmp.failures} rows differ`} from expect.rows (${answer.rows.length} returned, ${expect.rows.length} expected)`,
+         details: renderDiff(cmp.diff, ctx.mode),
+         reproduce,
+      });
+   }
+   // A golden file.
+   const rel = expect.file;
+   ctx.goldensRead.add(rel);
+   const file = path.join(ctx.packageDir, rel);
+   const actualColumns = answer.rows[0] ? Object.keys(answer.rows[0]) : [];
+   if (!fs.existsSync(file)) {
+      if (ctx.update) {
+         writeNew(file, actualColumns, answer.rows);
+         return {
+            status: "failed",
+            failures: answer.rows.length,
+            message: `${rel} does not exist; wrote ${rel}.new for review`,
+            details: [`review it, then rename it to ${rel}`],
+         };
+      }
+      return {
+         status: "failed",
+         failures: answer.rows.length,
+         message: `${rel} does not exist`,
+         details: [
+            "run with --check-tests-update to write it as a .new file for review",
+         ],
+         reproduce,
+      };
+   }
+   const golden = parseCsv(fs.readFileSync(file, "utf8"));
+   const missingColumns = golden.columns.filter(
+      (c) => !actualColumns.includes(c),
+   );
+   const extraColumns = actualColumns.filter(
+      (c) => !golden.columns.includes(c),
+   );
+   const cmp = compareRows(golden.rows, answer.rows, {
+      keys: answer.keys,
+      ordered,
+      tolerance,
+      loose: true,
+      columns: golden.columns,
+   });
+   const columnsDiffer =
+      answer.rows.length > 0 &&
+      (missingColumns.length > 0 || extraColumns.length > 0);
+   const failures = cmp.failures + (columnsDiffer ? 1 : 0);
+   const details = [
+      ...(columnsDiffer
+         ? [
+              `columns: ${rel} has ${golden.columns.join(", ")}; the query returns ${actualColumns.join(", ")}`,
+           ]
+         : []),
+      ...renderDiff(cmp.diff, ctx.mode),
+   ];
+   if (failures > 0 && ctx.update) {
+      writeNew(file, actualColumns, answer.rows);
+      details.push(`wrote ${rel}.new for review`);
+   }
+   return judge(test, failures, {
+      message: `${failures} row${failures === 1 ? "" : "s"} differ from ${rel}`,
+      details,
+      reproduce,
+   });
+}
+
+function writeNew(file: string, columns: string[], rows: Row[]): void {
+   fs.mkdirSync(path.dirname(file), { recursive: true });
+   fs.writeFileSync(`${file}.new`, toCsv(columns, rows));
+}
+
+function notApplicable(): Outcome {
+   return {
+      status: "not_applicable",
+      failures: 0,
+      message: "its object is not in the package's published set",
+      details: [],
+   };
+}
+
+/** Pass or fail by the test's threshold. */
+function judge(
+   test: TestDeclaration,
+   failures: number,
+   onFail: Omit<Outcome, "status" | "failures">,
+): Outcome {
+   if (failures <= test.maxFailures) {
+      return {
+         status: "passed",
+         failures,
+         details: [],
+         ...(failures > 0
+            ? {
+                 message: `${failures} failure${failures === 1 ? "" : "s"}, within max_failures=${test.maxFailures}`,
+              }
+            : {}),
+      };
+   }
+   return {
+      status: "failed",
+      failures,
+      ...onFail,
+      message:
+         test.maxFailures > 0
+            ? `${onFail.message} (max_failures=${test.maxFailures})`
+            : onFail.message,
+   };
+}
+
+/** Failing rows, for a person: only ever on fixtures, never real data. */
+function sample(rows: Row[], limit: number): string[] {
+   const lines = rows.slice(0, limit).map((r) => `row: ${showRow(r)}`);
+   if (rows.length > limit) lines.push(`… and ${rows.length - limit} more`);
+   return lines;
+}
+
+/** A golden's text cell as the value it spells, for display. */
+function looseCell(v: unknown): unknown {
+   if (typeof v !== "string") return v;
+   if (v === "") return null;
+   const n = Number(v);
+   return v.trim() !== "" && !Number.isNaN(n) ? n : v;
+}
+
+/** A diff, line by line. On data, cells are not shown. */
+export function renderDiff(
+   diff: DiffEntry[],
+   mode: "fixtures" | "data",
+): string[] {
+   const lines: string[] = [];
+   const max = 20;
+   for (const d of diff.slice(0, max)) {
+      const shown = (row: Row) =>
+         mode === "fixtures" ? showRow(row) : "(values hidden on data)";
+      switch (d.kind) {
+         case "column":
+            lines.push(`column ${d.column} is not in the result`);
+            break;
+         case "missing":
+            lines.push(`- expected, not returned: ${shown(d.row)}`);
+            break;
+         case "extra":
+            lines.push(`+ returned, not expected: ${shown(d.row)}`);
+            break;
+         case "moved": {
+            const cells = Object.keys(d.expected).filter(
+               (c) => !cellsEqual(d.expected[c], d.actual[c], {}, true),
+            );
+            lines.push(
+               mode === "fixtures"
+                  ? `~ row ${d.index + 1}: ${cells.map((c) => `${c} expected ${showCell(looseCell(d.expected[c]))}, got ${showCell(d.actual[c])}`).join("; ")}`
+                  : `~ row ${d.index + 1}: ${cells.join(", ")} differ`,
+            );
+            break;
+         }
+         case "changed":
+            lines.push(
+               `~ ${Object.keys(d.key).length === 0 ? "row" : mode === "fixtures" ? showRow(d.key) : "(key hidden)"}: ` +
+                  d.cells
+                     .map((c) =>
+                        mode === "fixtures"
+                           ? `${c.column} expected ${showCell(looseCell(c.expected))}, got ${showCell(c.actual)}`
+                           : `${c.column} differs`,
+                     )
+                     .join("; "),
+            );
+            break;
+      }
+   }
+   if (diff.length > max)
+      lines.push(`… and ${diff.length - max} more differences`);
+   return lines;
+}
+
+/** The count a check's query answers, from its single `failures` column. */
+function countOf(answer: QueryAnswer): number {
+   if ("refused" in answer) return 0;
+   const v = answer.rows[0]?.failures;
+   return typeof v === "number" ? v : Number(v ?? 0);
+}
+
+async function runFieldTest(
+   test: TestDeclaration,
+   check: FieldCheck,
+   givens: Record<string, TestScalar>,
+   ctx: TestContext,
+   port: QueryPort,
+): Promise<Outcome> {
+   const { source, field } =
+      test.placement === "query"
+         ? { source: test.subject, field: "" }
+         : splitSubject(test.subject);
+   const queries = checkQueries(test, check);
+   const run = async (query: string) =>
+      port.run({
+         modelPath: ctx.modelPath,
+         query,
+         givens,
+         system: test.runAs === "system",
+         liftSurface: ctx.inTestFile,
+      });
+   const refused = (a: QueryAnswer): Outcome | undefined => {
+      if (!("refused" in a)) return undefined;
+      if (a.refused.outcome === "refused_surface" && !ctx.inTestFile) {
+         return notApplicable();
+      }
+      return {
+         status: "not_run",
+         failures: 0,
+         message: `the check's query was refused (${a.refused.outcome}): ${firstLine(a.refused.message)}`,
+         details: [],
+      };
+   };
+   /** Count the failures; on fixtures, show up to `limit` of them. */
+   const counted = async (message: (n: number) => string): Promise<Outcome> => {
+      const answer = await run(queries.count!);
+      const r = refused(answer);
+      if (r) return r;
+      const n = countOf(answer);
+      if (n <= test.maxFailures) {
+         return judge(test, n, { message: "", details: [] });
+      }
+      let details: string[] = [];
+      if (queries.rows && ctx.mode === "fixtures") {
+         const shown = await run(queries.rows);
+         if (!("refused" in shown)) details = sample(shown.rows, test.limit);
+      }
+      return judge(test, n, {
+         message: message(n),
+         details,
+         ...(queries.rows ? { reproduce: queries.rows } : {}),
+      });
+   };
+   /** The one value a scalar check answers, or the refusal. */
+   const scalar = async (
+      column: string,
+   ): Promise<{ value: unknown } | { outcome: Outcome }> => {
+      const answer = await run(queries.scalar!);
+      const r = refused(answer);
+      if (r) return { outcome: r };
+      return { value: "rows" in answer ? answer.rows[0]?.[column] : undefined };
+   };
+
+   switch (check.kind) {
+      case "not_null": {
+         if (queries.scalar) {
+            const got = await scalar("v");
+            if ("outcome" in got) return got.outcome;
+            const n = got.value === null || got.value === undefined ? 1 : 0;
+            return judge(test, n, { message: `${field} is null`, details: [] });
+         }
+         return counted((n) => `${rows(n)} where ${field} is null`);
+      }
+      case "unique": {
+         const keys = check.fields ?? [field];
+         const shown = keys.length === 1 ? keys[0] : `(${keys.join(", ")})`;
+         return counted(
+            (n) =>
+               `${n} value${n === 1 ? ` of ${shown} appears` : `s of ${shown} appear`} more than once`,
+         );
+      }
+      case "accepted_values":
+         return counted(
+            (n) =>
+               `${rows(n)} ${n === 1 ? "holds" : "hold"} a value of ${field} outside ${check.values.map((v) => showCell(v)).join(", ")}`,
+         );
+      case "relationships": {
+         const from = check.fields ?? [field];
+         const shown = from.length === 1 ? from[0] : `(${from.join(", ")})`;
+         return counted(
+            (n) =>
+               `${rows(n)} ${n === 1 ? "names" : "name"} a ${shown} not found in ${check.to.join(", ")}`,
+         );
+      }
+      case "range": {
+         const shown = `${check.min ?? "-∞"}..${check.max ?? "∞"}`;
+         if (queries.scalar) {
+            const got = await scalar("v");
+            if ("outcome" in got) return got.outcome;
+            const v =
+               got.value === null || got.value === undefined
+                  ? undefined
+                  : Number(got.value);
+            const out =
+               v !== undefined &&
+               ((check.min !== undefined && v < check.min) ||
+                  (check.max !== undefined && v > check.max));
+            return judge(test, out ? 1 : 0, {
+               message: `${field} is ${ctx.mode === "fixtures" ? v : "outside its range"}, outside ${shown}`,
+               details: [],
+            });
+         }
+         return counted(
+            (n) =>
+               `${rows(n)} ${n === 1 ? "holds" : "hold"} ${field} outside ${shown}`,
+         );
+      }
+      case "rows": {
+         const got = await scalar("n");
+         if ("outcome" in got) return got.outcome;
+         const n = Number(got.value ?? 0);
+         const low = check.min !== undefined && n < check.min;
+         const high = check.max !== undefined && n > check.max;
+         const bounds = [
+            ...(check.min !== undefined ? [`at least ${check.min}`] : []),
+            ...(check.max !== undefined ? [`at most ${check.max}`] : []),
+         ].join(" and ");
+         return judge(test, low || high ? 1 : 0, {
+            message: `${source} has ${rows(n)}; expected ${bounds}`,
+            details: [],
+         });
+      }
+      case "recency": {
+         const nowIso =
+            ctx.mode === "fixtures" ? ctx.now : new Date().toISOString();
+         if (!nowIso) {
+            return {
+               status: "not_run",
+               failures: 0,
+               message:
+                  'recency reads the clock; on fixtures, set now="<ISO timestamp>" on the test or its fixture set',
+               details: [],
+            };
+         }
+         const got = await scalar("newest");
+         if ("outcome" in got) return got.outcome;
+         const raw = got.value;
+         const newest =
+            raw instanceof Date
+               ? raw.getTime()
+               : raw === null || raw === undefined
+                 ? NaN
+                 : Date.parse(
+                      String(raw).replace(" ", "T") +
+                         (/[zZ]|[+-]\d\d:?\d\d$/.test(String(raw)) ? "" : "Z"),
+                   );
+         if (Number.isNaN(newest)) {
+            return judge(test, 1, {
+               message: `${source} has no ${check.field}, so nothing is recent`,
+               details: [],
+            });
+         }
+         const age = Date.parse(nowIso) - newest;
+         return judge(test, age > check.maxAgeMs ? 1 : 0, {
+            message: `the newest ${check.field} is ${humanAge(age)} old; the bound is ${check.maxAge}`,
+            details: [],
+         });
+      }
+      case "use":
+         return counted(
+            (n) =>
+               `${check.target} returned ${n} failing row${n === 1 ? "" : "s"}`,
+         );
+   }
+}
+
+/** `1 row`, `3 rows`. */
+function rows(n: number): string {
+   return `${n} row${n === 1 ? "" : "s"}`;
+}
+
+function humanAge(ms: number): string {
+   const abs = Math.abs(ms);
+   const sign = ms < 0 ? "-" : "";
+   if (abs < 3_600_000) return `${sign}${Math.round(abs / 60_000)}m`;
+   if (abs < 172_800_000) return `${sign}${(abs / 3_600_000).toFixed(1)}h`;
+   return `${sign}${(abs / 86_400_000).toFixed(1)}d`;
+}
+
+export type { TestStatus };
+export { expectedColumns };

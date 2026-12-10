@@ -29,6 +29,7 @@ import {
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { parseMalloynb } from "../service/deprecated/malloynb";
+import { loadsModelPath } from "../service/testing/test_files";
 import {
    agentsNotReadFindings,
    declaredDeprecatedManifestKeys,
@@ -1017,7 +1018,10 @@ async function listPackageFiles(packagePath: string): Promise<string[]> {
 
 function filterModelPaths(allRelative: string[]): string[] {
    return allRelative.filter(
-      (p) => p.endsWith(MODEL_FILE_SUFFIX) || p.endsWith(NOTEBOOK_FILE_SUFFIX),
+      (p) =>
+         (p.endsWith(MODEL_FILE_SUFFIX) || p.endsWith(NOTEBOOK_FILE_SUFFIX)) &&
+         // The skip rule: test models load only in a test run.
+         loadsModelPath(p),
    );
 }
 

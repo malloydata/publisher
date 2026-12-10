@@ -38,6 +38,7 @@
  */
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import { loadsModelPath } from "../testing/test_files";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
 import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
@@ -1253,7 +1254,12 @@ export async function scanExtracts(
    // cannot say: the scan throws, never reads as declaring nothing (a
    // denial of its targets would then deny none).
    const tree = await listPackageTree(root);
-   const onDisk = tree.filter((f) => f.endsWith(MODEL_FILE_SUFFIX));
+   // The skip rule: a test model is not served, so it declares no extract.
+   const onDisk = tree.filter(
+      (f) =>
+         f.endsWith(MODEL_FILE_SUFFIX) &&
+         loadsModelPath(path.relative(root, f).split(path.sep).join("/")),
+   );
    const all = [
       ...new Set([...onDisk.map((f) => path.resolve(f)), ...overlay.keys()]),
    ];

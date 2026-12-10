@@ -711,6 +711,63 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(true),
       },
    ],
+   checkTests: [
+      { name: "unset", expect: value(false) },
+      { name: "--check-tests", argv: ["--check-tests"], expect: value(true) },
+      {
+         name: "PUBLISHER_CHECK_TESTS",
+         env: { PUBLISHER_CHECK_TESTS: "true" },
+         expect: value(true),
+      },
+   ],
+   checkTestsOn: [
+      { name: "unset", expect: value("fixtures") },
+      {
+         name: "--check-tests-on data",
+         argv: ["--check-tests-on", "data"],
+         expect: value("data"),
+      },
+   ],
+   checkTestsSelect: [
+      { name: "unset", expect: value([]) },
+      {
+         name: "--check-tests-select tag:nightly",
+         argv: ["--check-tests-select", "tag:nightly"],
+         expect: value(["tag:nightly"]),
+      },
+   ],
+   checkTestsSeed: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-seed 7",
+         argv: ["--check-tests-seed", "7"],
+         expect: value(7),
+      },
+   ],
+   checkTestsUpdate: [
+      { name: "unset", expect: value(false) },
+      {
+         name: "--check-tests-update",
+         argv: ["--check-tests-update"],
+         expect: value(true),
+      },
+   ],
+   checkTestsJunit: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-junit out.xml",
+         argv: ["--check-tests-junit", "out.xml"],
+         expect: value("out.xml"),
+      },
+   ],
+   checkTestsJson: [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "--check-tests-json out.json",
+         argv: ["--check-tests-json", "out.json"],
+         expect: value("out.json"),
+      },
+   ],
 
    // ── mcp ───────────────────────────────────────────────────────────────
    "mcp.port": [

@@ -31,6 +31,11 @@ import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
 
 export { routeGroup, writesPath };
 import { oldKeyForms } from "./old_key_forms";
+import {
+   TEST_KEY_GROUPS,
+   TEST_KEYS,
+   TEST_PLACEMENTS,
+} from "./testing/test_keys";
 // A deep import: the statement parser, which keeps the order and line of each
 // statement, is not on the package's public index (see old_key_forms.ts).
 import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
@@ -1337,7 +1342,17 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       deprecation: "warn",
       enforcement: "warn",
    },
-   test: RESERVED,
+   // A test (docs/testing.md): each note is one declaration, read by
+   // testing/test_note.ts, which checks its keys for the placement it is on.
+   test: {
+      payload: "tag",
+      attachesTo: [...TEST_PLACEMENTS],
+      grammar:
+         "MOTLY tag properties, one test per note. On a named query: an expectation (`expect.rows`, `expect.file`, `expect.empty`, or `expect.refused`/`expect.error`), `tolerance.*`, `cases`. On a dimension or measure: `unique`, `not_null`, `accepted_values`, `relationships`, `range.*`. On a source: `unique=[…]`, `relationships.fields`/`relationships.to`, `rows.*`, `recency.*`. Anywhere: `use`, `on`, `severity`, `max_failures`, `where`, `tags`, `now`, `timezone`, `skip`, `xfail`, `name`, `description`, `audience`, `run_as`, `givens.*`, `fixtures`, `fixture_rows`, `limit`.",
+      keys: TEST_KEYS,
+      groups: TEST_KEY_GROUPS,
+      declarationPerNote: true,
+   },
    dbt: RESERVED,
    ingest: RESERVED,
    contract: RESERVED,

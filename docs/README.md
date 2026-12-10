@@ -72,6 +72,8 @@ there for the primitive, then follow the application you need.
 | [compliance-review.md](compliance-review.md)       | Check a package against a written access policy on every change, and attest to the result.             |
 | [security-posture.md](security-posture.md)         | Understand what Publisher does and does not defend against, before deploying it or adding a feature.   |
 | [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
+| [testing.md](testing.md)                           | `#(test)` notes, fixture sets and `publisher --check --check-tests`: unit, access and data-quality tests for a package, hermetic in CI. |
+| [testing-design.md](testing-design.md)             | The testing design proposal the runner implements, with its decisions and open questions. |
 | [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
 
 ## Deploy & operate

@@ -102,6 +102,8 @@ import {
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
 import { rollupNoteFindings } from "./rollup_note";
+import { readTestNotes } from "./testing/test_discovery";
+import { isTestFileUrl } from "./testing/test_files";
 import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
@@ -589,9 +591,12 @@ export function annotationNearMisses(
       const materialization =
          MATERIALIZATION_ROUTES.has(intended.route) &&
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
+      // A misspelled test checks nothing and loads, and its silence reads as
+      // a pass (testing design, open question 10): it fails the load too.
+      const test = intended.route === "test";
       findings.push({
          route: intended.route,
-         outcome: materialization ? "malformed" : "unservable",
+         outcome: materialization || test ? "malformed" : "unservable",
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,
@@ -618,6 +623,7 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
+      ...testNoteFindings(declared),
       ...(options.rollupKeys
          ? declared
               .filter((note) => routeOfNote(note.text.trimStart()) === "rollup")
@@ -666,6 +672,20 @@ function deletedKeyResetFindings(
          ...(subject ? { subject } : {}),
       })),
    );
+}
+
+/**
+ * The `#(test)` reader's findings on each authored note on that route
+ * (testing/test_note.ts), and one for each test name used twice in the
+ * model (D4). A note where the route does not attach is the placement
+ * check's.
+ */
+function testNoteFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
+   // A test file's notes are the test run's to report: the load skips the
+   // file, and a test run that loads it must not fail on its own tests
+   // (testing design, open question 4).
+   return readTestNotes(notes.filter((note) => !isTestFileUrl(note.at?.url)))
+      .findings;
 }
 
 /**

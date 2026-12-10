@@ -1,0 +1,21 @@
+{
+  "environments": [
+    {
+      "name": "shop",
+      "packages": [{ "name": "tested-shop", "location": ".." }],
+      "connections": [
+        {
+          "name": "shop",
+          "type": "postgres",
+          "postgresConnection": {
+            "host": "${SHOP_PG_HOST}",
+            "port": 5432,
+            "databaseName": "shop",
+            "userName": "${SHOP_PG_USER}",
+            "password": "${SHOP_PG_PASSWORD}"
+          }
+        }
+      ]
+    }
+  ]
+}

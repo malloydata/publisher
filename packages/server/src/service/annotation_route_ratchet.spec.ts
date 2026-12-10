@@ -120,6 +120,9 @@ const KEPT: Record<string, number> = {
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
    "service/retired_preaggregate.ts": 3,
+   // A `#(test)` note above `primary_key:`, which Malloy drops: only the
+   // text shows it, and the registry still decides its route.
+   "service/testing/runner.ts": 1,
    // The registry itself.
    "service/annotation_reader.ts": 12,
    // The extract prefilter, and the spans of notes for text surgery.
@@ -253,6 +256,7 @@ const KEPT_PARSES: Record<string, number> = {
    "service/dbmeta_note.ts": 1,
    "service/index_note.ts": 1,
    "service/rollup_note.ts": 1,
+   "service/testing/test_note.ts": 1,
    "retrieval/model/package_entities.ts": 1,
    // Statements as written (a quoted value, a deletion), which the parsed
    // tag loses.

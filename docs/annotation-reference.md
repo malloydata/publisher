@@ -86,7 +86,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(preaggregate)` | retired | tag | none |
 | `#(rollup)` | measure | tag | closed |
 | `#(secure)` | given | none | none |
-| `#(test)` | reserved | tag | none |
+| `#(test)` | source, query, dimension, measure | tag | closed |
 | `#(text)` | deprecated | prose | none |
 | `#` (a MOTLY tag) | anywhere | tag | open |
 | `#!` | anywhere | tag | open |
@@ -250,9 +250,11 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 
 ### `#(test)`
 
-- **Attaches to:** Nothing yet: the route is reserved, not read.
-- **Payload:** Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.
-- **Keys:** None yet.
+- **Attaches to:** A source, a named query, a dimension or a measure. Anywhere else: `test-invalid`, which fails the load.
+- **Payload:** MOTLY tag properties, one test per note. On a named query: an expectation (`expect.rows`, `expect.file`, `expect.empty`, or `expect.refused`/`expect.error`), `tolerance.*`, `cases`. On a dimension or measure: `unique`, `not_null`, `accepted_values`, `relationships`, `range.*`. On a source: `unique=[…]`, `relationships.fields`/`relationships.to`, `rows.*`, `recency.*`. Anywhere: `use`, `on`, `severity`, `max_failures`, `where`, `tags`, `now`, `timezone`, `skip`, `xfail`, `name`, `description`, `audience`, `run_as`, `givens.*`, `fixtures`, `fixture_rows`, `limit`.
+- **Keys:** `accepted_values`, `audience`, `cases`, `description`, `expect`, `fixture_rows`, `fixtures`, `givens`, `limit`, `max_failures`, `name`, `not_null`, `now`, `on`, `range`, `recency`, `relationships`, `rows`, `run_as`, `severity`, `skip`, `tags`, `timezone`, `tolerance`, `unique`, `use`, `where`, `xfail`. Closed: any other key is `test-unknown-key`, which fails the load.
+- **Does not parse:** `test-unparseable`, whose message says a `cases=` list needs commas between its elements, which fails the load.
+- **Before a statement that declares two or more fields:** `test-invalid`, which fails the load.
 
 ### `#(text)`
 

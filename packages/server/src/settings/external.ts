@@ -27,6 +27,11 @@ export type ExternalVariable =
    | "PGSSLMINPROTOCOLVERSION"
    // Set by GitHub Actions; check mode then also prints workflow commands.
    | "GITHUB_ACTIONS"
+   // Set by CI systems; a test run then refuses --check-tests-update and
+   // fails on an unreviewed golden (service/testing/check_tests.ts).
+   | "CI"
+   // The informal standard for turning terminal colors off (no-color.org).
+   | "NO_COLOR"
    // Size the native pool DuckDB's blocking calls run on (libuv reads the
    // first; Bun both); read for statement_usage's `native_pool`.
    | "UV_THREADPOOL_SIZE"

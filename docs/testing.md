@@ -1,0 +1,336 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Testing a Malloy package
+
+A package's tests live beside its model, as `#(test)` notes, and run with
+check mode:
+
+```bash
+publisher --check --check-tests --config publisher.config.json
+```
+
+The run is hermetic by default. Every connection the config names is replaced
+by an in-process DuckDB connection of the same name, loaded from the package's
+fixture files, so CI needs no credentials and no warehouse. The same tests can
+run against real data with `--check-tests-on data`.
+
+This page is the reference. [testing-design.md](testing-design.md) is the
+design it implements, and [What is built](#what-is-built-and-what-is-not)
+says how far. [`examples/tested-shop`](../examples/tested-shop) is a worked
+package with every kind of test.
+
+## A first test
+
+```malloy
+// orders.test.malloy
+import "models/orders.malloy"
+
+#(test) expect.rows=[{ revenue=490.75 order_count=6 }]
+query: gross_revenue is orders -> { aggregate: revenue, order_count }
+```
+
+```
+tests/fixtures/small_shop/shop.orders.csv      <- stands in for shop.table('orders')
+```
+
+```bash
+publisher --check --check-tests --config ci/publisher.config.json
+```
+
+```
+  shop/tested-shop
+    orders.test.malloy
+      ✓ gross_revenue 4ms
+
+  PASS  1 passed  (1 tests, 0.0s, on fixtures, seed 482113)
+```
+
+## Where a test goes
+
+Each `#(test)` line (or `#|(test) … |#` block) is one test. Where it is
+written decides what it may say.
+
+| On | Kind | Keys |
+|---|---|---|
+| a named query (`query:`) | unit or access test | one expectation: `expect.rows=[{…}]`, `expect.file="<csv>"`, the flag `expect.empty`, or a refusal, `expect.refused="<outcome>"` and/or `expect.error="<code>"`; `tolerance.abs=`, `tolerance.rel=`; `cases=[{ id="…" … }, …]` |
+| a dimension or measure | field test | the flags `unique` and `not_null`; `accepted_values=["a","b"]`; `relationships="<source>.<field>"`; `range.min=`, `range.max=`; `where="<filter>"` |
+| a source | source test | `unique=["<field>", …]` (a composite key); `relationships.fields=[…]` with `relationships.to=["<source>.<field>", …]`; `rows.min=`, `rows.max=`; `recency.field="<field>"` with `recency.max_age="24h"`; `where=` |
+| any of the four | custom test | `use="<view>"` (on a source or field) or `use="<named query>"` (on a named query): the query returns the failing rows |
+
+`unique`, `accepted_values` and `relationships` check a dimension's values, so
+they are refused on a measure. A view or a join is not a placement: test a view
+as a named query (`query: t is orders -> by_region`), or with `use=` on its
+source.
+
+Every test may also take:
+
+| Key | Meaning | Default |
+|---|---|---|
+| `on=` | `"fixtures"`, `"data"` or `"both"` | `fixtures` on a named query, `data` elsewhere |
+| `severity=` | `"error"` fails CI, `"warn"` reports | `error` |
+| `max_failures=` | failing rows allowed before the test fails | `0` |
+| `name=` | a second test of one kind on one subject | derived (below) |
+| `description=` | what a failure means, for the people and agents reading results | |
+| `audience=` | `"readers"` or `"maintainers"` | `readers` for an error, `maintainers` for a warning |
+| `run_as=` | `"system"` (authorize gates skipped) or `"caller"` (every gate) | `caller` when the test expects a refusal, `system` otherwise |
+| `givens.<NAME>=` | a given's value for the test | |
+| `fixtures=` | the fixture set to run in | the package's (below) |
+| `fixture_rows=[{ table="<conn>.<table>" rows=[{…}] }]` | rows that replace a fixture table for this test alone | |
+| `now=`, `timezone=` | a frozen clock and zone | the fixture set's |
+| `skip="<why>"`, `xfail="<why>"` | not run; expected to fail | |
+| `tags=["nightly"]` | for `--check-tests-select tag:nightly` | |
+| `limit=` | failing rows shown on a fixture failure | `10` |
+
+A test's name is stable, for overrides and history: `orders.order_id.unique`
+on a field, `orders.recency` on a source, `orders.negative_totals` for a
+`use=` test, the query's name for a named query, and `regions_by_role[no_role]`
+for a case. Two tests with one name are `test-invalid`.
+
+### Named queries: unit and access tests
+
+```malloy
+// A golden file, written by --check-tests-update as a .new file for review.
+#(test) expect.file="tests/expected/revenue_by_region.csv"
+query: revenue_by_region is orders -> by_region + { order_by: region_code }
+
+// Access tests: one query, a case per caller.
+#|(test) run_as="caller"
+  cases=[
+    { id="emea_analyst" givens.ROLE="analyst" givens.REGIONS=["emea"] expect.rows=[{ region_code="emea" }] },
+    { id="no_role" givens.REGIONS=["emea"] expect.refused="denied_lock" }
+  ]
+|#
+query: regions_by_role is governed_orders -> { group_by: region_code }
+
+// A frozen clock.
+#(test) now="2026-03-01T09:00:00Z" timezone="Europe/Berlin" expect.rows=[{ orders_last_week=5 }]
+query: recent_orders is orders -> {
+  where: ordered_at ? now - 7 days to now
+  aggregate: orders_last_week is count()
+}
+```
+
+How rows compare:
+
+- An expectation names the columns it checks. A result column it does not
+  name is not compared.
+- Strings, integers, dates and timestamps compare exactly. Other numbers
+  compare within `tolerance.abs=` or `tolerance.rel=`, and within a relative
+  `1e-9` by default. Null equals null.
+- Rows are a multiset unless the query writes its own `order_by:`.
+- A difference is key-aligned on the query's dimensions: each missing and
+  extra row, and for a matched row only the cells that differ.
+
+A refusal is named as the [access record](access-record.md) names it:
+`denied_lock` (an `#(authorize)` lock), `denied_filter` or `refused_surface`.
+A test that writes `#(secure)` givens must run as a caller.
+
+### Fields and sources: data-quality tests
+
+```malloy
+#|(test) recency.field="loaded_at" recency.max_age="24h"
+  description="Orders load hourly; older data means today's figures are incomplete"
+|#
+#(test) unique=["order_id"]
+#(test) use="negative_totals"
+source: orders is shop.table('orders') extend {
+  #(test) accepted_values=["amer", "emea", "apac"] severity="warn"
+  #(test) not_null
+  dimension: region_code is lower(region)
+
+  #(test) relationships="customers.customer_id"
+  dimension: customer_ref is customer_id
+
+  #(test) range.min=0
+  measure: revenue is order_total.sum()
+
+  view: negative_totals is { where: order_total < 0; select: order_id, order_total }
+}
+```
+
+These run on real data by default. Write `on="both"` to run them on fixtures
+in CI too.
+
+## Fixtures
+
+```
+tests/
+  fixtures/
+    small_shop/                 # a fixture set
+      shop.orders.csv           # <connection>.<table>.csv, .parquet or .json
+      shop.analytics.rates.csv  # a schema-qualified table: shop.table('analytics.rates')
+      fixture-set.json          # optional
+  expected/
+    revenue_by_region.csv       # golden files
+orders.test.malloy              # unit and access tests
+```
+
+`fixture-set.json` holds the set's frozen clock and per-table column defaults:
+
+```json
+{
+  "now": "2026-03-01T09:00:00Z",
+  "timezone": "Europe/Berlin",
+  "defaults": {
+    "shop.orders": { "status": "complete", "region": "EMEA" }
+  }
+}
+```
+
+A column a fixture file or a test's `fixture_rows` leaves out takes the
+default, and null when there is none. So
+`fixture_rows=[{ table="shop.orders" rows=[{ order_id=99 order_total=-5 }] }]`
+is one complete order with a negative total.
+
+A test runs in its own `fixtures=` set, else `publisher.json`'s
+`tests.fixtures`, else a set named `default`, else the package's only set.
+Every set is loaded read-only, once per distinct data and clock, so a test
+sees its set as written and never another test's rows.
+
+**The clock.** A test whose query reads Malloy's `now` with no `now=` on it,
+its case or its set is `test-not-run`, naming the fix: an answer that changes
+from day to day is not a test. `now()` or `current_timestamp` written inside a
+`.sql()` source cannot be pinned, and is reported the same way.
+
+**The dialect.** A fixture run writes DuckDB SQL, so a `.sql()` source or a
+warehouse-only function may fail or answer differently there. Run those tests
+with `on="data"`.
+
+**The skip rule.** A load skips every `*.test.malloy` file and the `tests/`
+directory: a broken test never takes a package down, and a fixture never
+shows up in discovery or `search_database_schema`. Only a test run loads test
+files.
+
+## Running
+
+| Flag | Meaning |
+|---|---|
+| `--check --check-tests` | run the tests on the check's load |
+| `--check-tests-on data` | run the `on="data"` tests on the config's real connections |
+| `--check-tests-select <s>` | a name glob (`orders.*`), `tag:<t>`, `path:<file>` or `source:<s>`; repeatable |
+| `--check-tests-seed <n>` | replay a shuffled order |
+| `--check-tests-update` | write each differing or missing golden as `<file>.new`; refused under `CI` |
+| `--check-tests-junit <path>` | also write JUnit XML |
+| `--check-tests-json <path>` | also write the result records |
+
+Tests run in a shuffled order, and every run prints its seed: a test that
+passes only after another one is an order dependence, and it is a bug.
+
+Exit codes are check mode's: `0` when the check and every `error` test pass,
+`1` when any does not, `2` when the run could not start. An `error` test fails
+the run when it fails or is not run; any test fails it when it is invalid, or
+passes while marked `xfail`. A `warn` test that fails is printed and counted,
+and never fails the run.
+
+**Output.** stdout carries one line per test that did not pass, in check
+mode's format, so editors and CI link it to the note that declares the test:
+
+```
+models/orders.malloy:35:3: error: test orders.region_code.not_null failed: 1 row where region_code is null (test-failed) [shop/tested-shop]
+    row: order_id=7 region=null region_code=null …
+    reproduce: run: `orders` -> { where: `region_code` = null; select: *; limit: 10 }
+    affects: orders.by_region (view)
+```
+
+`affects` lists the fields, views and named queries that read what failed,
+from Malloy's own field references. stderr carries the tree of every test,
+then `PUBLISHER_TESTS ok|failed key=value …` and check mode's own summary line.
+Under GitHub Actions each failure is also an annotation on the note.
+
+**On data, no row values.** A data run prints counts and the Malloy that
+reproduces the failure, never a row: CI logs are not where customer data goes.
+Result records never carry rows on either mode.
+
+**Overrides.** A deployment changes a shared package's levels without editing
+the model, by test name, in `publisher.json`:
+
+```json
+{
+  "tests": {
+    "fixtures": "small_shop",
+    "givens": { "SNAPSHOT": "2026-02-28" },
+    "overrides": {
+      "orders.recency": { "severity": "warn" },
+      "orders.order_id.unique": { "max_failures": 10 }
+    }
+  }
+}
+```
+
+`givens` are the default givens of a data run. An override that names no test
+is reported, with the nearest name.
+
+## In CI
+
+```yaml
+- name: Malloy tests
+  run: >
+    npx @malloy-publisher/server@latest --check --check-tests
+    --config ci/publisher.config.json
+    --check-tests-junit reports/malloy.xml
+```
+
+No secrets are needed for the fixture run, even when the config's connections
+read them: no connection is opened.
+
+## Result records
+
+`--check-tests-json` writes one record per test, the shape the planned results
+read (`test-results`) will serve:
+
+```json
+{
+  "name": "orders.region_code.not_null",
+  "subject": "orders.region_code",
+  "kind": "not_null",
+  "status": "failed",
+  "code": "test-failed",
+  "severity": "error",
+  "failures": 1,
+  "maxFailures": 0,
+  "description": null,
+  "audience": "readers",
+  "runAs": "system",
+  "affects": ["orders.by_region (view)"],
+  "runId": "…"
+}
+```
+
+## Codes
+
+| Code | When |
+|---|---|
+| `test-invalid` | a note placed where it cannot test, a key at the wrong placement, two expectations, a bare `skip`, a duplicate name. Fails the load on a model file, and the run on a test file |
+| `test-unknown-key` | a key the route does not read, with the nearest one |
+| `test-unparseable` | a note that does not parse; for `cases=`, a reminder that list elements need commas |
+| `test-failed` | more failing rows than `max_failures`, or rows that differ from the expectation |
+| `test-not-run` | refused, timed out, did not compile, or read an unpinned clock |
+| `test-skipped`, `test-xfailed` | not run; failed as expected |
+| `test-xpassed` | passed while marked `xfail`: remove the marker. Fails the run |
+| `test-not-applicable` | the object is outside the package's published set |
+| `test-golden-orphan`, `test-golden-pending` | a golden no test names; an unreviewed `.new` under CI |
+| `test-override-unmatched` | a `publisher.json` override that names no test |
+| `fixture-*` | a fixture file or `fixture-set.json` that cannot be read |
+
+A misspelled route (`#(tests)`) fails the load: a test that silently checks
+nothing reads as a pass.
+
+## What is built, and what is not
+
+Built (the design's T1 and T1b, and the core of T2's data run): the route and
+its load checks, the skip rule, fixture sets with defaults, inline rows and a
+frozen clock, every unit, field, source, custom and access test, `cases=`,
+tolerance, strict `xfail`, golden files with review and orphan checks, the
+shuffled order and seed, key-aligned diffs, JUnit, the result records, data
+runs, `publisher.json` overrides and givens, and `affects`.
+
+Not built yet: the `test-runs` REST resource and MCP `run_tests`, results on
+`/status` and `get_context`, the build gate (T2b), declared shapes (T3),
+contracts and coverage (T4), changed-only selection and `--warehouse` (T6),
+reconciliation (T7), generated fixtures and property tests (T8), and inline
+rewrite of `expect.rows` by `--check-tests-update`. A `#(test)` note above
+`primary_key:`, which Malloy drops, is caught by a fixture run as
+`test-invalid`, not yet by the load.
