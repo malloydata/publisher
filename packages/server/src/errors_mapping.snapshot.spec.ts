@@ -42,6 +42,7 @@ import {
    StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
+   BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
    internalErrorToHttpError,
@@ -499,6 +500,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ServerConfigurationError("credentials path is a directory"),
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
+   [
+      "BuiltinEnvironmentError",
+      () => new BuiltinEnvironmentError("logs", "deleting it"),
+   ],
    [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),

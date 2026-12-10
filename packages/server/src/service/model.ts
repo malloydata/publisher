@@ -1172,6 +1172,7 @@ export class Model {
          | AnnotationFinding[]
          | undefined;
       model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
+      model.physicalReads = data.physicalTableReads;
       return model;
    }
 
@@ -1434,7 +1435,7 @@ export class Model {
       return this.authorSql;
    }
 
-   /** {@link physicalTableReads}'s memo; a model's IR never changes. */
+   /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */
    private physicalReads: PhysicalTableRead[] | undefined;
 
    /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */

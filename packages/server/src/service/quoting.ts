@@ -93,12 +93,40 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
 }
 
 /**
+ * The statement separator `@malloydata/db-duckdb` splits raw SQL on before it
+ * runs any of it (its DuckDB dialect's `hackSplitComment`). The connector
+ * splits with `String.prototype.split` on this exact, case-sensitive text,
+ * wherever it appears: inside a comment or a string literal too. So DuckDB's
+ * parser reads the text after it as part of a comment, while the connector
+ * runs it as a statement of its own.
+ */
+export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
+
+/**
  * A SQL string literal as DuckDB and Postgres read one (standard strings):
  * single quotes around `value`, an embedded single quote doubled. Not for
  * BigQuery or MySQL, whose strings take backslash escapes.
  */
 export function sqlStringLiteral(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * `value` as a DuckDB string expression that survives the connector's split
+ * on {@link DUCKDB_STATEMENT_SEPARATOR}: a {@link sqlStringLiteral}, or, when
+ * the text holds the separator, two literals joined with `||` and
+ * parenthesized, which read back the same. NUL is dropped: a DuckDB VARCHAR
+ * cannot hold it. Only where DuckDB takes an expression, so not as a struct
+ * key or a constant argument; there, refuse text holding the separator.
+ */
+export function duckdbStringExpression(value: string): string {
+   const literal = sqlStringLiteral(value.replaceAll("\u0000", ""));
+   if (!literal.includes(DUCKDB_STATEMENT_SEPARATOR)) return literal;
+   // Each separator is cut after its first character. Matches do not
+   // overlap and the separator cannot overlap itself, so no separator is
+   // left, however many dashes precede one.
+   const cut = `${DUCKDB_STATEMENT_SEPARATOR[0]}' || '${DUCKDB_STATEMENT_SEPARATOR.slice(1)}`;
+   return `(${literal.replaceAll(DUCKDB_STATEMENT_SEPARATOR, cut)})`;
 }
 
 /**

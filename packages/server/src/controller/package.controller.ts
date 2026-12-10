@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
    type ReloadTrigger,
@@ -14,7 +15,6 @@ import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
    BadRequestError,
-   FrozenConfigError,
    internalErrorToHttpError,
    DryRunCapacityError,
    PackageAdmissionRefusedError,
@@ -548,9 +548,11 @@ export class PackageController {
       environmentName: string,
       body: ApiPackage,
    ): Promise<ApiPackage> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "publishing a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -624,9 +626,11 @@ export class PackageController {
    }
 
    async addPackage(environmentName: string, body: ApiPackage) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -757,9 +761,11 @@ export class PackageController {
    }
 
    public async deletePackage(environmentName: string, packageName: string) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a package",
+      );
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -797,9 +803,11 @@ export class PackageController {
       // Deprecated, and kept working for callers that predate versions: count
       // every request, whatever it answers.
       recordDeprecatedUsage("package_patch");
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a package",
+      );
       // Before any field applies: a versioned package's description would
       // otherwise be written ahead of the refused bind.
       if (body.manifestLocation) {
