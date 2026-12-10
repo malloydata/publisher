@@ -1418,10 +1418,10 @@ export class MaterializationService {
             }
          }
 
-         const derived = await this.deriveRunInstructions(
+         const derived = await this.withUntouchedCarried(
             run,
             target,
-            incremental,
+            await this.deriveRunInstructions(run, target, incremental),
          );
          const { instructions } = derived;
          await this.claimRunTables(run, target, instructions, state);
@@ -1745,7 +1745,6 @@ export class MaterializationService {
       let carried: Record<string, ManifestEntry>;
       let derivedRefused: Record<string, RefusedSource> = {};
       let clearedTiers: ReadonlyMap<string, EligibilityTier> | undefined;
-      let untouched: Record<string, ManifestEntry> | undefined;
       if (orchestrated) {
          // An extract's instructions build in the extract lane
          // (extractOrders).
@@ -1785,9 +1784,7 @@ export class MaterializationService {
             id,
             reader,
          );
-         // A run of named sources writes a whole manifest all the same:
-         // what it does not touch is carried forward from this one.
-         if (opts.sourceNames?.length) untouched = priorEntries;
+
          // Each incremental source's newest entry, over the bound
          // manifest's: a run of some sources binds a manifest naming only
          // those, while an extension's last read and its parent's last
@@ -1909,7 +1906,6 @@ export class MaterializationService {
             );
          }
       }
-      const extracts = await this.extractOrders(run, target);
       return {
          instructions,
          carried,
@@ -1917,18 +1913,38 @@ export class MaterializationService {
          cleared: clearedTiers,
          renamed,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
-         extracts,
-         ...(untouched
-            ? {
-                 untouched: untouchedEntries(
-                    untouched,
-                    carried,
-                    instructions,
-                    extracts,
-                    target,
-                 ),
-              }
-            : {}),
+         extracts: await this.extractOrders(run, target),
+      };
+   }
+
+   /**
+    * `derived`, with what a standalone run of named sources leaves untouched
+    * (`RunInstructions.untouched`): it writes a whole manifest all the same,
+    * so every entry of the most recent one it neither builds nor carries is
+    * carried forward as it is. Any other run is returned as it is.
+    */
+   private async withUntouchedCarried(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+   ): Promise<RunInstructions> {
+      const { id, packageName, opts, orchestrated } = run;
+      if (orchestrated || !opts.sourceNames?.length) return derived;
+      const prior = await this.committer.mostRecentEntries(
+         target.environmentId,
+         packageName,
+         id,
+         target.reader,
+      );
+      return {
+         ...derived,
+         untouched: untouchedEntries(
+            prior,
+            derived.carried,
+            derived.instructions,
+            derived.extracts,
+            target,
+         ),
       };
    }
 
