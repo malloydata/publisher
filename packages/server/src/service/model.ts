@@ -502,8 +502,13 @@ export class Model {
    private sourceChainCache:
       | {
            modelDef: ModelDef | undefined;
-           /** The declaration lookup the cross-file chains were read with. */
+           /**
+            * The context the cross-file chains were read with: the package
+            * directory and both lookups the walk takes.
+            */
+           packagePath: string | undefined;
            declarationOf: ((sourceID: string) => unknown) | undefined;
+           declaringModelOf: ((sourceID: string) => unknown) | undefined;
            chains: ReadonlyMap<string, readonly string[]>;
         }
       | undefined;
@@ -3898,12 +3903,16 @@ export class Model {
     */
    private sourceChains(): ReadonlyMap<string, readonly string[]> {
       const modelDef = this.modelDef;
+      const packagePath = this.servedCopyContext?.[0];
       const declarationOf = this.servedCopyContext?.[3];
+      const declaringModelOf = this.servedCopyContext?.[4];
       const cached = this.sourceChainCache;
       if (
          cached &&
          cached.modelDef === modelDef &&
-         cached.declarationOf === declarationOf
+         cached.packagePath === packagePath &&
+         cached.declarationOf === declarationOf &&
+         cached.declaringModelOf === declaringModelOf
       ) {
          return cached.chains;
       }
@@ -3920,7 +3929,13 @@ export class Model {
          );
          chains.set(chain[0], [...chain, ...across]);
       }
-      this.sourceChainCache = { modelDef, declarationOf, chains };
+      this.sourceChainCache = {
+         modelDef,
+         packagePath,
+         declarationOf,
+         declaringModelOf,
+         chains,
+      };
       return chains;
    }
 
