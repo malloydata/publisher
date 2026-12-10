@@ -161,7 +161,8 @@ ANSWER_DENIED = ("mcp__publisher__compile_model",
                  "mcp__publisher__list_packages",
                  "mcp__publisher__list_reports",
                  "mcp__publisher__show_report",
-                 "mcp__publisher__report_api")
+                 "mcp__publisher__report_api",
+                 "mcp__publisher__run_tests")
 
 # Every tool this server exposes, so the two lists above can be checked to
 # PARTITION it rather than merely not overlap. That is the answer to the one
@@ -175,7 +176,7 @@ PUBLISHER_MCP_TOOLS = ("compile_model", "execute_query", "get_context",
                        "get_skill", "get_skill_set", "get_status",
                        "get_workflow", "list_packages", "list_reports",
                        "reload_package",
-                       "report_api", "search_database_schema",
+                       "report_api", "run_tests", "search_database_schema",
                        "search_malloy_docs", "show_report")
 # The platform target: a hosted MCP server exposing the same two operations
 # under its own names. The CLI addresses a tool as `mcp__<server>__<tool>`, so
