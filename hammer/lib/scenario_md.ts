@@ -34,7 +34,7 @@
 //                                        package's own tree as its location (the author-in-the-loop
 //                                        publish gate); `refused` asserts a 4xx
 //   ## Bind [<pkg>] [(empty|clear|bad|lost|from=<publisher>)]  -> orchestrator manifestLocation PATCH;
-//                                        `bad` asserts the PATCH is refused (400 MANIFEST_NOT_FOUND)
+//                                        `bad` asserts the PATCH is refused (400 MANIFEST_UNAVAILABLE)
 //                                        and applied nothing; `lost` deletes the bound manifest file
 //   ## Binding [<pkg>]                   + `status: <manifestBindingStatus>` -> the package's /status entry
 //   ## Query <label> [(again|refused)]   + ```malloy (or reuse last) + Expect: GFM table
@@ -126,10 +126,9 @@ interface ManifestEntrySpec {
 /**
  * How a source that reads a persisted upstream computed its rows, as a scenario
  * states it and as the entry's `upstreamReuse` reports it: `reused` = read from
- * the upstream's stored table, `recomputed` = the upstream was recomputed from
- * its definition and inlined into this build.
+ * the upstream's stored table, the one value a build writes.
  */
-type UpstreamReuse = "reused" | "recomputed";
+type UpstreamReuse = "reused";
 
 // Server-facing steps carry an optional `env` (from `(env=…)`), selecting which
 // environment the step runs against; it defaults to PRIMARY_ENV. A publisher
@@ -142,7 +141,7 @@ type Step =
         env: string;
         pkg: string;
         bindings: { source: string; conn: string }[];
-        /** `expect upstreams: src -> reused|recomputed`, against the build's manifest. */
+        /** `expect upstreams: src -> reused`, against the build's manifest. */
         upstreams: { source: string; mode: UpstreamReuse }[];
         forceRefresh: boolean;
         reseed: boolean;
@@ -164,7 +163,7 @@ type Step =
            name: string;
            failed: boolean;
            /**
-            * `(reused)` / `(recomputed)`: how a source that reads a persisted
+            * `(reused)`: how a source that reads a persisted
             * upstream computed its rows, asserted against its entry's
             * `upstreamReuse`.
             */
@@ -794,6 +793,15 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                         `a part-way failure, or drop \`(failed)\` to assert the whole run fails.`,
                   );
                }
+               // A successful run records no prose to cite, so `cites:` there
+               // would assert nothing and let the step pass regardless.
+               const cites = firstKey(sec.body, "cites");
+               if (!refused && cites !== undefined) {
+                  throw new Error(
+                     `${sec.header}: \`cites:\` reads a refusal; a build that succeeds ` +
+                        `records no reason to cite. Add \`refused\` or drop \`cites:\`.`,
+                  );
+               }
                steps.push({
                   kind: "orchestratedBuild",
                   pub,
@@ -802,7 +810,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   refused,
                   sources,
                   references,
-                  cites: firstKey(sec.body, "cites"),
+                  cites,
                   excludes: firstKey(sec.body, "excludes"),
                });
             } else {
@@ -1544,11 +1552,9 @@ function requireExpectTable(body: string[], header: string): Table {
  * `entries` carrying the physical name it was headed for, and a check reading only
  * that name cannot tell the two apart.
  *
- * Per-source `reused` / `recomputed` — how a source that reads a persisted
- * upstream computed its rows, asserted against its entry's `upstreamReuse`.
- * Opt-in, because most sources read no persisted upstream and carry no such
- * field; a chained scenario states which path it expects, since both paths leave
- * a correct table and the rows alone cannot tell them apart.
+ * Per-source `reused` — a source that reads a persisted upstream read its
+ * table, asserted against its entry's `upstreamReuse`. Opt-in, because most
+ * sources read no persisted upstream and carry no such field.
  */
 function parseOrchestratedBody(body: string[]): {
    sources: {
@@ -1583,13 +1589,8 @@ function parseOrchestratedBody(body: string[]): {
          let upstreams: UpstreamReuse | undefined;
          for (const a of attrs) {
             if (a === "failed") failed = true;
-            else if (a === "reused" || a === "recomputed") {
-               if (upstreams)
-                  throw new Error(
-                     `## Build (orchestrated): "${a}" and "${upstreams}" on one source on "${line}"`,
-                  );
-               upstreams = a;
-            } else
+            else if (a === "reused") upstreams = a;
+            else
                throw new Error(
                   `## Build (orchestrated): unknown attribute "${a}" on "${line}"`,
                );
@@ -1675,7 +1676,7 @@ function parseBindings(body: string[]): { source: string; conn: string }[] {
 }
 
 /**
- * `expect upstreams: <source> -> reused|recomputed` lines: how a source that
+ * `expect upstreams: <source> -> reused` lines: how a source that
  * reads a persisted upstream computed its rows, asserted against the build's
  * manifest entry for it.
  */
@@ -1687,9 +1688,9 @@ function parseUpstreams(
       const m = raw.match(/expect\s+upstreams\s*:\s*(\S+)\s*->\s*(\S+)\s*$/i);
       if (!m) continue;
       const mode = m[2].toLowerCase();
-      if (mode !== "reused" && mode !== "recomputed")
+      if (mode !== "reused")
          throw new Error(
-            `expect upstreams: unknown mode "${m[2]}" (reused | recomputed) on "${raw.trim()}"`,
+            `expect upstreams: unknown mode "${m[2]}" (reused) on "${raw.trim()}"`,
          );
       out.push({ source: m[1], mode });
    }
@@ -2325,7 +2326,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      bindings.some(
                         (x) =>
                            x.name === b.source &&
-                           x.state === "built" &&
+                           x.state === "bound" &&
                            x.destination === b.conn,
                      );
                   let bindings: Binding[] = [];
@@ -2435,35 +2436,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                         {
                            physicalTableName?: string;
                            upstreamReuse?: string;
-                           upstreamRecomputeReason?: string;
                         }
                      >;
                      failures?: Record<string, { reason?: string }>;
                   } | null;
                   const entries = manifest?.entries ?? {};
-                  // On a build that succeeded, `cites:` reads the reasons the
-                  // build recorded for recomputing a persisted upstream rather
-                  // than reading its table — the one prose a successful run
-                  // carries.
-                  if (step.cites) {
-                     // The sources the scenario marked `(recomputed)`, when it
-                     // marked any; otherwise every entry.
-                     const marked = [...reuseEids.entries()]
-                        .filter(([, mode]) => mode === "recomputed")
-                        .map(([eid]) => eid);
-                     const reasons = (
-                        marked.length
-                           ? marked.map((eid) => entries[eid])
-                           : Object.values(entries)
-                     )
-                        .map((e) => e?.upstreamRecomputeReason ?? "")
-                        .join("\n");
-                     assert.includes(
-                        `recompute reason cites "${step.cites}"`,
-                        reasons.toLowerCase(),
-                        step.cites.toLowerCase(),
-                     );
-                  }
                   // A part-way failure still commits a manifest, and a failed
                   // source is MIRRORED into `entries` carrying the physical name
                   // it was headed for — a table that does not exist. The
@@ -2493,8 +2470,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      if (reuse) {
                         // Asserted positively against the declared value, never
                         // by absence: an entry with no `upstreamReuse` is a
-                        // source that read no persisted upstream, and "nothing"
-                        // must not read as "recomputed".
+                        // source that read no persisted upstream.
                         assert.eq(
                            `built ${s.physicalTableName}: upstreams ${reuse}`,
                            entries[s.sourceEntityId]?.upstreamReuse ??
@@ -2574,18 +2550,16 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "buildRefusals": {
                const rest = await serverFor(step.pub, step.env);
-               const pkg = (await rest.getPackage(step.pkg)) as {
-                  buildPlan?: {
-                     refusedSources?: Record<
-                        string,
-                        {
-                           name?: string;
-                           tier?: string;
-                           reason?: string;
-                           origin?: string;
-                        }
-                     >;
-                  };
+               const plan = (await rest.getBuildPlan(step.pkg)) as {
+                  refusedSources?: Record<
+                     string,
+                     {
+                        name?: string;
+                        tier?: string;
+                        reason?: string;
+                        origin?: string;
+                     }
+                  >;
                };
                // The plan's second collection: sources compiled, EXAMINED and
                // refused, distinct from a source the plan never contained at all
@@ -2593,9 +2567,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                // host-binding-of-unplanned-source). An empty Expect table asserts
                // exactly that nothing was refused, which is the only way to pin
                // the absence side positively.
-               const refused = Object.values(
-                  pkg.buildPlan?.refusedSources ?? {},
-               );
+               const refused = Object.values(plan.refusedSources ?? {});
                // One row per DISTINCT source name, sorted both sides so the
                // comparison is order-independent — plan iteration order is not a
                // contract. `tier`, `reason` and `origin` are opt-in columns, the
@@ -2634,19 +2606,17 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "buildTargets": {
                const rest = await serverFor(step.pub, step.env);
-               const pkg = (await rest.getPackage(step.pkg)) as {
-                  buildPlan?: {
-                     sources?: Record<
-                        string,
-                        {
-                           name?: string;
-                           sourceEntityId?: string;
-                           annotationFields?: { name?: string };
-                        }
-                     >;
-                  };
+               const plan = (await rest.getBuildPlan(step.pkg)) as {
+                  sources?: Record<
+                     string,
+                     {
+                        name?: string;
+                        sourceEntityId?: string;
+                        annotationFields?: { name?: string };
+                     }
+                  >;
                };
-               const sources = Object.values(pkg.buildPlan?.sources ?? {});
+               const sources = Object.values(plan.sources ?? {});
                // One row per DISTINCT source name: `source | writes` (the resolved
                // `name=`, else the source name). Sorted both sides so the
                // comparison is order-independent — build iteration order is not a
@@ -2974,7 +2944,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   await rest.clearManifest(step.pkg);
                } else if (step.variant === "bad") {
                   // PATCH an unreachable manifestLocation (a file:// URI that does
-                  // not exist). The PATCH is refused with 400 MANIFEST_NOT_FOUND
+                  // not exist). The PATCH is refused with 400 MANIFEST_UNAVAILABLE
                   // and applies nothing: the package keeps its manifestLocation and
                   // binding, and serves what it served. (A publish naming such a
                   // manifest still answers 200 with bind_failed, and a load degrades
@@ -2988,7 +2958,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   assert.eq(
                      `${label}: refusal reason`,
                      res.body.reason,
-                     "MANIFEST_NOT_FOUND",
+                     "MANIFEST_UNAVAILABLE",
                   );
                   const after = await bindingState(rest, step.pkg);
                   assert.eq(
@@ -3384,10 +3354,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                const res =
                   step.action === "latest"
                      ? await rest.setLatestVersion(step.pkg, step.version)
-                     : await rest.setArchiveStatus(
+                     : await rest.setArchived(
                           step.pkg,
                           step.version,
-                          step.action,
+                          step.action === "archive",
                        );
                const label = `${step.action} ${step.pkg}@${step.version}`;
                if (step.refused) {
@@ -3445,7 +3415,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   versions.map((v) => ({
                      version: v.id,
                      latest: v.latest,
-                     archived: v.archiveStatus === "archive",
+                     archived: v.archived,
                      loaded: loaded.has(v.id),
                   })),
                );

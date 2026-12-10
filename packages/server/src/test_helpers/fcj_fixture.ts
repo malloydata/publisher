@@ -282,7 +282,7 @@ export const FCJ_IMPORTS: Record<
 
 type ModelStandIn = {
    getSourceInfos: () => Array<{ name?: string }>;
-   getQueries: () => never[];
+   getQueries: () => unknown[];
    getModelDef: () => unknown;
 };
 

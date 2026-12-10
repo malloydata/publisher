@@ -281,7 +281,7 @@ def versions(rows: list[dict[str, Any]],
         out.append({
             "version": v,
             "latest": s.get("latest"),
-            "archived": s.get("archiveStatus") == "archive" if s else None,
+            "archived": s.get("archived") is True if s else None,
             "run": best["run"] if best else None,
             "path": best["path"] if best else None,
             "full": best.get("full") if best else None,

@@ -9,11 +9,12 @@
  *
  * A reading is per table, keyed by connection and the table path as the
  * model writes it ({@link upstreamTableKey}): its columns with their native
- * types (`NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`), or why it holds none: the
- * dialect gives the table no catalog to read (`no_catalog`), or the read
- * failed and no earlier reading of the table is known (`read_failed`). Both
- * are stable values: the same table read the same way folds the same text,
- * so a failure never moves an address back and forth between loads.
+ * types (`NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`), or why it holds none
+ * ({@link UnreadReason}): what the catalog holds (`not_found`, `ambiguous`,
+ * `unparseable`), or a failed read with no earlier reading of the table
+ * known. Each folds a fixed text: the same table read the same way folds the
+ * same text, so a failure never moves an address back and forth between
+ * loads.
  *
  * A source whose tables cannot be known (`reads` omitted: an `.sql()`
  * source, a raw SQL expression, an unresolved reference in its lineage)
@@ -24,6 +25,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { isFailedRead, type UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
 export type UpstreamTableSchema = components["schemas"]["UpstreamTableSchema"];
@@ -42,17 +44,17 @@ export type UpstreamSchemaReading =
    | {
         /**
          * Why there are no columns. Permanent, folded into the address as a
-         * stable value: `no_catalog` (the dialect gives the table no catalog
+         * stable value: `unparseable` (the dialect gives the table no catalog
          * to read), `not_found` (the catalog holds no such table: a BigQuery
          * wildcard table, a table not created yet), `ambiguous` (an unqualified
-         * name the catalog holds in more than one schema). Transient, so the
-         * plan refuses each source that reads it until a read succeeds:
-         * `read_failed` (the catalog query or the connection failed, or timed
-         * out).
+         * name the catalog holds in more than one schema). A failed read
+         * ({@link isFailedRead}: the connection, the catalog query or its
+         * time bound failed, or the table was not read) is transient, so the
+         * plan refuses each source that reads it until a read succeeds.
          */
-        unread: "no_catalog" | "not_found" | "ambiguous" | "read_failed";
+        unread: UnreadReason;
         /**
-         * With `read_failed`: the catalog read's error, its credentials and
+         * With a failed read: the catalog read's error, its credentials and
          * storage URLs redacted, for the plan's refusal to name. Never folded
          * into an address.
          */
@@ -282,7 +284,7 @@ export function upstreamSchemaFold(
          table.connectionName,
          table.table,
          "unread" in reading
-            ? reading.unread
+            ? foldedUnread(reading.unread)
             : reading.columns
                  .filter((c) => namesColumn(sql, c.name))
                  .map((c) => [c.name, canonicalType(c.nativeType)])
@@ -290,6 +292,16 @@ export function upstreamSchemaFold(
       ]);
    }
    return parts.length === 0 ? undefined : JSON.stringify(parts);
+}
+
+/**
+ * The text an unread table folds into an address. Fixed: a change moves the
+ * address of every source that reads such a table. Every failed read folds
+ * one text, whatever failed.
+ */
+function foldedUnread(reason: UnreadReason): string {
+   if (isFailedRead(reason)) return "read_failed";
+   return reason === "unparseable" ? "no_catalog" : reason;
 }
 
 /**

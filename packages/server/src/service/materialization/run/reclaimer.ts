@@ -490,7 +490,7 @@ async function dropStorageTable(
       logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
-      recordDropTables("failure", "extract", occasion);
+      recordDropTables("failed", "extract", occasion);
       logger.warn("Failed to drop a table in a storage destination", {
          ...context,
          // The drop attaches read-write, so a failure can echo the catalog
@@ -675,7 +675,7 @@ async function dropDatabaseTable(
          );
          return "unquotable";
       }
-      recordDropTables("failure", "database", occasion);
+      recordDropTables("failed", "database", occasion);
       logger.warn("Failed to drop materialized table on delete", {
          runId: materializationId,
          physicalTableName,
@@ -1983,7 +1983,7 @@ export class Reclaimer {
          // The table alone: what the answer reports on.
          await DATABASE.drop(tier, { physicalTableName });
       } catch (err) {
-         recordDropTables("failure", "database", "caller");
+         recordDropTables("failed", "database", "caller");
          logger.warn(
             "Failed to drop a materialized table at a caller's request",
             {
@@ -2019,7 +2019,7 @@ export class Reclaimer {
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {
-                  recordDropTables("failure", "database", "caller");
+                  recordDropTables("failed", "database", "caller");
                   logger.warn(
                      "Dropped a table at a caller's request, but not a build's leftover copy of it",
                      {
@@ -2726,8 +2726,7 @@ export class Reclaimer {
                         packageName,
                         versionId,
                      );
-                     if (row !== null && row.archiveStatus !== "archive")
-                        return;
+                     if (row !== null && !row.archived) return;
                      await this.reclaimOwnedRuns(
                         environment,
                         environmentName,
@@ -3003,7 +3002,7 @@ export class Reclaimer {
                );
                const archived = new Set(
                   rows
-                     .filter((row) => row.archiveStatus === "archive")
+                     .filter((row) => row.archived)
                      .map((row) => `${row.packageName}@${row.versionId}`),
                );
                // Each version with its own auto-runs still recorded, once:

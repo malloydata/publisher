@@ -7,6 +7,7 @@
  * code (./pages.ts).
  */
 
+import type { RetrievalReason } from "../model/types";
 import type { SourceCard } from "./response";
 
 /** How long a complete result is held for its later pages. */
@@ -26,10 +27,10 @@ export interface HeldResult {
     */
    retrieval: "semantic" | "lexical";
    /**
-    * Why a `lexical` result had no embedding, as a server code:
-    * `credential-withheld`, `vectors-rebuilding` or `vectors-rebuild-failed`.
+    * Why a `lexical` result had no embedding: `credential-withheld`,
+    * `vectors-rebuilding` or `vectors-rebuild-failed`.
     */
-   retrieval_reason?: string;
+   retrieval_reason?: RetrievalReason;
    /**
     * The judge that ranked this result, as `provider/model`; `off` when none
     * ran; `failed` when every ranking call failed. Decided when the search

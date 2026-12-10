@@ -25,7 +25,7 @@
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
-import type { RefusedReason } from "../domain/types";
+import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
@@ -69,6 +69,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
    routeDeletesKey,
+   routeGroup,
 } from "../../annotation_reader";
 import {
    declares,
@@ -1380,7 +1381,7 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = tag.tag(...path);
+      const group = routeGroup(tag, ...path);
       if (!group) continue;
       const problem = freshnessValueProblem(group);
       if (problem === undefined) continue;
@@ -1733,7 +1734,7 @@ function addOwnFreshnessFindings(
 ): void {
    const tag = ownAtTag(annotations);
    if (!tag) return;
-   const group = tag.tag("freshness");
+   const group = routeGroup(tag, "freshness");
    const problem = group ? freshnessValueProblem(group) : undefined;
    if (problem !== undefined) {
       addAnnotationFinding(parts, {
@@ -3423,7 +3424,7 @@ const ANSWERED_FROM_EXTRACT =
 
 /**
  * The compiled plan less every source a table of whose `reads` has no
- * reading (`unread: "read_failed"`: its catalog read failed, after the
+ * reading (an `unread` failed read, {@link isFailedRead}: its catalog read failed, after the
  * reader's retries, and this process holds no earlier reading of it), each
  * refused alone as `upstream_unread` under its mechanism's `*-not-built`
  * warning naming the table. Its content address would fold an unknown
@@ -3433,7 +3434,7 @@ const ANSWERED_FROM_EXTRACT =
  * at its address. A table that is an extract's address is never read, since
  * no build writes it (a reader reads the extract's bound generation): a
  * source over it is never built, and is answered from the extract it reads.
- * A reading of what the catalog holds (`no_catalog`, `not_found`,
+ * A reading of what the catalog holds (`unparseable`, `not_found`,
  * `ambiguous`) is a stable fold and refuses nothing.
  */
 function upstreamUnread(
@@ -3447,7 +3448,7 @@ function upstreamUnread(
       const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
          const reading = readings[upstreamTableKey(t)];
          return reading !== undefined && "unread" in reading
-            ? reading.unread === "read_failed"
+            ? isFailedRead(reading.unread)
             : false;
       });
       if (unread.length === 0) continue;
@@ -3658,9 +3659,8 @@ const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
 
 /**
  * The plan with each refusal record's `origin`, the mechanism that declared
- * it, read off the plan and never off a name: a rollup's record (`tier`
- * `preaggregate`), a persisted view's or query's generated build source, the
- * planned table's kind, and, for a declaration refused before it was
+ * it, read off the plan and never off a name: a persisted view's or query's
+ * generated build source, the planned table's kind, and, for a declaration refused before it was
  * planned, the mechanism its `*-not-built` warning names.
  */
 function withRefusalOrigins(
@@ -3670,9 +3670,7 @@ function withRefusalOrigins(
 ): BuildPlan | null {
    const refused = plan?.refusedSources;
    if (!plan || !refused || Object.keys(refused).length === 0) return plan;
-   const originOf = (sourceID: string, tier: string): TableOrigin => {
-      // How a record before this release said rollup.
-      if (tier === "preaggregate") return "rollup";
+   const originOf = (sourceID: string): TableOrigin => {
       if (isPersistedResultSourceID(sourceID)) {
          return originOfTable("view", sourceID);
       }
@@ -3689,7 +3687,7 @@ function withRefusalOrigins(
       refusedSources: Object.fromEntries(
          Object.entries(refused).map(([sourceID, r]) => [
             sourceID,
-            { ...r, origin: originOf(sourceID, r.tier) },
+            { ...r, origin: originOf(sourceID) },
          ]),
       ),
    };

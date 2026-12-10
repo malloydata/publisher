@@ -4,7 +4,7 @@
 // R-13: a load's read of its upstream tables' native column types. A table
 // read once keeps its reading until an explicit refresh; a failed read keeps
 // the last reading, so a transient failure never moves an address; a table
-// never read reads `read_failed`, stable until a read succeeds.
+// never read reads what failed (`catalog_query_failed`, …), stable until a read succeeds.
 
 import { openTempDuckDB } from "../../../test_helpers/temp_storage";
 import type { Connection } from "@malloydata/malloy";
@@ -99,7 +99,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
    });
 
-   it("reads a failed read as `read_failed`, never its last reading, for a caller that asks", async () => {
+   it("reads a failed read as failed (`catalog_query_failed`), never its last reading, for a caller that asks", async () => {
       const failing = { on: false };
       const connection = flaky(failing);
       await read(["t_flaky"], connection, true);
@@ -111,7 +111,9 @@ describe("R-13: reading the upstream tables' column types", () => {
          timeoutMs: 5_000,
          keepLastOnFailure: false,
       });
-      expect(during[key("t_flaky")]).toMatchObject({ unread: "read_failed" });
+      expect(during[key("t_flaky")]).toMatchObject({
+         unread: "catalog_query_failed",
+      });
       // The last reading is still there for a caller that keeps it.
       expect(
          (await read(["t_flaky"], connection, true))[key("t_flaky")],
@@ -121,12 +123,12 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
    });
 
-   it("reads a table never read as `read_failed` while its read fails, then its columns", async () => {
+   it("reads a table never read as failed while its read fails, then its columns", async () => {
       const failing = { on: true };
       const connection = flaky(failing);
       expect(
          (await read(["t_cold"], connection, false))[key("t_cold")],
-      ).toMatchObject({ unread: "read_failed" });
+      ).toMatchObject({ unread: "catalog_query_failed" });
       // Not kept: the next load tries again.
       failing.on = false;
       expect(
@@ -173,7 +175,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
    });
 
-   it("reads a table whose connection does not resolve as `read_failed`", async () => {
+   it("reads a table whose connection does not resolve as `connection_failed`", async () => {
       const readings = await readUpstreamSchemas({
          tables: [{ connectionName: "gone", table: "t" }],
          connection: async () => {
@@ -183,7 +185,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       });
       expect(
          readings[upstreamTableKey({ connectionName: "gone", table: "t" })],
-      ).toMatchObject({ unread: "read_failed" });
+      ).toMatchObject({ unread: "connection_failed" });
    });
 
    it("F-61: keeps a failed connection's error, its credentials and storage URLs redacted", async () => {
@@ -316,13 +318,13 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
       expect(reading).toEqual({ unread: "ambiguous" });
    });
 
-   it("still reads a failed catalog query as read_failed, after retrying", async () => {
+   it("still reads a failed catalog query as catalog_query_failed, after retrying", async () => {
       const { reading, calls } = await readingOf(
          "standardsql",
          "proj.ds.events",
          new Error("catalog unavailable"),
       );
-      expect(reading).toMatchObject({ unread: "read_failed" });
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
       expect(calls).toBeGreaterThan(1);
    });
 });
@@ -375,7 +377,7 @@ describe("R-13: the read's one budget", () => {
       expect(calls).toBe(2);
       expect(
          readings[upstreamTableKey({ connectionName: "w", table: "p.ds.t" })],
-      ).toMatchObject({ unread: "read_failed" });
+      ).toMatchObject({ unread: "timed_out" });
       // Bounded by the one budget, retries included (with slack for a loaded runner).
       expect(Date.now() - started).toBeLessThan(4_000);
    });

@@ -23,7 +23,8 @@
  *    the table rather than rebuilding it again.
  *  - A view that reads a measure the joined source declares does not compile
  *    over the re-root (the join carries only the stored dimensions): it is
- *    built from its definition and labelled `recomputed`, never `reused`.
+ *    refused at plan as `upstream_table_unusable`, never built from its
+ *    definition.
  *
  * DuckDB, and Postgres when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */

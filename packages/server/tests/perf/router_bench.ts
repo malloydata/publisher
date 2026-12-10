@@ -146,11 +146,11 @@ function served(
    servedFrom: string | null,
    servedBy: string | undefined,
 ): boolean {
-   if (path === "live") return servedFrom !== "storage";
+   if (path === "live") return servedFrom !== "database";
    // With `--rollup`, only `cheap` is the rollup's to answer.
    if (ROLLUP && (servedBy === "rollup") !== (name === "cheap")) return false;
-   // A miss must be a clean compile miss, not a storage run that fell back.
-   return name === "miss" ? servedFrom === null : servedFrom === "storage";
+   // A miss must be a clean compile miss, not a stored run that fell back.
+   return name === "miss" ? servedFrom === null : servedFrom === "database";
 }
 
 async function main() {
