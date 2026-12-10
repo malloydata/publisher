@@ -5313,5 +5313,45 @@ class SetAuditBeginTest(Base):
         [row] = self.audit_rows()
         self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
 
+
+class RefusalMessageTest(unittest.TestCase):
+    """A confirm replay's refusal names what happened to each query: a 403
+    INHERITED_FILTER_UNVERIFIED is Publisher refusing the table (fix: an
+    import), not a wrong answer (fix: take the table out)."""
+
+    DENIED = ('HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": a where: it '
+              'inherits from a source it is built from could not be verified here (the source that declares '
+              'it could not be found from this model; reason: unresolved_declaration)."}')
+
+    def run_dir(self, rows):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return d
+
+    def test_inherited_filter_403_says_import_not_remove(self):
+        run = self.run_dir([{"qid": "tile", "error": self.DENIED}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["tile"]})
+        self.assertIn("INHERITED_FILTER_UNVERIFIED (tile)", msg)
+        self.assertIn("import", msg)
+        self.assertNotIn("wrong answer", msg)
+
+    def test_changed_rows_is_a_wrong_answer(self):
+        run = self.run_dir([{"qid": "tile", "error": None}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "rows_changed": ["tile"]})
+        self.assertIn("wrong answer", msg)
+        self.assertNotIn("INHERITED_FILTER_UNVERIFIED", msg)
+
+    def test_other_failure_is_named_for_reading(self):
+        run = self.run_dir([{"qid": "a", "error": "HTTP 500: boom"}, {"qid": "b", "error": self.DENIED}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["a", "b"]})
+        self.assertIn("1 failed (a)", msg)
+        self.assertIn("INHERITED_FILTER_UNVERIFIED (b)", msg)
+
+    def test_a_gate_denial_is_not_mistaken_for_it(self):
+        self.assertFalse(record.inherited_filter_refused('HTTP 403: {"reason":"ACCESS_DENIED"}'))
+        self.assertTrue(record.inherited_filter_refused(self.DENIED))
+
+
 if __name__ == "__main__":
     unittest.main()

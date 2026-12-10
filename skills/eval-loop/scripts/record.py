@@ -3274,16 +3274,59 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = ev
         if ev == "answers_changed":
-            changed = [*(cmp_.get("rows_changed") or []), *(cmp_.get("broke") or [])]
-            print(f"# candidate {cid} is refused: its confirm replay changed the answer of {len(changed)} "
-                  f"quer{'y' if len(changed) == 1 else 'ies'} ({', '.join(changed[:8])}). Take its annotations "
-                  f"out and publish again; a faster wrong answer is never kept.", file=sys.stderr)
+            print(refusal_message(cid, run, cmp_), file=sys.stderr)
         elif cmp_.get("data_moved"):
             print(f"# {len(cmp_['data_moved'])} queries returned other rows because their source's data moved "
                   f"since the baseline: undecided, not refused. Replay the baseline and the candidate at the "
                   f"same time, right after a refresh, to settle them.", file=sys.stderr)
     st.save()
     return rc
+
+
+def inherited_filter_refused(error: str | None) -> bool:
+    """A query Publisher refused because it could not find where a `where:`
+    the source inherits is declared: a 403 INHERITED_FILTER_UNVERIFIED, most
+    often `unresolved_declaration` (the query's model file does not import the
+    base's file). The table is not wrong; the model needs an import."""
+    e = error or ""
+    return "403" in e and ("INHERITED_FILTER_UNVERIFIED" in e or "unresolved_declaration" in e
+                           or "could not be verified here" in e)
+
+
+def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
+    """Why a confirm replay refused the candidate, split by what happened to
+    each query: rows that changed (a wrong answer), and queries that failed,
+    each failure named by its cause when the cause is a known Publisher
+    refusal rather than the edit."""
+    changed = list(cmp_.get("rows_changed") or [])
+    broke = list(cmp_.get("broke") or [])
+    errors: dict[str, str] = {}
+    try:
+        for line in (run / "results.jsonl").read_text().splitlines():
+            r = json.loads(line)
+            if r.get("qid") in broke:
+                errors[r["qid"]] = r.get("error") or ""
+    except (OSError, ValueError):
+        pass
+    unverified = [q for q in broke if inherited_filter_refused(errors.get(q))]
+    other = [q for q in broke if q not in unverified]
+    n = len(changed) + len(broke)
+    parts = [f"# candidate {cid} is refused: {n} quer{'y' if n == 1 else 'ies'} in its confirm replay did "
+             f"not return the baseline's rows."]
+    if changed:
+        parts.append(f"# {len(changed)} returned other rows ({', '.join(changed[:8])}): a wrong answer. Find the "
+                     f"table that answered each (its path in results.jsonl) and take that annotation out; a "
+                     f"faster wrong answer is never kept.")
+    if unverified:
+        parts.append(f"# {len(unverified)} failed with 403 INHERITED_FILTER_UNVERIFIED ({', '.join(unverified[:8])}): "
+                     f"Publisher refused the table, which is not wrong. The source inherits a where: from a base "
+                     f"whose file the queried model does not import. Add a bare import of that file "
+                     f"(the server log's declaringFile) to the model path the workload queries, open a new "
+                     f"candidate with the same tables, build, and confirm again (improve-latency.md, step 4).")
+    if other:
+        parts.append(f"# {len(other)} failed ({', '.join(other[:8])}): read each error in results.jsonl before "
+                     f"deciding whether the edit or Publisher owns it.")
+    return "\n".join(parts)
 
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:

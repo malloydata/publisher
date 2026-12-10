@@ -89,7 +89,15 @@ effect is measured by a confirm replay over the built tables.
       alone is refreshed by the host's scheduler; a package-level
       `materialization.schedule` cannot be combined with sources that declare
       freshness. Never write `storage=`: it is retired, and a host refuses
-      a version that adds it. An option that stores a table where `serving`
+      a version that adds it. **Before a `#(rollup)`, follow the source's
+      `where:`.** When the source, or a source it is built from, inherits a
+      `where:` from a base declared in another file, add a bare `import` of
+      that file to the target's model path (set.json `targetModelPath`,
+      usually `index.malloy`) in the same edit, unexported. Without it,
+      Publisher refuses every query routed to the rollup (403
+      `INHERITED_FILTER_UNVERIFIED`), and no dry run shows it: the
+      `malloy-materialization` skill's Gotchas. The import is the one edit
+      here that is not an annotation. An option that stores a table where `serving`
       does not allow is rejected: `R reject --reason serving_rule`. Never add,
       split or restructure a source; if only a shape change would help (an
       extract of a source written on a table), say so in the reply as a
@@ -161,7 +169,12 @@ effect is measured by a confirm replay over the built tables.
         the base replayed on the same server right after: check out the base,
         `R measure`, and compare the two replays.
       - `answers_changed`: name each query and its error or changed rows,
-        and whether the edit or Publisher owns it. `confirmed`: write up the
+        and whether the edit or Publisher owns it. A query that failed is
+        not a wrong answer: read its error first. A 403 with `reason:
+        INHERITED_FILTER_UNVERIFIED` is Publisher refusing the table, not the
+        table changing a row. Add the import step 4 names, open a new
+        candidate with the same tables (`R candidate --option fastest`),
+        build, and confirm again. Do not drop the tables for it. `confirmed`: write up the
         measured numbers beside the forecast, and set the simulator's read
         speeds from them (`../reference/latency-concepts.md`).
       Then go to 4.
