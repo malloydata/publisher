@@ -225,6 +225,7 @@ import {
    formatExtractFindings,
    unboundExtractMessage,
    rerootMarker,
+   generatedExport,
    scanExtracts,
    type ExtractDeclaration,
    type ExtractFinding,
@@ -5443,7 +5444,10 @@ export class ExtractBinder {
                );
             }
             // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
-            return { ...d.reroot, text: ` query: ${name} is ${stage.text}` };
+            return {
+               ...d.reroot,
+               text: ` query: ${name} is ${stage.text}${generatedExport(d.generatedQuery!, !!d.exportList)}`,
+            };
          }
          const at = fileText.length;
          const appended = copyStage(table, outputs, marker, orderBy, Infinity);
@@ -5451,7 +5455,7 @@ export class ExtractBinder {
             start: at,
             end: at,
             // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
-            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${appended.text}\n`,
+            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${appended.text}${generatedExport(d.generatedQuery!, !!d.exportList)}\n`,
          };
       }
       const breaks = newlines(fileText.slice(d.reroot.start, d.reroot.end));

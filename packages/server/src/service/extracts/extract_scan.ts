@@ -294,6 +294,12 @@ export interface ExtractDeclaration {
     * a name a caller may use.
     */
    generatedQuery?: string;
+   /**
+    * Its file's `export { … }` statement, when it has one: the generated
+    * query is exported beside its definition, so a file that imports this
+    * one whole, where its calls are re-rooted, still sees it.
+    */
+   exportList?: true;
 }
 
 /** One finding an extract's describe found of its origin, with its fixes. */
@@ -677,6 +683,8 @@ interface FileStatements {
    modelGateTexts: string[];
    /** Each import: its resolved URL, and its selected names (local -> remote), if selective. */
    imports: { url: string; select?: Map<string, string> }[];
+   /** Whether it has an `export { … }` statement: then a whole import sees only the names it lists. */
+   exportList: boolean;
 }
 
 /** The leftmost name of a source or query expression, and how it goes on. */
@@ -780,7 +788,9 @@ function statementsOf(file: ParsedFile): FileStatements {
    const imports: FileStatements["imports"] = [];
    const flags: string[] = [];
    const modelNotes: { text: string; line: number }[] = [];
+   let exportList = false;
    for (const statement of callList(file.root, "malloyStatement")) {
+      if (call<ParseNode>(statement, "exportStatement")) exportList = true;
       for (const note of callList(
          call(statement, "docAnnotations"),
          "docAnnotation",
@@ -895,6 +905,7 @@ function statementsOf(file: ParsedFile): FileStatements {
       file,
       definitions,
       imports,
+      exportList,
       flags,
       ...(modelWindow !== undefined ? { modelWindow } : {}),
       modelGates: gateRoutesOf(file, [], modelNotes),
@@ -2182,6 +2193,18 @@ export function isGeneratedExtractName(name: string | undefined): boolean {
  * extract per `<connection>.<name>` (extract-target-duplicate), and both
  * are identifiers (extract-into-invalid).
  */
+/**
+ * The statement that exports a view target's generated query `name`, to
+ * follow its definition on the same line, when its file has an
+ * `export { … }` statement: a whole import of such a file sees only the
+ * names it lists, and a call there is re-rooted on `name`. Empty when the
+ * file has none, where every definition is exported and an export
+ * statement would hide the rest.
+ */
+export function generatedExport(name: string, exportList: boolean): string {
+   return exportList ? ` export { ${identifier(name)} }` : "";
+}
+
 function generatedQueryName(declared: {
    connection: string;
    target: string;
@@ -2280,6 +2303,8 @@ function rerootOf(
    declared: { connection: string; target: string },
    /** A view target's source. */
    source?: Definition,
+   /** Whether the file has an `export { … }` statement. */
+   exportList = false,
 ): Pick<ExtractDeclaration, "reroot"> {
    // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
    const table = `${declared.connection}.table('${declared.target}')`;
@@ -2292,7 +2317,7 @@ function rerootOf(
          reroot: {
             start: at,
             end: at,
-            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: *; ${rerootMarker(declared)} }`,
+            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: *; ${rerootMarker(declared)} }${generatedExport(generatedQueryName(declared), exportList)}`,
          },
       };
    }
@@ -2717,10 +2742,18 @@ function declarationsOf(
                ? { callerDependent: callerDependentMessage(q, callerDependent) }
                : {}),
             at: { url: file.file.url, line },
-            ...rerootOf(file.file, def, target, declared, sourceOf(def)),
+            ...rerootOf(
+               file.file,
+               def,
+               target,
+               declared,
+               sourceOf(def),
+               file.exportList,
+            ),
             ...(target.kind === "view"
                ? {
                     generatedQuery: generatedQueryName(declared),
+                    ...(file.exportList ? { exportList: true as const } : {}),
                     ...(sourceOf(def)?.nameAt
                        ? {
                             sourceAt: {

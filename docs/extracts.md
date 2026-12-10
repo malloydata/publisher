@@ -232,7 +232,10 @@ refinement that does not compile against it. Three limits, none of which changes
   always fit, unless its own file calls it at the head of a definition (`query: r is s -> v`). When
   the notes left out would
   carry a class, the load fails instead with `extract-notes-no-room` ([Findings](#findings)), since
-  an output read without its class is unclassified. Spread the query over the lines the finding names.
+  an output read without its class is unclassified. Spread the query over the lines the finding names,
+  or, for a view target, move the call to a file that imports the view's file whole. That holds when
+  the view's file has an `export { … }` list too: the generated query a call there is re-rooted on is
+  exported beside it, so the list need not name it.
 - A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
   truncated in that zone, and reading it back truncates in UTC.
 - A retired `storage=` declaration's copy carries no notes (its `storage-rewritten` warning names

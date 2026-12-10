@@ -1786,6 +1786,81 @@ query: r is obs_views -> by_st
             "[extract-notes-no-room] obs_views.by_st's copy cannot carry its outputs' classes: its file calls it at the head of a definition (one that starts obs_views -> by_st), where the copy has one line and each note needs a line of its own. Make that call from a file that imports c.malloy whole.",
          );
       });
+
+      it("loads the call moved as extract-notes-no-room directs when the view's file has an export list", async () => {
+         // The diagnostic's move: the call goes to a file that imports
+         // c.malloy whole. c.malloy's export list does not name the
+         // generated queries the calls are rewritten to: by_st's, added
+         // past the file's end, and by_state's, which c.malloy calls too,
+         // after its source's statement.
+         await origin.runSQL(
+            "CREATE OR REPLACE TABLE src_obs AS SELECT 'US-NY' AS state, 3::BIGINT AS how_many",
+         );
+         const dir = writePackage("copy_moved_call", {
+            "c.malloy": `${OBS}
+source: obs_views is obs extend {
+  #(extract) into="credible.obs_moved"
+  view: by_st is {
+    group_by:
+      st
+  }
+  #(extract) into="credible.obs_state"
+  view: by_state is { group_by: state }
+}
+query: own is obs_views -> by_state
+export { obs_views }
+`,
+            "r.malloy": `import "c.malloy"
+query: r is obs_views -> by_st
+query: again is obs_views -> by_state
+`,
+         });
+         const binder = mappingBinderFor("copy_moved_call", dir);
+         const files = await binder.rerootedFiles(await binder.scan());
+         const texts = new Map(
+            files.map((f) => [
+               pathToFileURL(path.join(dir, f.modelPath)).toString(),
+               f.source,
+            ]),
+         );
+         const copies = session("copy_moved_call_copies");
+         await copies.runSQL("CREATE TABLE obs_moved AS SELECT 'US-NY' AS st");
+         await copies.runSQL(
+            "CREATE TABLE obs_state AS SELECT 'US-NY' AS state",
+         );
+         try {
+            const runtime = new Runtime({
+               urlReader: {
+                  readURL: async (url) =>
+                     texts.get(url.toString()) ?? fs.readFileSync(url, "utf8"),
+               },
+               connections: {
+                  lookupConnection: async (n) =>
+                     n === "credible" ? copies : origin,
+               },
+            });
+            const model = runtime.loadModel(
+               pathToFileURL(path.join(dir, "r.malloy")),
+            );
+            const prepared = await model
+               .loadQueryByName("r")
+               .getPreparedResult();
+            const again = await model
+               .loadQueryByName("again")
+               .getPreparedResult();
+            expect(again.sql).toContain("obs_state");
+            const st = (
+               prepared.resultExplore.structDef as {
+                  fields: { name: string; annotations?: never }[];
+               }
+            ).fields.find((f) => f.name === "st");
+            expect(
+               new Annotations(st?.annotations).texts().map((t) => t.trim()),
+            ).toContain('#(classification) "geo"');
+         } finally {
+            await copies.close();
+         }
+      });
    });
 
    it("reads a truncation made under a timezone: back as live answers it, set on the query, on its head source or on the target's extension", async () => {
