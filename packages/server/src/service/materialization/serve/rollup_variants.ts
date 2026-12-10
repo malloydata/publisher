@@ -1223,6 +1223,29 @@ export class RollupVariantServe {
       };
    }
 
+   /**
+    * A gate that reads a stored column no read gives live's values (the
+    * bind's, or the read plan's) could not be grafted on the variant: the
+    * query answers live rather than being denied.
+    */
+   private assertGateReadsServed(
+      plan: RollupVariantPlan,
+      query: RollupQuery,
+      table: Parameters<RollupVariantServe["leftOutColumns"]>[1],
+   ): void {
+      if (!query.gates) return;
+      const unread = gateReadsLeftOut(
+         query.gates,
+         this.leftOutColumns(plan, table),
+      );
+      if (unread) {
+         throw new LegDecline(
+            "rollup_missing_field",
+            `the stored rollup cannot answer with live's columns: a gate reads \`${unread}\`, which its table no longer serves`,
+         );
+      }
+   }
+
    private async attemptOne(
       plan: RollupVariantPlan,
       query: RollupQuery,
@@ -1292,21 +1315,7 @@ export class RollupVariantServe {
       if (!table) {
          throw this.noFreshTable(plan, args.pinned);
       }
-      // A gate that reads a stored column no read gives live's values (the
-      // bind's, or the read plan's) could not be grafted on the variant: the
-      // query answers live rather than being denied.
-      if (query.gates) {
-         const unread = gateReadsLeftOut(
-            query.gates,
-            this.leftOutColumns(plan, table),
-         );
-         if (unread) {
-            throw new LegDecline(
-               "rollup_missing_field",
-               `the stored rollup cannot answer with live's columns: a gate reads \`${unread}\`, which its table no longer serves`,
-            );
-         }
-      }
+      this.assertGateReadsServed(plan, query, table);
       const variant = await this.compiledVariant(
          plan,
          {
