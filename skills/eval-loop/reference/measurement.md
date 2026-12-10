@@ -214,7 +214,9 @@ Voided answers are answered again, never written off:
 1. `R measure` asks the harness to answer each voided answer once more, in
    the same run. One out of turns gets double the turn limit. The first
    attempt is kept in the run's `voided/` folder and the answer is marked
-   recovered.
+   recovered. Once run b is measured, `R measure` also answers again any
+   voided answer either run still holds, before you run `R check`: you do
+   not run `R check --recover` yourself for those.
 2. A check whose runs still hold a voided answer is INVALID (test
    `voided`). When that is its only problem, `R check --recover` answers
    each one again in place, then checks the same two runs again. A finished
@@ -224,6 +226,14 @@ Voided answers are answered again, never written off:
    check stays INVALID: find the cause in the harness.
 4. A run with more than half its answers voided is refused. That is a broken
    harness, not a measurement.
+
+**What a run may spend.** `R measure` caps each run at its number of
+questions times the measured cost of one answer (the mean over the set's
+earlier runs, or $0.25 before any), times 1.5, and at least $2. A flag
+after `--` (`R measure -- --max-cost-usd 30`) still sets it by hand. When
+`R begin` or `eval.py optimize` set a budget for the whole run, `R measure`
+refuses a run whose estimate would pass what is left, and says to end the
+run as stopped, `budget_reached`.
 
 `R check --recover` reads nothing in the set. The harness scores each answer
 it gives again, a holdout answer included, the same way it scored the first.

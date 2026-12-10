@@ -99,9 +99,17 @@ candidates tried the same targets, prefer the best net, all else equal:
 
 `R decide` answers **more runs needed**, naming what to rerun on each model:
 a target short of tries, and a question that passed before and failed with
-the candidate. Each round reruns them 3 times with `R measure --rerun`, then
-`R decide` again. After 2 rounds it decides on what is there: a score that
-rose with too few target tries is **inconclusive**, not a rejection.
+the candidate. Each round reruns them 3 times on each model, then decides again.
+After 2 rounds it decides on what is there: a score that rose with too few
+target tries is **inconclusive**, not a rejection.
+
+`R decide` runs the reruns itself when it can serve each model: with
+`[optimize] serve` in `eval.toml` (a command; `{side}` is `candidate` or
+`baseline`), or with `[model] repo`, where it records the model's files when
+the candidate opens and when it is first decided, and writes back the side
+it needs. It checks the run's budget first, then decides. Otherwise it
+prints how many reruns to run, and you serve each model and run `R measure
+--rerun` yourself. `R decide --no-auto` always leaves them to you.
 
 Rerunning is measurement, never the fix (`../workflows/improve-quality.md`, 2.1).
 The test split never decides. A set with no test group, the usual case under about 100
@@ -120,6 +128,12 @@ decided again on the runs it already has:
 the decision read was repaired after the decision. Otherwise it refuses:
 running the same decision again is not a reason. A candidate closed with
 `R reject` was never decided by the rule, so it is not reopened.
+
+You do not have to spot this yourself. After a decision that held or halted
+on a doubted key, `R decide` repairs the key when an agent is set
+(`repair-agent.md`, "When R starts the repair agent itself") and then says
+when the candidate can be decided again. With no candidate open, `R decide`
+and `R show` name each rejected candidate that can be reopened, and why.
 
 The reason and what changed are stored on the candidate's `reopened` event
 and in its notes. Its runs are judged again on any repaired question, under

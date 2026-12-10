@@ -37,6 +37,9 @@ os.environ.pop("R_TRANSCRIPT", None)
 # Every row R writes in these tests names only its table's columns: a
 # misspelt one is refused, not dropped (record.REFUSE_UNKNOWN_COLUMNS).
 os.environ["R_REFUSE_UNKNOWN_COLUMNS"] = "1"
+# The lock stays in each test's out folder, never in the checkout the tests run from.
+os.environ["R_LOCK_PLACES"] = "out"
+os.environ.pop("R_HOLDER", None)
 
 PKG = HERE.parent.parent.parent  # the folder that holds skills/
 TARGET = "ev-registrations-2026"  # the longest target name in this environment

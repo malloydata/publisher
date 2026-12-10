@@ -177,9 +177,12 @@ effect is measured by a confirm replay over the built tables.
    leave the annotations in the editable copy, do not run `R pr`, and put
    the write-up in the reply. A person publishes. Never build on a host or
    through a proxy to one: only a published version builds there.
-5. `R end`.
-6. **The history app:** "Rebuild the app" in `build-history-app.md`
-   says whether this run needs one: with local storage the app is rebuilt
+5. `R end`. It gives back the lock `R begin` took (`improve-quality.md`,
+   "One conductor at a time"); read the run with `R show` rather than its
+   files.
+6. **The history app:** `R publish-recording --package <copy>` builds it
+   in a subprocess, and only after `R end`. "Rebuild the app" in
+   `build-history-app.md` says whether this run needs one: with local storage the app is rebuilt
    once and new rows show without it, and with merged tables an unchanged
    `// Tables read:` line needs none. When it does, rebuild it in its own
    pull request (none for a local copy), and never merge it. Rebuild it even when the run
