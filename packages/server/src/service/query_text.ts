@@ -867,6 +867,31 @@ export function collectIdentifierNames(text: string): Set<string> {
 }
 
 /**
+ * The names that appear in `text` only as the head of a dotted path
+ * (`species.name`): never bare, never after a dot, never alone before one.
+ * Read in the raw and the stripped text, like {@link collectIdentifierNames};
+ * a name must be a path head everywhere in both to be returned.
+ */
+export function namesOnlyAsPathHeads(text: string): Set<string> {
+   const heads = new Set<string>();
+   const other = new Set<string>();
+   for (const view of [text, stripMalloyCommentsAndLiterals(text)]) {
+      const tokens = tokenize(view);
+      for (let i = 0; i < tokens.count; i++) {
+         if (!isName(tokens, i)) continue;
+         const name = textOf(tokens, i);
+         const head =
+            !textIs(tokens, i - 1, ".") &&
+            textIs(tokens, i + 1, ".") &&
+            isName(tokens, i + 2);
+         (head ? heads : other).add(name);
+      }
+   }
+   for (const name of other) heads.delete(name);
+   return heads;
+}
+
+/**
  * One compile problem as a caller can act on it: `line L:C message` when it is
  * located (1-based, the compiler's own columns), the bare message otherwise.
  * Shared so the query 400 and the dashboard-write `Error` body format a problem

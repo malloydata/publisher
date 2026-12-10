@@ -46,6 +46,8 @@ export interface OracleChecks {
       bypassAuthorize: boolean,
       decided: Set<string>,
       includeHiddenFilesAndSources?: boolean,
+      /** A run target already admitted: its declared joins' paths are not re-decided. */
+      admittedRunTarget?: string,
    ): Promise<void>;
    assertLocksOnRequestDeclaredBases(
       entryPoint: string,
@@ -146,6 +148,7 @@ export class OracleGuard {
             bypassAuthorize,
             decided,
             includeHiddenFilesAndSources,
+            earlySource,
          );
       }
       return { earlySource };
@@ -199,6 +202,8 @@ export class OracleGuard {
          givens,
          false,
          decided,
+         false,
+         target,
       );
    }
 }

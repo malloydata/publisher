@@ -757,6 +757,86 @@ source: top_join is duckdb.table('customers') extend {
          });
       }
 
+      // The pre-compile name scan reads text, so before this rule it refused
+      // `base_locked.name` here while `b.name` through joiner_aliased, the same
+      // join under another name, ran.
+      it("allows a field path through a join the admitted run target declares", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         const { compactResult } = await runGated(
+            "rt_locked.malloy",
+            "run: joiner -> { group_by: base_locked.name; aggregate: c; order_by: name }",
+            { DENY: ["y"] },
+         );
+         expect(compactResult).toEqual([
+            { name: "a", c: 1 },
+            { name: "b", c: 1 },
+         ]);
+         const model = await loadModel("rt_locked.malloy");
+         await expect(
+            model.assertAuthorizedForText(
+               "run: joiner -> { group_by: base_locked.name }",
+               { DENY: ["y"] },
+            ),
+         ).resolves.toBeUndefined();
+      });
+
+      // The same join renamed was never refused, since the scan matches names:
+      // the join's name must not decide whether a caller is answered.
+      it("answers the join's name and a rename of it the same", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         for (const givens of [{ DENY: ["y"] }, { DENY: ["x"] }]) {
+            const byName = await runGated(
+               "rt_locked.malloy",
+               "run: joiner -> { group_by: base_locked.name; aggregate: c; order_by: name }",
+               givens,
+            );
+            const renamed = await runGated(
+               "rt_locked.malloy",
+               "run: joiner_aliased -> { group_by: b.name; aggregate: c; order_by: name }",
+               givens,
+            );
+            expect(byName.compactResult).toEqual(renamed.compactResult);
+         }
+      });
+
+      it("still decides the joined name when the text uses it any other way", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         for (const query of [
+            // Bare, in a comment.
+            "run: joiner -> { group_by: base_locked.name; aggregate: c } // base_locked",
+            // A path that does not start at the run target.
+            "run: plain -> { group_by: base_locked.name }",
+         ]) {
+            await expect(
+               runGated("rt_locked.malloy", query, { DENY: ["y"] }),
+            ).rejects.toThrow(
+               new AccessDeniedError('Access denied for source "base_locked".'),
+            );
+         }
+      });
+
+      it("still refuses a run target its own lock refuses, whatever joins it declares", async () => {
+         await writeModel(
+            "rt_gated_joiner.malloy",
+            `${LOCKED_BASE}
+#(authorize) 'analyst' = $ROLE
+source: gated_joiner is duckdb.table('customers') extend {
+  join_one: base_locked on id = base_locked.id
+  measure: c is count()
+}
+`,
+         );
+         await expect(
+            runGated(
+               "rt_gated_joiner.malloy",
+               "run: gated_joiner -> { group_by: base_locked.name }",
+               { ROLE: "viewer", DENY: ["x"] },
+            ),
+         ).rejects.toThrow(
+            new AccessDeniedError('Access denied for source "gated_joiner".'),
+         );
+      });
+
       it("still denies (opaquely) the locked base when it IS the entry point", async () => {
          // The control that keeps the block above meaningful: the gate is real,
          // it just applies where the query enters.

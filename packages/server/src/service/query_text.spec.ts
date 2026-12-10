@@ -11,6 +11,7 @@ import {
    buildJoinBaseMap,
    buildSourceAliasMap,
    collectIdentifierNames,
+   namesOnlyAsPathHeads,
    definitionTextAt,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
@@ -968,6 +969,27 @@ describe("service/query_text", () => {
          expect(collectIdentifierNames("run: `\\locked`").has("locked")).toBe(
             true,
          );
+      });
+   });
+
+   describe("namesOnlyAsPathHeads", () => {
+      const heads = (text: string) => [...namesOnlyAsPathHeads(text)].sort();
+
+      it("returns a name used only to start a path", () => {
+         expect(heads("run: obs -> { group_by: sp.name, sp.`kind` }")).toEqual([
+            "sp",
+         ]);
+      });
+
+      it("leaves out a name used anywhere else as well", () => {
+         // Bare in a string literal, which only the raw text shows.
+         expect(
+            heads("run: obs -> { group_by: sp.name; where: x = 'sp' }"),
+         ).toEqual([]);
+         // After a dot: the path starts at another join.
+         expect(heads("run: obs -> { group_by: a.sp.name }")).toEqual(["a"]);
+         // Bare as the run target.
+         expect(heads("run: sp -> { group_by: sp.name }")).toEqual([]);
       });
    });
 
