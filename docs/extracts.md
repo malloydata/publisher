@@ -194,8 +194,10 @@ table, fail the load (`extract-not-query`). A source built on a name whose root 
 kept the load from compiling is copied from its text and carries that state as its finding, under
 the outcome rule ([Findings](#findings)): an origin that cannot be reached
 (`extract-origin-unreachable`), or one that answers without what the file reads
-(`extract-origin-incompatible`), never fails the load, and refuses that extract alone until it
-answers. Either way, a generation bound at its address keeps serving.
+(`extract-origin-incompatible`), refuses that extract alone until it answers, while its columns
+can still be predicted. When its query cannot compile against its origin (a table it reads is
+missing, say), the load or publish fails instead, as [Findings](#findings) says. Either way, a
+generation bound at its address keeps serving.
 
 Running the target answers from its stored copy, never live; readers may still write
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
@@ -591,7 +593,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   with the origin up). Only a source built on a name, whose shape the compiler alone can tell, is
   undecided. Its bound generation keeps serving, warned, only while its decision digest matches
   (below). With none, that extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`, and
-  the package keeps loading): an origin that cannot be reached is `extract-origin-unreachable`, and
+  the package keeps loading) while its columns can still be predicted; when its query cannot
+  compile against its origin, the load fails ([Findings](#findings)): an origin that cannot be reached is `extract-origin-unreachable`, and
   one that answers without what the file reads (a table it does not hold, a copy the file reads
   through `.table()` not built yet), or refuses the connection for its credentials or
   configuration, is `extract-origin-incompatible`, its message naming the read and the file's
@@ -665,7 +668,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   stage filters resolved the same way; when any of them cannot be resolved, or a notebook in the
   package imports a model (its cells are not read), every column the rewrite would infer exact is
   refused. An origin that cannot be reached, or that answers without what its query reads, is
-  refused alone the same way.
+  refused alone the same way while the extract's columns can still be predicted; when its query
+  cannot compile against its origin, the load fails ([Findings](#findings)).
 - **Origin state, with a generation bound.** When the declaration has a generation bound at its
   current address, in the manifest bound at (re)load or, with no manifest, in this server's own
   run store (a standalone run's generation, read before the compile), a finding of its origin's
@@ -1257,6 +1261,19 @@ hand-written extract and a generated one alike:
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
+**A query that cannot compile against its origin fails the load.** An origin-state finding
+refuses only its extract while the extract's columns can still be predicted: its query compiles,
+so its readers compile against stand-in columns and fail `EXTRACT_REFUSED` when they run. When
+the query cannot compile against its origin (a table it reads is missing, or a column it selects)
+and no generation is bound at its address, there is nothing to predict its columns from, so a
+file that reads its target's columns does not compile: the declaring file of a source target, a
+file that reads `<connection>.table('<name>')`, and any file that imports one of them. The load
+or publish fails with that file's compile error, a 424, and every other extract in the package
+goes unpublished with it. The error names the extract and the read that failed:
+`<target>: extract-origin-incompatible: <origin> could not describe <q>: <the warehouse's error>`,
+as `credible.orders: extract-origin-incompatible: pg could not describe orders: … no_such_table
+…`. Create the table, or fix the query, and publish or reload again.
+
 An extract refused alone by a finding about what its origin holds (every origin-state code but
 `extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan
 entry's `refusal`, so no build runs it until a load no longer finds it. That refusal stays until
@@ -1272,7 +1289,8 @@ connection opened or from an answer of its origin. So an origin that is down sti
 extract its address: a lookup of the connection that fails, a DuckDB connection whose `ATTACH` of
 a remote database fails, or an origin that refuses every read. On any load, a server's first
 after a restart included, and on a running server alike, a generation bound there holds, as
-above; with nothing bound, that extract alone is refused and the load succeeds. A generated
+above; with nothing bound, that extract alone is refused and the load succeeds, while its columns
+can still be predicted (below). A generated
 extract's hold also needs its decision digest to match. Two cases give no address:
 
 - a connection the environment's configuration does not have: `extract-origin-unconfigured`, a
