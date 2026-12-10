@@ -16,6 +16,7 @@
  * owned by the role that owns the catalog and its grants keep applying.
  */
 
+import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { createHash, randomUUID } from "crypto";
@@ -1859,9 +1860,7 @@ export class CatalogAdmin {
       if (
          !(mapped instanceof Error) ||
          mapped instanceof CatalogAdminError ||
-         !/Out of Memory Error|failed to offload|failed to pin block|max_temp_directory_size/.test(
-            mapped.message,
-         )
+         !isDuckDBOutOfMemory(mapped.message)
       ) {
          return null;
       }

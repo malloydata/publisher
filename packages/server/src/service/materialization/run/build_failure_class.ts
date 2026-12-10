@@ -42,6 +42,7 @@ import {
    snowflakeStateInMessage,
 } from "../../../driver_errors";
 import { errMessage } from "../../../utils";
+import { isDuckDBSpillRefusal } from "../../duckdb_spill";
 import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
@@ -92,6 +93,10 @@ const TRANSIENT_MARKERS: readonly string[] = [
    "out of memory error",
    "could not allocate block",
    "failed to pin block",
+   // DuckDB's read-only crypto refusal is deliberately absent: a sandbox's
+   // spill and an encrypted write a connection's setupSQL makes read the
+   // same, and the second fails every attempt. A spill is read from the
+   // connection's own mark instead (isDuckDBSpillRefusal).
    "build cancelled",
    "operation was aborted",
    // Phrases, not bare words, so an identifier such as `timeout_ms` quoted in
@@ -222,6 +227,11 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    // The warehouse's own code for a statement wrong in itself, or for a
    // privilege the connection lacks.
    if (kind === "deterministic") return false;
+
+   // A sandbox that had to spill and could not: the same memory bound as an
+   // out-of-memory error, so retryable on the same terms. Its connection
+   // marks it; the words alone also match a deterministic encrypted write.
+   if (isDuckDBSpillRefusal(err)) return true;
 
    const message = errMessage(err).toLowerCase();
    // A SQLSTATE the warehouse sent decides over the message's wording.
