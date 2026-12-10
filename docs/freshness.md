@@ -27,15 +27,11 @@ rebuild happen (trigger) and how a rebuild is done (mode).
 ## 2. Decided
 
 **Freshness is part of the binding contract.** A binding's contract is its type plus the source's
-freshness constraints. A source answers from its stored table within its bound: fresh within its
-window, marked stale past the window, and refused past the bound (`load-table-expired`). Nothing
-falls back to live while the upstream is broken. Sources:
-
-- [inputs §5](inputs.md#5-serving-and-refusal), "A source is refused only when no binding satisfies
-  its contract";
-- [inputs §9](inputs.md#9-decided-and-open), items 8, 13 and 14;
-- [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives): during a dbt run, a stored table past
-  its window is marked stale rather than answered live, and refused past its bound.
+freshness constraints, and a source with a stored table serves from it under
+[inputs §5](inputs.md#5-serving-and-refusal)'s rule ([inputs §9](inputs.md#9-decided-and-open),
+items 8 and 13; [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) during a dbt run). A
+bound stored table past its bound is refused with `load-table-expired`; an extract keeps its own
+answer, `EXTRACT_EXPIRED` ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)).
 
 What "the bound" is called, and which key sets it on each annotation, is not decided (Decision 1).
 
@@ -70,7 +66,8 @@ documented by the host, not here. This page covers what Publisher reads, plans, 
 ## 4. Proposed: refresh keys
 
 This section brings in a refresh draft the maintainers hold. Every key and rule in it is
-**proposed**, and each is open until the maintainers decide it. It separates three questions that
+**proposed**, and each is open until the maintainers decide it, except rule 7, which the testing
+design decides. It separates three questions that
 today's keys blur:
 
 | Question | Keys |
@@ -110,9 +107,9 @@ already Publisher's [one grammar](materialization.md#freshness-a-window-and-a-fa
    `scope: version`". See Decision 9.
 6. **A rebuild replaces only what is due.** A cron or an event rebuilds the tables it names and what
    depends on them, and reuses the rest.
-7. **A rebuilt table swaps in only if its tests pass.** When an error-severity `#(test)` fails on
-   the new build, the last good table keeps serving and status says why. Depends on the
-   [testing design](testing-design.md).
+7. **A rebuilt table swaps in only if its tests pass** (decided: the
+   [testing design](testing-design.md#decided)'s D8). When an error-severity `#(test)` fails on the
+   new build, the last good table keeps serving and status says why.
 8. **A build that cannot fit its window is a finding**, at build time, with the measured duration.
 10. **Standalone parity.** With the standalone scheduler on, the no-trigger default keeps tables
     inside their windows, as a host does.
