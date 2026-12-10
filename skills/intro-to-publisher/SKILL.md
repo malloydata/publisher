@@ -72,8 +72,11 @@ and each lab's summary, into the board's `summary` too (see "Update the board").
   The person waits through step 2, so tell them in one line when each half is done. Step 3 says
   where those defaults are recorded, and the person can ask to change any of them at any point.
 - **Explain the data before the numbers.** The person does not know FeederWatch. As step 2
-  starts, before you build anything, say what a checklist, a count, a site and a season are, in
-  the words of "What the data is" in `labs.md`, in four or five lines. The app's first page
+  starts, before you build anything, send a short message of its own: what a checklist, a count,
+  a site and a season are, in the words of "What the data is" in `labs.md`, in four or five
+  lines, and that the build takes several minutes. Then build without waiting for a reply, and
+  write the board's `summary` when the model is done and again when the app is. Where the host
+  cannot send a message mid-turn, put the explanation at the top of the step's hand-over. The app's first page
   says the same in a sentence or two, so a reader who did not hear you can read it there.
 - **Say where to look: Publisher's own pages only.** A Console page, named exactly, the board, a
   report, or the data app. Show each on the board (see "Update the board"), and give it in the chat
@@ -192,6 +195,8 @@ full address, so the person can tell it from the board.
 
 ## Step 4: answers that grow the model
 
+- With each answer, say in one sentence what the query read (the source and measures) and how
+  Publisher answered it (live, or from a stored table: `execute_query`'s `servedFrom`).
 - When a question needs something the model lacks and you add a view or measure, say why that
   matters: it lives in the model now, so the next question or person gets it without asking.
 - List the assumptions an answer made (a definition, a threshold, a list typed into the query)
