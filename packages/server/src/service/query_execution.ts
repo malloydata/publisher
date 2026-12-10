@@ -28,6 +28,7 @@ import {
    ServiceUnavailableError,
    storageAccessFailure,
    StoredDataMissingError,
+   QueryResourcesExhaustedError,
 } from "../errors";
 import { isMissingFile } from "../driver_errors";
 import { redactSecrets } from "../redaction";
@@ -323,6 +324,49 @@ function throwingFrameOf(err: Error): string {
    return (err.stack ?? "").split("\n").find((l) => /^\s*at /.test(l)) ?? "";
 }
 
+/**
+ * DuckDB's words when a query needed more memory than it may use: out of
+ * memory, a block it could not offload or pin, the temp directory's cap.
+ */
+const DUCKDB_MEMORY_EXHAUSTED =
+   /Out of Memory Error|failed to offload|failed to pin block|max_temp_directory_size/;
+
+/**
+ * DuckDB's words when it had to spill and could not write the encrypted
+ * temp file: Malloy's `sandboxed` policy forces `temp_file_encryption`, and
+ * a sandbox cannot load the crypto module that writes one.
+ */
+const DUCKDB_SPILL_REFUSED = /read-only crypto module/;
+
+/**
+ * The 503 for a query the database engine could not finish in the memory it
+ * may use, or undefined when `message` is some other failure. The query is
+ * well formed, so this is never the caller's 400.
+ */
+export function resourcesExhaustedOf(
+   message: string,
+   prefix: string,
+   cause: unknown,
+): QueryResourcesExhaustedError | undefined {
+   if (DUCKDB_SPILL_REFUSED.test(message)) {
+      return new QueryResourcesExhaustedError(
+         `${prefix}: this query needed more memory than the server allows, and the database ` +
+            "engine could not spill to disk: a package's sandboxed DuckDB cannot write the " +
+            "encrypted temp file a spill needs. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow " +
+            "the query.",
+         { spillRefused: true, cause },
+      );
+   }
+   if (DUCKDB_MEMORY_EXHAUSTED.test(message)) {
+      return new QueryResourcesExhaustedError(
+         `${prefix}: this query needed more memory than the server allows. Raise ` +
+            "PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+         { cause },
+      );
+   }
+   return undefined;
+}
+
 type ErrorClass = abstract new (...args: never[]) => Error;
 
 interface RunErrorContext {
@@ -422,6 +466,17 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
          driverText: redactSecrets(errorMessage, "operator"),
       });
       throw new StoredDataMissingError(ctx.subject, { cause: err });
+   }
+
+   const exhausted = resourcesExhaustedOf(errorMessage, ctx.failurePrefix, err);
+   if (exhausted) {
+      logger.warn("A query exceeded the database engine's memory", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         spillRefused: exhausted.spillRefused,
+         driverText: redactSecrets(errorMessage, "operator"),
+      });
+      throw exhausted;
    }
 
    ctx.logFailure(errorMessage, err);

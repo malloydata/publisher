@@ -139,6 +139,10 @@ export type ErrorReason =
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
    | "CONNECTION_POOL_EXHAUSTED"
+   // 503 (no Retry-After): the database engine could not finish the query in
+   // the memory it may use, or could not spill to disk (a package sandbox
+   // cannot). The query is fine; the same query fails the same way here.
+   | "QUERY_RESOURCES_EXHAUSTED"
    // 503 (with Retry-After): a package load's schema read found one
    // connection's database itself out of room (sessions, memory or time) or
    // lost its session. The database is shared, so another server meets the
@@ -1312,6 +1316,37 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    constructor(message: string) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+   }
+}
+
+/**
+ * DuckDB could not finish a query within the memory it may use: it ran out of
+ * memory, or it needed to spill to disk and could not. The query is not
+ * malformed, so this is not the caller's 400: 503 with
+ * `reason: QUERY_RESOURCES_EXHAUSTED`. A package sandbox cannot spill at all
+ * today: Malloy's `sandboxed` policy forces `temp_file_encryption`, and the
+ * sandbox's frozen extensions cannot load the crypto module that writes an
+ * encrypted temp file, so any query or build that must spill fails here. The
+ * message is this server's own; DuckDB's text can quote a value and is logged.
+ */
+export class QueryResourcesExhaustedError extends ConnectionError {
+   override get kind(): "query_resources_exhausted" {
+      return "query_resources_exhausted";
+   }
+
+   /** True when DuckDB needed to spill and the sandbox could not write the encrypted temp file. */
+   readonly spillRefused: boolean;
+
+   constructor(
+      message: string,
+      options?: { spillRefused?: boolean; cause?: unknown },
+   ) {
+      super(message, { callerSafe: true });
+      this.name = "QueryResourcesExhaustedError";
+      this.spillRefused = options?.spillRefused ?? false;
+      if (options?.cause !== undefined) {
+         (this as { cause?: unknown }).cause = options.cause;
+      }
    }
 }
 
@@ -2998,6 +3033,7 @@ type ConnectionKind =
    | "connection"
    | "connection_failed"
    | "connection_pool_exhausted"
+   | "query_resources_exhausted"
    | "duckdb_instance_unrecoverable"
    | "connection_setup_crashed"
    | "store_unrecoverable"
@@ -3050,6 +3086,7 @@ interface ErrorByKind {
    connection_failed: ConnectionFailedError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
+   query_resources_exhausted: QueryResourcesExhaustedError;
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError;
    store_unrecoverable: StoreUnrecoverableError;
    result_truncated: ResultTruncatedError;
@@ -3171,6 +3208,7 @@ const ERROR_CLASSES: {
    connection_failed: ConnectionFailedError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
+   query_resources_exhausted: QueryResourcesExhaustedError,
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError,
    store_unrecoverable: StoreUnrecoverableError,
    result_truncated: ResultTruncatedError,
@@ -3815,6 +3853,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
             "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
+         ],
+      },
+   },
+   // The query is fine and the server is the one short of room, so not a
+   // 400. No Retry-After: the same query needs the same memory, so it fails
+   // again here until the limit is raised; another replica may have more.
+   query_resources_exhausted: {
+      ...CONNECTION,
+      status: 503,
+      reason: "QUERY_RESOURCES_EXHAUSTED",
+      log: {
+         summary: "Query exceeded the database engine's memory",
+         level: "warn",
+      },
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+            "Ask the operator to raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query (fewer groups, a tighter filter); retrying unchanged fails the same way.",
          ],
       },
    },
