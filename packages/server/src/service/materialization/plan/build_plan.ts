@@ -38,6 +38,7 @@ import {
 import type {
    BuildTarget,
    Connection as MalloyConnection,
+   DocumentLocation,
    Model as MalloyModel,
    ModelDef,
    ModelMaterializer,
@@ -80,7 +81,7 @@ import {
    tableOwnerOf,
 } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
-import { ownModelNoteObjects } from "../../annotations";
+import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -663,14 +664,12 @@ async function collectGeneratedMaterialize(
    // near-miss scan's finding, at its line with its rewrite
    // (old_key_forms.ts): the plan's own refusal of it would say the same
    // thing again, with neither.
-   const typedMetadata = new Set(
-      modelAnnotationFindings(authorDef)
-         .filter(
-            (f) =>
-               f.code === QUERY_METADATA_INVALID_CODE &&
-               f.route === "materialize",
-         )
-         .map((f) => f.subject),
+   const typedMetadata = sourceIDsNoting(
+      authorDef,
+      modelAnnotationFindings(authorDef).filter(
+         (f) =>
+            f.code === QUERY_METADATA_INVALID_CODE && f.route === "materialize",
+      ),
    );
    addCompanionOutcome(
       parts,
@@ -680,7 +679,8 @@ async function collectGeneratedMaterialize(
                !(
                   "malformed" in r.outcome &&
                   r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
-                  typedMetadata.has(r.sourceName)
+                  r.sourceID !== undefined &&
+                  typedMetadata.has(r.sourceID)
                ),
          )
          .map((r) => materializeRefusalFinding(r, args.modelPath)),
@@ -2125,6 +2125,38 @@ function persistBuildsOf(
       }
       return { connectionName, order, dependsOn };
    });
+}
+
+/**
+ * The sourceID of each source in `authorDef` whose own notes hold one of
+ * `findings`' locations: the source each finding is about, by its ID.
+ */
+function sourceIDsNoting(
+   authorDef: ModelDef,
+   findings: readonly { at?: DocumentLocation }[],
+): Set<string> {
+   const at = findings.flatMap((f) => (f.at ? [f.at] : []));
+   const ids = new Set<string>();
+   if (at.length === 0) return ids;
+   for (const def of Object.values(authorDef.contents ?? {})) {
+      const sourceID = (def as { sourceID?: unknown }).sourceID;
+      if (typeof sourceID !== "string") continue;
+      const notes = ownLevelNotes(
+         (def as { annotations?: Parameters<typeof ownLevelNotes>[0] })
+            .annotations,
+      );
+      const holds = notes.some((note) =>
+         at.some(
+            (a) =>
+               note.at !== undefined &&
+               a.url === note.at.url &&
+               a.range.start.line >= note.at.range.start.line &&
+               a.range.start.line <= note.at.range.end.line,
+         ),
+      );
+      if (holds) ids.add(sourceID);
+   }
+   return ids;
 }
 
 /**
