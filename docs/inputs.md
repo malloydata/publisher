@@ -39,6 +39,7 @@ version reads is its **inputs**, and the read that lists them is `…/inputs` ([
 | --- | --- |
 | **Handle** | the name a read is bound by, per connection: `h` in `conn.virtual('h')`, or the table path `t` in `conn.table('t')` |
 | **Contract** | the fields and types a source requires of its table. **Declared** when the author wrote `::T`; otherwise **inferred** by Publisher at publish and stored in the version ([§2](#2-contracts)). The **binding contract** is the contract plus the freshness constraints of the source that reads it |
+| **Input, output and column contract** | an **input contract** is this page's contract: what a source requires of a table it reads; unqualified, "contract" here means one. An **output contract** is what a build promises of the table it writes. A **column contract** ([materialization](materialization.md#the-column-contract-and-what-a-bind-checks)) is the columns a build recorded for a stored table, which a bind checks: an output contract |
 | **Interface** | a declared contract written as a Malloy `type:`: fields and their Malloy types. A field may carry `#(column) compare=`. It never names a producer, a connection, a table or a refresh policy |
 | **Injection point** | a source that names a handle and its contract: `source: orders is lake.virtual('shop.orders')::OrdersT`. Every `conn.table('t')` is one too, with handle `t` |
 | **Provider** | what supplies a relation for a handle: a test fixture, the package's own `#(ingest)`, `#(dbt)` or `#(extract) into=`, an environment binding, the runtime default, or the refusal provider ([§3](#3-resolution-and-binding)) |
@@ -122,7 +123,7 @@ Malloy type (number kind included: integer, float or bigint) and its **native ty
 (`DECIMAL(18,2)`, `BIGINT`), since Malloy has no decimal kind and no raw type on an ordinary column.
 A column outside the contract can be added, dropped or retyped without effect.
 
-**Two cases are opaque.** A `.sql()` source gets a whole-output contract: its SQL's output columns
+**Two cases are opaque.** A `.sql()` source gets a whole-output input contract: its SQL's output columns
 as of publish. A table read through raw SQL expressions or a `%{}` embed widens to all of its
 columns.
 
@@ -418,7 +419,7 @@ data against the type and fail that build with their own code, so a mismatch nev
 readers can see.
 
 **A build checks its origin first.** Before a build starts, it checks its origin against the
-source's contract. A mismatch fails the build, never the table that is serving.
+source's input contract. A mismatch fails the build, never the table that is serving.
 
 **A fixture has two checks.** `fixture-*` reports a fixture file checked against its type on its
 own, when it is captured or edited and by the static check. Once a test run loads with it, its
@@ -572,7 +573,7 @@ extract-bound connection, and the load pool's schema handler). A probe on Malloy
 - no `##! experimental.virtual_source` line is needed.
 
 A declared `table('t')::T` compiles against `T`. The same connection answers
-`fetchSchemaForSQLStruct` for a `.sql()` source from its whole-output contract. For a handle bound
+`fetchSchemaForSQLStruct` for a `.sql()` source from its whole-output input contract. For a handle bound
 to a target other than its own path, it answers with the bound target's path, so the compiled SQL
 reads the target, and the rebind recompiles the version
 ([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). **Probed and confirmed on Malloy
@@ -689,7 +690,7 @@ Decided:
 10. **An inferred contract covers what the version depends on:** referenced columns, gate columns
     (each gate compiled as a synthetic `where:`), exported columns after `accept:` and `except:`
     (only `index.malloy`'s exports in a curated package) and columns builds read. A `.sql()` source
-    gets a whole-output contract; a table read through raw SQL expressions or a `%{}` embed widens
+    gets a whole-output input contract; a table read through raw SQL expressions or a `%{}` embed widens
     to all its columns. It changes only on republish, and per draft checkpoint.
 11. **The runtime owns every binding,** one record per `{version, handle}` with its provider,
     target, reason and time, read by `…/inputs`. The runtime default is recorded with reason
@@ -823,7 +824,7 @@ sized yet.
 | # | What changes | Depends on | Size |
 | --- | --- | --- | --- |
 | I1 | **The governance fix:** a handle case in `relationReads` | — | S |
-| I2 | **Column reads** from `expandedFieldUsage`; the exported surface after `accept:` and `except:`; gates compiled as a synthetic `where:`; opaque reads widen; `.sql()` whole-output contracts | I1 | M |
+| I2 | **Column reads** from `expandedFieldUsage`; the exported surface after `accept:` and `except:`; gates compiled as a synthetic `where:`; opaque reads widen; `.sql()` whole-output input contracts | I1 | M |
 | I3 | **Inferred contracts:** captured at publish and per draft checkpoint, with native types; `contracts.malloy` and the machine form; `inferredContracts` on publish and the dry run; `inputs` on the publish answer | I2 | M |
 | I4 | **The contract-backed connection:** `fetchSchemaForTables` and `fetchSchemaForSQLStruct` from the stored contract on every load of a served version; a handle bound elsewhere answered with the target's path (probed and confirmed on Malloy 0.0.442; Publisher validates the answered path, [§9](#9-decided-and-open) item 22) | I3 | M |
 | I5 | **Model info** through the contract-backed connection | I4 | S |
