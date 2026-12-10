@@ -75,7 +75,7 @@ async function planOver(connection: DuckDBConnection) {
       outcome.refusedRollups,
       outcome.materializePlans,
       outcome.refusalNotices,
-      compiled.persistedViews,
+      { persistedViews: compiled.persistedViews ?? {} },
    );
    return { outcome, warnings };
 }

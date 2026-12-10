@@ -38,6 +38,7 @@ import {
 import type {
    BuildTarget,
    Connection as MalloyConnection,
+   DocumentLocation,
    Model as MalloyModel,
    ModelDef,
    ModelMaterializer,
@@ -57,6 +58,7 @@ import {
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
 import { modelAnnotationFindings } from "../../model_annotation_findings";
+import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
@@ -66,6 +68,8 @@ import {
    MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_QUERY_INVALID_CODE,
    MATERIALIZE_QUERY_INVALID_CODE,
+   MATERIALIZE_QUERY_NOT_BUILT_CODE,
+   MATERIALIZE_VIEW_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
@@ -79,7 +83,7 @@ import {
    tableOwnerOf,
 } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
-import { ownModelNoteObjects } from "../../annotations";
+import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -117,6 +121,7 @@ import {
    type MaterializePlan,
    type OverStoredBase,
    type PersistedQueryPlan,
+   type PersistedViewPlan,
    type PersistSourceGateClassification,
    type PersistSourceGateOutcome,
    type TablePlan,
@@ -144,6 +149,10 @@ import {
    PERSIST_VIEW_NOT_BUILT,
    persistedQueryReadsGivenRefusal,
    persistedQueryRefusalFinding,
+   persistedQueryRefusalSourceID,
+   persistedResultNotBuiltCode,
+   type PersistedQueryRefusal,
+   type PersistedViewRefusal,
    persistedViewReadsGivenRefusal,
    persistedViewRefusalFinding,
    persistedViewRefusalSourceID,
@@ -153,6 +162,7 @@ import {
    declaredPersistQueries,
    persistQueryInvalidFindings,
    persistQueryKeyFindings,
+   persistQueryNotBuiltFinding,
    type DeclaredPersistQuery,
 } from "./persisted_query";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
@@ -263,6 +273,7 @@ import {
    type EligibilityRefusals,
    type ModelGateLines,
    type PackagePlan,
+   type PersistedQueryName,
    type PersistedViewName,
    type RefusalNotices,
    type RefusedRollup,
@@ -482,6 +493,8 @@ export interface BuildPlanParts {
    modelGateLines: ModelGateLines;
    /** See {@link CompiledBuildPlan.persistedViews}. */
    persistedViews: Record<string, PersistedViewName>;
+   /** See {@link CompiledBuildPlan.persistedQueries}. */
+   persistedQueries: Record<string, PersistedQueryName>;
    /** See {@link CompiledBuildPlan.omittedSources}. */
    omittedSources: Omission[];
    /** See {@link CompiledBuildPlan.accessReads}: every model's, merged. */
@@ -497,6 +510,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       annotationFindings: [],
       modelGateLines: noModelGateLines(),
       persistedViews: {},
+      persistedQueries: {},
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
@@ -523,6 +537,7 @@ export function mergeBuildPlanParts(
    into.modelGateLines.nearMiss.push(...from.modelGateLines.nearMiss);
    into.modelGateLines.nameProblems.push(...from.modelGateLines.nameProblems);
    Object.assign(into.persistedViews, from.persistedViews);
+   Object.assign(into.persistedQueries, from.persistedQueries);
    into.accessReads = [
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
@@ -658,9 +673,27 @@ async function collectGeneratedMaterialize(
          // never run.
          probe: args.materializer,
       });
+   // A `query_metadata` value that is not a string fails the load as the
+   // near-miss scan's finding, at its line with its rewrite
+   // (old_key_forms.ts): the plan's own refusal of it would say the same
+   // thing again, with neither.
+   const typedMetadata = sourceIDsNoting(
+      authorDef,
+      typedQueryMetadataFindings(authorDef),
+   );
    addCompanionOutcome(
       parts,
-      refused.map((r) => materializeRefusalFinding(r, args.modelPath)),
+      refused
+         .filter(
+            (r) =>
+               !(
+                  "malformed" in r.outcome &&
+                  r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
+                  r.sourceID !== undefined &&
+                  typedMetadata.has(r.sourceID)
+               ),
+         )
+         .map((r) => materializeRefusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );
@@ -1004,50 +1037,22 @@ function rollupOverDefinition(
 }
 
 /**
- * The `#@ persist` views a model declares:
- * one generated build source per view, planned only in the model that
- * declares the view's source, so a view is listed once however many models
- * import it. Each keeps its compiled `sourceID`
- * (`<source>__<view>__view@<declaring model>.persist-view.malloy`) and is
- * reported under the declaring model's path. Its gate is its source's,
- * classified on the author's model, where the source's givens are declared.
- *
- * A view whose build reads a given is left out with a warning: its table
- * would hold one caller's result, served to every caller.
+ * Each persisted view's author names and each persisted query's name, with
+ * the spelling each was declared with, by its record's sourceID (refused
+ * ones included), so a warning carries the code of the spelling its author
+ * wrote.
  */
-async function collectGeneratedPersistedViews(
+function recordPersistedResultNames(
    parts: BuildPlanParts,
-   args: {
-      modelPath: string;
-      packagePath: string;
-      getRuntime: SynthesizedRuntimeFactory;
-      malloyModel: MalloyModel;
-      materializer: ModelMaterializer;
-      /** The model's `#(materialize)` companion, when it compiled one. */
-      materialized?: MaterializedBases;
-   },
-): Promise<void> {
-   const authorDef: ModelDef = modelDefOf(args.malloyModel);
-   const { generated, refused, refusedQueries, omitted, failure } =
-      await tryCompilePersistedViewCompanion({
-         ...(args.materialized ? { materialized: args.materialized } : {}),
-         packagePath: args.packagePath,
-         modelPath: args.modelPath,
-         modelDef: authorDef,
-         materializer: args.materializer,
-         getRuntime: args.getRuntime,
-      });
-   addCompanionOutcome(
-      parts,
-      [
-         ...refused.map((r) => persistedViewRefusalFinding(r, args.modelPath)),
-         ...refusedQueries.map((r) =>
-            persistedQueryRefusalFinding(r, args.modelPath),
-         ),
-      ],
-      omitted,
-      { failure, modelPath: args.modelPath },
-   );
+   refused: readonly PersistedViewRefusal[],
+   refusedQueries: readonly PersistedQueryRefusal[],
+   generated:
+      | {
+           plans: readonly PersistedViewPlan[];
+           queries: readonly PersistedQueryPlan[];
+        }
+      | undefined,
+): void {
    // Each view's author names by its record's sourceID, refused ones
    // included, so no reader splits a build source's name back into them.
    // Two views whose build sources share a name (`a__b -> c` and
@@ -1085,6 +1090,88 @@ async function collectGeneratedPersistedViews(
       if (view === "ambiguous") delete parts.persistedViews[sourceID];
       else parts.persistedViews[sourceID] = view;
    }
+   // Each query's name and spelling by its record's sourceID, refused ones
+   // included, so its warning carries the code of the spelling it was
+   // declared with.
+   for (const r of refusedQueries) {
+      parts.persistedQueries[persistedQueryRefusalSourceID(r)] = {
+         queryName: r.queryName,
+         ...(r.spelling ? { spelling: r.spelling } : {}),
+      };
+   }
+   for (const query of generated?.queries ?? []) {
+      parts.persistedQueries[query.buildSourceID] = {
+         queryName: query.queryName,
+         ...(query.spelling ? { spelling: query.spelling } : {}),
+      };
+   }
+}
+
+/**
+ * The `#@ persist` views a model declares:
+ * one generated build source per view, planned only in the model that
+ * declares the view's source, so a view is listed once however many models
+ * import it. Each keeps its compiled `sourceID`
+ * (`<source>__<view>__view@<declaring model>.persist-view.malloy`) and is
+ * reported under the declaring model's path. Its gate is its source's,
+ * classified on the author's model, where the source's givens are declared.
+ *
+ * A view whose build reads a given is left out with a warning: its table
+ * would hold one caller's result, served to every caller.
+ */
+async function collectGeneratedPersistedViews(
+   parts: BuildPlanParts,
+   args: {
+      modelPath: string;
+      packagePath: string;
+      getRuntime: SynthesizedRuntimeFactory;
+      malloyModel: MalloyModel;
+      materializer: ModelMaterializer;
+      /** The model's `#(materialize)` companion, when it compiled one. */
+      materialized?: MaterializedBases;
+   },
+): Promise<void> {
+   const authorDef: ModelDef = modelDefOf(args.malloyModel);
+   const { generated, refused, refusedQueries, omitted, failure } =
+      await tryCompilePersistedViewCompanion({
+         ...(args.materialized ? { materialized: args.materialized } : {}),
+         packagePath: args.packagePath,
+         modelPath: args.modelPath,
+         modelDef: authorDef,
+         materializer: args.materializer,
+         getRuntime: args.getRuntime,
+      });
+   // A typed `query_metadata` value on a view's note is the near-miss
+   // scan's line (typedQueryMetadataFindings), never a second one here.
+   const typedAt = locationsOf(typedQueryMetadataFindings(authorDef));
+   const viewNotes = (r: PersistedViewRefusal) => {
+      const def = Object.values(authorDef.contents ?? {}).find(
+         (d) => (d as { sourceID?: unknown }).sourceID === r.sourceID,
+      ) as { fields?: { name?: unknown; as?: unknown }[] } | undefined;
+      const view = def?.fields?.find((f) => (f.as ?? f.name) === r.viewName);
+      return view ? notesOf(view) : [];
+   };
+   addCompanionOutcome(
+      parts,
+      [
+         ...refused
+            .filter(
+               (r) =>
+                  !(
+                     "malformed" in r.outcome &&
+                     typedQueryMetadataRefusal({ code: r.outcome.malformed }) &&
+                     notesHold(viewNotes(r), typedAt)
+                  ),
+            )
+            .map((r) => persistedViewRefusalFinding(r, args.modelPath)),
+         ...refusedQueries.map((r) =>
+            persistedQueryRefusalFinding(r, args.modelPath),
+         ),
+      ],
+      omitted,
+      { failure, modelPath: args.modelPath },
+   );
+   recordPersistedResultNames(parts, refused, refusedQueries, generated);
    if (!generated) return;
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
@@ -1161,6 +1248,9 @@ async function collectGeneratedPersistedViews(
                           reason,
                           refusal: "generated_build_failed",
                           declaringURL: query.declaringURL,
+                          ...(query.spelling
+                             ? { spelling: query.spelling }
+                             : {}),
                        },
                        args.modelPath,
                     )
@@ -1265,12 +1355,25 @@ function collectPersistQueryFindings(
    } catch {
       return;
    }
+   // A typed `query_metadata` value on a query's note is the near-miss
+   // scan's line (typedQueryMetadataFindings), never a second one here.
+   const typedAt = locationsOf(
+      typedQueryMetadataFindings(modelDefOf(args.malloyModel)),
+   );
    for (const query of queries) {
       for (const finding of persistQueryKeyFindings(query, args.modelPath)) {
          addAnnotationFinding(parts, finding);
       }
       const invalid = persistQueryInvalidFindings(query, args.modelPath);
-      for (const finding of invalid) addAnnotationFinding(parts, finding);
+      for (const finding of invalid) {
+         if (
+            typedQueryMetadataRefusal(finding) &&
+            notesHold(query.notes, typedAt)
+         ) {
+            continue;
+         }
+         addAnnotationFinding(parts, finding);
+      }
    }
 }
 
@@ -2105,6 +2208,76 @@ function persistBuildsOf(
 }
 
 /**
+ * The sourceID of each source in `authorDef` whose own notes hold one of
+ * `findings`' locations: the source each finding is about, by its ID.
+ */
+function sourceIDsNoting(
+   authorDef: ModelDef,
+   findings: readonly { at?: DocumentLocation }[],
+): Set<string> {
+   const at = locationsOf(findings);
+   const ids = new Set<string>();
+   if (at.length === 0) return ids;
+   for (const def of Object.values(authorDef.contents ?? {})) {
+      const sourceID = (def as { sourceID?: unknown }).sourceID;
+      if (typeof sourceID !== "string") continue;
+      if (notesHold(notesOf(def), at)) ids.add(sourceID);
+   }
+   return ids;
+}
+
+/** The locations `findings` carry. */
+function locationsOf(
+   findings: readonly { at?: DocumentLocation }[],
+): DocumentLocation[] {
+   return findings.flatMap((f) => (f.at ? [f.at] : []));
+}
+
+/** An object's own notes (`annotations`), as a model definition carries them. */
+function notesOf(def: unknown): ReturnType<typeof ownLevelNotes> {
+   return ownLevelNotes(
+      (def as { annotations?: Parameters<typeof ownLevelNotes>[0] })
+         .annotations,
+   );
+}
+
+/** Whether one of `notes` spans one of the locations `at`. */
+function notesHold(
+   notes: readonly { at?: DocumentLocation }[],
+   at: readonly DocumentLocation[],
+): boolean {
+   return notes.some((note) =>
+      at.some(
+         (a) =>
+            note.at !== undefined &&
+            a.url === note.at.url &&
+            a.range.start.line >= note.at.range.start.line &&
+            a.range.start.line <= note.at.range.end.line,
+      ),
+   );
+}
+
+/**
+ * The near-miss scan's typed `query_metadata` findings on `#(materialize)`
+ * (old_key_forms.ts), each at its line with its rewrite: where one is, the
+ * plan's own refusal of the same value says the same thing again, with
+ * neither, so it is left out and the load fails with one line.
+ */
+function typedQueryMetadataFindings(
+   authorDef: ModelDef,
+): readonly { at?: DocumentLocation }[] {
+   return modelAnnotationFindings(authorDef).filter(
+      (f) =>
+         f.code === QUERY_METADATA_INVALID_CODE && f.route === "materialize",
+   );
+}
+
+/** Whether `finding` is a plan refusal the near-miss scan already reports. */
+function typedQueryMetadataRefusal(finding: { code?: string }): boolean {
+   return finding.code === QUERY_METADATA_INVALID_CODE;
+}
+
+/**
  * The tables a model's generated companions plan: `#(materialize)` sources,
  * `#@ persist` views and named queries, and rollups. Before the v1
  * walk's early returns: the author's model needs no persistence flag, since
@@ -2243,6 +2416,8 @@ export function deriveBuildPlan(
       | "tableFolds"
       | "upstreamSchemas"
       | "servedThroughFreshness"
+      | "persistedViews"
+      | "persistedQueries"
    > & { addresses: PlanAddresses },
    packageMaterialization?: WirePackageMaterialization | null,
    verdicts: ReadonlyMap<string, TableVerdict> = planVerdicts(compiled),
@@ -2293,6 +2468,7 @@ export function deriveBuildPlan(
             planAddressOf(compiled, sourceID),
             packageMaterialization,
             compiled.upstreamSchemas,
+            authorNameOfPlanned(compiled, sourceID),
          );
       } catch (err) {
          // Reported, so a host does not read the source's absence as its
@@ -2357,10 +2533,15 @@ function wireSourceOf(
    sourceEntityId: string,
    packageMaterialization: WirePackageMaterialization | null | undefined,
    upstreamSchemaReadings: UpstreamSchemaReadings | undefined,
+   authorName?: string,
 ): WirePersistSourcePlan {
    const { source, rollup, modelPath } = table;
    return {
       name: source.name,
+      ...(authorName !== undefined ? { authorName } : {}),
+      ...(rollup?.authorTableName !== undefined
+         ? { authorTableName: rollup.authorTableName }
+         : {}),
       sourceID: source.sourceID,
       connectionName: source.connectionName,
       dialect: source.dialectName,
@@ -2397,6 +2578,21 @@ function wireSourceOf(
       // (extracts are bound at load, not yet planned), so none is marked.
       ...neverLiveField(false),
    };
+}
+
+/**
+ * The name a planned persisted view's or named query's author wrote, as a
+ * refusal names it (`persistedResultSubject`): `<source> -> <view>` for a
+ * view, the query's name for a query; undefined for any other source, and
+ * for a view whose names the plan does not hold.
+ */
+function authorNameOfPlanned(
+   compiled: Pick<CompiledBuildPlan, "persistedViews" | "persistedQueries">,
+   sourceID: string,
+): string | undefined {
+   const view = compiled.persistedViews?.[sourceID];
+   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   return compiled.persistedQueries?.[sourceID]?.queryName;
 }
 
 /** The plan's `upstreamSchemas` for one source; {} when it folds none. */
@@ -3130,6 +3326,7 @@ export function derivePackagePlan(
       annotationFindings,
       modelGateLines: compiled.modelGateLines,
       persistedViews: compiled.persistedViews ?? {},
+      persistedQueries: compiled.persistedQueries ?? {},
       refusalNotices,
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
@@ -3397,11 +3594,15 @@ function extractReaderStored(
 /**
  * A stored table's own refusal warning code and the route it was declared
  * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
- * `rollup`, `persist-view-not-built` or `persist-query-not-built` on `@` for
- * a persisted view or query, else `persist-not-built` on `@`.
+ * `rollup`, for a persisted view or query the code of the spelling it was
+ * declared with (`materialize-view-not-built` or
+ * `materialize-query-not-built` on `materialize`, `persist-view-not-built`
+ * or `persist-query-not-built` on `@`), else `persist-not-built` on `@`.
  */
 export function notBuiltOfMechanism(
-   table: Pick<TablePlan, "kind" | "materialize" | "source">,
+   table: Pick<TablePlan, "kind" | "materialize" | "source"> & {
+      spelling?: "materialize";
+   },
    persistedQuery: boolean,
 ): { route: string; code: string } {
    if (table.materialize) {
@@ -3410,11 +3611,17 @@ export function notBuiltOfMechanism(
    if (table.kind === "rollup") {
       return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
    }
-   if (persistedQuery) return { route: "@", code: PERSIST_QUERY_NOT_BUILT };
-   if (isPersistedViewSource(table.source)) {
-      return { route: "@", code: PERSIST_VIEW_NOT_BUILT };
+   const view = !persistedQuery && isPersistedViewSource(table.source);
+   if (!persistedQuery && !view) {
+      return { route: "@", code: PERSIST_NOT_BUILT_CODE };
    }
-   return { route: "@", code: PERSIST_NOT_BUILT_CODE };
+   return {
+      route: table.spelling ?? "@",
+      code: persistedResultNotBuiltCode(
+         persistedQuery ? "query" : "view",
+         table.spelling,
+      ),
+   };
 }
 
 /** What answers a source over an extract's reader, in place of "live". */
@@ -3580,15 +3787,27 @@ function notBuiltFinding(
          answered,
       );
    }
+   const spelling = table.kind === "view" ? table.spelling : undefined;
+   if (isPersistedQuerySourceID(sourceID)) {
+      const query = compiled.persistedQueries?.[sourceID];
+      return persistQueryNotBuiltFinding(
+         query?.queryName ?? source.name.replace(/__query$/, ""),
+         model,
+         refused,
+         why,
+         query?.spelling ?? spelling,
+         answered,
+      );
+   }
    const view = persistedViewOf(compiled, source);
    if (!view && isPersistedViewSource(source)) {
       // A persisted view the plan holds no names for: its own code, named
       // by its build source.
       return {
-         route: "@",
+         route: spelling ?? "@",
          outcome: "unservable",
-         code: PERSIST_VIEW_NOT_BUILT,
-         message: `The persisted view built as "${source.name}" is not built, so it is served live: ${why}.`,
+         code: persistedResultNotBuiltCode("view", spelling),
+         message: `The persisted view built as "${source.name}" is not built, ${answered ?? "so it is served live"}: ${why}.`,
          subject: source.name,
          model,
          refused,
@@ -3654,6 +3873,8 @@ const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
    [MATERIALIZE_NOT_BUILT_CODE]: "materialize",
    [PERSIST_VIEW_NOT_BUILT]: "view",
    [PERSIST_QUERY_NOT_BUILT]: "query",
+   [MATERIALIZE_VIEW_NOT_BUILT_CODE]: "view",
+   [MATERIALIZE_QUERY_NOT_BUILT_CODE]: "query",
    [ROLLUP_NOT_BUILT_CODE]: "rollup",
 };
 

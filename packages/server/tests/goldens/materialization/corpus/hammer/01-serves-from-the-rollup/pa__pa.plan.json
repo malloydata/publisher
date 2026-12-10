@@ -104,6 +104,7 @@
         "variant": true
       },
       "orders__rollup__region__85a0fa84@<hammer>/pa/pa.malloy.preaggregate.malloy": {
+        "authorTableName": "rollups.by_region",
         "baseDeclaredName": "orders",
         "baseGated": false,
         "baseSourceID": "orders@<hammer>/pa/pa.malloy",
@@ -307,6 +308,7 @@
         "annotationFields": {
           "name": "rollups.orders__rollup__region__85a0fa84"
         },
+        "authorTableName": "rollups.by_region",
         "columns": [
           {
             "name": "region",

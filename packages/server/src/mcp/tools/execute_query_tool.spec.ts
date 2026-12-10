@@ -139,6 +139,7 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                getModel: () => ({
                   getType: () => "model",
                   getCompilationError: () => undefined,
+                  isFileOnSurface: () => true,
                   carriesReportTag: () => false,
                   getModel: async () => ({}),
                   runQuery: async () => {
@@ -190,6 +191,7 @@ function storeCapturingMetadata(
                getModel: () => ({
                   getType: () => "model",
                   getCompilationError: () => undefined,
+                  isFileOnSurface: () => true,
                   carriesReportTag: () => false,
                   getModel: async () => ({}),
                   runQuery: async (
@@ -726,6 +728,7 @@ describe("execute_query on a package with published versions", () => {
                      getModel: () => ({
                         getType: () => "model",
                         getCompilationError: () => undefined,
+                        isFileOnSurface: () => true,
                         carriesReportTag: () => false,
                         getModel: async () => ({}),
                         runQuery: async () => {
