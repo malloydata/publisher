@@ -99,6 +99,7 @@ import { persistOwnerAlongChain } from "./persist_plan";
 import { plannedSources } from "./addressing";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
+import type { TermUse } from "../domain/read_time_terms";
 import {
    type GrainJoinKeyCheck,
    type OverStoredBase,
@@ -270,10 +271,26 @@ function rollupBuildCopies(
    }
    for (const of of bases.values()) {
       const first = of[0] as RollupVariantPlan;
+      // One copy serves every plan of the base, so it lifts each ancestor
+      // statement any of them lifts (each plan's own are only those its
+      // grain and partials need), once, in file order.
+      const lifted = new Map<string, TermUse>();
+      for (const at of of.flatMap((p) => p.liftedAncestors ?? [])) {
+         lifted.set(`${at.range.start.line}:${at.range.start.character}`, at);
+      }
+      const liftedAncestors = [...lifted.values()].sort(
+         (a, b) =>
+            a.range.start.line - b.range.start.line ||
+            a.range.start.character - b.range.start.character,
+      );
       const made =
          text === undefined
             ? { reason: "its file could not be read" }
-            : rollupBuildCopyText(text, first, of.some(liftsHiddenFields));
+            : rollupBuildCopyText(
+                 text,
+                 { ...first, liftedAncestors },
+                 of.some(liftsHiddenFields),
+              );
       if ("copy" in made) {
          const name = rollupBuildCopyName(
             path.basename(modelFile),
