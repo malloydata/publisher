@@ -19,6 +19,7 @@ import {
    FRESHNESS_KEYS,
    freshnessValueProblem,
 } from "./materialization/domain/freshness";
+import { RENAMED_TABLE_RECLAIM } from "./materialization/domain/table_name";
 import {
    payloadOf,
    routeOf,
@@ -1249,8 +1250,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
       // the exact `name=` for the rollup's grain.
       retiredKeys: {
-         namespace:
-            'write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it',
+         namespace: `write name="<namespace>.by_<grain>" in its place; ${RENAMED_TABLE_RECLAIM}`,
       },
       declarationPerNote: true,
    },

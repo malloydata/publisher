@@ -46,6 +46,7 @@ import {
 import { annotationValue } from "./malloy_text";
 import {
    isPlainNamePath,
+   RENAMED_TABLE_RECLAIM,
    rollupLeafOfGrain,
 } from "./materialization/domain/table_name";
 
@@ -375,7 +376,7 @@ function translate(written: readonly Written[]): {
             true,
          );
          placed.push(
-            "namespace= is retired too, and is written as name=: a name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, nor while another run names it",
+            `namespace= is retired too, and is written as name=: a name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`,
          );
       }
    }

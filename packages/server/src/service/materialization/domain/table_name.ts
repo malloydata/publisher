@@ -100,6 +100,20 @@ export function rollupLeafOfGrain(grain: readonly string[]): string {
  * and what switching does: no `name=` leaf spells the readable name
  * `namespace=` gave the table, so it is renamed.
  */
+/**
+ * What happens to a table renamed to a new name, said once for every message
+ * that renames one (the retired `namespace=`, a retired preaggregate spelling's
+ * rewrite). It is the rename rule (`run/reclaimer.ts`, `renameVerdict`): a
+ * later auto-run reclaims the old table; a host-instructed run never does,
+ * and none does while an uncommitted run or a run of another serving line
+ * names it, or while a source the package serves may be at its name.
+ */
+export const RENAMED_TABLE_RECLAIM =
+   "the table is renamed and rebuilt once under the new name, and a later auto-run reclaims the old one " +
+   "under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, " +
+   "and none does while a run still in progress or a run of another serving line names the old table, " +
+   "or while a source the package serves may be at its name";
+
 export function namespaceRewrite(
    namespace: string,
    grain: readonly string[],
@@ -110,10 +124,7 @@ export function namespaceRewrite(
    }
    return (
       `write name="${container}.${rollupLeafOfGrain(grain)}" in its place. ` +
-      "A name= leaf cannot spell the readable name namespace= gave the table, so " +
-      "the table is renamed and rebuilt once under the new name, and an auto-run reclaims the old one " +
-      "under the rename rule (docs/materialization.md#the-rename-rule): never after a host-instructed run, " +
-      "nor while another run names it"
+      `A name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`
    );
 }
 
