@@ -6432,7 +6432,12 @@ components:
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
             `no_declaration`, `reroot_not_compiled` (`cross_connection_join`,
             `cross_connection_unbuilt` and `sql_embed_cross_connection` are
-            retained, no longer produced). Then `inherited_gate`,
+            retained, no longer produced). The reason of a source on its
+            chain whose presence declines every query on it although the copy
+            re-roots it: `classification_not_kept` when the copy exposes a
+            field the compile of record does not classify or carry, or
+            `opted_out` when a source on its chain opts out of its tables with
+            `#@ -persist`. Then `inherited_gate`,
             last, whenever it is re-rooted, or read through a re-rooted base,
             but a row-level gate declared on a source the re-root replaces
             cannot be grafted on the copy, so its queries are answered live,
