@@ -21,6 +21,24 @@ let operationalState: OperationalState = "initializing" as OperationalState;
 let ready: boolean = false;
 let preGracefulShutdownCompleted: boolean = false;
 
+/**
+ * Publisher's own database, closed last on shutdown so the next process opens
+ * a checkpointed store instead of replaying a write-ahead log. `timeoutMs`
+ * bounds the wait (the close first lets a statement in flight finish).
+ */
+export interface StoreCloser {
+   close(): Promise<void>;
+   timeoutMs?: number;
+}
+
+/**
+ * How long shutdown waits for the store to close before exiting without it.
+ * Well inside a pod's termination grace period after the drain and the
+ * graceful-close wait; a store left open is replayed from its log at the next
+ * boot, as after a crash.
+ */
+export const STORE_CLOSE_TIMEOUT_MS = 10_000;
+
 export function getOperationalState(): OperationalState {
    return operationalState;
 }
@@ -44,7 +62,7 @@ export function markNotReady(): void {
  * On SIGTERM: fail readiness and drain for `shutdownDrainDurationSeconds`
  * while still accepting requests, then let `drainingGuard` refuse new ones,
  * close both servers, wait `shutdownGracefulCloseTimeoutSeconds`, close the
- * logger and exit.
+ * store, close the logger and exit.
  */
 export function registerSignalHandlers(
    server: Server | null,
@@ -53,6 +71,8 @@ export function registerSignalHandlers(
    shutdownGracefulCloseTimeoutSeconds: number = 0,
    /** Further listeners closed with the two above (the admin listener). */
    otherServers: Server[] = [],
+   /** Publisher's own database, closed after everything that writes to it. */
+   store?: StoreCloser,
 ): void {
    // K8s sends SIGKILL after terminationGracePeriodSeconds if this has not exited.
    process.once("SIGTERM", async () => {
@@ -63,6 +83,7 @@ export function registerSignalHandlers(
          shutdownDrainDurationSeconds,
          shutdownGracefulCloseTimeoutSeconds,
          otherServers,
+         store,
       );
    });
 }
@@ -81,6 +102,7 @@ export function drainAndShutdown(
    shutdownDrainDurationSeconds: number = 0,
    shutdownGracefulCloseTimeoutSeconds: number = 0,
    otherServers: Server[] = [],
+   store?: StoreCloser,
 ): Promise<void> {
    // SIGTERM and the root's shutdown() can both arrive; the second joins the
    // first instead of closing the servers and the SDK again.
@@ -90,6 +112,7 @@ export function drainAndShutdown(
       shutdownDrainDurationSeconds,
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
+      store,
    );
    return shutdownInProgress;
 }
@@ -100,6 +123,7 @@ async function drainThenClose(
    shutdownDrainDurationSeconds: number,
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[],
+   store: StoreCloser | undefined,
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
@@ -119,21 +143,23 @@ async function drainThenClose(
       mcpServer,
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
+      store,
    );
 }
 
 /**
  * The post-drain shutdown: close both servers, the OTel SDK and the worker
  * pool, wait the graceful-close window, write the access records still
- * waiting for their storage read, close the logger, exit. Exported so
- * tests can check the ordering without a SIGTERM, which would leave
- * module-level state "draining" for sibling specs.
+ * waiting for their storage read, close the store, close the logger, exit.
+ * Exported so tests can check the ordering without a SIGTERM, which would
+ * leave module-level state "draining" for sibling specs.
  */
 export async function performGracefulShutdownAfterDrain(
    server: Server | null,
    mcpServer: Server | null,
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[] = [],
+   store?: StoreCloser,
 ): Promise<void> {
    const closeServer = (server: Server | null, name: string) =>
       new Promise<void>((resolve) => {
@@ -220,6 +246,11 @@ export async function performGracefulShutdownAfterDrain(
       /* do nothing */
    }
 
+   // After everything that writes to it: a closed store is checkpointed, so
+   // the next process (on a root that outlives this one) opens it without a
+   // write-ahead log to replay.
+   if (store) await closeStore(store);
+
    // Last, so logs from the wait window still reach a transport; a later
    // logger call would warn "Attempt to write logs with no transports".
    try {
@@ -230,6 +261,45 @@ export async function performGracefulShutdownAfterDrain(
 
    process.exit(0);
 }
+
+/**
+ * Close the store within its bound. Never throws and never waits past the
+ * bound: a shutdown that cannot close the store still exits, and the next
+ * boot replays the log (counted there as an unclean previous close).
+ */
+async function closeStore(store: StoreCloser): Promise<void> {
+   const timeoutMs = store.timeoutMs ?? STORE_CLOSE_TIMEOUT_MS;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const timedOut = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+   });
+   try {
+      const outcome = await Promise.race([
+         store.close().then(() => "closed" as const),
+         timedOut,
+      ]);
+      if (outcome === "closed") {
+         logger.info("Publisher's own database closed");
+      } else {
+         logger.warn(
+            "Publisher's own database did not close in time; exiting without it",
+            { code: "store_close_timeout", timeoutMs },
+         );
+      }
+   } catch (error) {
+      // The error's class only, never its message, which can quote a value.
+      logger.warn(
+         "Publisher's own database could not be closed; exiting without it",
+         {
+            code: "store_close_failed",
+            cause: error instanceof Error ? error.name : typeof error,
+         },
+      );
+   } finally {
+      clearTimeout(timer);
+   }
+}
+
 /**
  * 503 for every request but health and metrics once draining has finished.
  * Must be registered before application routes.

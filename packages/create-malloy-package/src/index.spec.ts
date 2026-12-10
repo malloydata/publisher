@@ -223,6 +223,18 @@ describe("formatSuccess: the readiness check", () => {
          "curl -s http://localhost:4000/api/v0/environments",
       );
       expect(output).toContain("answers 404");
+      expect(output).toContain(
+         "npx @malloy-publisher/create-malloy-package@latest <name>   ",
+      );
+   });
+
+   test("a setup-only --client none run offers the add-package command with the same client", () => {
+      const output = formatSuccess(
+         scaffold({ name: undefined, cwd: tmp, host: "none", force: false }),
+      );
+      expect(output).toContain(
+         "npx @malloy-publisher/create-malloy-package@latest <name> --client none",
+      );
    });
 });
 
@@ -730,6 +742,97 @@ describe("the bin itself", () => {
          "This run created these before it stopped:",
       );
       expect(proc.stderr).toContain("sales");
+   });
+});
+
+describe("formatSuccess: --client none", () => {
+   test("names the agent files it left out and still says how to start", () => {
+      const output = formatSuccess(runHere({ host: "none" }));
+      expect(output).toContain(
+         "Wrote no agent files (--client none): .mcp.json, AGENTS.md, CLAUDE.md, .claude/skills/",
+      );
+      expect(output).toContain("You asked for none");
+      expect(offeredCommands(output)).toEqual(["npm start"]);
+      expect(output).toContain(
+         "curl -s http://localhost:4000/api/v0/environments/default/packages",
+      );
+      expect(output).toContain("MCP endpoint http://localhost:4040/mcp");
+      expect(output).toContain("No MCP config was written here");
+      // Nothing that describes an agent file this run did not write.
+      expect(output).not.toContain("Wired the agent workspace");
+      expect(output).not.toContain("skills in .claude/skills/");
+      expect(output).not.toContain("edit the url in");
+      expect(output).not.toContain("claude mcp add");
+      expect(output).not.toContain("Trust this workspace");
+   });
+
+   test("names the agent files an earlier run left here, which still pin the old ports", () => {
+      // A folder scaffolded earlier with agent files, then again with none.
+      runHere({ name: "first" });
+      const output = formatSuccess(runHere({ host: "none" }));
+      expect(output).toContain(
+         "! This folder already has .mcp.json, AGENTS.md, CLAUDE.md, .claude/skills/ " +
+            "from an earlier run or your own setup, left as they were.",
+      );
+      expect(output).not.toContain("You asked for none");
+      expect(output).toContain(
+         "--client none left the .mcp.json already here as it was.",
+      );
+      // The port hint keeps the file to edit, since that file is still read.
+      expect(output).toContain(
+         "and edit the url in .mcp.json to the new MCP port.",
+      );
+      expect(output).not.toContain("point your agent at the new MCP port");
+      expect(output).not.toContain("No MCP config was written here");
+   });
+
+   test("the bin accepts it and writes a runnable workspace", () => {
+      const proc = spawnSync(
+         process.execPath,
+         [cliEntry, "sales", "--client", "none"],
+         { cwd: tmp, encoding: "utf8" },
+      );
+      expect(proc.status).toBe(0);
+      expect(proc.stdout).toContain("Wrote no agent files (--client none)");
+      expect(fs.existsSync(path.join(tmp, "package.json"))).toBe(true);
+      expect(fs.existsSync(path.join(tmp, "AGENTS.md"))).toBe(false);
+      expect(fs.existsSync(path.join(tmp, ".claude"))).toBe(false);
+   });
+});
+
+describe("formatSuccess: a folder above already sets up agents", () => {
+   const warning = "already sets up agents";
+
+   test("warns, naming the folder and --client none", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(outer, ".claude", "skills"), { recursive: true });
+      fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
+      const output = formatSuccess(runHere({ cwd: work }));
+      expect(output).toContain(
+         `! ${outer} already sets up agents (AGENTS.md, .claude/skills/).`,
+      );
+      expect(output).toContain(
+         "To write no agent files here, use --client none.",
+      );
+      // A warning, not a change of course: the agent files are still written.
+      expect(fs.existsSync(path.join(work, "AGENTS.md"))).toBe(true);
+   });
+
+   test("says nothing when no folder above does", () => {
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(formatSuccess(runHere())).not.toContain(warning);
+   });
+
+   test("says nothing under --client none", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
+      expect(formatSuccess(runHere({ cwd: work, host: "none" }))).not.toContain(
+         warning,
+      );
    });
 });
 

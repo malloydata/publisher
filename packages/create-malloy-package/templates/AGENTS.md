@@ -18,6 +18,11 @@ Everything below talks to a running server, so start it before anything else:
 {{startCommand}}
 ```
 
+It needs Node.js 24 or newer. If the user selected Node 24 with a version manager
+(`nvm use`, `mise`) in their own terminal, your shell does not inherit that: select it
+in your own shell too, for example by putting that version's `bin` directory first on
+`PATH` for each command. Any other terminal that starts the server needs it as well.
+
 That is *meant* to run Publisher on http://localhost:{{port}} (web UI and REST) with
 the MCP endpoint on http://localhost:{{mcpPort}}/mcp, and to mount this workspace's
 packages in watch mode so model edits recompile. Meant to, because only some of that
@@ -180,7 +185,8 @@ surface, and a model it does not export is refused with a 404 that reads the sam
 model that does not exist. Address queries to the surface file, and take the model names
 from the package listing below rather than from the filenames. After a
 model-file edit `GET /api/v0/environments/<env>/packages/<package>?reload=true` recompiles
-the package and comes back 424 with the compile errors when it does not compile. Any other
+the package and comes back 424 with the compile errors when it does not compile, or 400
+when a load check refuses it (a field whose class is outside a source's `#(carries)`). Any other
 non-2xx is a failed check too, and its `message` says what went wrong: a 404 for a package
 name this server does not serve, a 503 for a package it could not load at all. This lists
 what the server has loaded:

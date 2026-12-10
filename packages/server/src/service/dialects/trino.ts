@@ -36,6 +36,8 @@ export const TRINO: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForTrino,
       tables: listTablesForTrino,
+      listedPathHasCatalog: (connection: ApiConnection) =>
+         !!connection.trinoConnection?.catalog,
    }),
 });
 

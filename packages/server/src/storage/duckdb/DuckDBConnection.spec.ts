@@ -12,13 +12,17 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { existsSync, statSync } from "fs";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { DuckDBInstanceUnrecoverableError } from "../../errors";
 import { isStoreUnrecoverable, resetLivenessForTests } from "../../liveness";
 import { logger } from "../../logger";
-import { DuckDBConnection } from "./DuckDBConnection";
+import {
+   DuckDBConnection,
+   StoreCloseIncompleteError,
+} from "./DuckDBConnection";
 
 describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
    let dbDir: string;
@@ -80,6 +84,72 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
       it("close() is idempotent and a second close does not throw", async () => {
          await conn.close();
          await expect(conn.close()).resolves.toBeUndefined();
+      });
+
+      it("close() checkpoints with an async statement first, so its blocking native close has no write-ahead log left to apply", async () => {
+         // Shutdown bounds the close with a timer, which cannot fire while a
+         // synchronous native close blocks the thread: the checkpoint, the slow
+         // part, has to run while the timer can still fire.
+         await conn.run("CREATE TABLE written AS SELECT 42 AS answer");
+         const wal = path.join(dbDir, "test.db.wal");
+         const walBytes = () => (existsSync(wal) ? statSync(wal).size : 0);
+         expect(walBytes()).toBeGreaterThan(0);
+         const native = (
+            conn as unknown as { connection: { closeSync(): void } }
+         ).connection;
+         const closeSync = native.closeSync.bind(native);
+         let walAtNativeClose = -1;
+         native.closeSync = () => {
+            walAtNativeClose = walBytes();
+            closeSync();
+         };
+         await conn.close();
+         expect(walAtNativeClose).toBe(0);
+      });
+
+      it("close() rejects when its checkpoint fails, after closing the handle anyway", async () => {
+         await conn.run("CREATE TABLE written AS SELECT 42 AS answer");
+         const native = (
+            conn as unknown as {
+               connection: { run(sql: string): Promise<unknown> };
+            }
+         ).connection;
+         const run = native.run.bind(native);
+         native.run = (sql: string) =>
+            sql === "CHECKPOINT"
+               ? Promise.reject(new Error("checkpoint failed"))
+               : run(sql);
+
+         const closing = conn.close();
+
+         await expect(closing).rejects.toBeInstanceOf(
+            StoreCloseIncompleteError,
+         );
+         await expect(closing).rejects.toThrow("the checkpoint failed");
+         // The handle is gone either way: a second close has nothing left to do.
+         expect(
+            (conn as unknown as { connection: unknown }).connection,
+         ).toBeNull();
+         await expect(conn.close()).resolves.toBeUndefined();
+      });
+
+      it("close() rejects for a store a fatal error retired and nothing reopened", async () => {
+         // replaceIfInvalidated's state when its reopen failed: the dead
+         // instance closed without a checkpoint, a reopen still pending.
+         const internals = conn as unknown as {
+            connection: { closeSync(): void } | null;
+            instance: { closeSync(): void } | null;
+            reopenPending: boolean;
+         };
+         internals.connection?.closeSync();
+         internals.instance?.closeSync();
+         internals.connection = null;
+         internals.instance = null;
+         internals.reopenPending = true;
+
+         await expect(conn.close()).rejects.toThrow(
+            "a fatal error retired the store and it was never reopened",
+         );
       });
 
       it("close() waits for the statement in flight, which still answers", async () => {

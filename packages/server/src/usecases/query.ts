@@ -19,6 +19,7 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import {
+   AccessDeniedError,
    BadRequestError,
    modelNotQueryable,
    StorageAccessDeniedError,
@@ -46,6 +47,7 @@ import {
 } from "../service/query_metadata";
 import type { VersionRef } from "../service/identity";
 import { resolveQueryModel, runModelQuery } from "../service/run_model_query";
+import { assertAnnotationsWithinLimits } from "../service/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
 export interface QueryCommand {
@@ -293,6 +295,11 @@ export class QueryUseCase {
          // arrived (MCP types them; REST does not): a non-string here is
          // the caller's mistake, refused as a 400 inside the record.
          assertOptionalStrings(command);
+         assertAnnotationsWithinLimits(
+            [command.query, command.sourceName, command.queryName].filter(
+               (text): text is string => typeof text === "string",
+            ),
+         );
 
          let requestMetadata: QueryMetadata | undefined;
          let queryClass: QueryClass | undefined;
@@ -340,24 +347,30 @@ export class QueryUseCase {
                       sourceName: command.sourceName,
                       queryName: command.queryName,
                    };
-            const result = await withStorageRefusalJudged(environment, () =>
-               runModelQuery(audit, pkg, command.modelPath, model, {
-                  ...target,
-                  filterParams: command.filterParams,
-                  bypassFilters: command.bypassFilters,
-                  givens: options.system
-                     ? declaredOnly(command.givens, model.getGivens())
-                     : command.givens,
-                  queryMetadataInput,
-                  shape: options.shape,
-                  bypassAuthorize: options.honorBypassAuthorize
-                     ? command.bypassAuthorize
-                     : false,
-                  includeHiddenFilesAndSources:
-                     command.includeHiddenFilesAndSources,
-                  clientSignal: command.clientSignal,
-                  timeoutMs: command.timeoutMs,
-               }),
+            const result = await withStaleModelNamed(
+               environment,
+               command.packageName,
+               version,
+               () =>
+                  withStorageRefusalJudged(environment, () =>
+                     runModelQuery(audit, pkg, command.modelPath, model, {
+                        ...target,
+                        filterParams: command.filterParams,
+                        bypassFilters: command.bypassFilters,
+                        givens: options.system
+                           ? declaredOnly(command.givens, model.getGivens())
+                           : command.givens,
+                        queryMetadataInput,
+                        shape: options.shape,
+                        bypassAuthorize: options.honorBypassAuthorize
+                           ? command.bypassAuthorize
+                           : false,
+                        includeHiddenFilesAndSources:
+                           command.includeHiddenFilesAndSources,
+                        clientSignal: command.clientSignal,
+                        timeoutMs: command.timeoutMs,
+                     }),
+                  ),
             );
             return await present({ pkg, version, result });
          } finally {
@@ -416,6 +429,40 @@ async function withStorageRefusalJudged<T>(
          error.url !== undefined
       ) {
          error.managed = environment.isConfiguredStorageUrl(error.url);
+      }
+      throw error;
+   }
+}
+
+/**
+ * Run `query`, and when it is refused (403) by a package whose last reload
+ * failed, say so in the refusal: the package answers from the model compiled
+ * before that reload, so the gate that refused may not be the one in its
+ * files. Only that the reload failed, and when; never its error, which the
+ * caller reads from `/status` `loadErrors`. The refusal itself is unchanged.
+ */
+async function withStaleModelNamed<T>(
+   environment: Pick<Environment, "getRefusedReloads">,
+   packageName: string,
+   version: string | undefined,
+   query: () => Promise<T>,
+): Promise<T> {
+   try {
+      return await query();
+   } catch (error) {
+      if (error instanceof AccessDeniedError && version === undefined) {
+         // Best effort: a failed lookup leaves the refusal as it was, never a 500.
+         let stale: { failedAt: string } | undefined;
+         try {
+            stale = environment.getRefusedReloads().get(packageName);
+         } catch {
+            stale = undefined;
+         }
+         if (stale) {
+            error.message +=
+               ` Package "${packageName}" is answering from the model it compiled before its last reload, which failed at ${stale.failedAt}, so the access rules in force may not be the ones in its files.` +
+               ` GET /api/v0/status (or get_status) lists that reload's error under loadErrors; fix the model and reload.`;
+         }
       }
       throw error;
    }
