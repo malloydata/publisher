@@ -1249,23 +1249,28 @@
       ]
     },
     "mcp": {
-      "message": "Resource not found: env/pkg/m.malloy",
+      "message": "An unexpected internal error occurred during executeQuery.: The server cannot access a path it needs (EACCES: permission denied, open '/srv/publisher_data/env/pkg'). Give the user the server runs as access to it.",
       "suggestions": [
-        "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
-        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
-      ],
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "Resource not found: package 'pkg' in environment 'env'",
-      "suggestions": [
-        "Verify the identifier (package 'pkg' in environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
-        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
       ],
       "logs": [
         [
           "warn",
-          "[MCP Tool executeQuery] model setup refused"
+          "Filesystem access refused during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The server cannot access a path it needs (EACCES: permission denied, open '/srv/publisher_data/env/pkg'). Give the user the server runs as access to it.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
         ]
       ]
     }
@@ -1715,10 +1720,6 @@
         [
           "error",
           "[MCP Server Error] Error accessing package/model for query"
-        ],
-        [
-          "warn",
-          "Upstream connection error during executeQuery (Setup)"
         ]
       ]
     }
@@ -1788,7 +1789,7 @@
       ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Upstream connection error.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The database connection is down: the database could not be reached, so the query did not run.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -1797,10 +1798,6 @@
         [
           "error",
           "[MCP Server Error] Error accessing package/model for query"
-        ],
-        [
-          "warn",
-          "Upstream connection error during executeQuery (Setup)"
         ]
       ]
     }
@@ -2017,7 +2014,12 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "RESULT_SHAPE_MISMATCH",
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Database result does not fit its schema during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The database returned a row that does not fit the result's schema, so the result could not be built.",
@@ -2197,7 +2199,7 @@
       ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: password authentication failed for user \"analytics\"",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The database rejected the connection's credentials. Check the connection's user, password, key or token.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2241,7 +2243,7 @@
       ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: HTTP Error: HTTP GET error on '<storage path>' (HTTP 403 Forbidden)",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The storage at a path source \"trips\" reads refused access (HTTP 403).",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2491,15 +2493,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: upstream orders missing",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: upstream orders missing",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2529,15 +2536,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: shape not carried",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: shape not carried",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2567,15 +2579,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: The column contract of the table lake.orders_t could not be read back (its collations did not read), so the build is not recorded: a table with no contract is never served from. The previous table, if any, is left as it was; a retry reads it again.",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The column contract of the table lake.orders_t could not be read back (its collations did not read), so the build is not recorded: a table with no contract is never served from. The previous table, if any, is left as it was; a retry reads it again.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2605,15 +2622,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: 'c_mat' is not built: its definition changed underneath it at its origin (what it reads changed since the plan was read), so it no longer compiles to the address c_mat__ead66b000000 it was dispatched for (it compiles to c_mat__8cc09a000000 now). Read the build plan again and build the address it names",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: 'c_mat' is not built: its definition changed underneath it at its origin (what it reads changed since the plan was read), so it no longer compiles to the address c_mat__ead66b000000 it was dispatched for (it compiles to c_mat__8cc09a000000 now). Read the build plan again and build the address it names",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2643,15 +2665,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: 'v' was not built over its upstream 'a''s table a_t in 'lake'",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: 'v' was not built over its upstream 'a''s table a_t in 'lake'",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2681,15 +2708,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: Failed to materialize source 'daily': 'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it. A build never reads a stored upstream it cannot prove was built on its own connection; set connectionName on every manifest entry and build reference.",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Failed to materialize source 'daily': 'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it. A build never reads a stored upstream it cannot prove was built on its own connection; set connectionName on every manifest entry and build reference.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2719,15 +2751,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: Could not read publisher.config.json: Unexpected token } in JSON. Fix the file, or move it aside to fall back to the bundled default.",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Could not read publisher.config.json: Unexpected token } in JSON. Fix the file, or move it aside to fall back to the bundled default.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2762,7 +2799,12 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "warn",
+          "Server configuration error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: credentials path is a directory",
@@ -2799,6 +2841,39 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: Publisher config can't be updated when publisher.config.json has { \"frozenConfig\": true }",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "BuiltinEnvironmentError": {
+    "class": "BuiltinEnvironmentError",
+    "http": {
+      "status": 403,
+      "json": {
+        "code": 403,
+        "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
+      "suggestions": [
+        "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
+        "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -4525,15 +4600,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: written text differs",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: written text differs",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5038,15 +5118,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: something broke at /srv/secret/path",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: something broke at /srv/secret/path",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5076,15 +5161,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: EACCES: refused, mkdir '/srv/publisher_data/env'",
+      "message": "An unexpected internal error occurred during executeQuery.: The server cannot access a path it needs (EACCES: permission denied, mkdir '/srv/publisher_data/env'). Give the user the server runs as access to it.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "warn",
+          "Filesystem access refused during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: EACCES: refused, mkdir '/srv/publisher_data/env'",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The server cannot access a path it needs (EACCES: permission denied, mkdir '/srv/publisher_data/env'). Give the user the server runs as access to it.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5134,15 +5224,20 @@
     "class": null,
     "http": null,
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: a thrown string",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: a thrown string",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

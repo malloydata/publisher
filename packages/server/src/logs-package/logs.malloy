@@ -1,0 +1,205 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// This server's own events, read from the logs store (the `logs` connection,
+// a DuckDB file under publisher_data/logs/). Publisher writes one row per
+// event within a few seconds of it, and deletes rows older than
+// PUBLISHER_LOGS_RETENTION_DAYS. Every table carries `event_id`,
+// `recorded_at`, `trace_id` and `span_id`, `server_id` (which server wrote
+// it) and `origin` (`local` for this server's own rows).
+//
+// `trace_id` and `span_id` are the OpenTelemetry ids of the span the event
+// was written in. A query an MCP tool ran has the tool call's `span_id`, so
+// `queries` joins `tool_calls` on it.
+
+#(doc) The MCP tool calls this server answered, one row per call. `arguments` holds what the caller sent, with given and filter values replaced by `?`, cut at 16,000 characters.
+source: tool_calls is logs.table('server.tool_call') extend {
+  primary_key: event_id
+
+  dimension:
+    #(doc) Day the call was answered
+    # label="Day"
+    call_day is recorded_at.day
+
+  measure:
+    #(doc) Number of tool calls
+    # label="Calls"
+    call_count is count()
+    #(doc) Mean wall-clock duration of a call, in milliseconds
+    # label="Mean ms"
+    mean_duration_ms is avg(duration_ms)
+    #(doc) Longest call, in milliseconds
+    # label="Max ms"
+    max_duration_ms is max(duration_ms)
+    #(doc) Calls that did not answer ok (an error answer, an exception or a cancel)
+    # label="Not ok"
+    failed_count is count() { where: outcome != 'ok' }
+
+  #(doc) Calls by tool, with how many did not answer ok and how long they took
+  view: by_tool is {
+    group_by: tool
+    aggregate: call_count, failed_count, mean_duration_ms, max_duration_ms
+    order_by: call_count desc
+  }
+
+  #(doc) Calls by tool and outcome
+  view: by_outcome is {
+    group_by: tool, outcome
+    aggregate: call_count
+    order_by: call_count desc
+  }
+
+  #(doc) The 50 most recent calls, newest first
+  view: recent is {
+    select: recorded_at, tool, outcome, duration_ms, caller, arguments
+    order_by: recorded_at desc
+    limit: 50
+  }
+}
+
+#(doc) The queries this server answered, one row per access record, without #(secure) given values. A query an MCP tool ran joins its tool call by `span_id`. The views leave out queries against this `logs` environment itself; the source keeps them.
+source: queries is logs.table('server.query') extend {
+  primary_key: event_id
+  rename: source_name is `source`
+
+  join_one:
+    #(doc) The MCP tool call that ran this query, when one did
+    tool_call is tool_calls on span_id = tool_call.span_id
+
+  dimension:
+    #(doc) Day the query was answered
+    # label="Day"
+    query_day is recorded_at.day
+    #(doc) Where the answer came from: live when no stored table answered
+    # label="Served from"
+    answered_from is served_from ?? 'live'
+
+  measure:
+    #(doc) Number of queries
+    # label="Queries"
+    query_count is count()
+    #(doc) Mean time from request to answer, in milliseconds
+    # label="Mean ms"
+    mean_duration_ms is avg(duration_ms)
+    #(doc) Longest time from request to answer, in milliseconds
+    # label="Max ms"
+    max_duration_ms is max(duration_ms)
+    #(doc) Queries whose outcome was not ok
+    # label="Not ok"
+    failed_count is count() { where: outcome != 'ok' }
+    #(doc) Rows returned, summed
+    # label="Rows"
+    total_rows is row_count.sum()
+
+  #(doc) Queries and latency by source, slowest mean first
+  view: latency_by_source is {
+    where: environment != 'logs'
+    group_by: environment, `package`, source_name
+    aggregate: query_count, mean_duration_ms, max_duration_ms, failed_count
+    order_by: mean_duration_ms desc
+  }
+
+  #(doc) Queries and latency by day
+  # line_chart
+  view: by_day is {
+    where: environment != 'logs'
+    group_by: query_day
+    aggregate: query_count, mean_duration_ms
+    order_by: query_day
+  }
+
+  #(doc) Query shapes (the same question asked any way) by total time spent, the first place to look for a table worth materializing
+  view: slowest_shapes is {
+    where: environment != 'logs'
+    where: shape_key is not null
+    group_by: source_name, shape_key
+    aggregate:
+      query_count
+      mean_duration_ms
+      # label="Total ms"
+      total_duration_ms is duration_ms.sum()
+    order_by: total_duration_ms desc
+    limit: 25
+  }
+
+  #(doc) How answers were served: live, or from a stored table
+  view: served_from_mix is {
+    where: environment != 'logs'
+    // A refused query answered from nowhere; `errors` has it.
+    where: outcome = 'ok'
+    group_by: answered_from
+    aggregate: query_count, mean_duration_ms
+    order_by: query_count desc
+  }
+
+  #(doc) Queries that did not answer ok, by outcome and error
+  view: errors is {
+    where: environment != 'logs'
+    where: outcome != 'ok'
+    group_by: outcome, status, source_name, error
+    aggregate: query_count
+    order_by: query_count desc
+  }
+
+  #(doc) The 50 most recent queries, newest first
+  view: recent is {
+    where: environment != 'logs'
+    select: recorded_at, environment, `package`, model_path, source_name, query_name, outcome, duration_ms, row_count, caller
+    order_by: recorded_at desc
+    limit: 50
+  }
+}
+
+#(doc) Materialization builds: one row per source a run built, failed, cancelled or refused.
+source: builds is logs.table('server.build') extend {
+  primary_key: event_id
+
+  measure:
+    #(doc) Number of build outcomes
+    # label="Builds"
+    build_count is count()
+    #(doc) Mean build time, in milliseconds
+    # label="Mean ms"
+    mean_duration_ms is avg(duration_ms)
+    #(doc) Rows written, summed
+    # label="Rows"
+    total_rows is `rows`.sum()
+    #(doc) Builds that failed
+    # label="Failed"
+    failed_count is count() { where: outcome = 'failed' }
+
+  #(doc) Builds by package and source, with time, rows and failures
+  view: by_source is {
+    group_by: environment, `package`, source_name, tier
+    aggregate: build_count, failed_count, mean_duration_ms, total_rows
+    order_by: build_count desc
+  }
+
+  #(doc) Builds that failed or were refused, newest first
+  view: failures is {
+    where: outcome = 'failed' | 'refused'
+    select: recorded_at, environment, `package`, source_name, outcome, failure_class, reason
+    order_by: recorded_at desc
+  }
+}
+
+#(doc) Materialization runs: one row when a run starts, one when it finishes, and one per simulated build.
+source: build_runs is logs.table('server.build_run') extend {
+  primary_key: event_id
+
+  measure:
+    #(doc) Number of run events
+    # label="Runs"
+    run_count is count()
+    #(doc) Mean run time, in milliseconds
+    # label="Mean ms"
+    mean_duration_ms is avg(duration_ms)
+
+  #(doc) Finished runs by package and outcome
+  view: by_outcome is {
+    where: event = 'finished'
+    group_by: environment, `package`, outcome
+    aggregate: run_count, mean_duration_ms
+    order_by: run_count desc
+  }
+}

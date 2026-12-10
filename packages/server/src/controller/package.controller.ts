@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
    type ReloadTrigger,
@@ -14,7 +15,6 @@ import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
    BadRequestError,
-   FrozenConfigError,
    internalErrorToHttpError,
    DryRunCapacityError,
    PackageAdmissionRefusedError,
@@ -548,9 +548,11 @@ export class PackageController {
       environmentName: string,
       body: ApiPackage,
    ): Promise<ApiPackage> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "publishing a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -624,9 +626,11 @@ export class PackageController {
    }
 
    async addPackage(environmentName: string, body: ApiPackage) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a package",
+      );
       if (!body.name) {
          throw new BadRequestError("Package name is required");
       }
@@ -664,9 +668,9 @@ export class PackageController {
       //   - location: a published version. Its tree was downloaded into a
       //     fresh folder and the checks run before it is recorded, so a
       //     failure removes only that download.
-      //   - no-location: addPackage registered a *pre-existing* user directory,
-      //     so we validate after the fact and `unloadPackage` (evict from
-      //     memory, keep the files) rather than delete it.
+      //   - no-location: addPackage registers a *pre-existing* user
+      //     directory. The checks run on the loaded package before it is
+      //     served, so a refusal never serves it and never touches the files.
       let result;
       try {
          if (body.location) {
@@ -695,6 +699,7 @@ export class PackageController {
          } else {
             result = await environment.addPackage(packageName, {
                refreshSchemas: true,
+               validate: (pkg) => formatPublishRejections(pkg),
             });
          }
       } catch (error) {
@@ -721,16 +726,6 @@ export class PackageController {
       // Should never happen; fail loudly rather than skip validation below.
       if (!result) {
          throw new Error(`Failed to create package ${packageName}`);
-      }
-
-      if (!body.location) {
-         const invalidMsg = formatPublishRejections(result);
-         if (invalidMsg) {
-            await environment.unloadPackage(packageName).catch(() => {
-               /* best-effort; the package is not persisted below */
-            });
-            throw new BadRequestError(invalidMsg);
-         }
       }
 
       await this.environmentStore.addPackageToDatabase(
@@ -766,9 +761,11 @@ export class PackageController {
    }
 
    public async deletePackage(environmentName: string, packageName: string) {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a package",
+      );
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
@@ -806,9 +803,11 @@ export class PackageController {
       // Deprecated, and kept working for callers that predate versions: count
       // every request, whatever it answers.
       recordDeprecatedUsage("package_patch");
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a package",
+      );
       // Before any field applies: a versioned package's description would
       // otherwise be written ahead of the refused bind.
       if (body.manifestLocation) {

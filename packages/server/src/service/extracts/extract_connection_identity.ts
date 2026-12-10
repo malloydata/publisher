@@ -116,6 +116,8 @@ export function remoteOfPublisherUri(
 export function withoutCredentials(url: string): string {
    try {
       const u = new URL(url);
+      // `u.pathname` is already in URL form, as `u` parsed it.
+      // eslint-disable-next-line no-restricted-syntax
       if (u.protocol === "file:") return `file://${u.pathname}`;
       return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`;
    } catch {

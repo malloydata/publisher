@@ -830,7 +830,9 @@ describe("notebook lint", () => {
             .map((line) => `${line}\n`),
          queries: [],
          givens: new Map(),
-         viewGivens: new Map([["orders -> kpis", []]]),
+         compiledTileGivens: new Map([
+            ["orders -> kpis", { reads: [], gateReads: [] }],
+         ]),
          viewAnnotations: new Map([["orders -> kpis", []]]),
          sourceFields: new Map([["orders", new Set(["kpis"])]]),
          drills: [],

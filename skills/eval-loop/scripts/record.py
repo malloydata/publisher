@@ -1198,7 +1198,7 @@ class State(dict):
     def wf(self) -> str:
         if not self.get("workflow"):
             raise Refused("no workflow run is open here.",
-                          "R begin --task <task> --target <target>, or R begin --resume <W> --tables <file>")
+                          "R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
         return self["workflow"]
 
     def next_seq(self) -> int:
@@ -2121,8 +2121,8 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
             raise Refused(f"the base is {c['base_candidate']}, whose check may have answered only its focus "
                           f"questions, and this state does not hold the baseline check of every question that "
                           f"focus is built from.",
-                          "R begin --resume <W> --tables <file> --rows <dir> with the baseline check's tables "
-                          "listed; or R measure --select all")
+                          "R begin --resume <W> --rows <dir>, a folder holding the baseline check's rows; "
+                          "or R measure --select all")
         raise Refused("--select focus needs the baseline check of every question in this workflow run, and "
                       "this state holds none.", "R measure --select all")
     if "targets" not in c:
@@ -2815,7 +2815,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if p.get("selection") == "focus" and not p.get("members"):
         raise Refused(f"run a of check {p['n']} answered a focus selection, and its questions are not known "
                       f"here (its run folder and stored rows are both missing).",
-                      "R begin --resume <W> --tables <file> --rows <dir> with its answer rows, or R check --abandon")
+                      "R begin --resume <W> --rows <dir> with its answer rows, or R check --abandon")
     side = "a" if not side_complete(p["a"], slices) else "b"
     if a.slice and a.slice not in slices.values():
         raise Refused(f"--slice {a.slice!r} is not in {a.set_dir}/slices.json.",
@@ -3860,7 +3860,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     origin = st.get("origin")
     if not origin:
         raise Refused("this state does not hold the baseline check of every question the confirm check "
-                      "compares with.", "R begin --resume <W> --tables <file> --rows <dir>")
+                      "compares with.", "R begin --resume <W> --rows <dir>")
     kept = [c for _, c in kept_quality(st) if c["id"] in cf["cids"]]
     targets = sorted({t for c in kept for t in c.get("targets") or []})
     base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in rejudged(st, origin["a"] + origin["b"])]

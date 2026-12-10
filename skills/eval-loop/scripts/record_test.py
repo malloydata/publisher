@@ -4900,5 +4900,16 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(subprocess.run(["sh", "-n", str(HERE / "R")]).returncode, 0)
 
 
+class NoWorkflowHintTest(unittest.TestCase):
+    def test_the_fix_names_the_resume_flags_begin_takes(self):
+        # `R begin` takes --resume and --rows; it has no --tables.
+        st = record.State.load(pathlib.Path(tempfile.mkdtemp()))
+        with self.assertRaises(record.Refused) as cm:
+            st.wf
+        self.assertEqual(str(cm.exception),
+                         "Refused: no workflow run is open here.\n"
+                         "Fix: R begin --task <task> --target <target>, or R begin --resume <W> --rows <dir>")
+
+
 if __name__ == "__main__":
     unittest.main()
