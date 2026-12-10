@@ -780,6 +780,36 @@ source: top_join is duckdb.table('customers') extend {
          ).resolves.toBeUndefined();
       });
 
+      it("allows the same path in a refinement of a declared query, on /query and /compile alike", async () => {
+         await writeModel(
+            "rt_named_query.malloy",
+            `${LOCKED_BASE}
+query: by_join is joiner -> { aggregate: c }
+query: on_locked is base_locked -> { aggregate: c }
+`,
+         );
+         const refused = { DENY: ["y"] };
+         const through = "run: by_join + { group_by: base_locked.name }";
+         const { compactResult } = await runGated(
+            "rt_named_query.malloy",
+            through,
+            refused,
+         );
+         expect(compactResult).toHaveLength(2);
+         const model = await loadModel("rt_named_query.malloy");
+         await expect(
+            model.assertAuthorizedForText(through, refused),
+         ).resolves.toBeUndefined();
+         // A query over the locked source is still that source's entry.
+         const onLocked = "run: on_locked + { group_by: name }";
+         await expect(
+            runGated("rt_named_query.malloy", onLocked, refused),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         await expect(
+            model.assertAuthorizedForText(onLocked, refused),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+      });
+
       // The same join renamed was never refused, since the scan matches names:
       // the join's name must not decide whether a caller is answered.
       it("answers the join's name and a rename of it the same", async () => {
