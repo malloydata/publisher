@@ -173,7 +173,7 @@ import {
    sourceRootOf,
    type SourceRoot,
 } from "../governance/ir/source_root";
-import { identifier, noteSource } from "../malloy_text";
+import { identifier, isBlockNote, noteSource } from "../malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -5623,7 +5623,7 @@ function copyStage(
          const name = identifier(o.name);
          const field = o.timeframe ? `${name} is ${name}.${o.timeframe}` : name;
          if (!withNotes || o.notes.length === 0) return ` ${field}`;
-         const lead = /^##?\|/.test(o.notes[0]) ? "\n" : " ";
+         const lead = isBlockNote(o.notes[0]) ? "\n" : " ";
          return `${lead}${o.notes.join("\n")}\n${field}`;
       });
       // malloy-text: the copy's table, its outputs, their ordering, and the re-root's marker

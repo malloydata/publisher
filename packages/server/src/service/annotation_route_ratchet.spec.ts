@@ -124,8 +124,6 @@ const KEPT: Record<string, number> = {
    "service/annotation_reader.ts": 12,
    // The extract prefilter, and the spans of notes for text surgery.
    "service/extracts/extract_scan.ts": 4,
-   // A re-root's copy stage lays a block note (`#|`) on its own line.
-   "service/extracts/extract_binding.ts": 1,
    "service/malloy_lexer_core.ts": 3,
    "service/materialization/text/declaration_text.ts": 1,
    "service/materialization/text/field_notes.ts": 1,
