@@ -262,8 +262,9 @@ Then it walks you through three stops, on the board:
    each answer was scored. Then a change to the model was kept only if more answers came out
    right. You see how one question is answered and scored
    (http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question),
-   the score before and after on the Overview page, and the change that was kept, with its code:
-   clearer descriptions on a few fields, so the agent picks the right one.
+   the score before and after on the Overview page, and the changes that were kept, with their
+   code: clearer descriptions on several fields, so the agent picks the right one, and a few new
+   measures, such as a count of sites with cats.
 2. **Speed.** You see how Publisher saves a query's results as a table and answers later queries
    from it
    (http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table).
