@@ -478,11 +478,11 @@ test('bytes read are shown only where the database reported them', () => {
   // No page repeats "not reported" on every row.
   return import('node:fs').then(({ readFileSync }) => assert.doesNotMatch(readFileSync(new URL('./app.js', import.meta.url), 'utf8'), /not reported|NO_BYTES/))
 })
-test('the pages are Overview, Quality and Latency, and the old addresses still open', async () => {
+test('the pages are Overview, Quality, Latency and Runs, and the old addresses still open', async () => {
   const { readFileSync } = await import('node:fs')
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
   const tabs = [...app.matchAll(/page\('(\w+)', '[^']+', \w+(?:, \{([^}]*)\})?\)/g)].filter((m) => !/hidden|entity/.test(m[2] || '')).map((m) => m[1])
-  assert.deepEqual(tabs, ['overview', 'quality', 'latency'])
+  assert.deepEqual(tabs, ['overview', 'quality', 'latency', 'runs'])
   for (const old of ['set', 'questions', 'use', 'domains', 'runs', 'candidates', 'glossary', 'run', 'candidate', 'question']) assert.match(app, new RegExp(`page\\('${old}'`), old)
   // One word for a local run.
   assert.doesNotMatch(app, /'Local'/)

@@ -708,7 +708,7 @@ function needsPerson(kicker, loops) {
   })
 }
 function overview() {
-  return [targetPicker(), builtAfter(), blocks(overviewLeadBlock()), needsLine(), detail(blocks(
+  return [targetPicker(), builtAfter(), blocks(overviewLeadBlock(), runsBlock()), needsLine(), detail(blocks(
     block({
       kicker: 'Quality', span: 12, period: false, allowEmpty: true, reserve: 380, headline: null, queries: () => [Q.questions, Q.search, Q.candidates, Q.allEdits, Q.setAudit, Q.searchModes],
       what: 'Each point is one measurement. Answers right: the share the judge marked right. Search found: the share of needed fields that search returned. A candidate is one change the loop tried; each is a marked line. Click a point or line to open it.',
@@ -854,16 +854,30 @@ function latencyChart(points, cands) {
  * said by its kept candidate, else its newest one.
  */
 function improveRuns(cands, kind) {
+  // `kind` is one kind, or a list of them for a page that lists every improve run (the Overview).
+  const kinds = [].concat(kind)
   const by = new Map()
-  for (const c of arr(cands).filter((x) => x.kind === kind && x.candidate_id && x.workflow_run_id)) {
+  for (const c of arr(cands).filter((x) => kinds.includes(x.kind) && x.candidate_id && x.workflow_run_id)) {
     const had = by.get(c.workflow_run_id)
     const t = (x) => new Date(x.last_event_at).getTime() || 0
     if (!had || (isKept(c) && !isKept(had)) || (isKept(c) === isKept(had) && t(c) > t(had))) by.set(c.workflow_run_id, c)
   }
   const list = [...by.values()].sort((x, y) => new Date(y.last_event_at) - new Date(x.last_event_at))
   if (!list.length) return state('No improve run yet.')
-  const say = (c) => (kind === 'quality' ? qualitySentence(c) : latencySentence(latencyPairs([c]).list[0]) || cap(candidateWhy(c, {})) || 'Not measured yet.')
-  return h('ul', { class: 'rows runs-list' }, list.map((c) => h('li', {}, h('span', {}, link('run', c.workflow_run_id, runName(c.workflow_run_id)), `: ${say(c)}`), status(c.status, candidateStatus(c)))))
+  const say = (c) => (c.kind === 'quality' ? qualitySentence(c) : latencySentence(latencyPairs([c]).list[0]) || cap(candidateWhy(c, {})) || 'Not measured yet.')
+  // Each run links to its page, and to the change it kept (or its newest try), so the walk Overview → run → kept
+  // change is one click each.
+  const change = (c) => [isKept(c) ? ' Kept change: ' : ' Its change: ', link('candidate', c.candidate_id, c.title || candidateName(c.candidate_id)), '.']
+  return h('ul', { class: 'rows runs-list' }, list.map((c) => h('li', {}, h('span', {}, link('run', c.workflow_run_id, runName(c.workflow_run_id)), `: ${say(c)}`, ...change(c)), status(c.status, candidateStatus(c)))))
+}
+/** The Overview's list of every improve run, quality and latency, newest first, each linking to its run and its kept change. */
+function runsBlock() {
+  return block({
+    kicker: 'The runs', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates],
+    what: 'Every improve run, newest first. Open a run for its before and after and what it tried; open its kept candidate for the change itself, its diff, and the keep rule’s reasons.',
+    headline: null,
+    draw: ([cands], body) => put(body, improveRuns(cands, ['quality', 'latency']), h('p', { class: 'lead2__say' }, 'See ', link('runs', null, 'every run'), ', including runs that measured without improving, or ', link('candidates', null, 'every candidate'), '.')),
+  })
 }
 function overTimeBlock(kind) {
   const quality = kind === 'quality'
@@ -2546,8 +2560,10 @@ function draw() {
     sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
     pages: [
       page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),
+      // A tab, so every page has one click to the list of runs.
+      page('runs', 'Runs', runsPage, { lists: 'run' }),
       // Reached by links, not tabs.
-      page('runs', 'Runs', runsPage, { lists: 'run', hidden: true }), page('candidates', 'Candidates', candidatesPage, { lists: 'candidate', hidden: true }), page('glossary', 'What the words mean', glossaryPage, { hidden: true }),
+      page('candidates', 'Candidates', candidatesPage, { lists: 'candidate', hidden: true }), page('glossary', 'What the words mean', glossaryPage, { hidden: true }),
       page(LIFE_OF_A_QUESTION, 'Life of a question', questionLifePage, { hidden: true }), page(LIFE_OF_A_TABLE, 'Life of a stored table', tableLifePage, { hidden: true }),
       // The old pages' addresses, still linked from older replies: each opens the page that holds it now.
       page('set', 'Quality', qualityPage, { hidden: true }), page('questions', 'Quality', qualityPage, { hidden: true }), page('use', 'Latency', latencyPage, { hidden: true }), page('domains', 'Latency', latencyPage, { hidden: true }),
