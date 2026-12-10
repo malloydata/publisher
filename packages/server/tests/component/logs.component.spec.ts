@@ -670,6 +670,32 @@ describe.skipIf(process.platform === "win32")("logs store", () => {
       );
    }, 300_000);
 
+   it("leaves a stored logs environment whose directory is gone alone, and stores nothing", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-no-dir-");
+      cleanups.push(cleanup);
+      const first = await start(root, {
+         config: config(source()),
+         env: { PUBLISHER_LOGS_ENABLED: "false" },
+      });
+      const created = await fetch(`${first.baseUrl}/api/v0/environments`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "logs" }),
+      });
+      expect(created.status).toBeLessThan(300);
+      await stopGracefully(first);
+      const logsDir = path.join(root, "publisher_data", "logs");
+      fs.rmSync(logsDir, { recursive: true, force: true });
+
+      // Nothing says whose the row was, so the built-in does not take it.
+      const second = await start(root, { config: config(source()) });
+      expect(second.output()).toContain(
+         "its directory publisher_data/logs is gone, so Publisher cannot tell it was the built-in one",
+      );
+      await stopGracefully(second);
+      expect(fs.existsSync(path.join(logsDir, "logs.duckdb"))).toBe(false);
+   }, 300_000);
+
    it("rejects creating an environment named logs over the API", async () => {
       const { dir: root, cleanup } = tempDir("logs-component-api-");
       cleanups.push(cleanup);

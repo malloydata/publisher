@@ -354,6 +354,16 @@ describe("storedArguments", () => {
       expect(storedArguments(undefined)).toBe("null");
    });
 
+   it("masks a credential inside an argument's text, such as a signed URL in Malloy", () => {
+      const source =
+         "source: t is duckdb.table('https://acct.blob.core.windows.net/c/f.parquet?sv=2021-08-06&sig=" +
+         SECRET +
+         "&se=2030')";
+      const stored = storedArguments({ source, modelPath: "m.malloy" });
+      expect(stored).not.toContain(SECRET);
+      expect(JSON.parse(stored).modelPath).toBe("m.malloy");
+   });
+
    it("masks a credential the log line would mask", () => {
       const stored = storedArguments({
          connection: { name: "pg", password: SECRET },

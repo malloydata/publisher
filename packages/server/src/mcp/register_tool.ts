@@ -6,6 +6,7 @@ import type { Tracer } from "@opentelemetry/api";
 import type { z } from "zod/v3";
 import { errorCodeOf } from "../error_code";
 import { logger, redactSensitive } from "../logger";
+import { redactSecretsDeep } from "../redaction";
 import { settings } from "../settings";
 import { accessIdentityOf } from "../service/access_record";
 import { clipped, emitEvent, eventsEnabled } from "../service/logs/events";
@@ -74,11 +75,18 @@ function withValuesRedacted(value: unknown): unknown {
 /**
  * The arguments as the logs store keeps them: given and filter values
  * replaced by `?` wherever they sit, names kept, as the access record keeps
- * no given value; and a credential the log line would mask masked too
- * (logger.ts `redactSensitive`).
+ * no given value; a credential the log line would mask masked too
+ * (logger.ts `redactSensitive`, by key); and a credential inside a string
+ * (a signed URL's signature, a `CREATE SECRET`'s options) masked as an
+ * operator's log masks it (redaction.ts `redactSecrets`).
  */
 export function storedArguments(params: unknown): string {
-   return JSON.stringify(withValuesRedacted(redactSensitive(params)) ?? null);
+   return JSON.stringify(
+      redactSecretsDeep(
+         withValuesRedacted(redactSensitive(params)),
+         "operator",
+      ) ?? null,
+   );
 }
 
 /**

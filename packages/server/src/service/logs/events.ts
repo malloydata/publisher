@@ -3,6 +3,7 @@
 
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 import { randomUUID } from "crypto";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { externalEnv, settings } from "../../settings";
 import {
@@ -83,7 +84,10 @@ export function emitEvent<N extends EventName>(
       });
    } catch (error) {
       try {
-         logger.warn("Event not emitted", { event: name, error });
+         logger.warn("Event not emitted", {
+            event: name,
+            code: errorCodeOf(error),
+         });
       } catch {
          // An event never fails its caller.
       }

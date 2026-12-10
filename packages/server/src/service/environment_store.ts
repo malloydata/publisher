@@ -622,6 +622,8 @@ export class EnvironmentStore
    private failedEnvironments = new Map<string, string>();
    /** Whether the config declares an environment with the built-in one's name; the config's wins. */
    private configTakesBuiltinName = false;
+   /** A stored `logs` row whose directory is gone: whose it was is unknown, so the built-in steps aside. */
+   private storedRowWithoutDirectory = false;
    /** Set during restore when a stored environment a user created has the built-in one's name. */
    private storedTakesBuiltinName = false;
    /**
@@ -1159,7 +1161,10 @@ export class EnvironmentStore
       repository: ResourceRepository,
    ) {
       if (takesBuiltinName(dbEnvironment.name)) {
-         const owner = await builtinDirectoryOwner(dbEnvironment.path);
+         // Unreadable is treated as someone else's: never taken over.
+         const owner = await builtinDirectoryOwner(dbEnvironment.path).catch(
+            () => "other" as const,
+         );
          if (owner === "builtin") {
             // The server's own row: set up afresh on every boot instead
             // (setUpBuiltinEnvironment), and never restored, logs on or off.
@@ -1171,9 +1176,12 @@ export class EnvironmentStore
             return;
          }
          // Someone else's `logs`: restored as any environment is, and the
-         // built-in environment steps aside for it. A row whose directory is
-         // gone is left to the restore below, which reports it.
+         // built-in environment steps aside for it. So does a row whose
+         // directory is gone, since nothing says whose it was; the restore
+         // below reports it, and the built-in setup must not reuse the row
+         // and drop its connections.
          if (owner === "other") this.storedTakesBuiltinName = true;
+         if (owner === "none") this.storedRowWithoutDirectory = true;
       }
       try {
          const environmentExists = await fs.promises
@@ -1337,7 +1345,8 @@ export class EnvironmentStore
          for (const row of existingEnvironments) {
             const builtin =
                takesBuiltinName(row.name) &&
-               (await builtinDirectoryOwner(row.path)) === "builtin";
+               (await builtinDirectoryOwner(row.path).catch(() => "other")) ===
+                  "builtin";
             (builtin ? builtinRows : operatorRows).push(row);
          }
          declaredEnvironments += operatorRows.length;
@@ -1504,10 +1513,18 @@ export class EnvironmentStore
          noLogsStore();
          return;
       }
-      if (this.configTakesBuiltinName || this.storedTakesBuiltinName) {
+      if (
+         this.configTakesBuiltinName ||
+         this.storedTakesBuiltinName ||
+         this.storedRowWithoutDirectory
+      ) {
          logger.warn(
             builtinNameTakenWarning(
-               this.configTakesBuiltinName ? "config" : "stored",
+               this.configTakesBuiltinName
+                  ? "config"
+                  : this.storedTakesBuiltinName
+                    ? "stored"
+                    : "stored_without_directory",
             ),
          );
          noLogsStore();

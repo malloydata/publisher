@@ -23,7 +23,7 @@ import type { AccessRecord } from "../access_record";
 import { DUCKDB_STATEMENT_SEPARATOR } from "../single_select";
 import { pollUntil } from "../../test_helpers/poll";
 import { withSettings } from "../../test_helpers/settings_env";
-import { startRetention } from "./builtin_environment";
+import { builtinDirectoryOwner, startRetention } from "./builtin_environment";
 import { jsonAttribute } from "./events";
 import {
    LocalSink,
@@ -394,5 +394,28 @@ describe("logs store", () => {
             }
          },
       );
+   });
+});
+
+describe("builtinDirectoryOwner", () => {
+   it("is none only when the directory is absent, and throws when it cannot be read", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "logs-owner-"));
+      try {
+         expect(await builtinDirectoryOwner(path.join(root, "absent"))).toBe(
+            "none",
+         );
+         const dir = path.join(root, "logs");
+         fs.mkdirSync(dir);
+         expect(await builtinDirectoryOwner(dir)).toBe("other");
+         // Writable and searchable but not listable: someone's directory
+         // that setup could still write into, so it must not read as absent.
+         if (process.platform !== "win32" && process.getuid?.() !== 0) {
+            fs.chmodSync(dir, 0o300);
+            await expect(builtinDirectoryOwner(dir)).rejects.toThrow();
+            fs.chmodSync(dir, 0o700);
+         }
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
    });
 });

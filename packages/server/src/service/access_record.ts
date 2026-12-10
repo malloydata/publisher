@@ -39,7 +39,7 @@ import {
 } from "../errors";
 import { errorCodeOf } from "../error_code";
 import { logger, traceIdOf } from "../logger";
-import { emitEvent } from "./logs/events";
+import { emitEvent, eventsEnabled } from "./logs/events";
 import { queryEventAttributes } from "./logs/query_event";
 import type {
    StorageRead,
@@ -578,7 +578,9 @@ export function emitAccessRecord(record: AccessRecord): void {
 /** The record's log line and its `publisher.query` event: everything but the span. */
 function writeAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
-   emitEvent("publisher.query", queryEventAttributes(record));
+   if (eventsEnabled()) {
+      emitEvent("publisher.query", queryEventAttributes(record));
+   }
 }
 
 /** The `publisher.access.*` attributes of `record`, on the active span. */

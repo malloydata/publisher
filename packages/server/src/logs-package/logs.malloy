@@ -125,6 +125,8 @@ source: queries is logs.table('server.query') extend {
   #(doc) How answers were served: live, or from a stored table
   view: served_from_mix is {
     where: environment != 'logs'
+    // A refused query answered from nowhere; `errors` has it.
+    where: outcome = 'ok'
     group_by: answered_from
     aggregate: query_count, mean_duration_ms
     order_by: query_count desc

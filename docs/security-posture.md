@@ -627,8 +627,10 @@ default. With `PUBLISHER_LOGS_ENABLED=true`, Publisher keeps its own events in
 `publisher_data/logs/logs.duckdb` and serves them through the built-in `logs` environment
 ([local-state.md](local-state.md#the-logs-store)). That includes every environment's callers, the
 queries they ran (with the gates a refused query failed), and each MCP tool call's arguments,
-which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, given
-and filter values in arguments, and error messages are not stored, but the rest is there. The
+which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, the
+values of a tool call's `givens` and filter parameters, and error messages are not stored. A
+literal written into Malloy text, such as `where: region = 'West'` in an `execute_query` query, is
+kept as written, and so is the rest. The
 environment has no gate of its own, and a path rule at a gateway does not cover it: the legacy
 `/api/v0/projects/logs` routes reach it too, and the one `/mcp` endpoint takes the environment as a
 tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may

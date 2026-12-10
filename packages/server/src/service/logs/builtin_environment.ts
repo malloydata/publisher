@@ -88,7 +88,9 @@ export const BUILTIN_MARKER = ".publisher-builtin";
  * Who owns the environment directory at `directory`: nobody (it does not
  * exist), the built-in environment (it holds the marker), or someone else.
  * An existing directory without the marker is someone else's even when
- * empty: a user's `logs` environment with no packages has one.
+ * empty: a user's `logs` environment with no packages has one. Throws when
+ * the directory cannot be read for another reason (a permission, say): a
+ * directory that may be someone else's is never taken over.
  */
 export async function builtinDirectoryOwner(
    directory: string,
@@ -96,8 +98,10 @@ export async function builtinDirectoryOwner(
    let entries: string[];
    try {
       entries = await fs.promises.readdir(directory);
-   } catch {
-      return "none";
+   } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return "none";
+      throw error;
    }
    return entries.includes(BUILTIN_MARKER) ? "builtin" : "other";
 }
@@ -187,11 +191,12 @@ export function isBuiltinEnvironment(
 
 /** The warning when another environment has the built-in one's name. */
 export function builtinNameTakenWarning(
-   by: "config" | "stored" | "directory",
+   by: "config" | "stored" | "stored_without_directory" | "directory",
 ): string {
    const who = {
       config: `publisher.config.json declares an environment named '${LOGS_ENVIRONMENT}'`,
       stored: `an environment named '${LOGS_ENVIRONMENT}' was created over the API`,
+      stored_without_directory: `an environment named '${LOGS_ENVIRONMENT}' is stored but its directory publisher_data/${LOGS_ENVIRONMENT} is gone, so Publisher cannot tell it was the built-in one`,
       directory: `the directory publisher_data/${LOGS_ENVIRONMENT} exists and Publisher did not create it`,
    }[by];
    return (
