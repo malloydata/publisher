@@ -3442,6 +3442,7 @@ def cmd_check(a) -> int:
         if p[side]:
             print(f"# run {side} ({', '.join(r['label'] for r in p[side])}), passed of scored and the "
                   f"95% range: {ranges_line(p[side])}", file=sys.stderr)
+    held_out_failures(a.set_dir, [va, vb])
     repaired = repaired_keys(a.set_dir)
     if repaired:
         # A key an agent repaired counts, and a person has not checked it yet:
@@ -3456,6 +3457,64 @@ def cmd_check(a) -> int:
                       f"({', '.join(repaired)}): passed {sum(flip_table.passed(v) is True for v in vs)} of "
                       f"{sum(v is not None for v in vs)}", file=sys.stderr)
     return 0
+
+
+# The readings a model can leave open (flip_triage.DIMENSIONS): a flip on one
+# of these is the model's to settle, even when triage called it a slip.
+READING_DIMENSIONS = ("period", "population", "measure", "grain")
+
+
+def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
+    """Sort each question whose verdict changed between the two runs of a
+    check into the case that owns it (reference/measurement.md, "A question that changes result between tries"): a
+    wrong key goes to repair, a rubric the judge grades inconsistently is
+    fixed with evidence, and a model that leaves two readings open is a
+    diagnose-and-improve target, never noise. A holdout or test question is
+    never diagnosed; it is named, with no class."""
+    out = []
+    for f in sorted(flips, key=lambda r: r.get("qid") or ""):
+        q, cls, dim = f.get("qid"), f.get("class") or "", f.get("dimension") or ""
+        if f.get("split") in ("holdout", "test"):
+            out.append(f"# unstable {q}: held out, never diagnosed; R check named the working questions "
+                       f"on its patterns")
+        elif cls == "key_wrong":
+            out.append(f"# unstable {q}: the key is wrong ({dim or 'no dimension'}). Start the repair agent "
+                       f"(reference/repair-agent.md)")
+        elif q in judge_mixed:
+            out.append(f"# unstable {q}: the judge check split on it, so the rubric is graded inconsistently. "
+                       f"Fix the rubric with evidence: R repair --golden (reference/repair-agent.md)")
+        elif cls == "run_failed":
+            out.append(f"# unstable {q}: a run failed (timeout, error, turn limit). Rerun it; it says nothing "
+                       f"about the model")
+        elif cls in ("model_ambiguous", "question_or_rubric") or dim in READING_DIMENSIONS:
+            out.append(f"# unstable {q}: the model leaves its {dim or 'reading'} open. A quality problem: "
+                       f"diagnose it and make it a target")
+        elif cls == "answerer_slip":
+            out.append(f"# unstable {q}: one answer slipped on the same reading. Diagnose both runs "
+                       f"(diagnose --both-arms) before calling it noise")
+        else:
+            out.append(f"# unstable {q}: not classified. Read both answers, then sort it by hand")
+    return out
+
+
+def held_out_failures(set_dir: pathlib.Path, runs: list[dict]) -> list[str]:
+    """For each holdout or test question that failed on any run, print the
+    working questions that share its patterns, and its pattern pairs no
+    working question has (reference/measurement.md, "A question that changes result between tries"). Reads the set's
+    tags only, never the question's answer, key or failure reason: the
+    verdicts give pass or fail, and nothing else is read."""
+    import flip_table
+    import set_audit
+    tags = set_audit.read_tags(set_dir)
+    split = {t["qid"]: t.get("split") for t in tags}
+    failed = sorted({q for v in runs for q, x in v.items()
+                     if split.get(q) in ("holdout", "test") and flip_table.passed(x) is False})
+    lines: list[str] = []
+    for q in failed:
+        lines += set_audit.neighbour_lines(set_audit.working_neighbours(tags, q))
+    for line in lines:
+        print(line, file=sys.stderr)
+    return lines
 
 
 def repaired_keys(set_dir: pathlib.Path) -> list[str]:
@@ -4918,12 +4977,18 @@ def cmd_judge_check(a) -> int:
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
-          f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements.",
+          f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
+          + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
           file=sys.stderr)
     mixed = sorted({x["qid"] for x in r.get("rows") or [] if not x.get("stable", True) and x.get("qid")})
     if mixed:
         print(f"# mixed verdicts: {', '.join(mixed)}. The judge disagrees with itself on these answers, "
               f"so a failure there is the rubric's before it is the answerer's.", file=sys.stderr)
+    flips = run / "flips.jsonl"
+    if flips.is_file():
+        for line in route_unstable([json.loads(l) for l in flips.read_text().splitlines() if l.strip()],
+                                   set(mixed)):
+            print(line, file=sys.stderr)
     if judge_mixed_share(r) > JUDGE_MIXED_MAX:
         print(f"# more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts: usually fix those rubrics "
               f"(R repair --golden) before any candidate, then R judge-check --again. R candidate refuses "

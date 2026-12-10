@@ -69,6 +69,45 @@ class Checks(unittest.TestCase):
         r = A.audit(two_groups() + [case("h-rank", "holdout", "fr", "count", "rank")])
         self.assertEqual(r["no_working_pattern"], {"h-rank": ["rank"]})
 
+    def test_a_held_out_pair_needs_a_working_question_with_both(self):
+        # Each pattern alone has two working questions, so coverage passes;
+        # only the pair is missing.
+        cs = two_groups() + [case("d-r1", "dev", "fr1", "rank"), case("d-r2", "dev", "fr2", "rank"),
+                             case("d-t1", "dev", "ft1", "threshold"), case("d-t2", "dev", "ft2", "threshold"),
+                             case("h-rt", "holdout", "fh", "rank", "threshold")]
+        r = A.audit(cs)
+        self.assertEqual(r["checks"]["coverage"]["status"], "ok")
+        [g] = r["checks"]["pairs"]["gaps"]
+        self.assertEqual(g["fix"], "add a working question on rank + threshold")
+        self.assertEqual(g["what"], "patterns rank + threshold appear together in 1 held-out question(s) (h-rt) "
+                                    "and in no working question")
+        self.assertFalse(r["ok"])
+        self.assertTrue(A.audit(cs + [case("d-rt", "dev", "frt", "rank", "threshold", "count")])["ok"])
+
+    def test_pairs_do_not_run_in_one_group(self):
+        cs = [case(f"d{i}", "dev", f"f{i}", "rank", "threshold") for i in range(2)]
+        self.assertEqual(A.audit(cs)["checks"]["pairs"]["status"], "not_run")
+
+    def test_a_held_out_failure_is_matched_to_working_questions_by_tags(self):
+        cs = [case("d-a", "dev", "fa", "rank", "season"), case("d-b", "dev", "fb", "season"),
+              case("d-c", "dev", "fc", "ratio"), case("h-x", "holdout", "fx", "rank", "season", "out-of-range")]
+        n = A.working_neighbours(cs, "h-x")
+        self.assertEqual(n["working"], [{"qid": "d-a", "shared": ["rank", "season"]},
+                                        {"qid": "d-b", "shared": ["season"]}])
+        self.assertEqual(n["missing_pairs"], [["out-of-range", "rank"], ["out-of-range", "season"]])
+        lines = A.neighbour_lines(n)
+        self.assertEqual(lines[0], "# held-out h-x failed (out-of-range, rank, season): working questions on "
+                                   "the same patterns: d-a (rank + season); d-b (season)")
+        self.assertEqual(lines[1], "#   no working question has out-of-range + rank. Fix: add a working "
+                                   "question on out-of-range + rank")
+
+    def test_read_tags_reads_no_question_key_or_answer(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        c = case("h-x", "holdout", "fx", "rank")
+        c.update(question="SECRET-Q", golden={"value": "SECRET-KEY", "rubric": "SECRET-RUBRIC"}, answer="SECRET-A")
+        (d / "cases.jsonl").write_text(json.dumps(c) + "\n")
+        self.assertNotIn("SECRET", json.dumps(A.read_tags(d)))
+
     def test_a_family_in_two_groups(self):
         cs = two_groups()
         cs[0]["family"] = cs[-1]["family"] = "same"

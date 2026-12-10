@@ -1,4 +1,4 @@
-<!-- Sampling, the flip-count bar, the A/A band, reading the disagreement set, and targeted fixes. Read this before quoting any number. -->
+<!-- Sampling, the flip-count bar, the A/A band, reading the disagreement set, sorting a question that changes result between tries, and targeted fixes. Read this before quoting any number. -->
 
 # Measurement
 
@@ -106,6 +106,93 @@ those rubrics buys more measurement power than any change to the answerer.
 An A/A is not a repeat in the sense the sampling rule forbids. It is a one-off
 calibration of the instrument, and the loop's whole acceptance rule rests on
 the constant it produces.
+
+## A question that changes result between tries
+
+An unstable question passes on one run and fails on the next, with the model
+unchanged. It is never noise until you have sorted it. Each one is one of
+three cases, and each case has its own owner:
+
+| Case | How you know | What to do |
+|---|---|---|
+| The key is wrong | flip triage says `key_wrong`, or the judge doubts the key | start the repair agent (`repair-agent.md`) |
+| The judge grades it inconsistently | the judge check split on it: the same answer got different verdicts across its 3 judgements | fix the rubric with evidence (`repair-agent.md`, "The rubric") |
+| The model is ambiguous | the two answers took different readings: two measures both fit, an undocumented convention, an open period or population | a quality problem: diagnose it and make it a target |
+
+The third case is the common one, and the one most often written off. Two
+runs that disagree hand you a matched pair: the same question, one answer
+right, one wrong. The difference between their queries usually names the
+reading the model left open ("Read the disagreement set", above).
+
+### Who sorts it
+
+You, the conductor. `R` does the first pass for you:
+
+1. `R check` runs flip triage on the two runs of the baseline. Each changed
+   question gets a class (`key_wrong`, `model_ambiguous`,
+   `question_or_rubric`, `run_failed`, `answerer_slip`) and the reading it
+   turned on (period, population, measure, grain, and others).
+2. `R judge-check` judges every answer 3 times. After it, `R` prints one line
+   per unstable question, naming its case and the next step.
+
+The order `R` applies, first match wins:
+
+1. A holdout or test question: never diagnosed. Go to "Held-out questions"
+   below.
+2. `key_wrong`: the key is wrong. Repair it.
+3. The judge check split on it: the rubric is graded inconsistently. Fix the
+   rubric, then `R judge-check --again`.
+4. `run_failed`: a timeout or an error. Rerun it; it says nothing about the
+   model.
+5. `model_ambiguous` or `question_or_rubric`, or any class whose reading is
+   period, population, measure or grain: the model is ambiguous. Hand it to
+   diagnose as a target.
+6. `answerer_slip` on another reading (rounding, tie order, unit): diagnose
+   both runs (`eval.py diagnose --both-arms`) before you call it noise.
+
+Triage often says `answerer_slip` when the two answers took different
+populations or measures. The FeederWatch baseline of 2026-12-10 had two:
+a site count that could use either of two measures, and a species count that
+counted an empty species level as a species. Both were the model's to settle,
+so rule 5 sends a slip on a reading to diagnose.
+
+### The judge grades it inconsistently
+
+A split judge check means the rubric, not the answer, is the problem: the
+judge read one answer three times and could not agree with itself. Fix the
+rubric the way `repair-agent.md` says, with evidence:
+
+- read the answer the judge split on, the rubric and the key;
+- name the clause the judge read two ways;
+- rewrite that clause so one reading is plainly right, keeping the key's
+  value;
+- name the wrong answers the new rubric must still fail (`--still-wrong`).
+
+Never fix it by rewording the question.
+
+### The model is ambiguous
+
+Do not drop the question, reword it or lower its weight. Two readings that
+both look right to an agent will look right to a user too. Diagnose it like
+any failure. The usual fixes are a model change: a doc that names the default
+("site count means sites that counted, not sites that described themselves"),
+or a measure that settles the convention.
+
+### Held-out questions
+
+A holdout or test question that changes result is never diagnosed: the loop
+must not read its answer, its key or why it failed. Its coverage is still
+checked, from tags only. After every check, `R check` prints, for each
+holdout or test question that failed on either run:
+
+- the working questions that share its patterns, most shared first;
+- each pair of its patterns that no working question has, with the fix "add
+  a working question on A + B".
+
+A pair with no working question is a combination the loop could not learn.
+Add working questions on it, in new families (`sizing-a-set.md`, "Growing a
+set from the model's surface"). The set audit refuses a set with such a pair
+before the next run (`sizing-a-set.md`, "The set audit").
 
 ## The check does this part
 

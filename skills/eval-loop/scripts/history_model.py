@@ -2187,6 +2187,14 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }}
+  // How many questions of each split one candidate's decision compared,
+  // filtered by candidate_id: the split the keep rule ran on, which a later
+  // rescore of the runs does not change.
+  view: splits is {{
+    group_by: split
+    aggregate: questions is count()
+    order_by: split
+  }}
   // Every candidate's targets, regressions and lost questions, with its
   // decision's gained, lost and net and the conductor's explanation: what
   // the candidates list writes its "why" from.

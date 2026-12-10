@@ -1313,6 +1313,48 @@ class SelectionTest(SelectionBase):
         self.assertEqual(self.runs()[-1][self.runs()[-1].index("--label") + 1], f"q-{wf}-3a-k")
 
 
+class HeldOutFailuresTest(unittest.TestCase):
+    """After a check, a failing holdout question is matched to working ones by tags only."""
+
+    def test_a_failing_holdout_names_working_questions_and_reads_no_key(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        rows = [{"qid": "d-a", "split": "dev", "family": "fa", "patterns": ["rank", "season"],
+                 "question": "q a", "golden": {"value": 1}},
+                {"qid": "h-x", "split": "holdout", "family": "fx", "patterns": ["rank", "threshold"],
+                 "question": "SECRET-Q", "golden": {"value": "SECRET-KEY", "rubric": "SECRET-RUBRIC"}},
+                {"qid": "h-y", "split": "holdout", "family": "fy", "patterns": ["season"]}]
+        (d / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            lines = record.held_out_failures(d, [{"h-x": "wrong", "h-y": "match", "d-a": "wrong"},
+                                                 {"h-x": "match", "h-y": "match"}])
+        self.assertEqual(lines, [
+            "# held-out h-x failed (rank, threshold): working questions on the same patterns: d-a (rank)",
+            "#   no working question has rank + threshold. Fix: add a working question on rank + threshold"])
+        self.assertNotIn("SECRET", err.getvalue())
+
+
+class RouteUnstableTest(unittest.TestCase):
+    """Each question that changed result between two runs goes to one owner."""
+
+    def test_each_case_goes_to_its_owner(self):
+        flips = [{"qid": "k", "split": "dev", "class": "key_wrong", "dimension": "grain"},
+                 {"qid": "j", "split": "dev", "class": "answerer_slip", "dimension": "other"},
+                 {"qid": "m", "split": "dev", "class": "answerer_slip", "dimension": "population"},
+                 {"qid": "s", "split": "dev", "class": "answerer_slip", "dimension": "rounding"},
+                 {"qid": "h", "split": "holdout", "class": "key_wrong", "dimension": "grain"},
+                 {"qid": "r", "split": "dev", "class": "run_failed", "dimension": ""}]
+        got = {line.split()[2].rstrip(":"): line for line in record.route_unstable(flips, {"j"})}
+        self.assertIn("Start the repair agent", got["k"])
+        self.assertIn("graded inconsistently", got["j"])
+        self.assertIn("leaves its population open", got["m"])
+        self.assertIn("before calling it noise", got["s"])
+        self.assertIn("Rerun it", got["r"])
+        self.assertEqual(got["h"], "# unstable h: held out, never diagnosed; R check named the working "
+                                   "questions on its patterns")
+
+
 class QueryPairsTest(unittest.TestCase):
     """A latency candidate against its base, per query, run in DuckDB."""
 

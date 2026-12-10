@@ -87,8 +87,8 @@ Three consequences:
   questions: if a question fails every time, its repeats add nothing. Size the
   set as if repeats add nothing until the data shows otherwise.
 
-The FeederWatch set has 75 questions: 50 working and 25 holdout. At best it
-can show about 96% (75 of 75) at 95% confidence, and its holdout about 89%
+The FeederWatch set has 88 questions: 63 working and 25 holdout. At best it
+can show about 96.6% (88 of 88) at 95% confidence, and its holdout about 88.7%
 (25 of 25).
 
 ## "The set is too small" is never the end of the story
@@ -98,11 +98,13 @@ below. It is cheap here: every key comes from a deterministic query, so a new
 question costs a template, a few slot values and two derivations, not a
 person's afternoon.
 
-When a held-out question fails on a pattern that has no working question, the
-loop could not have learned it. The action is to add working questions on that
-pattern. It is never "can't fix". The audit lists each such pattern with that
-fix, and the history app's "Why not all right" block links each such failure to
-it.
+When a held-out question fails on a pattern, or a pair of patterns, that no
+working question has, the loop could not have learned it. The action is to add
+working questions on that pattern or pair. It is never "can't fix". The audit
+lists each such pattern and pair with that fix, and the history app's "Why not
+all right" block links each such failure to it. After every check, `R check`
+also names the working questions that share each failing held-out question's
+patterns, from tags only (`measurement.md`, "Held-out questions").
 
 ## Tagging a case
 
@@ -171,6 +173,7 @@ never a key. The checks:
 | tagged | every measured case has `patterns`, and a `family` when the set has more than one group | tag the cases it lists |
 | groups | the group sizes fit the set's tier (table above; shares within the bands in `set_audit.py`) | fold a small test group in, move whole families, or split off a holdout past about 100 |
 | coverage | one group: every pattern has at least 2 questions. More groups: every pattern a holdout or test question has also has at least 2 working questions | "add questions on pattern X" |
+| pairs | with more than one group: every two patterns that appear together in a holdout or test question also appear together in a working question | "add a working question on A + B" |
 | families | no family has questions in two groups | move the family into one group |
 | duplicates | no two questions share a key query, and no two ask nearly the same thing (95% of their words alike) | keep one, or list the other as a paraphrase |
 | parity | with more than one group, on the newest stored baseline, the first-try pass rate of working and of each held-out group do not differ (Fisher's exact test, p of 0.10 or more) | re-split by family, then measure a baseline again |

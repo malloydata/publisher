@@ -20,6 +20,10 @@ The checks, each `ok`, `gap` or `not_run`:
   more, every pattern a holdout or test question has also has at least 2
   working questions: a held-out failure on a pattern with no working
   question is one the loop cannot learn from.
+- pairs: with more than one group, every two patterns that appear together
+  in a holdout or test question also appear together in at least one
+  working question. A held-out failure on a combination the loop never saw
+  is one it could not learn from, even when each pattern alone is covered.
 - duplicates: no two questions share a key query, and no two ask nearly the
   same thing (their words at least 95% alike: a question that changes one
   slot value, such as the season, is a new instance, not a duplicate). A
@@ -158,6 +162,51 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
     return out
 
 
+def read_tags(set_dir: pathlib.Path) -> list[dict]:
+    """Each case's id, group, state, family and patterns, and nothing else:
+    no question text, no key, no answer. What the after-run report reads."""
+    out = []
+    for line in (set_dir / "cases.jsonl").read_text().splitlines():
+        if line.strip():
+            c = json.loads(line)
+            out.append({k: c.get(k) for k in ("qid", "split", "state", "family", "patterns")})
+    return out
+
+
+def working_neighbours(tags: list[dict], qid: str) -> dict:
+    """For one held-out question, from tags only: the working questions that
+    share a pattern with it, most shared first, and its pattern pairs no
+    working question has. A held-out failure is never diagnosed; this says
+    where the loop can learn the same thing."""
+    me = next((t for t in tags if t.get("qid") == qid), None)
+    if not me:
+        return {"qid": qid, "patterns": [], "working": [], "missing_pairs": []}
+    mine = set(me.get("patterns") or [])
+    work = [t for t in measured(tags) if t.get("split") == "dev"]
+    shared = sorted(((len(mine & set(t.get("patterns") or [])), t["qid"],
+                      sorted(mine & set(t.get("patterns") or []))) for t in work), key=lambda x: (-x[0], x[1]))
+    pairs_seen = set().union(*(pattern_pairs(t.get("patterns")) for t in work)) if work else set()
+    return {"qid": qid, "patterns": sorted(mine),
+            "working": [{"qid": q, "shared": ps} for n, q, ps in shared if n],
+            "missing_pairs": [list(x) for x in sorted(pattern_pairs(me.get("patterns")) - pairs_seen)]}
+
+
+def neighbour_lines(n: dict, limit: int = 5) -> list[str]:
+    """`working_neighbours` for a person: ids and pattern names only."""
+    head = f"# held-out {n['qid']} failed ({', '.join(n['patterns']) or 'no patterns'}): "
+    if not n["working"]:
+        out = [head + "no working question shares a pattern with it. Fix: add working questions on "
+               + ", ".join(n["patterns"])]
+    else:
+        ws = n["working"][:limit]
+        out = [head + "working questions on the same patterns: "
+               + "; ".join(f"{w['qid']} ({' + '.join(w['shared'])})" for w in ws)
+               + (f"; and {len(n['working']) - limit} more" if len(n["working"]) > limit else "")]
+    out += [f"#   no working question has {a} + {b}. Fix: add a working question on {a} + {b}"
+            for a, b in n["missing_pairs"]]
+    return out
+
+
 def one_group(counts: dict[str, int]) -> bool:
     return not counts.get("holdout") and not counts.get("test")
 
@@ -260,6 +309,34 @@ def check_coverage(pc: dict[str, dict[str, int]]) -> list[dict]:
             out.append(_gap("coverage", f"pattern {p}: {held} held-out question(s), {t['dev']} working",
                             f"add {k} working question{'s' if k > 1 else ''} on pattern {p}", pattern=p))
     return out
+
+
+def pattern_pairs(patterns: list[str] | None) -> set[tuple[str, str]]:
+    """Every two of a case's patterns, each pair in name order."""
+    ps = sorted({p for p in patterns or [] if p})
+    return {(a, b) for i, a in enumerate(ps) for b in ps[i + 1:]}
+
+
+def missing_pairs(cases: list[dict]) -> dict[tuple[str, str], list[str]]:
+    """Each pair of patterns some holdout or test question has and no working
+    question has, with those held-out questions' ids. Reads tags only."""
+    working: set[tuple[str, str]] = set()
+    for c in cases:
+        if c.get("split") == "dev":
+            working |= pattern_pairs(c.get("patterns"))
+    out: dict[tuple[str, str], list[str]] = {}
+    for c in cases:
+        if c.get("split") in ("holdout", "test"):
+            for pair in sorted(pattern_pairs(c.get("patterns")) - working):
+                out.setdefault(pair, []).append(c["qid"])
+    return dict(sorted(out.items()))
+
+
+def check_pairs(cases: list[dict]) -> list[dict]:
+    return [_gap("pairs", f"patterns {a} + {b} appear together in {len(qids)} held-out question(s) "
+                 f"({', '.join(qids)}) and in no working question",
+                 f"add a working question on {a} + {b}", pattern=a, pair=[a, b])
+            for (a, b), qids in missing_pairs(cases).items()]
 
 
 def check_one_group_coverage(pc: dict[str, dict[str, int]]) -> list[dict]:
@@ -386,6 +463,10 @@ def audit(cases: list[dict], baseline: list[dict[str, dict]] | None = None,
     put("tagged", check_tagged(cs, need_family=not single))
     put("groups", check_groups(counts))
     put("coverage", check_one_group_coverage(pc) if single else check_coverage(pc))
+    if single:
+        put("pairs", [], not_run="one group: every pair is in the group the loop reads")
+    else:
+        put("pairs", check_pairs(cs))
     put("families", check_families(cs))
     put("duplicates", check_duplicates(cs))
     if single:

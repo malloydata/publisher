@@ -784,3 +784,33 @@ test('every page past its lead folds under More detail', async () => {
     assert.ok(body.indexOf('detail(') > first && body.indexOf('detail(') < body.indexOf('\n}\n'), `${page} folds the rest under More detail`)
   }
 })
+
+test('two times that round to the same seconds show milliseconds, and only differing numbers are called faster', async () => {
+  const { timesShown, sameShown, secsChange, pairWords, latencySentence, overviewSentence } = await import('./words.js')
+  assert.deepEqual(timesShown(930, 610), ['0.93 s', '0.61 s'])
+  assert.deepEqual(timesShown(12, 7), ['12 ms', '7 ms'])
+  assert.deepEqual(timesShown(7.4, 7.2), ['7.4 ms', '7.2 ms'])
+  assert.deepEqual(timesShown(7, 7), ['0.01 s', '0.01 s'])
+  assert.equal(timesShown(null, 7), null)
+  assert.equal(secsChange(12, 7), '12 ms → 7 ms')
+  assert.equal(secsChange(930, 610), '0.93 s → 0.61 s')
+  assert.equal(sameShown(7, 7), true)
+  assert.equal(sameShown(12, 7), false)
+  assert.equal(pairWords({ base_ms: 12, candidate_ms: 7, saved_ms: 5, bands_overlap: false }), 'Faster, outside the noise: 12 ms → 7 ms')
+  assert.equal(pairWords({ base_ms: 7, candidate_ms: 7, saved_ms: 0.001, bands_overlap: false }), 'The same: 0.01 s → 0.01 s')
+  const pair = (more) => ({ kept: true, label: 'kept: same answers, faster', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
+  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 12 ms to 7 ms, slowest 5% 0.40 s to 0.33 s.')
+  assert.equal(latencySentence(pair({ before: { p50: 7, p95: 333 } })), 'Stored tables kept the same answers, and query times did not change: typical 0.01 s to 0.01 s, slowest 5% 0.33 s to 0.33 s.')
+  assert.equal(overviewSentence(null, pair()), 'The typical query went from 12 ms to 7 ms.')
+  assert.equal(overviewSentence(null, pair({ before: { p50: 7, p95: 333 } })), 'The typical query stayed at 0.01 s.')
+})
+
+test('a one-group chart says which split its runs were decided on', async () => {
+  const { noHoldoutLine } = await import('./words.js')
+  const ev = [...Array(26).fill({ split: 'dev' }), ...Array(7).fill({ split: 'holdout' })]
+  assert.equal(noHoldoutLine(ev, 40), 'These runs used a split of 26 working, 7 holdout and 7 test questions when they were decided; the app now shows them rescored as one group.')
+  assert.equal(noHoldoutLine([...Array(9).fill({ split: 'dev' }), ...Array(6).fill({ split: 'holdout' })], 15), 'These runs used a split of 9 working and 6 holdout questions when they were decided; the app now shows them rescored as one group.')
+  assert.equal(noHoldoutLine(Array(40).fill({ split: 'dev' }), 40), 'These runs had no holdout questions.')
+  assert.equal(noHoldoutLine([], 40), 'These runs had no holdout questions.')
+  assert.equal(noHoldoutLine([{ split: 'dev', questions: 26 }, { split: 'holdout', questions: 7 }], 40), 'These runs used a split of 26 working, 7 holdout and 7 test questions when they were decided; the app now shows them rescored as one group.')
+})
