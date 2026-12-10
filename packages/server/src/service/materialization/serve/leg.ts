@@ -51,7 +51,10 @@ import {
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
 import { assertSameCompositeMember } from "./composite_member";
-import type { UnprovenAnswerReport } from "../domain/leg_decline";
+import {
+   ACCESS_UNPROVEN_DECLINE,
+   type UnprovenAnswerReport,
+} from "../domain/leg_decline";
 export type { UnprovenAnswerReport };
 import type { RollupVariantServe } from "./rollup_variants";
 import type { ServedCopyServe } from "./served_copy_serve";
@@ -356,14 +359,6 @@ export function liveFallbackAnswer(answer: RoutedAnswer): Answer {
    return Object.freeze({ ...answer, runFailed: true });
 }
 
-/** The decline code each leg's answer is skipped with by {@link unprovenAnswer}. */
-const ACCESS_UNPROVEN: Readonly<Record<LegKind, string>> = {
-   rollup: "rollup_access_unproven",
-   view: "view_access_unproven",
-   query: "query_access_unproven",
-   served: "served_copy_access_unproven",
-};
-
 /**
  * The live answer to a query whose routed answer `govern()` refused while it
  * allowed live's: the leg that answered is recorded skipped
@@ -372,7 +367,7 @@ const ACCESS_UNPROVEN: Readonly<Record<LegKind, string>> = {
  * answered and why it did not.
  */
 export function unprovenAnswer(answer: RoutedAnswer): Answer {
-   const code = ACCESS_UNPROVEN[answer.leg];
+   const code = ACCESS_UNPROVEN_DECLINE[answer.leg];
    const member = answer.answer.rollupMember;
    return Object.freeze({
       leg: "live" as const,

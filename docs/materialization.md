@@ -1909,8 +1909,8 @@ the skip (reason `ACCESS_UNPROVEN`, with `declineCode` `rollup_access_unproven`,
 `view_access_unproven`, `query_access_unproven` or `served_copy_access_unproven`, by the leg that
 answered), the server logs an error naming the check that refused,
 `publisher_query_answer_unproven_total{leg}` counts it, and the package carries a
-`materialization-answer-unproven` warning naming the source as the caller queried it until it
-reloads.
+`materialization-answer-unproven` warning naming the source as the caller queried it, with the
+decline code as its `reason`, until it reloads.
 
 A rollup's table is read as a table: governance does not check the build query that made it, which
 the run never executes. That query applies every `where:` the rollup's base inherits, so the plan

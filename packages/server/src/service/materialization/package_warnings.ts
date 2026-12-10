@@ -43,6 +43,8 @@ import {
    type MaterializePlan,
 } from "./domain/table_plans";
 import { parseSourceID } from "../source_id";
+import { ACCESS_UNPROVEN_DECLINE } from "./domain/leg_decline";
+import type { Leg } from "./domain/vocabulary";
 import {
    COMPANION_FAILED_REASONS,
    type OmissionDetail,
@@ -789,7 +791,7 @@ export const ANSWER_UNPROVEN_CODE = "materialization-answer-unproven";
 export interface UnprovenAnswer {
    readonly modelPath: string;
    /** The leg that answered: `rollup`, `served`, `view` or `query`. */
-   readonly leg: string;
+   readonly leg: Leg;
    /** The source as the caller queried it, never a declared name the package does not publish. */
    readonly sourceName: string;
 }
@@ -814,7 +816,8 @@ export function unprovenAnswerWarnings(
       model: u.modelPath,
       subject: u.sourceName,
       code: ANSWER_UNPROVEN_CODE,
-      reason: u.leg,
+      // The leg's decline code, as the path report's `declineCode` names it.
+      reason: ACCESS_UNPROVEN_DECLINE[u.leg],
       severity: "warn" as const,
       message:
          `A query on \`${u.sourceName}\` that ${UNPROVEN_LEG_TEXT[u.leg] ?? "a stored table"} answered was answered live instead: ` +
@@ -837,6 +840,7 @@ export function parserUnavailableWarnings(
    return [
       {
          code: ANSWER_UNPROVEN_CODE,
+         reason: "parser_unavailable",
          severity: "warn",
          message:
             "Malloy's parser could not be loaded, so no source's declared parent can be read: " +

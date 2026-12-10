@@ -7654,9 +7654,15 @@ components:
             query), whose answer governance refused while it allowed the
             live answer, checked in full, so the query was answered live.
             A Publisher bug: the server log names the check that refused
-            (`subject` the source the query read; `model` the model it
-            was run against; `reason` the leg: `rollup`, `served`, `view`
-            or `query`; `warn`). Cleared when the package reloads.
+            (`subject` the source as the query named it; `model` the model
+            it was run against; `reason` the decline code the path report
+            gives the skip: `rollup_access_unproven`,
+            `served_copy_access_unproven`, `view_access_unproven` or
+            `query_access_unproven`; `warn`). Cleared when the package
+            reloads. The same code with no `subject` and `reason`
+            `parser_unavailable`: Malloy's parser could not be loaded, so a
+            stored table reached through a refinement is not read and its
+            queries are answered live (one per package; `warn`).
             `model-recompile-failed`: a model file that compiled before
             did not compile when the package bound new tables, although
             neither its text nor that of any file it imports changed
