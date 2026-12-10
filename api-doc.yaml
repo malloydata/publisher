@@ -5525,11 +5525,7 @@ components:
                   or a model file whose text did not change stopped compiling
                   when the package bound new tables (most often a table it
                   reads was dropped), so that file serves the model it last
-                  compiled (the `model-recompile-failed` warning); or a file
-                  reads an extract's target whose query does not compile
-                  against its origin (a missing table), so that file is not
-                  served (it answers its compile error, a line per file
-                  naming it) while the rest of the package serves; or, with
+                  compiled (the `model-recompile-failed` warning); or, with
                   transient = true, the database refused what would bring it
                   current (a version's rebind from the store, a manifest
                   bind, or the read of an upstream table its stored tables

@@ -764,12 +764,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private keptModelStaleness: StaleCompileError | undefined;
    /**
-    * Why each file that reads a refused extract's target whose query cannot
-    * compile against its origin is not served (`SerializedModel.readsRefusedExtract`),
-    * reported as a `stale: true` load error; undefined when there is none.
-    */
-   private refusedExtractReaders: RefusedExtractReaders | undefined;
-   /**
     * The files {@link reloadAllModels} kept, and what it withdrew for them
     * ({@link withdrawChangedUpstreams}), so a rebind that does not recompile
     * can read an unread upstream again and say what is still withdrawn.
@@ -1670,10 +1664,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             const err = callerVisible(
                Model.deserializeCompilationError(sm.compilationError),
             );
-            // A file that reads a refused extract's target is unservable
-            // until its origin answers, and costs only itself: a load keeps
-            // it as a model answering its error, as a reload does.
-            if (onCompileError === "throw" && !sm.readsRefusedExtract) {
+            if (onCompileError === "throw") {
                logger.error("Model compilation failed", {
                   packageName,
                   modelPath: sm.modelPath,
@@ -1682,16 +1673,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                // Package.create's catch records the metric and cleans up.
                throw err;
             }
-            if (sm.readsRefusedExtract && !ctx.compile) {
-               logger.warn(
-                  "A model reads a refused extract's target; serving the package without it",
-                  {
-                     packageName,
-                     modelPath: sm.modelPath,
-                     error: err.message,
-                  },
-               );
-            } else if (!ctx.compile) {
+            if (!ctx.compile) {
                logger.warn("Model compilation failed during reload", {
                   packageName,
                   modelPath: sm.modelPath,
@@ -2143,7 +2125,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.persistNameProblems = nameProblems;
-      pkg.refusedExtractReaders = refusedExtractReadersOf(models, outcome);
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
          ReturnType<PackageMaterialization["applyLoadBuildPlan"]>
@@ -4737,11 +4718,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
       this.models = nextModels;
-      this.refusedExtractReaders = refusedExtractReadersOf(
-         nextModels,
-         outcome,
-         this.refusedExtractReaders,
-      );
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;
@@ -5088,20 +5064,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public getKeptModelStaleness(): StaleCompileError | undefined {
       return this.keptModelStaleness;
-   }
-
-   /**
-    * Why files of this package that read a refused extract's target are not
-    * served (a `stale: true` load error on `/status`), or undefined when
-    * every file serves.
-    */
-   public getRefusedExtractReaders(): StaleCompileError | undefined {
-      return this.refusedExtractReaders?.error;
-   }
-
-   /** See {@link BuildPlanPackage.readsRefusedExtract}. */
-   public readsRefusedExtract(modelPath: string): boolean {
-      return this.refusedExtractReaders?.modelPaths.has(modelPath) === true;
    }
 
    /**
@@ -6536,47 +6498,4 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.applyQueryBoundaryToModels();
       this.applySiblingModelResolverToModels();
    }
-}
-
-/**
- * Each installed file that a refused extract's target keeps from compiling
- * (`SerializedModel.readsRefusedExtract`), with its compile error, as one
- * `stale: true` load error: the package serves without them until their
- * origin answers. `before` keeps its `failedAt` while the same files stay
- * out.
- */
-function refusedExtractReadersOf(
-   models: ReadonlyMap<string, Model>,
-   outcome: LoadPackageOutcome,
-   before?: RefusedExtractReaders,
-): RefusedExtractReaders | undefined {
-   const modelPaths = new Set<string>();
-   const lines: string[] = [];
-   for (const sm of outcome.models) {
-      if (!sm.readsRefusedExtract) continue;
-      const error = models.get(sm.modelPath)?.getCompilationError();
-      if (!error) continue;
-      modelPaths.add(sm.modelPath);
-      lines.push(
-         `${sm.modelPath} is not served: it reads an extract's target whose query does not compile against its origin, so it answers its compile error until the origin answers. ${error.message}`,
-      );
-   }
-   if (lines.length === 0) return undefined;
-   const message = lines.join("\n");
-   return {
-      modelPaths,
-      error: {
-         message,
-         failedAt:
-            before?.error.message === message
-               ? before.error.failedAt
-               : new Date().toISOString(),
-      },
-   };
-}
-
-/** The files a refused extract's target keeps from compiling, and the load error that names them. */
-interface RefusedExtractReaders {
-   modelPaths: ReadonlySet<string>;
-   error: StaleCompileError;
 }

@@ -6852,28 +6852,6 @@ export class Environment {
          const kept = pkg.getKeptModelStaleness();
          if (kept && !stale.has(packageName)) stale.set(packageName, kept);
       }
-      // A file that reads a refused extract's target is not served, in the
-      // package or a loaded version of it, while the rest serves.
-      const copies: Package[] = [
-         ...this.packages.values(),
-         ...(this.versionService?.cache.entries() ?? []).map(
-            ([, , version]) => version,
-         ),
-      ];
-      for (const pkg of copies) {
-         const unserved = pkg.getRefusedExtractReaders();
-         if (!unserved) continue;
-         const packageName = pkg.getPackageName();
-         const versionId = pkg.getVersionId();
-         const message = `${versionId !== undefined ? `Version ${versionId}: ` : ""}${unserved.message}`;
-         const entry = stale.get(packageName);
-         stale.set(
-            packageName,
-            entry
-               ? { ...entry, message: `${entry.message}\n${message}` }
-               : { ...unserved, message },
-         );
-      }
       return stale;
    }
 

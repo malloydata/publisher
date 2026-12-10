@@ -233,7 +233,6 @@ import {
    PUBLISHER_ROUTES,
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
-import { refusedTargetSchemaError } from "./refused_target_error";
 import { runSQLBounded } from "../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -1807,7 +1806,7 @@ export class ExtractBoundConnection implements Connection {
          const refusal = target.unaddressable ?? target.originState;
          return {
             error: refusal
-               ? refusedTargetSchemaError(target.declared, refusal)
+               ? `${target.declared}: ${refusal.code}: ${refusal.message}${refusal.why ? ` (${refusal.why})` : ""}`
                : prediction.error,
          };
       }

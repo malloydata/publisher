@@ -321,13 +321,6 @@ export interface SerializedModel {
    /** Set when the model failed to compile. */
    compilationError?: SerializedError;
    /**
-    * Set with {@link compilationError} when the model failed because it reads
-    * a refused extract's target whose query cannot compile against its origin
-    * (extracts/refused_target_error.ts): a load keeps it as a model that
-    * answers its compile error, and serves the rest of the package.
-    */
-   readsRefusedExtract?: true;
-   /**
     * Non-fatal gate findings at load (`GateLoadWarning`), logged by the main
     * thread and carried on the package's warnings: a gate inherited (judged
     * by shared note object, not by text) at an entry point where it cannot be

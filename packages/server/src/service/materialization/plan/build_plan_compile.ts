@@ -200,9 +200,6 @@ async function collectPackageParts(
       // parses as a flat model and throws on its `>>>` cell delimiter, which
       // would abort the whole plan.
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
-      // A file a refused extract's target keeps from compiling is not
-      // served, so it plans nothing.
-      if (pkg.readsRefusedExtract?.(modelPath)) continue;
       // Each compile below is a long synchronous stretch; give the event loop
       // a turn between models so requests are not held for the whole plan.
       // Checked after the yield, so a cancel that lands during it is seen.
