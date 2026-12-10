@@ -3761,9 +3761,9 @@ export class QueryGovernor {
 
    /**
     * Pre-decide every locked source, and every named query over one, whose
-    * name appears in `text` and is not already in `decided`. See
-    * {@link collectIdentifierNames} for why the scan is the union of the raw
-    * and the stripped text. Parens, compose, joins and chains never have to be
+    * name appears in the code of `text` (not in a comment or a string
+    * literal; see {@link collectIdentifierNames}) and is not already in
+    * `decided`. Parens, compose, joins and chains never have to be
     * recognized; a field that merely shares a locked name is refused too, and
     * only for a caller that lock already refuses.
     *
@@ -3772,8 +3772,8 @@ export class QueryGovernor {
     * through the run target, and a gate on a joined source does not fire on
     * a query that enters through the join (docs/authorize.md), so deciding
     * the joined source's lock here would refuse a query that the same join
-    * under another alias answers. Any other mention of the name (bare, as a
-    * run target, in a join the caller writes) is still decided.
+    * under another alias answers. Any other use of the name in code (bare, as
+    * a run target, in a join the caller writes) is still decided.
     */
    private async assertLocksOnAppearingNames(
       text: string,

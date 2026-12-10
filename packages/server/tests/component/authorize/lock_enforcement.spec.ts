@@ -829,11 +829,28 @@ query: on_locked is base_locked -> { aggregate: c }
          }
       });
 
-      it("still decides the joined name when the text uses it any other way", async () => {
+      it("does not read a locked name in a comment or a string as a use of it", async () => {
          await writeModel("rt_locked.malloy", LOCKED_BASE);
          for (const query of [
-            // Bare, in a comment.
-            "run: joiner -> { group_by: base_locked.name; aggregate: c } // base_locked",
+            "run: plain -> { aggregate: c } // base_locked",
+            "run: plain -> { aggregate: c } /* base_locked */",
+            "run: plain -> { where: name != 'base_locked'; aggregate: c }",
+            'run: plain -> { where: name != "base_locked"; aggregate: c }',
+         ]) {
+            const { compactResult } = await runGated(
+               "rt_locked.malloy",
+               query,
+               { DENY: ["y"] },
+            );
+            expect(compactResult).toEqual([{ c: 2 }]);
+         }
+      });
+
+      it("still decides the joined name when the code uses it any other way", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         for (const query of [
+            // Bare in code, beside the path.
+            "run: joiner -> { group_by: base_locked.name; where: base_locked is not null }",
             // A path that does not start at the run target.
             "run: plain -> { group_by: base_locked.name }",
          ]) {
