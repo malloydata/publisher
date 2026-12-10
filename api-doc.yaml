@@ -13110,6 +13110,12 @@ components:
         message:
           type: string
           description: What happened, built from the counts and codes above.
+        expected:
+          type: ["string", "null"]
+          description: What the test requires, in words from its declaration, e.g. `no repeated order_id` or `newest loaded_at within 24h`.
+        actual:
+          type: ["string", "null"]
+          description: What the run found, a count or an age, e.g. `1 row failing` or `newest loaded_at 2.1h old`. Never a row value.
         affects:
           type: array
           items:

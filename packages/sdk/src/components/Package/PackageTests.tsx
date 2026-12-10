@@ -41,17 +41,25 @@ export function PackageTests({ resourceUri }: { resourceUri: string }) {
    const sorted = [...results].sort(
       (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
    );
-   const failing = results.filter(isFailing).length;
+   const failed = results.filter(
+      (r) => isFailing(r) && r.severity !== "warn",
+   ).length;
+   const warnings = results.filter(
+      (r) => isFailing(r) && r.severity === "warn",
+   ).length;
    const notRun = results.filter((r) => r.status === "not_run").length;
-   const passing = results.filter((r) => r.status === "passed").length;
+   const passed = results.filter(
+      (r) => r.status === "passed" || r.status === "xfailed",
+   ).length;
    const lastRun = results
       .map((r) => r.ranAt)
       .sort()
       .at(-1);
    const summary = [
-      failing > 0 && `${failing} failing`,
+      failed > 0 && `${failed} failed`,
+      warnings > 0 && `${warnings} ${warnings === 1 ? "warning" : "warnings"}`,
       notRun > 0 && `${notRun} not run`,
-      `${passing} passing`,
+      `${passed} passed`,
    ]
       .filter(Boolean)
       .join(", ");
@@ -137,13 +145,16 @@ function TestRow({
          </ButtonBase>
          <Collapse in={open} unmountOnExit>
             <Stack sx={{ gap: 0.5, px: 2, pb: 1.5, pl: 4.5 }}>
-               <Typography variant="body2">{outcome(r)}</Typography>
                {r.description && (
-                  <Typography variant="body2" color="text.secondary">
-                     {r.description}
-                  </Typography>
+                  <Typography variant="body2">{r.description}</Typography>
                )}
-               <Detail label="Written at">
+               {r.expected && <Detail label="Expected">{r.expected}</Detail>}
+               {r.actual ? (
+                  <Detail label="Actual">{r.actual}</Detail>
+               ) : (
+                  <Detail label="Actual">{outcome(r)}</Detail>
+               )}
+               <Detail label="Location">
                   <Box component="span" sx={{ fontFamily: MONO_FONT_FAMILY }}>
                      {r.model ?? "the model"}
                      {r.line ? `:${r.line}` : ""}
@@ -152,10 +163,6 @@ function TestRow({
                {r.affects.length > 0 && (
                   <Detail label="Affects">{r.affects.join(", ")}</Detail>
                )}
-               <Detail label="Severity">
-                  {r.severity === "error" ? "Error, fails CI" : "Warning"}
-               </Detail>
-               <Detail label="Last run">{formatWhen(r.ranAt)}</Detail>
             </Stack>
          </Collapse>
       </Box>
@@ -192,31 +199,20 @@ function isFailing(r: TestResultRecord): boolean {
    );
 }
 
-/** The row's few words: the count for a failure, the status otherwise. */
+/** The row's one word. */
 function short(r: TestResultRecord): string {
    switch (r.status) {
       case "passed":
-         return "Passing";
       case "xfailed":
-         return "Failing, as expected";
+         return "Passed";
       case "skipped":
          return "Skipped";
       case "not_applicable":
          return "Not published";
       case "not_run":
          return "Not run";
-      case "xpassed":
-         return "Passing, marked to fail";
-      case "invalid":
-         return "Written wrong";
-      default: {
-         const n = r.failures;
-         const base =
-            r.kind === "query" || r.kind === "recency" || r.kind === "rows"
-               ? "Failing"
-               : `${n} failing row${n === 1 ? "" : "s"}`;
-         return r.severity === "warn" ? `${base}, warning` : base;
-      }
+      default:
+         return r.severity === "warn" ? "Warning" : "Failed";
    }
 }
 
@@ -236,7 +232,8 @@ function dotColor(r: TestResultRecord): string {
       r.status === "not_applicable"
    )
       return "text.disabled";
-   return r.severity === "warn" ? "warning.main" : "error.main";
+   // Amber, not the theme's orange, so a warning reads apart from a failure.
+   return r.severity === "warn" ? "#E5A50A" : "error.main";
 }
 
 function Dot({ color }: { color: string }) {

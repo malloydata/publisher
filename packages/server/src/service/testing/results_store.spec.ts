@@ -112,3 +112,16 @@ describe("TestResultsStore", () => {
       expect(third.latest("e", "p/../x", undefined, "sha")).toEqual([]);
    });
 });
+
+describe("expected and actual", () => {
+   it("carries the test's criteria and the run's count on the shared record", () => {
+      const r = sharedResult(
+         result({ expected: "no repeated order_id", actual: "3 rows failing" }),
+         run,
+      );
+      expect([r.expected, r.actual]).toEqual([
+         "no repeated order_id",
+         "3 rows failing",
+      ]);
+   });
+});
