@@ -193,6 +193,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckLakeTargetFileSizeBytes();
    },
    "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
+   "duckdb.streamStallTimeoutMs": () =>
+      settings.get("duckdb.streamStallTimeoutMs"),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,

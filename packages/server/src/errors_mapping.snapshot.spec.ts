@@ -38,6 +38,7 @@ import {
    DatabaseBusyError,
    DryRunCapacityError,
    DuckDBInstanceReplacingError,
+   DuckDBStreamStalledError,
    DuckDBInstanceUnrecoverableError,
    StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
@@ -837,6 +838,7 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   ["DuckDBStreamStalledError", () => new DuckDBStreamStalledError(600_000)],
    [
       "DuckLakeCatalogUnavailableError",
       () => new DuckLakeCatalogUnavailableError("lake"),
