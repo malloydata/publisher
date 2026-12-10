@@ -1317,6 +1317,10 @@ class PredictedRefusals(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(why.startswith("DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID, "
                                        "species.is_raptor in the grain"), why)
+        # The grain the lattice proposes for it holds both, so it answers:
+        # the filter field is no stored measure.
+        full = {**t, "grain": ["SUB_ID", "country", "season", "species.is_raptor"]}
+        self.assertEqual(sim.covers(full, q), (True, None))
 
 
 class UnsizedSources(unittest.TestCase):

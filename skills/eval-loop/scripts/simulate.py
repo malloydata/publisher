@@ -1034,7 +1034,12 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     missing = sorted(dims(shape) - set(table["grain"]))
     if missing:
         return False, f"GRAIN_TOO_COARSE: the grain lacks {', '.join(missing)}"
-    absent = sorted(set(shape.get("measures") or []) - set(table["measures"]))
+    # A joined field a filtered measure reads (`species.is_raptor` in
+    # `checklist_count { where: species.is_raptor }`) is listed among the
+    # measures, but classify_rows moved it to needs_grain: the grain holds it
+    # (checked above), so it is no stored measure.
+    absent = sorted(set(shape.get("measures") or []) - set(table["measures"])
+                    - set(row.get("needs_grain") or []))
     if absent:
         return False, f"MISSING_FIELD: the table does not store {', '.join(absent)}"
     return True, None
