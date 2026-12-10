@@ -96,6 +96,29 @@ answered.
   direct DuckDB query agree. The key's status is `repaired`: a person approves the change in its
   pull request.
 
+- `feederwatch-widespread-species-2023`, revision 2 (2026-12-10). The baseline of 2026-12-10
+  passed it on one run and failed it on the other, and flip triage classed it `key_wrong`, on
+  grain. The first key counted sites by species code, so subspecies groups such as Oregon Junco
+  were not counted with their parent. Counted as full species, Dark-eyed Junco goes from 13,951
+  sites to 14,180, and Northern Cardinal from 12,172 to 12,173. The five species and their order
+  do not change. Two queries on the truth package, one direct DuckDB query, and an agent that saw
+  only the question, the conventions and the raw tables all give the same five rows. The old
+  value is kept in the repair note. The key's status is `repaired`: a person approves the change
+  in its pull request.
+- `feederwatch-top-species-checklists-2023`, revision 2 (2026-12-10). The judge check of
+  2026-12-10 graded its answer inconsistently: one answer counted full species, and the key
+  counted species codes, against the set's rule. Counted as full species, Dark-eyed Junco goes
+  from 150,231 checklists to 154,160, and Northern Cardinal from 142,659 to 142,664. The five
+  species and their order do not change. Derived and checked the same four ways as above, and
+  all agree. Status `repaired`: a person approves it in its pull request.
+- `feederwatch-mallard-2022`, rubric revision 2 (2026-12-10). The judge check graded its answer
+  inconsistently. The rubric said "wrong if it gives another number", and both answers led with
+  21,155 (the plain name Mallard) and offered 23,103 as an alternative. The key, 23,103, is
+  Mallard plus Mallard (Domestic type) on the truth package, and does not change. The rubric now
+  says the headline figure must be 23,103, with 21,155 allowed only as a labelled part of it.
+  Both stored answers were judged again under it and still fail. Status `repaired`: a person
+  approves it in its pull request.
+
 ## A known gap in the reference model
 
 `On average, how many feeders did a FeederWatch site describe for the 2023-24 season?` A search
