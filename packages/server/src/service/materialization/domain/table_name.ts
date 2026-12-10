@@ -104,8 +104,8 @@ export function rollupLeafOfGrain(grain: readonly string[]): string {
  * those are left to the rule's own section, never claimed exhaustive here.
  */
 export const RENAMED_TABLE_RECLAIM =
-   "the table is renamed and rebuilt once under the new name, and a later auto-run reclaims the old one " +
-   "under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, " +
+   "the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, " +
+   "or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, " +
    "and none does while a run still in progress or a run of another serving line names the old table, " +
    "while a source the package serves may be at its name, or while another of the rule's guards holds";
 
