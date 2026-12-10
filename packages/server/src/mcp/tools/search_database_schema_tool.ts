@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { getDialect } from "@malloydata/malloy";
 import { z } from "zod/v3";
 import type { ConnectionController } from "../../controller/connection.controller";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
@@ -126,47 +127,49 @@ export function malloySourceSnippet(
 }
 
 /**
- * DuckDB's file-path grammar for a table path, copied from its dialect in
- * @malloydata/malloy (a space, apostrophe or parenthesis is outside it).
+ * The table path to paste into `table('...')` on a connection of
+ * `dialectName`, or undefined when there is none. The path as introspection
+ * produced it when the dialect accepts it as written; otherwise each dotted
+ * segment quoted for the dialect, when that is a path it accepts. A DuckDB
+ * file path is taken as written or not at all, and a bare data-file name
+ * (`orders.parquet`) never, since DuckDB reads it as schema `orders`, table
+ * `parquet`.
  */
-const DUCKDB_FILE_PATH = /^[A-Za-z0-9._~:/?#@!$&*+,=%-]+$/;
-
-/**
- * The strictest bare-identifier rule across the dialects we serve, which is
- * Malloy's base `tablePathBareIdentRegex`. Individual dialects widen it (MySQL
- * allows a leading digit, BigQuery allows a hyphen), so requiring the base is
- * conservative everywhere and wrong nowhere.
- */
-const STRICT_BARE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * Whether a table path can be pasted into `table('...')` as-is.
- *
- * Conservative by construction: Malloy validates per dialect and does not
- * export `getDialect`, so this accepts only what every dialect accepts (a
- * dotted path of strict bare identifiers, or a DuckDB file/URL path) and the
- * caller omits `malloySource` with a warning otherwise. A false negative costs
- * a convenience field; a false positive costs a line that does not run.
- */
-export function isPastableTablePath(resource: string): boolean {
-   if (!resource) return false;
-   if (resource.includes("/")) return DUCKDB_FILE_PATH.test(resource);
-   // A bare data-file name (`orders.parquet`, from describeRemoteFile) would
-   // pass the dotted check, but DuckDB reads it as schema `orders`, table
-   // `parquet`, so it cannot be written as a bare path.
-   if (DATA_FILE_EXTENSION.test(resource)) return false;
-   return resource.split(".").every((seg) => STRICT_BARE_IDENT.test(seg));
+export function pasteableTablePath(
+   resource: string,
+   dialectName: string,
+): string | undefined {
+   if (!resource) return undefined;
+   if (!resource.includes("/") && DATA_FILE_EXTENSION.test(resource)) {
+      return undefined;
+   }
+   try {
+      const dialect = getDialect(dialectName);
+      if (dialect.sqlValidateTableName(resource).ok) return resource;
+      if (resource.includes("/")) return undefined;
+      const quoted = resource
+         .split(".")
+         .map((segment) => dialect.sqlQuoteIdentifier(segment))
+         .join(".");
+      return dialect.sqlValidateTableName(quoted).ok ? quoted : undefined;
+   } catch {
+      // An unknown dialect, or a segment the dialect cannot quote.
+      return undefined;
+   }
 }
 
 /**
- * Whether this table gets a `malloySource`. Shared by the field and the
- * warning explaining its absence, so the two cannot disagree.
+ * The path this table's `malloySource` reads, or undefined when it gets
+ * none. Shared by the field and the warning explaining its absence, so the
+ * two cannot disagree.
  */
-export function canPasteSource(entity: {
-   tableName: string;
-   resource: string;
-}): boolean {
-   return Boolean(entity.tableName) && isPastableTablePath(entity.resource);
+export function sourcePathOf(
+   entity: { tableName: string; resource: string },
+   dialectName: string,
+): string | undefined {
+   return entity.tableName
+      ? pasteableTablePath(entity.resource, dialectName)
+      : undefined;
 }
 
 /** Data-file suffixes DuckDB addresses directly, as whole file paths. */
@@ -256,18 +259,20 @@ interface ResponseTable {
 
 function toResponseTable(
    entity: SchemaTableEntity,
+   dialectName: string,
    options: { maxColumns: number; score?: number },
 ): ResponseTable {
+   const sourcePath = sourcePathOf(entity, dialectName);
    return {
       connectionName: entity.connectionName,
       schemaName: entity.schemaName,
       tableName: entity.tableName,
       tablePath: entity.resource,
-      ...(canPasteSource(entity)
+      ...(sourcePath !== undefined
          ? {
               malloySource: malloySourceSnippet(
                  entity.connectionName,
-                 entity.resource,
+                 sourcePath,
                  entity.tableName,
               ),
            }
@@ -585,13 +590,16 @@ async function assertCanAdmit(
  * The warning for tables with no `malloySource`, or [] if all have one. Shared
  * by both table tiers so neither omits the field unexplained.
  */
-function unpastableWarning(entities: SchemaTableEntity[]): string[] {
-   // canPasteSource, not isPastableTablePath: it covers both reasons the field
-   // is withheld.
-   const n = entities.filter((e) => !canPasteSource(e)).length;
+function unpastableWarning(
+   entities: SchemaTableEntity[],
+   dialectName: string,
+): string[] {
+   const n = entities.filter(
+      (e) => sourcePathOf(e, dialectName) === undefined,
+   ).length;
    if (n === 0) return [];
    return [
-      `${n} table(s) have a path this server will not vouch for across every dialect it serves, so malloySource is omitted for them rather than risk a line that does not compile. Build it from tablePath: on your own dialect the path may work as-is, or may need the offending segment quoted. Double quotes on DuckDB, Postgres, Snowflake, Trino and SQL Server; backticks on MySQL, BigQuery and Databricks.`,
+      `${n} table(s) have no name, or a path this connection's dialect does not accept even with each segment quoted, so malloySource is omitted for them rather than risk a line that does not compile. Build it from tablePath if you can address the table another way.`,
    ];
 }
 
@@ -755,6 +763,11 @@ async function describeTableTier(
    const entities = matching.map((t) =>
       toEntity(t, connectionName, schemaName),
    );
+   const dialectName = await connectionController.dialectNameOf(
+      environmentName,
+      connectionName,
+      packageName,
+   );
    const metadataWarnings: string[] = [];
    const described = [];
    // One after the other: one connection runs one statement at a time.
@@ -764,7 +777,9 @@ async function describeTableTier(
             deps,
             tier,
             // No column cap: asking for one table is how you get all its columns.
-            toResponseTable(e, { maxColumns: Number.MAX_SAFE_INTEGER }),
+            toResponseTable(e, dialectName, {
+               maxColumns: Number.MAX_SAFE_INTEGER,
+            }),
             packageName,
             metadataWarnings,
          ),
@@ -780,7 +795,7 @@ async function describeTableTier(
       ...withWarnings([
          ...warnings,
          ...unreadMembersWarning(matching),
-         ...unpastableWarning(entities),
+         ...unpastableWarning(entities, dialectName),
          ...metadataWarnings,
       ]),
    });
@@ -928,6 +943,11 @@ async function listTablesTier(
    const entities = allTables.map((t) =>
       toEntity(t, connectionName, schemaName),
    );
+   const dialectName = await connectionController.dialectNameOf(
+      environmentName,
+      connectionName,
+      packageName,
+   );
    const warnings: string[] = [
       ...ignoredWarning,
       ...unreadMembersWarning(allTables),
@@ -1006,7 +1026,12 @@ async function listTablesTier(
       }
    }
 
-   warnings.push(...unpastableWarning(page.map(({ entity }) => entity)));
+   warnings.push(
+      ...unpastableWarning(
+         page.map(({ entity }) => entity),
+         dialectName,
+      ),
+   );
 
    const capped = page.filter(
       ({ entity }) => entity.columns.length > MAX_COLUMNS_PER_TABLE,
@@ -1022,7 +1047,7 @@ async function listTablesTier(
       connectionName,
       schemaName,
       tables: page.map(({ entity, score }) =>
-         toResponseTable(entity, {
+         toResponseTable(entity, dialectName, {
             maxColumns: MAX_COLUMNS_PER_TABLE,
             score,
          }),

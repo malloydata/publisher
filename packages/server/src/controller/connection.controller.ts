@@ -912,6 +912,21 @@ export class ConnectionController {
       }
    }
 
+   /** The Malloy dialect of a connection, as the listing routes resolve it. */
+   public async dialectNameOf(
+      environmentName: string,
+      connectionName: string,
+      packageName?: string,
+   ): Promise<string> {
+      return (
+         await this.getMalloyConnection(
+            environmentName,
+            connectionName,
+            packageName,
+         )
+      ).dialectName;
+   }
+
    /**
     * The Malloy connection a route runs against. Failures are classified here,
     * before any route's own catch, because resolving a connection can already

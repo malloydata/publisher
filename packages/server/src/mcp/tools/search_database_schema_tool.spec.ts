@@ -10,7 +10,12 @@ import { describe, expect, it } from "bun:test";
 const controllerCalls: string[] = [];
 let schemasResult: unknown[] = [];
 let tablesResult: unknown[] = [];
+/** The dialect the controller resolves every connection to. */
+const dialectResult = "standardsql";
 const fakeController = {
+   async dialectNameOf() {
+      return dialectResult;
+   },
    async listSchemas() {
       controllerCalls.push("listSchemas");
       return schemasResult;
@@ -63,11 +68,11 @@ import {
 } from "../../errors";
 import {
    bareTableName,
-   canPasteSource,
-   isPastableTablePath,
    malloySourceSnippet,
    metadataFailure,
+   pasteableTablePath,
    registerSearchDatabaseSchemaTool,
+   sourcePathOf,
 } from "./search_database_schema_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import type { QuerySlots } from "../../query_concurrency";
@@ -618,68 +623,84 @@ describe("the ignored-argument warning", () => {
    });
 });
 
-describe("only pastable table paths get a malloySource", () => {
-   // Verified against the compiler: `table('main.awkward name')` fails with
-   // "Invalid DuckDB table path". Quoting the segment inside the string fixes
-   // it, but that quoting is per dialect, so the field is omitted instead of
-   // emitting a line that will not compile.
-   it("accepts plain dotted paths and clean file paths", () => {
-      expect(isPastableTablePath("main.orders")).toBe(true);
-      expect(isPastableTablePath("memory.main.orders")).toBe(true);
-      expect(isPastableTablePath("data/customers.parquet")).toBe(true);
-      expect(isPastableTablePath("s3://bucket/data/x.parquet")).toBe(true);
+describe("a table path is pasted as its dialect reads it", () => {
+   it("takes a path the dialect accepts as written", () => {
+      expect(pasteableTablePath("main.orders", "duckdb")).toBe("main.orders");
+      expect(pasteableTablePath("memory.main.orders", "duckdb")).toBe(
+         "memory.main.orders",
+      );
+      expect(pasteableTablePath("data/customers.parquet", "duckdb")).toBe(
+         "data/customers.parquet",
+      );
+      expect(pasteableTablePath("s3://bucket/data/x.parquet", "duckdb")).toBe(
+         "s3://bucket/data/x.parquet",
+      );
+      // A leading digit is bare on MySQL; a hyphenated project on BigQuery.
+      expect(pasteableTablePath("mydb.2024_orders", "mysql")).toBe(
+         "mydb.2024_orders",
+      );
+      expect(pasteableTablePath("proj-1.ds.t", "standardsql")).toBe(
+         "proj-1.ds.t",
+      );
    });
 
-   it("rejects a dotted path whose segment needs identifier quoting", () => {
-      for (const bad of [
-         "main.awkward name",
-         "main.o'brien",
-         "main.back`tick",
-         "main.back\\slash",
-         "",
+   // These were omitted, though quoting each segment for the dialect gives a
+   // path Malloy's own table-path validator accepts.
+   it("quotes each segment when the path needs it", () => {
+      expect(pasteableTablePath("main.awkward name", "duckdb")).toBe(
+         '"main"."awkward name"',
+      );
+      expect(pasteableTablePath("main.o'brien", "duckdb")).toBe(
+         '"main"."o\'brien"',
+      );
+      expect(pasteableTablePath("public.my-table", "postgres")).toBe(
+         '"public"."my-table"',
+      );
+      expect(pasteableTablePath("sales.Order Items", "standardsql")).toBe(
+         "`sales`.`Order Items`",
+      );
+      expect(pasteableTablePath("DB.PUBLIC.Order Items", "snowflake")).toBe(
+         '"DB"."PUBLIC"."Order Items"',
+      );
+   });
+
+   it("gives none for a path the dialect cannot take, even quoted", () => {
+      for (const [bad, dialect] of [
+         ["", "duckdb"],
+         // DuckDB's file-path grammar excludes a space, an apostrophe and a
+         // parenthesis, and a file path is never quoted.
+         ["s3://bucket/o'brien/x.parquet", "duckdb"],
+         ["gs://b/sales data/o.csv", "duckdb"],
+         ["reports/Q1 report.parquet", "duckdb"],
+         ["data/file(1).csv", "duckdb"],
+         ["data/x.parquet", "postgres"],
+         // BigQuery cannot quote a backtick inside an identifier.
+         ["sales.odd`name", "standardsql"],
+         ["main.orders", "no_such_dialect"],
       ]) {
-         expect(isPastableTablePath(bad)).toBe(false);
+         expect(pasteableTablePath(bad, dialect)).toBeUndefined();
       }
    });
 
-   // These were asserted the WRONG way round before. Checked against DuckDB's
-   // file-path grammar in @malloydata/malloy: a space, an apostrophe and a
-   // parenthesis are all outside it, so these emit lines that do not compile.
-   it("rejects a file path containing a character DuckDB's grammar excludes", () => {
-      for (const bad of [
-         "s3://bucket/o'brien/x.parquet",
-         "gs://b/sales data/o.csv",
-         "reports/Q1 report.parquet",
-         "data/file(1).csv",
-      ]) {
-         expect(isPastableTablePath(bad)).toBe(false);
-      }
-   });
-
-   // Conservative on purpose: these compile on SOME dialects (a hyphen on
-   // BigQuery and DuckDB, a leading digit on MySQL and Databricks) and not on
-   // others. Malloy does not export getDialect, so rather than approximate ten
-   // grammars, only what every dialect accepts gets a pasteable line.
-   it("rejects segments that only some dialects would accept", () => {
-      expect(isPastableTablePath("public.my-table")).toBe(false);
-      expect(isPastableTablePath("mydb.2024_orders")).toBe(false);
-   });
-
-   // A bare data-file name has no slash, so it took the dotted branch and
-   // passed. DuckDB resolves `orders.parquet` as schema `orders`, table
-   // `parquet`, because its validator tries identifiers before file paths.
-   it("rejects a bare data-file name, which DuckDB reads as schema.table", () => {
-      expect(isPastableTablePath("orders.parquet")).toBe(false);
-      expect(isPastableTablePath("customers.csv")).toBe(false);
-      // With a directory it IS the file grammar, and is fine.
-      expect(isPastableTablePath("data/orders.parquet")).toBe(true);
+   // DuckDB resolves `orders.parquet` as schema `orders`, table `parquet`,
+   // because its validator tries identifiers before file paths.
+   it("gives none for a bare data-file name, which DuckDB reads as schema.table", () => {
+      expect(pasteableTablePath("orders.parquet", "duckdb")).toBeUndefined();
+      expect(pasteableTablePath("customers.csv", "duckdb")).toBeUndefined();
+      expect(pasteableTablePath("data/orders.parquet", "duckdb")).toBe(
+         "data/orders.parquet",
+      );
    });
 
    // The field and the warning explaining its absence must share a predicate,
    // or one reason for omitting it goes unexplained.
    it("treats a nameless table as unpastable, not just an odd path", () => {
-      expect(canPasteSource({ tableName: "", resource: "a/b/" })).toBe(false);
-      expect(canPasteSource({ tableName: "t", resource: "main.t" })).toBe(true);
+      expect(
+         sourcePathOf({ tableName: "", resource: "a/b/" }, "duckdb"),
+      ).toBeUndefined();
+      expect(
+         sourcePathOf({ tableName: "t", resource: "main.t" }, "duckdb"),
+      ).toBe("main.t");
    });
 });
 
@@ -700,7 +721,7 @@ describe("the unpastable warning actually reaches both tiers", () => {
 
    it("warns on the listing tier", async () => {
       tablesResult = [
-         { resource: "sales.odd name", columns: [{ name: "x", type: "int" }] },
+         { resource: "sales.odd`name", columns: [{ name: "x", type: "int" }] },
       ];
       const payload = parse(
          await captureHandler(storeFor())({ ...base, schemaName: "sales" }),
@@ -711,17 +732,44 @@ describe("the unpastable warning actually reaches both tiers", () => {
 
    it("warns on the single-table tier too", async () => {
       tablesResult = [
-         { resource: "sales.odd name", columns: [{ name: "x", type: "int" }] },
+         { resource: "sales.odd`name", columns: [{ name: "x", type: "int" }] },
       ];
       const payload = parse(
          await captureHandler(storeFor())({
             ...base,
             schemaName: "sales",
-            tableName: "odd name",
+            tableName: "odd`name",
          }),
       );
       expect(payload.tables[0].malloySource).toBeUndefined();
       expect(payload.warnings?.join(" ")).toContain("malloySource is omitted");
+   });
+});
+
+describe("a quoted path reaches the listing", () => {
+   it("gives a table whose name needs quoting a source line, with no warning", async () => {
+      tablesResult = [
+         { resource: "sales.odd name", columns: [{ name: "x", type: "int" }] },
+      ];
+      const payload = parse(
+         await captureHandler({
+            getEnvironment: async () =>
+               ({
+                  assertCanAdmitQuery: () => {},
+                  listApiConnections: () => CONNECTIONS,
+                  listPackages: async () => [{ name: "p" }],
+               }) as never,
+         })({
+            environmentName: "e",
+            connectionName: "warehouse",
+            schemaName: "sales",
+         }),
+      );
+      expect(payload.tables[0].tablePath).toBe("sales.odd name");
+      expect(payload.tables[0].malloySource).toBe(
+         "source: `odd name` is `warehouse`.table('`sales`.`odd name`') extend { }",
+      );
+      expect(payload.warnings ?? []).toEqual([]);
    });
 });
 
