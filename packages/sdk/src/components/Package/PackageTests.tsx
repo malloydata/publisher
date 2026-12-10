@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Box, Button, Stack, Typography } from "@mui/material";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import { Box, ButtonBase, Collapse, Stack, Typography } from "@mui/material";
 import { useState } from "react";
 import type { TestResultRecord } from "../../client";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
@@ -11,16 +12,16 @@ import { useServer } from "../ServerProvider";
 import { MONO_FONT_FAMILY } from "../styles";
 
 /**
- * The tests written on a package's model (`#(test)` notes), as its last
- * data run left them: what is failing first, each with what failed, what it
- * means and where it is written, and the passing ones folded away. Shown
- * only once a run has recorded results.
+ * The tests written on a package's model (`#(test)` notes), as its last data
+ * run left them: one row per test with a status dot, failing first, each row
+ * opening to what failed, what it means, where it is written and what it
+ * affects. Shown only once a run has recorded results.
  */
 export function PackageTests({ resourceUri }: { resourceUri: string }) {
    const { apiClients } = useServer();
    const { environmentName, packageName, versionId } =
       parseResourceUri(resourceUri);
-   const [showPassing, setShowPassing] = useState(false);
+   const [open, setOpen] = useState<string | null>(null);
 
    const resultsQuery = useQueryWithApiError({
       queryKey: ["test-results", environmentName, packageName, versionId],
@@ -37,25 +38,20 @@ export function PackageTests({ resourceUri }: { resourceUri: string }) {
    const results = resultsQuery.data?.data?.results ?? [];
    if (results.length === 0) return null;
 
-   // Errors before warnings: what fails CI is what to fix first.
-   const failing = results
-      .filter((r) => isFailing(r))
-      .sort(
-         (a, b) =>
-            Number(a.severity === "warn") - Number(b.severity === "warn") ||
-            a.name.localeCompare(b.name),
-      );
-   const notRun = results.filter((r) => r.status === "not_run");
-   const rest = results.filter((r) => !isFailing(r) && r.status !== "not_run");
+   const sorted = [...results].sort(
+      (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
+   );
+   const failing = results.filter(isFailing).length;
+   const notRun = results.filter((r) => r.status === "not_run").length;
+   const passing = results.filter((r) => r.status === "passed").length;
    const lastRun = results
       .map((r) => r.ranAt)
       .sort()
       .at(-1);
-
    const summary = [
-      failing.length > 0 && `${failing.length} failing`,
-      notRun.length > 0 && `${notRun.length} not run`,
-      `${rest.filter((r) => r.status === "passed").length} passing`,
+      failing > 0 && `${failing} failing`,
+      notRun > 0 && `${notRun} not run`,
+      `${passing} passing`,
    ]
       .filter(Boolean)
       .join(", ");
@@ -64,124 +60,131 @@ export function PackageTests({ resourceUri }: { resourceUri: string }) {
       <PackageSection
          title="Tests"
          count={results.length}
-         description={`The #(test) checks written on this model. ${summary}${lastRun ? `, as of ${formatWhen(lastRun)}` : ""}.`}
+         description={`${summary}${lastRun ? `. Last run ${formatWhen(lastRun)}` : ""}.`}
       >
-         <Stack sx={{ gap: 1 }}>
-            {[...failing, ...notRun].map((r) => (
-               <TestRow key={r.name} result={r} />
+         <Box
+            component="ul"
+            sx={{
+               m: 0,
+               p: 0,
+               listStyle: "none",
+               border: 1,
+               borderColor: "divider",
+               borderRadius: 1,
+            }}
+         >
+            {sorted.map((r, i) => (
+               <TestRow
+                  key={r.name}
+                  result={r}
+                  first={i === 0}
+                  open={open === r.name}
+                  onToggle={() => setOpen(open === r.name ? null : r.name)}
+               />
             ))}
-            {rest.length > 0 && (
-               <Box>
-                  <Button
-                     size="small"
-                     aria-expanded={showPassing}
-                     onClick={() => setShowPassing((open) => !open)}
-                     sx={{ px: 0.5, color: "text.secondary" }}
-                  >
-                     {showPassing ? "Hide" : "Show"} {rest.length} passing
-                  </Button>
-                  {showPassing && (
-                     <Stack sx={{ gap: 0.5, pt: 0.5 }}>
-                        {rest.map((r) => (
-                           <Stack
-                              key={r.name}
-                              direction="row"
-                              alignItems="center"
-                              sx={{ gap: 1, pl: 0.5 }}
-                           >
-                              <Dot color={dotColor(r)} />
-                              <Typography
-                                 variant="body2"
-                                 sx={{ fontFamily: MONO_FONT_FAMILY }}
-                              >
-                                 {r.name}
-                              </Typography>
-                              {r.status !== "passed" && (
-                                 <Typography
-                                    variant="caption"
-                                    color="text.secondary"
-                                 >
-                                    {STATUS_WORDS[r.status] ?? r.status}
-                                 </Typography>
-                              )}
-                           </Stack>
-                        ))}
-                     </Stack>
-                  )}
-               </Box>
-            )}
-         </Stack>
+         </Box>
       </PackageSection>
    );
 }
 
-function TestRow({ result: r }: { result: TestResultRecord }) {
+function TestRow({
+   result: r,
+   first,
+   open,
+   onToggle,
+}: {
+   result: TestResultRecord;
+   first: boolean;
+   open: boolean;
+   onToggle: () => void;
+}) {
    return (
       <Box
-         sx={{
-            border: 1,
-            borderColor: "divider",
-            borderLeft: 3,
-            borderLeftColor: dotColor(r),
-            borderRadius: 1,
-            px: 2,
-            py: 1.25,
-         }}
+         component="li"
+         sx={{ borderTop: first ? 0 : 1, borderColor: "divider" }}
       >
-         <Stack
-            direction="row"
-            alignItems="baseline"
-            justifyContent="space-between"
-            sx={{ gap: 2 }}
+         <ButtonBase
+            onClick={onToggle}
+            aria-expanded={open}
+            sx={{
+               width: "100%",
+               justifyContent: "flex-start",
+               gap: 1.5,
+               px: 2,
+               py: 1,
+               textAlign: "left",
+               "&:hover": { bgcolor: "action.hover" },
+            }}
          >
+            <Dot color={dotColor(r)} />
             <Typography
                variant="body2"
-               sx={{ fontFamily: MONO_FONT_FAMILY, fontWeight: 600 }}
+               sx={{ fontFamily: MONO_FONT_FAMILY, flexGrow: 1 }}
             >
                {r.name}
             </Typography>
-            <Typography variant="caption" color="text.secondary">
-               {r.status === "not_run"
-                  ? "Not run"
-                  : r.severity === "warn"
-                    ? "Failing, warning"
-                    : "Failing"}
+            <Typography variant="body2" color="text.secondary" noWrap>
+               {short(r)}
             </Typography>
-         </Stack>
-         <Typography variant="body2" sx={{ mt: 0.25 }}>
-            {outcome(r)}
-         </Typography>
-         {r.description && (
-            <Typography variant="body2" color="text.secondary">
-               {r.description}
-            </Typography>
-         )}
-         <Stack direction="row" sx={{ gap: 2, mt: 0.5, flexWrap: "wrap" }}>
-            {r.model && (
-               <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ fontFamily: MONO_FONT_FAMILY }}
-               >
-                  {r.model}
-                  {r.line ? `:${r.line}` : ""}
-               </Typography>
-            )}
-            {r.affects.length > 0 && (
-               <Typography variant="caption" color="text.secondary">
-                  Affects {r.affects.join(", ")}
-               </Typography>
-            )}
-         </Stack>
+            <ExpandMoreIcon
+               fontSize="small"
+               sx={{
+                  color: "text.secondary",
+                  transform: open ? "rotate(180deg)" : "none",
+                  transition: "transform 150ms",
+               }}
+            />
+         </ButtonBase>
+         <Collapse in={open} unmountOnExit>
+            <Stack sx={{ gap: 0.5, px: 2, pb: 1.5, pl: 4.5 }}>
+               <Typography variant="body2">{outcome(r)}</Typography>
+               {r.description && (
+                  <Typography variant="body2" color="text.secondary">
+                     {r.description}
+                  </Typography>
+               )}
+               <Detail label="Written at">
+                  <Box component="span" sx={{ fontFamily: MONO_FONT_FAMILY }}>
+                     {r.model ?? "the model"}
+                     {r.line ? `:${r.line}` : ""}
+                  </Box>
+               </Detail>
+               {r.affects.length > 0 && (
+                  <Detail label="Affects">{r.affects.join(", ")}</Detail>
+               )}
+               <Detail label="Severity">
+                  {r.severity === "error" ? "Error, fails CI" : "Warning"}
+               </Detail>
+               <Detail label="Last run">{formatWhen(r.ranAt)}</Detail>
+            </Stack>
+         </Collapse>
       </Box>
    );
 }
 
-const STATUS_WORDS: Record<string, string> = {
-   xfailed: "expected to fail",
-   skipped: "skipped",
-   not_applicable: "not published",
-};
+function Detail({
+   label,
+   children,
+}: {
+   label: string;
+   children: React.ReactNode;
+}) {
+   return (
+      <Typography variant="caption" color="text.secondary">
+         <Box component="span" sx={{ fontWeight: 600, mr: 1 }}>
+            {label}
+         </Box>
+         {children}
+      </Typography>
+   );
+}
+
+/** Failing errors, failing warnings, not run, then the rest. */
+function rank(r: TestResultRecord): number {
+   if (isFailing(r)) return r.severity === "warn" ? 1 : 0;
+   if (r.status === "not_run") return 2;
+   return 3;
+}
 
 function isFailing(r: TestResultRecord): boolean {
    return (
@@ -189,17 +192,50 @@ function isFailing(r: TestResultRecord): boolean {
    );
 }
 
+/** The row's few words: the count for a failure, the status otherwise. */
+function short(r: TestResultRecord): string {
+   switch (r.status) {
+      case "passed":
+         return "Passing";
+      case "xfailed":
+         return "Failing, as expected";
+      case "skipped":
+         return "Skipped";
+      case "not_applicable":
+         return "Not published";
+      case "not_run":
+         return "Not run";
+      case "xpassed":
+         return "Passing, marked to fail";
+      case "invalid":
+         return "Written wrong";
+      default: {
+         const n = r.failures;
+         const base =
+            r.kind === "query" || r.kind === "recency" || r.kind === "rows"
+               ? "Failing"
+               : `${n} failing row${n === 1 ? "" : "s"}`;
+         return r.severity === "warn" ? `${base}, warning` : base;
+      }
+   }
+}
+
 /** What happened, without the status word the row already shows. */
 function outcome(r: TestResultRecord): string {
-   const text = r.message.replace(/^(failed|did not run)(: | )?/, "");
+   const text = r.message.replace(/^(failed|did not run|passed)(: | )?/, "");
    if (r.status === "not_run") return `Did not run ${text}`.trim();
+   if (r.status === "passed") return "Passed on the last run.";
    return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function dotColor(r: TestResultRecord): string {
    if (r.status === "passed" || r.status === "xfailed") return "success.main";
-   if (r.status === "not_run" || r.status === "skipped") return "text.disabled";
-   if (r.status === "not_applicable") return "text.disabled";
+   if (
+      r.status === "not_run" ||
+      r.status === "skipped" ||
+      r.status === "not_applicable"
+   )
+      return "text.disabled";
    return r.severity === "warn" ? "warning.main" : "error.main";
 }
 
