@@ -7,6 +7,7 @@ import {
    logLoadFailure,
    packageLoadSignal,
    throwIfLoadAborted,
+   waitUnlessAborted,
    withPackageLoadDeadline,
 } from "./package_load_deadline";
 import { outsideQueryPin } from "./extracts/extract_pin";
@@ -2020,7 +2021,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
       const [outcome, databases, databaseEntries] = await Promise.all([
          workerOutcome,
-         Package.readDatabases(packagePath, malloyConfig),
+         // Its probes stop with the load (their queries take its signal),
+         // and the load does not wait for one that does not.
+         waitUnlessAborted(
+            undefined,
+            Package.readDatabases(packagePath, malloyConfig),
+            () => undefined,
+         ),
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
@@ -6655,7 +6662,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const runner = model.loadQuery(
          "run: temp->{aggregate: row_count is count()}",
       );
-      const result = await runner.run();
+      // A load's probe stops with it: a large file's count is interrupted.
+      const signal = packageLoadSignal();
+      const result = await runner.run(signal ? { abortSignal: signal } : {});
       const rowCount = result.data.value[0].row_count?.valueOf() as number;
       return { name: databasePath, rowCount, columns: schema };
    }

@@ -258,6 +258,33 @@ describe("a package load past its deadline", () => {
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
    }, 30_000);
 
+   it("stops waiting for the package's database probes when the load is cancelled", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
+      await env.addPackage("pkg");
+      // A probe that never answers on its own, as a count over a large file.
+      const probes = spyOn(
+         Package as unknown as {
+            readDatabases: (...args: unknown[]) => Promise<unknown[]>;
+         },
+         "readDatabases",
+      ).mockImplementation(() => new Promise<unknown[]>(() => {}));
+      spies.push(probes as unknown as Mock<(...args: never[]) => unknown>);
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const reloading = withPackageLoadDeadline(
+         "pkg",
+         () => env.getPackage(parsePackageName("pkg"), true),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      while (probes.mock.calls.length === 0) {
+         await new Promise((r) => setTimeout(r, 20));
+      }
+      disconnect.abort(gone);
+      await expect(reloading).rejects.toBe(gone);
+      expect(await lockIsFree(env)).toBe(true);
+   }, 15_000);
+
    it("rolls a publish back when its client disconnects, leaving the old tree serving and no staging", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const good = path.join(rootDir, "good");

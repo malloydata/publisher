@@ -262,7 +262,8 @@ export function commitLoad(): void {
  * While it waits the load's phase is `phase`, and is restored after.
  */
 export async function waitUnlessAborted<T>(
-   phase: string,
+   /** The load's phase while it waits; undefined leaves it as it is. */
+   phase: string | undefined,
    waiting: Promise<T>,
    abandon: (value: T) => void,
 ): Promise<T> {
@@ -275,7 +276,7 @@ export async function waitUnlessAborted<T>(
       throw load.signal.reason;
    }
    const before = load.phase;
-   load.phase = phase;
+   if (phase !== undefined) load.phase = phase;
    let onAbort: (() => void) | undefined;
    const aborted = new Promise<never>((_, reject) => {
       onAbort = () => reject(load.signal.reason);
@@ -290,7 +291,7 @@ export async function waitUnlessAborted<T>(
       throw error;
    } finally {
       if (onAbort) load.signal.removeEventListener("abort", onAbort);
-      if (!load.signal.aborted) load.phase = before;
+      if (!load.signal.aborted && phase !== undefined) load.phase = before;
    }
 }
 
