@@ -53,6 +53,7 @@ import {
 import {
    declaresRoute,
    governanceRouteOf,
+   payloadOfNote,
    routeOfNote,
    sigilLineNames,
    routeGroup,
@@ -60,6 +61,8 @@ import {
    writesPath,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
+import { lastQueryMetadataWrite } from "../old_key_forms";
+import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -1139,6 +1142,34 @@ function windowOfNotes(
    }
 }
 
+/**
+ * Where the typed `query_metadata.<property>` value in effect on `def`'s
+ * `#(extract)` notes, the one `message` (the declaration's finding) names,
+ * is written: the note that last writes it, as MOTLY reads each one
+ * (old_key_forms.ts), with its 0-based line in the file and the value to
+ * write in its place. Undefined, so the finding keeps the declaration's
+ * placement, when no note's own parse says.
+ */
+function typedQueryMetadataForm(
+   def: Pick<Definition, "blockNotes" | "notes">,
+   message: string,
+): { line: number; rewrite: string } | undefined {
+   const property = /`query_metadata\.([^`]+)`/.exec(message)?.[1];
+   if (property === undefined) return undefined;
+   const notes = [...def.blockNotes, ...def.notes].filter(
+      (note) => routeOfNote(note.text.trimStart()) === EXTRACT_ROUTE,
+   );
+   const written = lastQueryMetadataWrite(
+      notes.map((note) => payloadOfNote(note.text)),
+      property,
+   );
+   if (!written?.form) return undefined;
+   return {
+      line: notes[written.index].line + written.form.line,
+      rewrite: written.form.rewrite,
+   };
+}
+
 /** The `#(extract)` tag on a definition's notes, as Malloy merges the route. */
 function extractTag(
    file: ParsedFile,
@@ -2002,6 +2033,8 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
       declaresRoute(own, "materialize") ||
       declaresRoute(own, "rollup") ||
       persistLine(own) ||
+      // A `#(materialize)` on a view inside it stores that view's table.
+      declaresRoute(inner, "materialize") ||
       declaresRoute(inner, "rollup") ||
       persistLine(inner)
    );
@@ -2638,9 +2671,26 @@ function declarationsOf(
          }
          // A payload that does not parse has no keys to check.
          if (read.problems.length > 0) continue;
-         const declared = readDeclaration(read.tag, (code, message) =>
-            declarationFinding(code, q, message),
-         );
+         const declared = readDeclaration(read.tag, (code, message) => {
+            // A typed `query_metadata` value on a hand-written extract: at
+            // its `#(extract)` note's line, with the value to write, as on
+            // `#(materialize)` (old_key_forms.ts). A rewritten `storage=`
+            // declaration has no such note, so it keeps its own placement.
+            const typed =
+               code === QUERY_METADATA_INVALID_CODE
+                  ? typedQueryMetadataForm(def, message)
+                  : undefined;
+            if (!typed) {
+               declarationFinding(code, q, message);
+               return;
+            }
+            findings.push({
+               code,
+               modelPath: file.file.modelPath,
+               line: typed.line,
+               message: `#(extract) on ${q}: ${message}; ${typed.rewrite}`,
+            });
+         });
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
          // file's, the package's. An inherited value that is not a window
@@ -3293,6 +3343,26 @@ function declarationsOf(
                   scope.get(nameOf(tokens[i - 2]))?.def === sourceDef;
                if (head && ownExtract) continue;
                if (head && sees) {
+                  // A stored table that calls the view target at its head
+                  // reads the extract's copy, as one over its reader does:
+                  // an extract's refresh would not rebuild it.
+                  if (
+                     def.kind !== "view" &&
+                     storesATable(file.file, def) &&
+                     !readerStored.some(
+                        (r) =>
+                           r.modelPath === file.file.modelPath &&
+                           r.sourceName === def.name,
+                     )
+                  ) {
+                     const reader = `${d.sourceName} -> ${view}`;
+                     readerStored.push({
+                        modelPath: file.file.modelPath,
+                        sourceName: def.name,
+                        line: (def.node.start?.line ?? 1) - 1,
+                        message: `${def.name} stores a table over ${reader}, which reads the extract into ${d.connection}.${d.target}: an extract's refresh would not rebuild it. Query ${reader} itself, which is answered from the extract, or store over the extract query's own source`,
+                     });
+                  }
                   const edits = headRewrites.get(file.file.modelPath) ?? [];
                   edits.push({
                      start: file.file.at(tokens[i - 2].start),

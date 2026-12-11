@@ -5,12 +5,12 @@
 // each filter's values, reads the address, and draws the page. A change of state on the same page draws its blocks
 // again where they are; another page replaces them.
 
-import { h, $, query, reason, d3Ready } from './core.js'
+import { h, $, query, reason, d3Ready, sameControl } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as store from './store.js'
 import { renderControls } from './controls.js'
-import { nextEpoch, observe, markReady } from './blocks.js'
+import { nextEpoch, observe, loadAll, markReady } from './blocks.js'
 import { MOTION } from './draw.js'
 
 /**
@@ -29,13 +29,15 @@ import { MOTION } from './draw.js'
  *   articles: [{ title, outlet, date, url }],         // the stories an app made from the news responds to
  *   search: 'area',                      // an entity a reader can find by name from the masthead
  *   credit: { name, logo },              // "Made by <name>" in the masthead; logo is an image the app ships
+ *   personas: [{ id, label, givens, source, note }],   // who the page asks as, picked in the masthead (?as=<id>)
  *   footer,
  * })
  */
 /** The kit's version, as kit.js describes it. */
-export const KIT_VERSION = '1.0.0'
+export const KIT_VERSION = '1.2.1'
 
 export async function dataApp(cfg) {
+  const persona = pickPersona(cfg)
   S.configure(cfg)
   if (!document.querySelector('meta[name="data-app-kit"]')) document.head.append(Object.assign(document.createElement('meta'), { name: 'data-app-kit', content: KIT_VERSION }))
   // The theme, unless the address previews another (?theme=), and its display face, loaded before anything draws.
@@ -59,13 +61,15 @@ export async function dataApp(cfg) {
   const mast = h('header', { class: 'mast' }, h('div', { class: 'wrap mast__row' },
     h('a', { class: 'mast__name', href: '#/' }, cfg.credit && credit(cfg.credit), h('span', { class: 'mast__title', text: cfg.title }), cfg.sub && h('span', { class: 'mast__sub', text: cfg.sub })),
     navPages.length > 1 && h('nav', { class: 'mast__nav', 'aria-label': 'Pages' }, ...navPages.map((p) => h('a', { href: `#/${p.id === cfg.pages[0].id ? '' : p.id}`, 'data-page': p.id, text: p.title }))),
-    find, fresh))
+    find, persona && personaPicker(cfg.personas, persona), fresh))
   const ctl = h('div', { class: `wrap ctl${cfg.date ? '' : ' ctl--nodate'}`, id: 'controls' })
   const main = h('main', { id: 'main', class: 'wrap', tabindex: '-1' }, h('div', { class: 'state state--loading', style: { '--reserve': '560px' } }))
   const srcs = Object.values(cfg.sources || {})
   const foot = h('footer', { class: 'wrap colophon', hidden: true }, cfg.footer && h('span', { text: cfg.footer }),
     srcs.length > 0 && h('span', {}, 'Data: ', ...srcs.flatMap((x, i) => [i ? '; ' : '', /^https?:\/\//i.test(x.url || '') ? h('a', { href: x.url, target: '_blank', rel: 'noopener', text: x.by || x.name }) : x.by || x.name, x.license ? ` (${x.license})` : ''])))
-  app.replaceChildren(mast, ctl, main, foot)
+  // What the persona sees, said under the masthead so a reader never wonders where the rest went.
+  const asNote = persona?.note ? h('p', { class: 'wrap as-note', role: 'status' }, h('strong', { text: `Viewing as ${persona.label}.` }), ` ${persona.note}`) : null
+  app.replaceChildren(...[mast, asNote, ctl, main, foot].filter(Boolean))
   try {
     const lists = cfg.filters.map((f) => (f.values ? Promise.resolve(f.values.map((v) => ({ v, n: null })))
       : query(`run: ${S.src()} -> { where: ${f.field} is not null; group_by: v is ${f.field}${f.nameField ? `, nm is ${f.nameField}` : ''}; aggregate: n is count(); order_by: ${f.sort === 'name' ? 'v' : 'n desc'}; limit: ${f.limit || (f.hidden ? 2000 : 500)} }`)))
@@ -109,7 +113,13 @@ export async function dataApp(cfg) {
       }
     }
   } catch (err) {
-    main.replaceChildren(h('div', { class: 'state state--error', text: err?.whole ? err.message : `Could not reach the model: ${reason(err)}` }))
+    const said = err?.whole ? err.message : `Could not reach the model: ${reason(err)}`
+    main.replaceChildren(h('div', { class: 'state state--error', text: said }))
+    // A page that never starts still answers ?check=1, so a harness waiting on it is told why rather than timing out.
+    if (new URLSearchParams(location.search).has('check')) {
+      document.body.dataset.check = 'fail'
+      document.body.prepend(h('pre', { class: 'self-check', text: `Check failed:\nThe page did not start: ${said}` }))
+    }
     return
   }
   fresh.textContent = S.dated() ? `Data through ${P.describe({ from: S.known.span.last, to: P.addDays(S.known.span.last, 1) })}` : ''
@@ -118,6 +128,33 @@ export async function dataApp(cfg) {
   render({ toTop: false })
   foot.hidden = false
   if (new URLSearchParams(location.search).has('check')) selfCheck()
+}
+
+/**
+ * The persona the page asks as: the one `?as=<id>` names, else the first. Its givens become every query's givens and
+ * its source, when it names one, the app's source. A persona is chosen by reloading the page (personaPicker), never
+ * in place, because the filter lists and the data's span are read once, under the givens at start.
+ */
+function pickPersona(cfg) {
+  const list = Array.isArray(cfg.personas) ? cfg.personas.filter((p) => p && p.id && p.label) : []
+  if (!list.length) return null
+  const asked = new URLSearchParams(location.search).get('as')
+  const persona = list.find((p) => String(p.id) === asked) || list[0]
+  if (asked !== null && String(persona.id) !== asked) console.error(`?as=${asked}: no persona has that id; showing “${persona.label}”`)
+  if (cfg.givens !== undefined) console.error('config.givens is ignored: the personas set the givens')
+  cfg.givens = persona.givens || {}
+  if (persona.source) cfg.source = persona.source
+  return persona
+}
+
+/** "Viewing as" and a choice of persona: a new choice reloads the page with ?as=<id>, keeping the address's state. */
+function personaPicker(list, persona) {
+  const pick = h('select', { class: 'mast__as-pick', 'aria-label': 'Viewing as', onchange: (e) => {
+    const url = new URL(location.href)
+    url.searchParams.set('as', e.target.value)
+    location.assign(url)
+  } }, ...list.map((p) => h('option', { value: String(p.id), text: p.label, selected: p === persona || null })))
+  return h('label', { class: 'mast__as' }, h('span', { text: 'Viewing as' }), pick)
 }
 
 /** "Made by" and who made the app: their logo when the app ships one (`logo`, an image path), else their name. */
@@ -224,7 +261,14 @@ function paint(s, same, toTop) {
       if (old.__loaded) old.__update(c.__spec)
       else old.__respec(c.__spec)
     }
-    for (const el of next.querySelectorAll('[data-redraw]')) main.querySelector(`[data-redraw="${CSS.escape(el.dataset.redraw)}"]`)?.replaceWith(el)
+    for (const el of next.querySelectorAll('[data-redraw]')) {
+      const old = main.querySelector(`[data-redraw="${CSS.escape(el.dataset.redraw)}"]`)
+      if (!old) continue
+      // Replacing it removes a focused button: give the focus to the same button in the new one.
+      const was = old.contains(document.activeElement) ? document.activeElement : null
+      old.replaceWith(el)
+      if (was) sameControl(el, was)?.focus({ preventScroll: true })
+    }
   } else {
     const y = scrollY
     main.replaceChildren(next)
@@ -242,8 +286,10 @@ function paint(s, same, toTop) {
   markReady()
 }
 
-/** ?check=1: once the page is ready, a banner says whether any block failed or shows a placeholder. */
+/** ?check=1: every block loads at once, not as it scrolls into view; once the page is ready, a banner says whether
+ *  any block failed or shows a placeholder. A block the viewer's access rules refuse is listed, not failed. */
 async function selfCheck() {
+  loadAll($('#main'))
   await new Promise((done) => {
     const until = Date.now() + 60000
     const look = () => (document.body.dataset.ready === 'true' || Date.now() > until ? done() : setTimeout(look, 200))
@@ -252,9 +298,14 @@ async function selfCheck() {
   const fails = []
   if (document.body.dataset.ready !== 'true') fails.push('The page did not finish loading within a minute')
   fails.push(...missingDefaults)
-  for (const c of document.querySelectorAll('#main .block')) if (c.querySelector('.state--error')) fails.push(`“${c.querySelector('.kicker')?.textContent}” failed: ${c.querySelector('.state--error').textContent}`)
+  const locked = []
+  for (const c of document.querySelectorAll('#main .block')) {
+    if (c.querySelector('.state--error')) fails.push(`“${c.querySelector('.kicker')?.textContent}” failed: ${c.querySelector('.state--error').textContent}`)
+    if (c.querySelector('.state--locked')) locked.push(`“${c.querySelector('.kicker')?.textContent}” is not available to this viewer`)
+  }
   const text = $('#main').innerText
   for (const bad of [/\bundefined\b/, /\bNaN\b/, /\[object /, /\bnull\b/, /Infinity/]) if (bad.test(text)) fails.push(`The page says ${bad}`)
   document.body.dataset.check = fails.length ? 'fail' : 'ok'
-  document.body.prepend(h('pre', { class: 'self-check', text: fails.length ? `Check failed:\n${fails.join('\n')}` : `Check passed: ${document.querySelectorAll('#main .block').length} blocks, no errors or placeholders.` }))
+  const blocks = document.querySelectorAll('#main .block').length
+  document.body.prepend(h('pre', { class: 'self-check', text: [fails.length ? `Check failed:\n${fails.join('\n')}` : `Check passed: ${blocks} blocks, no errors or placeholders.`, ...locked].join('\n') }))
 }

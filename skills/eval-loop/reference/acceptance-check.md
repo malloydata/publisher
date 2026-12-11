@@ -11,8 +11,11 @@ an entity means can have moved goldens for cases nobody was working on, and a
 rerun against a stale key measures nothing -- it reads as a win or a regression
 with equal confidence and neither is real. `skill:eval-improve` Step 4 reports
 these as `golden_suspect` on the candidate; the judge reports its own doubts as
-`gold_status`. **Any unadjudicated one halts the acceptance check.** Two
-exceptions. A judge's doubt on a golden that a candidate run matched: the
+`gold_status`. **An unadjudicated one counts as the edit's loss where it was
+lost, and halts the acceptance check when the decision hinges on it** (net
+above 0 only without it, or a holdout drop only on it). When the edit is kept
+anyway, the question is held for repair (`heldForRepair`, reason "doubted only
+with the edit"). Two exceptions. A judge's doubt on a golden that a candidate run matched: the
 key was reachable, so the doubt is the model's ambiguity, and the case counts
 by its results (`doubtedButMatched` in the result). A baseline run's match
 does not clear it, since an edit can change what a golden means. And a doubt

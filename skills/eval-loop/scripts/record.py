@@ -6,17 +6,26 @@ a step number, a role or a link. Each verb writes one small CSV per table
 into <out> and prints one JSON line per CSV, to load into storage.
 
   R begin --task T --target X [--origin local|hosted] [--base-version V]
-          [--request "..."] [--agents-version V] [--new]
+          [--request "..."] [--agents-version V] [--caveat "..."] [--new]
+          [--skip-set-audit "<why>"]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one).
+                    A new quality run audits the set first (set_audit.py)
+                    and refuses on a gap, unless --skip-set-audit gives a
+                    reason, which is stored.
                     Every begin prints a key-audit mark last: the audit
                     reads the transcript of the agent that got it back
+  R caveat --text "..."
+                    the open run's caveat, shown wherever the run or its
+                    candidates appear: for example, that the flaw it fixes
+                    was planted on purpose for a demo
   R begin --mark    a new mark for the open run, for the agent conducting it now
   R begin --resume W --rows DIR | --print-queries
                     rebuild state from the run's stored rows (DIR holds them,
                     one file or folder per table); --print-queries names the
                     query that reads each table
-  R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE] [-- EXTRA]
+  R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE]
+            [--rewritten QIDS] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
                     the questions its selection names (default all; run b
                     answers run a's questions); latency: one cold replay
@@ -32,8 +41,23 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     a gate it would refuse (no judge check, too many mixed
                     verdicts, past 3 candidates, a flagged target) opens with
                     --why, stored on the candidate row
-  R decide          quality: the keep rule, by eval.py accept: kept, rejected,
-                    inconclusive, or more runs needed (then R measure --rerun)
+  R decide [--no-auto]
+                    quality: the keep rule, by eval.py accept: kept, rejected,
+                    inconclusive, or more runs needed. When R can serve each
+                    model ($R_SERVE, or eval.toml's [model] repo) it
+                    runs the reruns itself, inside the budget, and decides;
+                    with an agent set ($R_AGENT) it repairs each doubted key
+                    and says when a rejected candidate can be reopened
+  R show [--json]   the run as the conductor needs it: scores for each group,
+                    each working question's verdicts, the failure clusters,
+                    each candidate, and what the keep rule waits for. No
+                    holdout answer and no key: read this, never a run file
+  R publish-recording [--package DIR] [--recording]
+                    build the history app over this run's rows, in a
+                    subprocess; refused while a step is open
+  R unlock [--force]
+                    clear this conductor's lock (R begin takes it, R end gives
+                    it back); --force clears another's, when it is gone
   R predict --metric p95_ms|p50_ms|total_ms|usd_per_day --before X --after Y
             --basis exact|predicted|not_knowable          (latency)
   R reject --reason no_table_serves|worse_than_predicted|constraint|other [--note "..."]
@@ -186,29 +210,35 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # outcomes the latest wins, whatever its kind (history_model.py
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed", "undecided", "key_read")
+          "confirmed", "answers_changed", "slower", "undecided", "key_read", "reopened")
+# reopened: a rejected or inconclusive quality candidate opened again (`R
+# candidate --reopen`) because the keep rule or a key it was decided on changed
+# since. Its status is read from the events after it, so it reads as open.
 # key_read: the key audit found that an agent of the run read a held-out answer key
 # (`key_audit.py`), so the run's candidates are void, whatever was measured.
-OUTCOMES = ("confirmed", "answers_changed", "undecided", "key_read")
+OUTCOMES = ("confirmed", "answers_changed", "slower", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
-              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud",
-              "key_read": "kr"}
+              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "slower": "sw", "undecided": "ud",
+              "key_read": "kr", "reopened": "ro"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
-UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
-                   "none_from_storage": "no stored table answered its confirm replay",
+UNDECIDED_LABEL = {"aborted": "its After replay failed on every call",
+                   "none_from_storage": "no stored table answered its After replay",
+                   "simulated": "its After replay ran under simulated materialization, which builds no table",
                    "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
                 "retried": "failed once, then passed when it was run again",
-                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "rejected",
+                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept", "reopened": "reopened",
                 "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
-                "published": "published", "confirmed": "confirmed",
-                "answers_changed": "refused: its confirm replay changed an answer",
-                "undecided": "undecided", "key_read": "void: an agent of its run read a held-out answer key"}
+                "published": "published", "confirmed": "kept, built and checked",
+                "answers_changed": "tried, not kept: an answer changed with its tables",
+                "slower": "tried, not kept: a call ran slower with its tables",
+                "undecided": "undecided",
+                "key_read": "not measured: the run was voided, because an agent of it read a held-out answer key"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
 # shows after the status: "stopped: the logs could not be read". A code that
 # is not here is stored too and shown with its underscores as spaces, so a
@@ -243,7 +273,7 @@ REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "one_change": "something besides the model changed between the runs",
                 "rows_held": "the replay returned different rows",
                 # No comma in a label here: words_sql reads a comma as the gap between two codes.
-                "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged",
+                "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged",
                 "no_table_serves": "no table serves the queries",
                 "worse_than_predicted": "the replay was slower than predicted",
                 "serving_rule": "it stores a table where the [performance] serving setting does not allow",
@@ -258,10 +288,14 @@ FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_r
 TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": "the judge doubted too many keys",
               "run_failed": "a flip came from a failed run", "unclassified_flips": "its flips were not classified",
               "quick": "it is one measurement, not two", "triage_skipped": "its flips were not classified (skipped)",
-              "abandoned": "it was abandoned"}
+              "abandoned": "it was abandoned",
+              "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"}
 CHECK_VERDICTS = ("VALID", "INVALID", "unverified")
 CHECK_TESTS = ("unscored", "doubted_goldens", "run_failed", "unclassified_flips",
-               "quick", "triage_skipped", "abandoned")
+               "quick", "triage_skipped", "abandoned", "voided")
+# The tests a voided answer can fail, and so the only ones `R check
+# --recover` answers again for (reference/measurement.md, "Voided answers").
+RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
 # Validity of a check (concepts.md): the one place these numbers live. A
 # check is INVALID only for the harness's faults; the flip share is reported
 # with its range and never gated, because flips are often the model's gaps.
@@ -302,6 +336,7 @@ FOCUS_MIN_TARGETS = 3
 FALLBACK_LABEL = {"small_set": f"the set has fewer than {FOCUS_MIN_SET} questions",
                   "few_targets": f"the candidate names fewer than {FOCUS_MIN_TARGETS} targets",
                   "no_holdout_stable_pass": "no holdout question passed both runs of the baseline check",
+                  "no_holdout": "No holdout: this set has one group, so every question is answered",
                   "base_kept_on_all": "the candidate it builds on was measured on every question"}
 # The 95% Wilson score interval around a pass rate (concepts.md, "How sure a
 # pass rate is").
@@ -330,12 +365,18 @@ ALL_ROWS = "all"  # source_size.grain of a count of every row
 BUILD_STATUSES = ("built", "failed", "building", "unknown")
 # A table's serve verdict (publisher_rest.serve_verdicts).
 SERVING_STATES = ("serves", "awaiting_build", "live")
+# A model_edit row: a candidate's own edit, or a change the run did not
+# make and a reader must know about (a flaw planted for a demo).
+EDIT_KINDS = ("candidate", "planted")
+# The most bytes of a change's diff stored: a longer one is cut at a line.
+DIFF_CAP = 200_000
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
+import domains  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -383,7 +424,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
         # whether the skills differed from it: what reproduces the run.
-        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V)]),
+        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
+        # A caveat from whoever ran it, shown wherever the run or its
+        # candidates appear (`R begin --caveat`, `R caveat`): for example, that
+        # the flaw the run fixes was planted on purpose for a demo.
+        ("caveat", "varchar", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -677,6 +722,21 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
         ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V)]),
+    # What a change did to the model's files: a candidate's edit (`edit_id`
+    # is its candidate id), or a change the run did not make, such as a flaw
+    # planted for a demo (`kind` planted, with the run's caveat). The commit
+    # it started from and its own commit (empty while the edit was not
+    # committed), the branch, the pull request when one is known, and the
+    # unified diff of the model's files: `files`, `added` and `removed`
+    # count the whole diff, and `diff` holds at most DIFF_CAP bytes of it,
+    # cut at a line, with `truncated` set. `undoes`: the change it undoes.
+    "model_edit": (("edit_id",), [
+        ("edit_id", "varchar", V), ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("kind", "varchar", EDIT_KINDS), ("at", "timestamp", V),
+        ("base_commit", "varchar", V), ("commit", "varchar", V), ("branch", "varchar", V),
+        ("pr_url", "varchar", V), ("undoes", "varchar", V), ("caveat", "varchar", V),
+        ("files", "varchar", V), ("added", "integer", V), ("removed", "integer", V),
+        ("diff", "varchar", V), ("diff_bytes", "integer", V), ("truncated", "boolean", V)]),
     # One read of the logs over a window: questions for a quality set, or
     # queries for a latency workload.
     "log_sample": (("sample_id",), [
@@ -800,6 +860,20 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("set_sha", "varchar", V), ("qid", "varchar", V),
         ("workflow_run_id", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("state", "varchar", CASE_STATES), ("case_sha", "varchar", V), ("golden_sha", "varchar", V)]),
+    # The set audit `R begin` runs before a quality run (set_audit.py,
+    # reference/sizing-a-set.md): the tier and group sizes, whether it found
+    # gaps, the gaps with their fixes, and the reason when a person ran
+    # anyway. The JSON columns carry each check's status, the questions per
+    # pattern and group, and each held-out question's patterns that have no
+    # working question. Also the search mode the model server is set up for,
+    # and the previous run's, so a change of mode is seen.
+    "set_audit": (("workflow_run_id",), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
+        ("questions", "integer", V), ("dev", "integer", V), ("holdout", "integer", V), ("test", "integer", V),
+        ("tier", "varchar", ("regression", "growing", "reliability", "")), ("ok", "boolean", V),
+        ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
+        ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
+        ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
     # readers take the highest revision per key, and nothing is updated.
     "case": (("target", "qid"), [
@@ -876,7 +950,9 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
-               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000}
+               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
+               ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
+               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000}
 CUT = " […]"
 
 
@@ -910,9 +986,9 @@ def command_label(words: list[str]) -> str:
 
 def measure_label(role: str, cand: int | None, check_n: int, side: str, slice_: str | None = None,
                   confirm: bool = False, selection: str = "all") -> str:
-    who = {"baseline": "Baseline", "candidate": f"Candidate {cand}", "confirm": f"Confirm candidate {cand}"}.get(role)
+    who = {"baseline": "Baseline", "candidate": f"Candidate {cand}", "confirm": f"After: candidate {cand} built and replayed"}.get(role)
     if confirm:
-        who = f"Confirm the kept edits (through candidate {cand})"
+        who = f"After: every question, with the kept changes (through candidate {cand})"
     parts = [p for p in (slice_, "focus" if selection == "focus" else "") if p]
     return ((f"{who}, run {side}" if who else f"Run {side}") + f" of check {check_n}"
             + (f" ({', '.join(parts)})" if parts else ""))
@@ -1272,6 +1348,13 @@ def run_dir(a, label: str) -> pathlib.Path:
     return workdir(a) / "runs" / label
 
 
+def eval_run(a, label: str) -> list[str]:
+    """The start of every `EVAL run` R makes. The run folder is passed as
+    --out: the eval run otherwise writes under eval.toml's workdir, and R
+    reads it under --workdir when one is given."""
+    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label))]
+
+
 def set_aside_unfinished(a, run: pathlib.Path) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
@@ -1405,8 +1488,374 @@ def seal_held_out(a) -> None:
               f"the conductor reads the dev keys only", file=sys.stderr)
 
 
+# ---------------------------------------------------------------- what the conductor reads
+
+WORKING_SPLITS = ("dev", "", None)  # the working questions: the conductor reads these one by one
+
+
+def check_lines(a, st: State, n: str, ck: dict, splits: dict[str, str], per_question: bool) -> tuple[list, dict]:
+    """One check's scores for each group, and the working questions' verdicts
+    in its runs. A holdout or test question is counted, never named."""
+    lines, verdicts = [], {}
+    for side in ("a", "b"):
+        runs = []
+        for label in ck.get(side) or []:
+            try:
+                runs.append(with_summary(a, {"label": label}, st.get("rows_dir")))
+            except SystemExit:
+                continue
+        if runs:
+            lines.append(f"  run {side}: {ranges_line(runs)}")
+        if per_question:
+            for r in runs:
+                for q, v in (r.get("verdicts") or {}).items():
+                    if splits.get(q, "") in WORKING_SPLITS:
+                        verdicts.setdefault(q, []).append(answer_outcome(v))
+    return lines, verdicts
+
+
+def show_report(a, st: State) -> dict:
+    """What `R show` prints, as data: everything the conductor needs to
+    choose and judge, with no holdout answer, no key and no answer text."""
+    import flip_table  # noqa: F401 -- answer_outcome's reading of a verdict
+    splits = case_splits(a.set_dir)
+    rep: dict = {"workflow": st.get("workflow"), "target": st.get("target"),
+                 "step": (st.get("step") or {}).get("task"), "checks": [], "working": {}, "clusters": [],
+                 "candidates": [], "waiting_for": [], "budget": budget_line(a, st)}
+    base = str(st.get("baseline_check") or "")
+    for n, ck in sorted((st.get("checks") or {}).items(), key=lambda x: int(x[0])):
+        lines, verdicts = check_lines(a, st, n, ck, splits, per_question=True)
+        rep["checks"].append({"n": int(n), "role": ck.get("role"), "candidate": ck.get("cand"),
+                              "verdict": ck.get("verdict"), "failed": ck.get("failed") or [],
+                              "base": n == base, "lines": lines})
+        for q, outs in verdicts.items():
+            rep["working"].setdefault(q, {})[f"check {n}"] = outs
+    issues: dict[str, dict] = {}
+    bck = (st.get("checks") or {}).get(base) or {}
+    runs = set((bck.get("a") or []) + (bck.get("b") or []))
+    for r in stored_rows(a, "issue"):
+        if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
+            continue
+        i = issues.setdefault(r.get("issue_id") or "", {"issue": r.get("issue_id"), "code": r.get("code"),
+                                                        "owner": r.get("owner"), "working": set(), "held_out": 0})
+        if splits.get(r.get("qid"), "") in WORKING_SPLITS:
+            i["working"].add(r.get("qid"))
+        else:
+            i["held_out"] += 1
+    rep["clusters"] = sorted(({**i, "working": sorted(i["working"])} for i in issues.values()),
+                             key=lambda i: -len(i["working"]))
+    for k, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
+        r = read_result(a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json") if c.get("kind") == "quality" else {}
+        sc = r.get("score") or {}
+        rep["candidates"].append({"id": c["id"], "status": c.get("last"), "targets": c.get("targets") or [],
+                                  "check": c.get("check"), "gained": sc.get("gained"), "lost": sc.get("lost"),
+                                  "net": sc.get("net"), "held_for_repair": r.get("heldForRepair") or [],
+                                  "failed_rules": sorted(k for k, v in (r.get("rules") or {}).items()
+                                                         if isinstance(v, dict) and v.get("ok") is False),
+                                  "reopen": reopen_changes(a, st, c) if c.get("last") in ("rejected", "inconclusive") else []})
+    rep["waiting_for"] = waiting_for(st)
+    return rep
+
+
+def waiting_for(st: State) -> list[str]:
+    """What the keep rule needs next, in words."""
+    p = st.get("pending")
+    if p:
+        missing = [s for s in ("a", "b") if not p.get(s)]
+        return [f"check {p['n']}: " + (f"run {missing[0]} (R measure)" if missing else "R check")]
+    oc = st.open_candidate()
+    if oc:
+        n, c = oc
+        nxt = next_rerun(c)
+        if nxt:
+            return [f"{c['id']}: rerun {nxt[1]} of {RERUNS} on the {'candidate' if nxt[0] == 'candidate' else 'base'}, "
+                    f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
+        if not c.get("check"):
+            return [f"{c['id']}: its check (R measure, R measure, R check)"]
+        return [f"{c['id']}: R decide"]
+    if confirm_due(st) and not st.get("confirm"):
+        return ["the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
+    return ["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"]
+
+
+def cmd_show(a) -> int:
+    """R show: the run as the conductor needs it, so it never opens a run
+    file. Scores for each group, each working question's verdicts, the
+    failure clusters, each candidate, and what the keep rule waits for.
+    Holdout and test questions are counted, never named with a result; no
+    key and no answer text is printed."""
+    st = State.load(a.out)
+    st.wf
+    rep = show_report(a, st)
+    if a.json:
+        print(json.dumps(rep, indent=1, default=list))
+        return 0
+    out = [f"workflow {rep['workflow']} on {rep['target']}; step: {rep['step'] or 'none open'}"]
+    if rep["budget"]:
+        out.append(f"budget: {rep['budget']}")
+    for ck in rep["checks"]:
+        who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
+        out.append(f"check {ck['n']} ({who}{', the base' if ck['base'] else ''}): {ck['verdict']}"
+                   + (f" ({', '.join(ck['failed'])})" if ck["failed"] else ""))
+        out += ck["lines"]
+    if rep["working"]:
+        out.append("working questions that did not pass every run (pass/fail/near/none per run):")
+        for q, by in sorted(rep["working"].items()):
+            if any(o != "pass" for outs in by.values() for o in outs):
+                out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
+    if rep["clusters"]:
+        out.append("failure clusters of the base check (diagnose):")
+        for i in rep["clusters"]:
+            out.append(f"  {i['issue']} {i['code']} owner {i['owner']}: {', '.join(i['working']) or 'no working question'}"
+                       + (f" and {i['held_out']} held out" if i["held_out"] else ""))
+    for c in rep["candidates"]:
+        out.append(f"{c['id']}: {c['status']}, targets {', '.join(c['targets'])}"
+                   + (f"; gained {len(c['gained'] or [])}, lost {len(c['lost'] or [])}, net {c['net']:+d}"
+                      if c["net"] is not None else "")
+                   + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")
+                   + (f"; held for repair {', '.join(c['held_for_repair'])}" if c["held_for_repair"] else "")
+                   + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
+                      if c["reopen"] else ""))
+    out += [f"waiting for: {w}" for w in rep["waiting_for"]]
+    print("\n".join(out))
+    return 0
+
+
+def cmd_publish_recording(a) -> int:
+    """R publish-recording: build the history app over this run's rows, in a
+    subprocess, once the run is over. Refused while a step is open, so it
+    never runs inside a decision: the app reads every split's keys."""
+    st = State.load(a.out)
+    if st.get("step"):
+        raise Refused(f"step {st['step'].get('seq')} ({st['step'].get('task')}) is still open; the app reads "
+                      f"every split's keys, so it is built only after the run ends.", "R end, R push, then this")
+    pkg = a.package or model_setting(a.set_dir, "history_package")
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        pkg = pkg or (cfg.get("recording", "package") if cfg.path else None)
+    except Exception:  # noqa: BLE001
+        pass
+    if not pkg:
+        raise Refused("no history package to build into.", "R publish-recording --package <editable copy>, "
+                      "or [recording] package = \"...\" in eval.toml")
+    try:
+        store = storage(a)
+    except Refused:
+        store = {}
+    words = ["SCRIPT", "history_model.py", "--package", str(pkg), "--set", str(a.set_dir)]
+    if st.get("workflow"):
+        words += ["--run", st["workflow"]]
+    if store.get("kind") == "local":
+        words += ["--local", str(store.get("dir"))]
+    elif store.get("database"):
+        words += ["--database", str(store["database"]), "--tables", str(a.out / "tables.txt")]
+    if a.recording:
+        words.append("--recording")
+    rc, _ = call(words, a.env_file)
+    print(f"# history app {'built' if rc == 0 else f'not built (exit {rc})'} in {pkg}", file=sys.stderr)
+    return rc
+
+
+# ---------------------------------------------------------------- the lock
+# One conductor at a time. `R begin` takes a lock in R's out folder, in the
+# eval repo (the git repository that holds the set, and the model repo when
+# eval.toml names another), and in the skills worktree R runs from. Every
+# verb that changes the run checks it, so a second conductor is refused and
+# told who holds it. `R end` gives it back. A lock no R command has touched
+# for LOCK_TTL_S is stale: the next conductor takes it over and says so.
+# `R unlock` clears this conductor's; `R unlock --force` clears anyone's.
+LOCK_NAME = "eval-loop.lock"
+LOCK_TTL_S = 2 * 3600
+# The verbs that leave the run as it was: any conductor may run them.
+LOCK_FREE = ("show", "unlock", "push", "flush", "parquet", "target", "publish-recording", "set-rows",
+             "review", "override", "redact", "backfill", "candidate-status", "pr")
+
+
+def holder_name() -> str:
+    """Who conducts: $R_HOLDER (set it to the agent's name when several
+    agents share one session), else this Claude Code session, else the user
+    on this machine."""
+    import getpass
+    import socket
+    if os.environ.get("R_HOLDER"):
+        return os.environ["R_HOLDER"]
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return f"session {os.environ['CLAUDE_CODE_SESSION_ID']}"
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001
+        user = "someone"
+    return f"{user}@{socket.gethostname()}"
+
+
+def git_dir(path: pathlib.Path | None) -> pathlib.Path | None:
+    """The git directory of the repository (or worktree) holding `path`: the
+    lock lives there, so it never shows as a change in the working tree."""
+    if not path or not pathlib.Path(path).exists():
+        return None
+    d = (git(pathlib.Path(path), "rev-parse", "--absolute-git-dir") or "").strip()
+    return pathlib.Path(d) if d else None
+
+
+def lock_places(a) -> list[pathlib.Path]:
+    """Where the lock goes: R's out folder, then the eval repo, the model repo
+    and the skills worktree. R_LOCK_PLACES=out keeps it to the out folder (the
+    tests, which must never lock the checkout they run from)."""
+    places = [pathlib.Path(a.out)]
+    if os.environ.get("R_LOCK_PLACES") == "out":
+        return places
+    repo = None
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        repo = cfg.get("model", "repo") if cfg.path else None
+    except Exception:  # noqa: BLE001 -- no eval.toml: the set's repository only
+        pass
+    for p in (a.set_dir, pathlib.Path(repo) if repo else None, HERE):
+        d = git_dir(p)
+        if d and d not in places:
+            places.append(d)
+    return places
+
+
+def read_lock(place: pathlib.Path) -> dict | None:
+    try:
+        got = json.loads((place / LOCK_NAME).read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def lock_age(lock: dict) -> float:
+    t = parse_at(lock.get("at"))
+    return (utcnow() - t).total_seconds() if t else float("inf")
+
+
+def lock_holders(a) -> list[tuple[pathlib.Path, dict]]:
+    """The live locks another conductor holds, with where each is."""
+    me = holder_name()
+    out = []
+    for place in lock_places(a):
+        lk = read_lock(place)
+        if lk and lk.get("holder") != me and lock_age(lk) < LOCK_TTL_S:
+            out.append((place, lk))
+    return out
+
+
+def lock_refusal(held: list[tuple[pathlib.Path, dict]]) -> Refused:
+    place, lk = held[0]
+    mins = int(lock_age(lk) // 60)
+    return Refused(f"another conductor holds this run's lock: {lk.get('holder')} (workflow "
+                   f"{lk.get('workflow') or 'not begun'}, out folder {lk.get('out')}, last active {mins} min ago; "
+                   f"lock in {place}). Two conductors in one run or worktree build the same thing twice.",
+                   f"let it finish; if it is gone, R unlock --force (the lock also expires after "
+                   f"{LOCK_TTL_S // 3600} hours without an R command)")
+
+
+def take_lock(a, wf: str | None) -> None:
+    """Take or refresh the lock in every place, or refuse naming its holder.
+    A stale lock is taken over, and said."""
+    held = lock_holders(a)
+    if held:
+        raise lock_refusal(held)
+    me = holder_name()
+    taken = []  # the places this call took: given back if a later one is refused
+    try:
+        for place in lock_places(a):
+            old = read_lock(place)
+            if old and old.get("holder") != me:
+                print(f"# took over a stale lock of {old.get('holder')} in {place} (no R command for "
+                      f"{int(lock_age(old) // 60)} min)", file=sys.stderr)
+            body = json.dumps({"holder": me, "workflow": wf, "out": str(a.out), "at": now(), "pid": os.getpid()})
+            path = place / LOCK_NAME
+            try:
+                place.mkdir(parents=True, exist_ok=True)
+                if old is None:
+                    # No lock was here when read: create it only if no other
+                    # conductor created one since, so two begins cannot both win.
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    except FileExistsError:
+                        now_lock = read_lock(place)
+                        if now_lock and now_lock.get("holder") != me:
+                            raise lock_refusal([(place, now_lock)]) from None
+                        path.write_text(body)
+                    else:
+                        with os.fdopen(fd, "w") as f:
+                            f.write(body)
+                else:
+                    path.write_text(body)
+                if (old or {}).get("holder") != me:
+                    taken.append(place)
+            except OSError as exc:
+                if place == pathlib.Path(a.out):
+                    # The out folder's lock is the one every R command checks.
+                    raise Refused(f"could not write the lock in {place}: {exc}.",
+                                  "make the out folder writable, then run the command again") from exc
+                print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
+    except Refused:
+        # Refused part way: give back what this call took, so a conductor that
+        # lost the race blocks no one. A lock this conductor held before stays.
+        for place in taken:
+            if (read_lock(place) or {}).get("holder") == me:
+                (place / LOCK_NAME).unlink(missing_ok=True)
+        raise
+
+
+def check_lock(a) -> None:
+    """Refuse a verb that changes the run while another conductor holds the
+    lock; refresh this conductor's own."""
+    held = lock_holders(a)
+    if held:
+        raise lock_refusal(held)
+    st = State.load(a.out)
+    if st.get("workflow") and st.get("step"):
+        take_lock(a, st.get("workflow"))
+
+
+def release_lock(a) -> None:
+    """Give the lock back: every place this conductor holds it."""
+    me = holder_name()
+    for place in lock_places(a):
+        lk = read_lock(place)
+        if lk and lk.get("holder") == me:
+            (place / LOCK_NAME).unlink(missing_ok=True)
+
+
+def cmd_unlock(a) -> int:
+    """R unlock: clear this conductor's lock; --force clears anyone's, for a
+    conductor that is gone."""
+    me, cleared = holder_name(), []
+    for place in lock_places(a):
+        lk = read_lock(place)
+        if lk and (a.force or lk.get("holder") == me):
+            (place / LOCK_NAME).unlink(missing_ok=True)
+            cleared.append(f"{place} ({lk.get('holder')})")
+    print("# lock cleared: " + ("; ".join(cleared) if cleared else "none held"), file=sys.stderr)
+    return 0
+
+
 def cmd_begin(a) -> int:
+    if a.resume and getattr(a, "print_queries", False):
+        # Only prints what to fetch: it changes nothing, so it takes no lock.
+        return print_resume_queries(a.resume.strip())
     seal_held_out(a)
+    me = holder_name()
+    held_before = any((lk or {}).get("holder") == me for lk in map(read_lock, lock_places(a)))
+    step_before = State.load(a.out).get("step")
+    take_lock(a, State.load(a.out).get("workflow") if (a.mark or not a.new) else None)
+    try:
+        return begin(a)
+    except Refused:
+        # A begin refused before it opened a step gives back the lock it took,
+        # so another conductor is not blocked by a run that never started.
+        if not held_before and State.load(a.out).get("step") == step_before:
+            release_lock(a)
+        raise
+
+
+def begin(a) -> int:
     if a.mark:
         st = State.load(a.out)
         st.wf
@@ -1442,6 +1891,7 @@ def cmd_begin(a) -> int:
         return 0
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
+    audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind")}
@@ -1453,20 +1903,118 @@ def cmd_begin(a) -> int:
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
     import ledger
     harness = ledger.skills_git_sha(HERE.parent.parent) or ""
-    write(a.out, "workflow", wf, [{"workflow_run_id": wf, "target": a.target, "origin": a.origin,
-                                   "started_at": now(), "base_version": a.base_version,
-                                   "request": a.request, "agents_version": a.agents_version,
-                                   "harness_commit": harness.removesuffix("-dirty") or None,
-                                   "harness_dirty": harness.endswith("-dirty") if harness else None}])
+    row = {"workflow_run_id": wf, "target": a.target, "origin": a.origin,
+           "started_at": now(), "base_version": a.base_version,
+           "request": a.request, "agents_version": a.agents_version,
+           "harness_commit": harness.removesuffix("-dirty") or None,
+           "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None}
+    write(a.out, "workflow", wf, [row])
+    st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
+    if audit is not None:
+        write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
     st["step"] = {"seq": seq, "task": a.task}
     st.save()
     write_step(a, st, seq, "started", a.task)
+    take_lock(a, wf)
     print(f"# workflow {wf}: step {seq} {a.task} started; this run's own asks in the logs are "
           f"those since @{run_started(wf)} (UTC)", file=sys.stderr)
     storage_note(a)
     issue_mark(st)
     return 0
+
+
+QUALITY_TASK_KINDS = ("measure_quality", "improve_quality")
+
+
+def run_set_audit(a) -> dict | None:
+    """The set audit before a new quality run (set_audit.py): its row, or a
+    refusal naming every gap and its fix. A person may run anyway with
+    `--skip-set-audit "<why>"`; the reason is stored on the row, as the keep
+    rule stores an --explain. Also reads which search mode the model server
+    is set up for, and warns when it differs from the previous run's."""
+    import set_audit
+    try:
+        cases = set_audit.read_cases(a.set_dir)
+    except OSError:
+        return None
+    rows_dir = local_rows_dir(a)
+    target = a.target or set_target(a.set_dir)
+    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None)
+    mode, previous = configured_retrieval(a), previous_retrieval(rows_dir, target) if rows_dir else None
+    for line in set_audit.lines(r):
+        print(f"# set audit: {line}", file=sys.stderr)
+    if mode and previous and mode != previous:
+        print(f"# search mode: the model server is set up for {mode} search; the previous run searched "
+              f"{previous}. Scores from the two are not comparable.", file=sys.stderr)
+    skip = (getattr(a, "skip_set_audit", "") or "").strip()
+    if not r["ok"] and not skip:
+        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in r["gaps"]),
+                      f"fix each gap ({set_audit.GUIDE}), or run anyway with "
+                      f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
+    return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],
+            "skip_reason": clip("set_audit", "skip_reason", skip) if not r["ok"] else None,
+            "label": clip("set_audit", "label", r["label"]), "gaps_json": json.dumps(r["gaps"]),
+            "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
+            "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
+            "retrieval_configured": mode, "retrieval_previous": previous}
+
+
+def local_rows_dir(a) -> pathlib.Path | None:
+    """The local store's rows folder, when storage is local; else None."""
+    try:
+        s = storage(a)
+    except (Refused, SystemExit, Exception):
+        return None
+    d = s.get("dir") if s.get("kind") == "local" else None
+    return pathlib.Path(d) if d and pathlib.Path(d).is_dir() else None
+
+
+def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]] | None:
+    """The newest VALID baseline check's runs, as verdict maps (run a, then
+    run b), from stored rows: what the audit's parity check compares."""
+    checks = [c for c in read_rows(rows_dir, "check", target=target)
+              if c.get("role") == "baseline" and c.get("verdict") == "VALID"]
+    if not checks:
+        return None
+    c = max(checks, key=lambda r: r.get("at") or "")
+    runs = sorted(read_rows(rows_dir, "check_run", workflow_run_id=c["workflow_run_id"], check_n=c["check_n"]),
+                  key=lambda r: (r.get("side") or "", r.get("position") or ""))
+    out = []
+    for r in runs:
+        ans = read_rows(rows_dir, "answer", run_id=r["run_id"])
+        out.append({x["qid"]: {"verdict": x.get("verdict") or None, "passed": truthy(x.get("passed"))}
+                    for x in sorted(ans, key=lambda x: x.get("attempt") or "")})
+    return out or None
+
+
+# What the model server's embedding index says, as the search mode it gives.
+INDEX_MODE = {"ready": "semantic", "indexing": "semantic", "lexical": "lexical", "error": "error"}
+
+
+def configured_retrieval(a) -> str | None:
+    """The search mode the model server is set up for, from its embedding
+    index (serve.read_index): semantic, lexical or error. None when the
+    server is not reachable here, or is named by address."""
+    try:
+        import config
+        import serve
+        cfg = config.load(a.set_dir)
+        if cfg.get("model", "publisher"):
+            return None
+        index = serve.read_index(int(cfg.get("model", "port")), cfg.get("model", "environment"),
+                                 cfg.get("model", "package"))
+    except Exception:
+        return None
+    return INDEX_MODE.get((index or {}).get("status") or "lexical")
+
+
+def previous_retrieval(rows_dir: pathlib.Path, target: str) -> str | None:
+    """The search mode of the target's newest quality measurement that
+    recorded one."""
+    ms = [m for m in read_rows(rows_dir, "measurement", target=target)
+          if m.get("kind") == "quality" and m.get("retrieval_mode")]
+    return max(ms, key=lambda m: m.get("started_at") or "")["retrieval_mode"] if ms else None
 
 
 def issue_mark(st: State) -> None:
@@ -1509,14 +2057,21 @@ def table_of(f: pathlib.Path) -> str | None:
     return stem if stem in SCHEMA and f.suffix in (".jsonl", ".json") else None
 
 
+def name_order(f: pathlib.Path) -> list:
+    """A file's place in name order, with each run of digits compared as a
+    number: a batch's tenth rewrite (`_caveat10`, `_w10`) comes after its
+    ninth, where plain text order put it before."""
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(f))]
+
+
 def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     """One table's rows in a folder of rows, one per key (the last read
     wins: files are read in name order, and a later batch or store file holds
     the later row), kept where every `where` column equals its value."""
     keys = SCHEMA[table][0]
     out: dict[tuple, dict] = {}
-    files = sorted(f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
-                   and table_of(f) == table and not f.name.startswith("."))
+    files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
+                    and table_of(f) == table and not f.name.startswith(".")), key=name_order)
     for f in files:
         if f.suffix == ".csv":
             with f.open(newline="") as fh:
@@ -1616,7 +2171,9 @@ def resume(a) -> int:
     for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
         n = cand_n(r["candidate_id"])
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
-        if r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open")):
+        if r["event"] == "reopened":
+            c["last"] = "open"
+        elif r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open")):
             c["last"] = r["event"]
     kind = "latency" if any("latency" in TASK_KIND.get(t, "") for t in [*started.values(), st.get("last_task") or ""]) \
         else "quality"
@@ -1773,6 +2330,35 @@ def slice_names(set_dir: pathlib.Path) -> dict[str, str]:
         return {}
 
 
+def cmd_caveat(a) -> int:
+    """Set the open workflow run's caveat: its workflow row, written again
+    with the caveat. The later row wins when the rows are read."""
+    st = State.load(a.out)
+    wf = st.get("workflow")
+    if not wf:
+        raise Refused("no workflow run is open.", "R begin --task <task> --target <target> --caveat \"...\"")
+    row = st.get("workflow_row")
+    if not row:
+        # A run begun before begin kept its row: read it from its unloaded CSV.
+        path = a.out / f"{table_name('workflow', wf)}.csv"
+        if not path.is_file():
+            raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
+                          "begin the next run with R begin --caveat \"...\"")
+        with path.open(newline="") as f:
+            row = {k: (v if v != "" else None) for k, v in next(csv.DictReader(f)).items() if k != "key"}
+    row = {**row, "caveat": a.text.strip() or None}
+    # A batch of its own: the run's first batch may be loaded already, and a
+    # loaded batch never changes. Its name sorts after the first, and a later
+    # batch's row wins when the rows are read.
+    n = int(st.get("caveat_n") or 0) + 1
+    write(a.out, "workflow", f"{wf}_caveat{n}", [row])
+    st["workflow_row"] = row
+    st["caveat_n"] = n
+    st.save()
+    print(f"# caveat {'set' if row['caveat'] else 'cleared'} on workflow {wf}", file=sys.stderr)
+    return 0
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -1799,6 +2385,7 @@ def cmd_end(a) -> int:
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
+    release_lock(a)
     if held:
         print(f"# Incomplete: needs a person: {', '.join(held)}. The repair agent could not settle "
               f"{'it' if len(held) == 1 else 'them'}. A person decides each (the review-set workflow), or "
@@ -1840,6 +2427,21 @@ def audit_transcripts(a) -> list[str]:
     return [str(p)] if p else []
 
 
+AGENT_DIR = "agents"  # in <out>: each agent call's request, response and transcript (`eval.py optimize`)
+
+
+def conductor_agent_files(a, st: State) -> list[pathlib.Path] | None:
+    """The conductor's transcripts when `eval.py optimize` conducts: one file
+    per judgement call, <out>/agents/conductor-*.jsonl. None when an agent
+    session conducts (its transcript is found by its mark). The repair
+    agent's calls are its own files and are never audited: it reads keys by
+    design."""
+    if not st.get("optimize"):
+        return None
+    d = a.out / AGENT_DIR
+    return sorted(d.glob("conductor-*.jsonl")) if d.is_dir() else []
+
+
 def key_audit_gate(a, st: State) -> list[dict]:
     """Audit the run's transcripts since it began for reads of a held-out answer key
     (concepts.md, "Who reads which key"). A strong hit voids every candidate of the
@@ -1852,8 +2454,9 @@ def key_audit_gate(a, st: State) -> list[dict]:
         print(f"# key audit: {a.set_dir} holds no cases.jsonl, so it has no answer key to read; nothing "
               f"to audit.", file=sys.stderr)
         return []
-    paths = audit_transcripts(a)
-    if not paths:
+    agents = conductor_agent_files(a, st)
+    paths = audit_transcripts(a) if agents is None else [str(f) for f in agents]
+    if not paths and agents is None:
         # A conductor with no transcript on this machine (another agent CLI,
         # a hosted conductor) is not refused: the skip is recorded, on the
         # step `R end` writes and in the audit file, and said.
@@ -1873,10 +2476,17 @@ def key_audit_gate(a, st: State) -> list[dict]:
     since = key_audit.parse_time(st.get("started_at") or run_started(st.wf))
     marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]
     try:
-        own = key_audit.conductor_files(key_audit.transcript_files(paths), marks)
+        # Under `eval.py optimize` the conductor is called once per judgement,
+        # and each call's transcript is its own file: those are audited whole.
+        own = (agents if agents is not None
+               else key_audit.conductor_files(key_audit.transcript_files(paths), marks))
         print("# key audit reads the conductor's own transcript: "
-              + ", ".join(f.name for f in own if "tool-results" not in f.parts), file=sys.stderr)
-        hits = key_audit.audit(a.set_dir, own, since, scoped=True)
+              + (", ".join(f.name for f in own if "tool-results" not in f.parts) or "none yet"), file=sys.stderr)
+        # Only reads made before a decision count: a read after the run was
+        # decided (copying a recording, say) informed nothing it decided.
+        # An agent session's transcript is cut at its last decision; an
+        # optimize call's is read whole, since optimize decides, never the call.
+        hits = key_audit.audit(a.set_dir, own, since, scoped=True, before_decision=agents is None)
     except key_audit.NotFound as exc:
         raise AuditUnavailable(
             f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
@@ -1934,6 +2544,36 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
+
+def serve_kept_again(a, st: State) -> None:
+    """Serve the kept edits a question repair could not serve again
+    (reanswer_base), or refuse. With the model's files in a repository, they
+    are written only over the files the repair left (the model before the kept
+    edits), never over an edit made since: the conductor's open candidate, or
+    a side R served for a rerun. Files that are the kept edits already need
+    nothing more."""
+    if not st.get("kept_unserved"):
+        return
+    kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
+    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
+    now_tree = snapshot_tree(a)
+    if kept and now_tree and now_tree == kept.get("cand_tree"):
+        pass
+    elif now_tree and not (first and now_tree == first.get("base_tree")):
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
+                      f"was answered on the model before them, and the model's files have changed since, so R "
+                      f"will not write over them.",
+                      "make the model's files the kept edits again (put aside any edit made since), then "
+                      "measure again")
+    elif not kept or not serve_model(a, st, kept, "candidate"):
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
+                      f"question was answered on the model before them, so a measurement now would "
+                      f"measure the wrong model.",
+                      "fix what stopped R serving them (the serve command, or git in the model's "
+                      "repository), then measure again: R serves them first")
+    st.pop("kept_unserved")
+    st.save()
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -1947,7 +2587,10 @@ def served_guards(a, st: State, role: str) -> None:
        A host may hand a run an open draft of the package, so an unmerged
        edit can be on the draft before this run made one.
 
-    Skipped, with a note, when the set has no eval.toml (no server named)."""
+    Skipped, with a note, when the set has no eval.toml (no server named).
+    First of all, kept edits a repair could not serve again are served
+    (reanswer_base); until they are, nothing is measured."""
+    serve_kept_again(a, st)
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -2019,9 +2662,10 @@ def role_for(st: State, kind: str, confirm: str | None) -> tuple[str, int | None
     oc = st.open_candidate()
     if oc:
         if kind == "latency":
-            raise Refused("a latency candidate is not measured before it is published: an editable "
-                          "copy cannot build tables.",
-                          "dry-run it (R exec -- EVAL simulate ... --candidate <copy>), then R predict or R reject")
+            raise Refused("a latency candidate is measured only over its built tables, by a confirm replay.",
+                          "dry-run it (R exec -- EVAL simulate ... --candidate <copy>), then R predict or R "
+                          "reject; on a direct connection, build its tables (malloy-pub materialize ... --wait) "
+                          "and R measure --confirm <candidate>")
         return "candidate", oc[0], oc[1]["id"]
     improve = st.task().startswith("improve-")
     if improve and kind == "quality" and not st.get("baseline_check"):
@@ -2140,6 +2784,8 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
     stable = {q for q in set(va) & set(vb)
               if flip_table.outcome(va[q]) == "pass" and flip_table.outcome(vb[q]) == "pass"}
     split = case_splits(a.set_dir)
+    if "holdout" not in split.values():
+        return every("no_holdout")
     holdout = sorted(q for q in stable if split.get(q) == "holdout")
     if not holdout:
         return every("no_holdout_stable_pass")
@@ -2491,7 +3137,9 @@ def timing_rows(base: dict, rid: str, run: pathlib.Path, meta: dict) -> tuple[li
             "min_ms": t.get("min_ms"), "query_text": clip("timing", "query_text", t.get("query")),
             "times_run": t.get("count"), "table_id": sb.get("tableId"),
             "engine": rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from")),
-            "tags": ",".join(r.get("tags") or []) or None,
+            # A replay's tags, else the surfaces that ask the query (a
+            # workload line's `surface`): the app tells dashboard tiles by it.
+            "tags": ",".join(r.get("tags") or sorted(domains.surfaces_of(r))) or None,
             "served_tier": sb.get("tier"), "served_mode": sb.get("mode"), "measured_on": sb.get("measuredOn"),
             "served_by_stable": r.get("served_by_stable"), "as_of_form": r.get("as_of_form"),
             "skipped": clip("timing", "skipped", json.dumps(r["skipped"]) if r.get("skipped") else None),
@@ -2600,8 +3248,9 @@ def priced_with(a):
 
 def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
     """One `build` row per table the replayed package had built, from its
-    newest materialization (publisher_rest.materialization_state). A table
-    that reported no build time is `unknown`, never `built`."""
+    newest materialization (publisher_rest.materialization_state), with its
+    rows and stored bytes when the build or a stats read of the table gave
+    them. A table that reported no build time is `unknown`, never `built`."""
     verdicts: dict[str, list[str]] = {}
     for v in mat.get("serveVerdicts") or []:
         verdicts.setdefault(str(v.get("source")), []).append(v.get("verdict"))
@@ -2618,7 +3267,10 @@ def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
             "candidate_id": cid or None, "source": b.get("source"), "kind": b.get("origin"),
             "table_id": b.get("tableId"), "physical_table": b.get("table"),
             "storage_destination": b.get("storage"), "ended_at": b.get("builtAt"),
+            # Rows and bytes stored: the build's own report, else the stats
+            # route's read of the built table (publisher_rest.table_size).
             "build_ms": b.get("buildMs"), "rows": b.get("rows"), "scanned_bytes": b.get("scannedBytes"),
+            "stored_bytes": b.get("storedBytes"),
             "status": "failed" if b.get("error") else "built" if b.get("buildMs") is not None else "unknown",
             "error": clip("build", "error", b.get("error"), one_line=True),
             # A verdict is per source: one only when the source has one table.
@@ -2775,6 +3427,10 @@ def cmd_measure(a) -> int:
         served_guards(a, st, "rerun")
         wait_for_index(a, st)
         return measure_rerun(a, st, extra)
+    if getattr(a, "rewritten", None) and (kind != "latency" or not a.confirm or not a.workload):
+        raise Refused("--rewritten names the queries a latency candidate's rewritten workload changed on "
+                      "purpose; it goes with --confirm and that workload.",
+                      "R measure --confirm <candidate> --workload <rewritten workload> --rewritten <qids>")
     role, cand, cid = role_for(st, kind, a.confirm)
     p = st.get("pending")
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
@@ -2782,6 +3438,123 @@ def cmd_measure(a) -> int:
         return measure_latency(a, st, role, cand, cid, extra)
     wait_for_index(a, st)
     return measure_quality(a, st, role, cand, cid, extra)
+
+
+# What one answer costs before any run of this set was measured, and the
+# margin over the measured cost a run's cap allows (item: a cap that scales
+# with the set, not a fixed $15 an 88-question run sat right at).
+DEFAULT_ANSWER_USD = 0.25
+CAP_MARGIN = 1.5
+CAP_FLOOR_USD = 2.0
+RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
+COPY_LABEL = re.compile(r"-(?:rp|ro|rq)\d+a?$")
+
+
+def run_costs(run: pathlib.Path) -> tuple[float, float, int]:
+    """(answerer dollars, judge dollars, answers) a run spent, from its own
+    events. A copy judged again (-rp, -ro) spent no answer of its own."""
+    from ledger import read_jsonl
+    f = run / "events.jsonl"
+    if not f.is_file():
+        return 0.0, 0.0, 0
+    ans = judge = 0.0
+    n = 0
+    copy = bool(COPY_LABEL.search(run.name))
+    for e in read_jsonl(f):
+        if e.get("kind") == "attempt" and not copy:
+            ans += float(e.get("cost_usd") or 0) + float((e.get("recovered_from") or {}).get("cost_usd") or 0)
+            n += 1
+        elif e.get("kind") == "score":
+            judge += float(e.get("judge_cost_usd") or 0)
+    return ans, judge, n
+
+
+def answer_cost(a) -> float:
+    """The measured answerer cost of one answer: the mean over this set's
+    runs in the workdir, else DEFAULT_ANSWER_USD."""
+    runs = workdir(a) / "runs"
+    spent = n = 0.0
+    if runs.is_dir():
+        for d in runs.iterdir():
+            if d.is_dir() and not COPY_LABEL.search(d.name):
+                x, _, k = run_costs(d)
+                if x:
+                    spent, n = spent + x, n + k
+    return spent / n if n else DEFAULT_ANSWER_USD
+
+
+def run_cap(a, questions: int) -> float:
+    """A run's cost cap: its questions times the measured cost of one
+    answer, plus a margin."""
+    return round(max(CAP_FLOOR_USD, questions * answer_cost(a) * CAP_MARGIN), 2)
+
+
+def spent_usd(a, st: State) -> float:
+    """What this workflow run has spent: every run of it, answers and judge,
+    plus the agent calls `eval.py optimize` made and the judge checks."""
+    total_ = float(st.get("agent_usd") or 0) + float(st.get("extra_usd") or 0)
+    runs = workdir(a) / "runs"
+    if runs.is_dir() and st.get("workflow"):
+        for d in runs.iterdir():
+            m = RUN_LABEL.match(d.name)
+            if d.is_dir() and m and m["wf"] == st["workflow"]:
+                x, j, _ = run_costs(d)
+                total_ += x + j
+    return round(total_, 2)
+
+
+def budget_line(a, st: State) -> str:
+    b = st.get("budget_usd")
+    if not b:
+        return ""
+    sp = spent_usd(a, st)
+    return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left"
+
+
+def budget_refusal(a, st: State, need: float, what: str) -> None:
+    """Refuse a step whose estimate would pass the run's budget. The
+    conductor ends the run as stopped, budget_reached."""
+    b = st.get("budget_usd")
+    if not b:
+        return
+    left = float(b) - spent_usd(a, st)
+    if need > left:
+        raise Refused(f"{what} would cost about ${need:.2f}, and the run's budget has ${max(left, 0):.2f} left "
+                      f"(${float(b):.2f} in all).", "R end --status stopped --reason budget_reached")
+
+
+def with_cap(a, words: list[str], questions: int) -> list[str]:
+    """The run's command with its cost cap, unless the caller set one."""
+    if "--max-cost-usd" in words:
+        return words
+    return [*words, "--max-cost-usd", f"{run_cap(a, questions):g}"]
+
+
+def auto_recover(a, st: State, labels: list[str]) -> None:
+    """Answer each voided answer of these runs once more, in place, before
+    anyone checks them (`R check --recover`'s answering, run by R measure
+    itself). A run with no voided answer is left alone; one with more than
+    half voided is left for R check, which says the harness is broken."""
+    for label in labels:
+        run = run_dir(a, label)
+        if not (run / "run.json").is_file():
+            continue
+        voided, recovered = voided_attempts(run)
+        todo = sorted(q for q in voided if q not in recovered)
+        if not todo or 2 * len(voided) > max(len(answered_in(run)), 1):
+            continue
+        meta = json.loads((run / "run.json").read_text())
+        print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
+              + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
+        call([*eval_run(a, label), "--rebuild", "--recover",
+              "--skip-golden-check", "--no-coverage", "--parallel", "5",
+              "--max-turns", str(meta.get("maxTurns") or 30)], a.env_file)
+        # As R check --recover: answers given on another model make the run mixed.
+        after = json.loads((run / "run.json").read_text())
+        if (after.get("packageSha") or meta.get("packageSha")) != meta.get("packageSha"):
+            raise Refused(f"{label} was measured on one model and its voided answers were answered on another "
+                          f"(packageSha {meta.get('packageSha')} then {after.get('packageSha')}).",
+                          "R check --abandon, serve the model to measure, and measure again")
 
 
 def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
@@ -2826,10 +3599,15 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     label = quality_label(st.wf, p["n"], side, a.slice, mark)
     run = run_dir(a, label)
     st.save()
-    words = ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--skip-golden-check",
-             "--no-coverage", "--parallel", "5", "--max-cost-usd", "15",
-             *(["--slice", a.slice] if a.slice else []),
-             *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra]
+    size = len(p["members"]) if p.get("selection") == "focus" and p.get("members") else (
+        len((json.loads(a.set_dir.joinpath("slices.json").read_text()).get(a.slice) or {}).get("qids") or [])
+        if a.slice and (a.set_dir / "slices.json").is_file() else count_lines(a.set_dir / "cases.jsonl"))
+    budget_refusal(a, st, size * answer_cost(a), f"run {side} of check {p['n']}")
+    words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
+                         "--no-coverage", "--parallel", "5", "--recover",
+                         *(["--slice", a.slice] if a.slice else []),
+                         *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
+                     size)
     rc = 0
     set_aside_unfinished(a, run)
     if not (run / "run.json").is_file():
@@ -2865,6 +3643,15 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if a.quick:
         finish_check(a, st, p, "unverified", ["quick"], {})
     elif side == "b" and side_complete(p["b"], slices):
+        # Voided answers are answered again here, so R check finds none it
+        # could have recovered (R check --recover, run by R measure itself).
+        labels = [r["label"] for r in p["a"] + p["b"]]
+        if any(voided_attempts(run_dir(a, lab))[0] for lab in labels):
+            st.save()
+            auto_recover(a, st, labels)
+            for s_ in ("a", "b"):
+                p[s_] = [rerecord(a, st, r["label"], p["role"], p.get("cand"), p.get("cid") or "", p["n"], s_,
+                                  None, p.get("selection") or "all", p.get("params")) for r in p[s_]]
         print(f"# check {p['n']}: run a and run b measured. Next: R check", file=sys.stderr)
     else:
         print(f"# check {p['n']}: run {side} measured" + ("" if side_complete(p[side], slices)
@@ -2921,8 +3708,10 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
              "the base: the model this candidate started from, without its edit")
     print(f"# rerun {i} of {RERUNS}, round {plan['round']}, on {model}. Serve it before this run.",
           file=sys.stderr)
-    words = ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--skip-golden-check",
-             "--no-coverage", "--parallel", "5", "--max-cost-usd", "15", "--only", ",".join(plan[side]), *extra]
+    budget_refusal(a, st, len(plan[side]) * answer_cost(a), f"rerun {i} on the {side}")
+    words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
+                         "--no-coverage", "--parallel", "5", "--recover", "--only", ",".join(plan[side]), *extra],
+                     len(plan[side]))
     rc = 0
     task = st.task()
     set_aside_unfinished(a, run)
@@ -2961,9 +3750,59 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     return 0
 
 
+def proxy_guard(a, role: str) -> None:
+    """A confirm replay on this machine measures tables this machine built. A
+    model server whose connections proxy to a host (`type: "publisher"`) holds
+    no table of its own: the host builds them, after a person publishes, and
+    the confirm runs there. A confirm that names the host's packages
+    (--candidate-package, --baseline-package) is that host's, and passes."""
+    if role != "confirm" or getattr(a, "candidate_package", None) or getattr(a, "baseline_package", None):
+        return
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: served_guards said so
+        return
+    if not cfg.path:
+        return
+    base, env = cfg.model_publisher(), cfg.get("model", "environment")
+    try:
+        conns = publisher_rest.get_json(base, f"api/v0/environments/{env}/connections")
+    except (OSError, ValueError):
+        return  # unread: the confirm still says whether any stored table answered
+    proxies = sorted(str(c.get("name")) for c in conns or [] if isinstance(c, dict) and c.get("type") == "publisher")
+    if proxies:
+        raise Refused(f"{env} on {base} reaches its data through a proxy to a host ({', '.join(proxies)}), so "
+                      f"the candidate's tables are the host's, and a confirm here would measure the model as "
+                      f"it was.", "leave it predicted; once a person publishes it, confirm on the host (R measure "
+                      "--confirm <candidate> --candidate-package <test package> --baseline-package <target>)")
+
+
+def simulated_run(run: pathlib.Path) -> bool:
+    """Whether a replay ran under simulated materialization: its run.json
+    says so, or a row was routed to a table in `simulated` mode."""
+    try:
+        if json.loads((run / "run.json").read_text()).get("materializationMode") == "simulated":
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        lines = (run / "results.jsonl").read_text().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            if ((json.loads(line).get("served_by") or {}).get("mode")) == "simulated":
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
+    proxy_guard(a, role)
     if (getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None)) and role != "confirm":
         raise Refused("--baseline-package and --baseline-version are the baseline a confirm replay is "
                       "compared with.", "R measure --confirm <candidate> --baseline-package <package>")
@@ -2981,8 +3820,11 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
             # now, right before the candidate: the two run side by side on
-            # the same data, which an old baseline cannot.
-            base = side_by_side_baseline(a, st, label, workload, extra)
+            # the same data, which an old baseline cannot. A rewritten
+            # workload holds the candidate's new query text, which the
+            # untouched package cannot run: it replays the set's own.
+            base = side_by_side_baseline(a, st, label, a.set_dir / "workload.jsonl"
+                                         if getattr(a, "rewritten", None) else workload, extra)
             if base is None:
                 return 1
             write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
@@ -2990,16 +3832,29 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 "paired_with": label}])
     elif role != "baseline":
         base = st.get("baseline_replay")
+    if role == "confirm" and not base:
+        # With no baseline the replay compares nothing, and an empty
+        # comparison would read as confirmed.
+        raise Refused(f"{cid} has no baseline replay known here, so its confirm would compare nothing.",
+                      "confirm a candidate this out folder opened, or replay the untouched package beside it "
+                      "with --baseline-package <package>")
     # A candidate published as its own package (or a version not made
     # latest) is replayed there. These come after `extra`, because
     # query_replay keeps the last --package it is given.
     served = [*(["--package", a.candidate_package] if getattr(a, "candidate_package", None) else []),
               *(["--target-version", a.candidate_version] if getattr(a, "candidate_version", None) else [])]
+    if base and run_dir(a, base).is_dir():
+        # The baseline's folder, as the replay below is written to: a bare
+        # label is looked up under eval.toml's workdir, not --workdir.
+        base = str(run_dir(a, base))
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
-             "--cold", "--repeats", "3", *(["--baseline", base] if base else []), *extra, *served]
+             "--out", str(run_dir(a, label)),
+             "--cold", "--repeats", "3", *(["--baseline", base] if base else []),
+             *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
+             *extra, *served]
     st.save()
     rc, _, seq = command_step(a, st, words, run_id=label, label={
-        "baseline": "Baseline replay", "confirm": f"Confirm replay of candidate {cand}"}.get(role, "Replay"))
+        "baseline": "Baseline replay", "confirm": f"After: candidate {cand} built and replayed"}.get(role, "Replay"))
     run = run_dir(a, label)
     if rc == 3:
         return 3
@@ -3018,6 +3873,17 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
+    if role == "confirm" and simulated_run(run):
+        # Under simulated materialization no table exists: every time is live
+        # and every answer came from the warehouse, so a same-answers verdict
+        # would confirm tables that were never read.
+        print(f"# candidate {cid} is undecided: its confirm replay {label} ran on a server with "
+              f"--materialize-simulate, which builds no table, so it measured nothing of the "
+              f"candidate. Restart the model server without --materialize-simulate, build the "
+              f"candidate's tables, and run R measure --confirm {cid} again.", file=sys.stderr)
+        undecided(a, st, cand, cid, "simulated")
+        st.save()
+        return 1
     if role == "confirm":
         stored, told = storage_answered(run)
         if told and not stored:
@@ -3049,24 +3915,170 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
         except (OSError, ValueError):
             cmp_ = {}
-        ev = "answers_changed" if cmp_.get("blocked") else "undecided" if cmp_.get("data_moved") else "confirmed"
+        ev = confirm_outcome(cmp_)
         if ev == "undecided":
             undecided(a, st, cand, cid, "data_moved")
         else:
             event(a, st, cid, ev, target=st.get("target"))
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = ev
+        if cmp_.get("rewritten"):
+            print(f"# {len(cmp_['rewritten'])} rewritten callers were compared with the baseline's rows for "
+                  f"their old text ({_qids(cmp_['rewritten'])})", file=sys.stderr)
+        if cmp_.get("query_changed"):
+            print(f"# {len(cmp_['query_changed'])} queries changed text and were not compared "
+                  f"({_qids(cmp_['query_changed'])}): replay the baseline's workload, or, for callers the "
+                  f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
         if ev == "answers_changed":
-            changed = [*(cmp_.get("rows_changed") or []), *(cmp_.get("broke") or [])]
-            print(f"# candidate {cid} is refused: its confirm replay changed the answer of {len(changed)} "
-                  f"quer{'y' if len(changed) == 1 else 'ies'} ({', '.join(changed[:8])}). Take its annotations "
-                  f"out and publish again; a faster wrong answer is never kept.", file=sys.stderr)
+            print(refusal_message(cid, run, cmp_), file=sys.stderr)
+        elif ev == "slower":
+            print(slower_message(cid, cmp_), file=sys.stderr)
         elif cmp_.get("data_moved"):
             print(f"# {len(cmp_['data_moved'])} queries returned other rows because their source's data moved "
                   f"since the baseline: undecided, not refused. Replay the baseline and the candidate at the "
                   f"same time, right after a refresh, to settle them.", file=sys.stderr)
     st.save()
     return rc
+
+
+# Publisher's INHERITED_FILTER_UNVERIFIED 403 names one reason class at the end
+# of its message (`...; reason: <class>)`, packages/server/src/errors.ts,
+# INHERITED_FILTER_WHY). Every class says "could not be verified here", and only
+# `unresolved_declaration` is fixed by an import, so the advice goes by class.
+INHERITED_FILTER_ADVICE = {
+    "redefined_field": "a field the inherited filter reads is defined again between the source that "
+                       "declares it and this one (rename:, except: or a new definition), so Publisher "
+                       "cannot show the table keeps the filter. An import does not fix it: keep that "
+                       "field's definition on the way down, or leave this source's queries off the table.",
+    "unrecorded_join": "the inherited filter reads through a join whose inputs are not recorded, so "
+                       "Publisher cannot show the table keeps it. An import does not fix it: read the "
+                       "server log for the filter and the join.",
+    "resolution_bound": "the inherited filter is nested past the depth Publisher's check follows, or its "
+                        "proof leads back to itself. An import does not fix it: read the server log for "
+                        "the filter and flatten the chain of sources it comes through.",
+    "check_failed": "Publisher's check itself failed unexpectedly: neither the edit nor the model is "
+                    "shown wrong. Read the server log for the error and report it.",
+}
+
+
+def inherited_filter_reason(error: str | None) -> str | None:
+    """The reason class of a 403 INHERITED_FILTER_UNVERIFIED (a filter the
+    source inherits could not be verified on it), `unknown` when the error is
+    one but names no class (a cut-off message), None when it is not one."""
+    e = error or ""
+    if "403" not in e or not ("INHERITED_FILTER_UNVERIFIED" in e or "could not be verified here" in e):
+        return None
+    m = re.search(r"reason: ([a-z_]+)\)", e)
+    return m.group(1) if m else "unknown"
+
+
+def inherited_filter_refused(error: str | None) -> bool:
+    """Whether Publisher refused the query with a 403 INHERITED_FILTER_UNVERIFIED,
+    of any reason class: it refused the table, which is not a wrong answer."""
+    return inherited_filter_reason(error) is not None
+
+
+def _qids(xs: list[str]) -> str:
+    return ", ".join(xs[:8]) + (f" and {len(xs) - 8} more" if len(xs) > 8 else "")
+
+
+def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
+    """Why a confirm replay refused the candidate, one line per cause
+    (query_replay.compare sets `blocked` for each): rows that changed (a wrong
+    answer), queries that failed (each Publisher refusal named by its class),
+    queries the baseline ran and this replay did not, answers that could not
+    be checked, and nothing compared at all. Only rows that changed are a
+    wrong answer; the rest leave the answers unchecked."""
+    changed = list(cmp_.get("rows_changed") or [])
+    broke = list(cmp_.get("broke") or [])
+    missing = list(cmp_.get("missing") or [])
+    capped = set(cmp_.get("rows_capped") or [])
+    unverifiable = list(cmp_.get("rows_unverifiable") or [])
+    errors: dict[str, str] = {}
+    try:
+        for line in (run / "results.jsonl").read_text().splitlines():
+            r = json.loads(line)
+            if r.get("qid") in broke:
+                errors[r["qid"]] = r.get("error") or ""
+    except (OSError, ValueError):
+        pass
+    by_reason: dict[str, list[str]] = {}
+    other = []
+    for q in broke:
+        reason = inherited_filter_reason(errors.get(q))
+        (by_reason.setdefault(reason, []) if reason else other).append(q)
+    parts = [f"# candidate {cid} is refused: its confirm replay did not show that it returns the "
+             f"baseline's rows."]
+    if changed:
+        parts.append(f"# {len(changed)} returned other rows ({_qids(changed)}): a wrong answer. Find the "
+                     f"table that answered each (its path in results.jsonl) and take that annotation out; a "
+                     f"faster wrong answer is never kept.")
+    for reason, qs in by_reason.items():
+        head = (f"# {len(qs)} failed with 403 INHERITED_FILTER_UNVERIFIED, reason {reason} ({_qids(qs)}): "
+                f"Publisher refused the table, which is not shown wrong. ")
+        if reason == "unresolved_declaration":
+            parts.append(head + "The source inherits a filter (a where:) declared on a source that the "
+                         "queried model cannot reach. Follow the source's `extend` chain, and any source "
+                         "it is a query of, to the file whose source declares that where:, and add a bare "
+                         "import of that file to the model path the workload queries. Then open a new "
+                         "candidate with the same tables and the same option, build, and confirm again "
+                         "(improve-latency.md, step 4).")
+        elif reason in INHERITED_FILTER_ADVICE:
+            parts.append(head + INHERITED_FILTER_ADVICE[reason])
+        else:
+            parts.append(head + "Read the reason in each error in results.jsonl, and the server log, "
+                         "before deciding what to change.")
+    if other:
+        parts.append(f"# {len(other)} failed ({_qids(other)}): read each error in results.jsonl before "
+                     f"deciding whether the edit or Publisher owns it.")
+    if missing:
+        parts.append(f"# {len(missing)} the baseline ran were not run in the confirm replay ({_qids(missing)}), "
+                     f"so their answers were never checked. Confirm again over the same workload as the "
+                     f"baseline.")
+    if unverifiable:
+        cut = [q for q in unverifiable if q in capped]
+        hashed = [q for q in unverifiable if q not in capped]
+        if cut:
+            parts.append(f"# {len(cut)} answers could not be checked because the server's default row limit "
+                         f"cut them off ({_qids(cut)}). Give each query a `limit:` above its row count, or "
+                         f"raise the servers' row limit, and replay the baseline and the candidate.")
+        if hashed:
+            parts.append(f"# {len(hashed)} answers could not be checked because the baseline hashed its rows "
+                         f"at another precision and kept too few to hash again ({_qids(hashed)}). Replay the "
+                         f"baseline, then confirm again.")
+    if not cmp_.get("compared"):
+        parts.append("# no query ran without error in both the baseline and the confirm replay with the same "
+                     "text, so no answer was compared" + (": the failures above are why." if broke else
+                     ". Check both replays ran the same workload against a server that answers it."))
+    if len(parts) == 1:
+        parts.append("# the comparison was blocked for a reason not listed here: read summary.json's compare.")
+    return "\n".join(parts)
+
+
+def confirm_outcome(cmp_: dict) -> str:
+    """A confirm replay's outcome from its comparison with the baseline. Same
+    answers comes first: changed rows refuse the candidate however fast it is
+    (`answers_changed`). Then time: a latency edit is kept only when no query is
+    slower beyond the band (acceptance-check.md), so one that is refuses it too
+    (`slower`), whatever it made faster. Rows that differ only because the
+    source's data moved since the baseline settle nothing (`undecided`)."""
+    if cmp_.get("blocked"):
+        return "answers_changed"
+    if cmp_.get("data_moved"):
+        return "undecided"
+    if cmp_.get("slower"):
+        return "slower"
+    return "confirmed"
+
+
+def slower_message(cid: str, cmp_: dict) -> str:
+    """Why a confirm replay refused a candidate for a slower query, worst first."""
+    worst = sorted(cmp_.get("slower") or [], key=lambda s: -(s.get("ratio") or 0))
+    shown = ", ".join(f"{s['qid']} {s['before_ms']:g} -> {s['after_ms']:g} ms" for s in worst[:6])
+    more = f", and {len(worst) - 6} more" if len(worst) > 6 else ""
+    return (f"# candidate {cid} is not kept: {len(worst)} queries were slower with its tables than the baseline, "
+            f"beyond the band ({shown}{more}). A latency edit is kept only when none is slower. Each slower row's "
+            f"path in results.jsonl says what answered it; a stored table the router skipped names why.")
 
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
@@ -3124,6 +4136,7 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
     # The flags after `--` name the candidate's package or version when it is
     # served apart; the baseline is never replayed there.
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
+             "--out", str(run_dir(a, blabel)),
              "--cold", "--repeats", "3", *without_flags(extra, ("--package", "--target-version")),
              *(["--package", a.baseline_package] if a.baseline_package else []),
              *(["--target-version", a.baseline_version] if a.baseline_version else [])]
@@ -3147,6 +4160,8 @@ def cmd_check(a) -> int:
     slices = slice_names(a.set_dir)
     if a.abandon:
         return abandon_check(a, st, p)
+    if a.recover:
+        p = recover_check(a, st, p, slices)
     if not p or not p["a"] or not side_complete(p["a"], slices) or not side_complete(p["b"], slices):
         raise Refused("a check needs run a and run b of one model.", "R measure until both are measured")
     sliced = lambda side: sorted(r.get("slice") or "" for r in side)  # noqa: E731
@@ -3194,6 +4209,11 @@ def cmd_check(a) -> int:
     unscored = max(unscored - len(no_golden), 0)
     doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])
     run_failed = sum(f.get("class") == "run_failed" for f in flips)
+    voided, recovered = {}, {}
+    for r in p["a"] + p["b"]:
+        v, rec = voided_attempts(run_dir(a, r["label"]))
+        voided.update({f"{r['label']}: {q}": why for q, why in v.items()})
+        recovered.update({f"{r['label']}: {q}": why for q, why in rec.items()})
     unclassified = sum(not f.get("class") for f in flips) + untriaged
     flip_range = wilson(len(changed), len(compared))
     numbers = {"cases": cases, "unscored": unscored, "no_golden": len(no_golden), "doubted": len(doubted),
@@ -3208,7 +4228,7 @@ def cmd_check(a) -> int:
         failed = [t for t, bad in (
             ("unscored", unscored > MAX_UNSCORED_SHARE * max(cases - len(no_golden), 1)),
             ("doubted_goldens", len(doubted) > MAX_DOUBTED),
-            ("run_failed", run_failed > 0)) if bad]
+            ("run_failed", run_failed > 0), ("voided", bool(voided))) if bad]
         verdict = "INVALID" if failed else "VALID"
         if verdict == "VALID" and unclassified:
             verdict, failed = "unverified", ["unclassified_flips"]
@@ -3218,6 +4238,15 @@ def cmd_check(a) -> int:
           + f"; {json.dumps(numbers)}", file=sys.stderr)
     if doubted:
         print(f"# doubted goldens (counted, limit {MAX_DOUBTED}): {', '.join(doubted)}", file=sys.stderr)
+    if recovered:
+        print(f"# recovered: {len(recovered)} answer(s) voided once and answered again, the first attempt "
+              f"kept under the run's voided/ folder: "
+              + ", ".join(f"{k} ({why})" for k, why in sorted(recovered.items())), file=sys.stderr)
+    if voided:
+        print(f"# voided, no verdict: " + ", ".join(f"{k} ({why})" for k, why in sorted(voided.items()))
+              + (". Each was answered twice: the harness is at fault, find the cause" if
+                 set(voided) <= set(recovered) else
+                 ". R check --recover answers each once more and checks again"), file=sys.stderr)
     for q, labels in matched_elsewhere.items():
         print(f"# {q}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
               f"the key was reachable, so it counts with the flip", file=sys.stderr)
@@ -3230,6 +4259,7 @@ def cmd_check(a) -> int:
         if p[side]:
             print(f"# run {side} ({', '.join(r['label'] for r in p[side])}), passed of scored and the "
                   f"95% range: {ranges_line(p[side])}", file=sys.stderr)
+    held_out_failures(a.set_dir, [va, vb])
     repaired = repaired_keys(a.set_dir)
     if repaired:
         # A key an agent repaired counts, and a person has not checked it yet:
@@ -3244,6 +4274,211 @@ def cmd_check(a) -> int:
                       f"({', '.join(repaired)}): passed {sum(flip_table.passed(v) is True for v in vs)} of "
                       f"{sum(v is not None for v in vs)}", file=sys.stderr)
     return 0
+
+
+VOID_REASONS = {"answerer_truncated": "out of turns", "contaminated": "contaminated"}
+
+
+def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
+    """(the answers of a run with no verdict for a harness reason, the answers
+    the harness answered a second time), each qid -> why in words. Voided: the
+    answerer ran out of turns, was contaminated, or failed (`environment_failure`
+    in run_baseline.run_judge). An answer with no verdict because its key is
+    not established (`golden_*`) is the set's, not voided. Read from the run's
+    own record: the events, run.json and voided/<qid>/recovered.json."""
+    from ledger import read_jsonl
+    events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
+    voided = {}
+    for e in events:
+        if e.get("kind") != "score" or e.get("verdict") is not None:
+            continue
+        why = str(e.get("reason") or "")
+        if why in VOID_REASONS:
+            voided[e["qid"]] = VOID_REASONS[why]
+        elif why.startswith("environment_failure"):
+            voided[e["qid"]] = "failed"
+    try:
+        meta = json.loads((run / "run.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    recovered = {}
+    for q in meta.get("recovered") or []:
+        try:
+            why = json.loads((run / "voided" / q / "recovered.json").read_text()).get("reason")
+        except (OSError, ValueError):
+            why = None
+        recovered[q] = {"truncated": "out of turns"}.get(why, why or "voided")
+    return voided, recovered
+
+
+def answered_in(run: pathlib.Path) -> list[str]:
+    from ledger import read_jsonl
+    return sorted({e["qid"] for e in read_jsonl(run / "events.jsonl") if e.get("kind") == "attempt"}) \
+        if (run / "events.jsonl").is_file() else []
+
+
+def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
+    """R check --recover: answer each voided answer of a check's runs once
+    more, in place, and return the check to take again on the same runs
+    (reference/measurement.md, "Voided answers"). For the open check once
+    both runs are measured, or for the last check when it is INVALID only
+    for tests a voided answer fails (RECOVERABLE_TESTS); that one is taken
+    again as the next check number, and the earlier stays INVALID.
+
+    The harness does the answering (`eval.py run --rebuild --recover`): once
+    per answer, ever, a run out of turns at double the turn limit, the first
+    attempt kept under the run's voided/ folder and marked recovered. An
+    answer that finished and was judged, however wrong, is never answered
+    again. A run with more than half its answers voided is refused: that is a
+    broken harness, not a measurement. Nothing here reads the set's keys; the
+    harness scores each answer it gives again."""
+    if p and not (p["a"] and side_complete(p["a"], slices) and side_complete(p["b"], slices)):
+        raise Refused(f"check {p['n']} is half measured.", "R measure until it has run a and run b, then R check")
+    if p:
+        sides, role, cand, cid, n = ({s: [r["label"] for r in p[s]] for s in ("a", "b")}, p["role"],
+                                     p.get("cand"), p.get("cid") or "", p["n"])
+    else:
+        n = int(st.get("check_n") or 0)
+        ck = (st.get("checks") or {}).get(str(n))
+        if not ck:
+            raise Refused("no check to recover.", "R measure, R measure, R check")
+        failed = ck.get("failed")
+        if failed is None:  # a check stored before its tests were kept in state
+            rows = read_rows(a.out, "check", workflow_run_id=st.wf, check_n=str(n))
+            failed = [t for t in ((rows[-1].get("failed_test") or "").split(",") if rows else []) if t]
+        if ck.get("verdict") != "INVALID" or not failed or not set(failed) <= set(RECOVERABLE_TESTS):
+            raise Refused(f"check {n} is {ck.get('verdict')}" + (f" ({', '.join(failed)})" if failed else "")
+                          + ": --recover is for a check INVALID only because answers were voided "
+                          f"({', '.join(RECOVERABLE_TESTS)}).", "R measure starts a new check")
+        if (st.get("confirm") or {}).get("check") == n:
+            raise Refused(f"check {n} is the confirm check, already decided on.", "measure the confirm check again")
+        role, cand = ck.get("role") or "", ck.get("cand")
+        cid = st.cands()[str(cand)]["id"] if cand is not None and str(cand) in st.cands() else ""
+        sides = {"a": list(ck["a"]), "b": list(ck["b"])}
+    served_guards(a, st, role)
+    for label in sides["a"] + sides["b"]:
+        run = need_dir(run_dir(a, label), "Run")
+        voided, recovered = voided_attempts(run)
+        answered = answered_in(run)
+        if 2 * len(voided) > max(len(answered), 1):
+            raise Refused(f"{len(voided)} of {len(answered)} answers of {label} are voided. More than half is a "
+                          f"broken harness, not a measurement, and answering them again would measure the same "
+                          f"fault.", "read why (its run.json and the attempts), fix the harness, then R check "
+                          "--abandon and measure again")
+        todo = sorted(q for q in voided if q not in recovered)
+        if not todo:
+            print(f"# {label}: no voided answer to answer again" + (
+                f" ({len(voided)} stay voided after their second attempt)" if voided else ""), file=sys.stderr)
+            continue
+        meta = json.loads((run / "run.json").read_text())
+        print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
+              + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
+        words = [*eval_run(a, label), "--rebuild", "--recover",
+                 "--skip-golden-check", "--no-coverage", "--parallel", "5",
+                 "--max-turns", str(meta.get("maxTurns") or 30)]
+        rc, _ = call(words, a.env_file)
+        after = json.loads((run / "run.json").read_text())
+        if (after.get("packageSha") or meta.get("packageSha")) != meta.get("packageSha"):
+            raise Refused(f"{label} was measured on one model and its voided answers were answered on another "
+                          f"(packageSha {meta.get('packageSha')} then {after.get('packageSha')}).",
+                          "R check --abandon, serve the model to measure, and measure again")
+        if rc not in (0, 3) and after.get("status") != "complete":
+            raise Refused(f"the harness exited {rc} answering {label} again, and the run is {after.get('status')!r}.",
+                          "read its output above; R check --recover again once fixed, or R check --abandon")
+    if p:
+        out = p
+        for side in ("a", "b"):
+            out[side] = [rerecord(a, st, label, role, cand, cid, n, side, None, p.get("selection") or "all",
+                                  p.get("params")) for label in sides[side]]
+        return out
+    meas = {r["run_id"]: r for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+    first = meas.get(sides["a"][0]) or {}
+    try:
+        params = json.loads(first.get("selection_params") or "{}") or None
+    except ValueError:
+        params = None
+    sel = first.get("selection") or "all"
+    st["check_n"] = n + 1
+    out = {"n": n + 1, "role": role, "cand": cand, "cid": cid, "a": [], "b": [], "selection": sel,
+           "params": params, "requested": (params or {}).get("requested") or "all", "recovered_from_check": n}
+    if sel == "focus":
+        out["members"] = answered_in(run_dir(a, sides["a"][0]))
+    for side in ("a", "b"):
+        out[side] = [rerecord(a, st, label, role, cand, cid, n + 1, side, meas.get(label), sel, params)
+                     for label in sides[side]]
+    st["pending"] = out
+    st.save()
+    print(f"# check {n + 1}: check {n}'s runs, taken again after recovery", file=sys.stderr)
+    return out
+
+
+def rerecord(a, st: State, label: str, role: str, cand, cid: str, n: int, side: str, row: dict | None = None,
+             selection: str = "all", params: dict | None = None) -> dict:
+    """A run of a check recorded again after recovery: the same measurement
+    (the same run id, so its rows are written over), with its new answers."""
+    row = row or (read_rows(a.out, "measurement", run_id=label) or [{}])[-1]
+    seq = int(row.get("seq") or 0) or st.next_seq()
+    return record_measurement(a, st, run_dir(a, label), seq, "quality", role, cand, cid, n, side,
+                              row.get("slice") or None, selection=row.get("selection") or selection,
+                              params=params)
+
+
+# The readings a model can leave open (flip_triage.DIMENSIONS): a flip on one
+# of these is the model's to settle, even when triage called it a slip.
+READING_DIMENSIONS = ("period", "population", "measure", "grain")
+
+
+def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
+    """Sort each question whose verdict changed between the two runs of a
+    check into the case that owns it (reference/measurement.md, "A question that changes result between tries"): a
+    wrong key goes to repair, a rubric the judge grades inconsistently is
+    fixed with evidence, and a model that leaves two readings open is a
+    diagnose-and-improve target, never noise. A holdout or test question is
+    never diagnosed; it is named, with no class."""
+    out = []
+    for f in sorted(flips, key=lambda r: r.get("qid") or ""):
+        q, cls, dim = f.get("qid"), f.get("class") or "", f.get("dimension") or ""
+        if f.get("split") in ("holdout", "test"):
+            out.append(f"# unstable {q}: held out, never diagnosed; R check named the working questions "
+                       f"on its patterns")
+        elif cls == "key_wrong":
+            out.append(f"# unstable {q}: the key is wrong ({dim or 'no dimension'}). Start the repair agent "
+                       f"(reference/repair-agent.md)")
+        elif q in judge_mixed:
+            out.append(f"# unstable {q}: the judge check split on it, so the rubric is graded inconsistently. "
+                       f"Fix the rubric with evidence: R repair --golden (reference/repair-agent.md)")
+        elif cls == "run_failed":
+            out.append(f"# unstable {q}: a run failed (timeout, error, turn limit). It says nothing about the "
+                       f"model: R check --recover answers it again")
+        elif cls in ("model_ambiguous", "question_or_rubric") or dim in READING_DIMENSIONS:
+            out.append(f"# unstable {q}: the model leaves its {dim or 'reading'} open. A quality problem: "
+                       f"diagnose it and make it a target")
+        elif cls == "answerer_slip":
+            out.append(f"# unstable {q}: one answer slipped on the same reading. Diagnose both runs "
+                       f"(diagnose --both-arms) before calling it noise")
+        else:
+            out.append(f"# unstable {q}: not classified. Read both answers, then sort it by hand")
+    return out
+
+
+def held_out_failures(set_dir: pathlib.Path, runs: list[dict]) -> list[str]:
+    """For each holdout or test question that failed on any run, print the
+    working questions that share its patterns, and its pattern pairs no
+    working question has (reference/measurement.md, "A question that changes result between tries"). Reads the set's
+    tags only, never the question's answer, key or failure reason: the
+    verdicts give pass or fail, and nothing else is read."""
+    import flip_table
+    import set_audit
+    tags = set_audit.read_tags(set_dir)
+    split = {t["qid"]: t.get("split") for t in tags}
+    failed = sorted({q for v in runs for q, x in v.items()
+                     if split.get(q) in ("holdout", "test") and flip_table.passed(x) is False})
+    lines: list[str] = []
+    for q in failed:
+        lines += set_audit.neighbour_lines(set_audit.working_neighbours(tags, q))
+    for line in lines:
+        print(line, file=sys.stderr)
+    return lines
 
 
 def repaired_keys(set_dir: pathlib.Path) -> list[str]:
@@ -3364,7 +4599,7 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
     write(a.out, "check_run", check_batch(st.wf, n, role, cand, verdict), [
         {**base_row(st), "check_n": n, "side": side, "position": i, "run_id": r["label"]}
         for side in ("a", "b") for i, r in enumerate(p[side])])
-    st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict,
+    st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict, "failed": list(failed),
                             "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]],
                             "sliced": any(r.get("slice") for r in p["a"] + p["b"])}
     write(a.out, "check_split", check_batch(st.wf, n, role, cand, verdict), [
@@ -3450,6 +4685,10 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
 def cmd_candidate(a) -> int:
     st = State.load(a.out)
     st.wf
+    if getattr(a, "reopen", None):
+        return reopen_candidate(a, st)
+    if not a.title:
+        raise Refused("a new candidate has a title.", '--title "<what the edit does>"')
     task = st.task()
     if not task.startswith("improve-"):
         raise Refused(f"a candidate belongs to an improve task, not {task}.",
@@ -3537,10 +4776,141 @@ def cmd_candidate(a) -> int:
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or ""}
+    # Where the edit starts: its change is the diff from here (record_change).
+    repo = model_repo(a)
+    if repo:
+        point = repo_point(repo)
+        st.cands()[str(n)].update(base_commit=point["commit"], branch=point["branch"],
+                                  base_tree=getattr(a, "base_tree", None) or snapshot_tree(a))
     notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
         f"\n\nWent past: {'; '.join(GATE_WORDS[g] for g in gates)}. Why: {why_given(a)}" if gates else ""))
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
+    return 0
+
+
+def rejudge_reopened(a, st: State, c: dict, qids: list[str], n: int) -> None:
+    """A reopened candidate's own runs, and any base rerun not judged again
+    since, judged again on the repaired questions under today's keys (copies
+    labelled <run>-ro<n>), so both sides read the same key. R repair already
+    did this for the base's check."""
+    bck = st["checks"].get(str(c.get("baseline_check") or "")) or {}
+    cck = st["checks"].get(str(c.get("check") or "")) or {}
+    reruns = c.get("reruns") or {}
+    mapped = st.get("rejudged") or {}
+    labels = [*(cck.get("a") or []), *(cck.get("b") or []), *reruns.get("candidate", []),
+              *(r for r in reruns.get("baseline", []) if r not in mapped)]
+    got = rejudge_runs(a, st, labels, qids, f"ro{n}")
+    print(f"# {c['id']}: its runs judged again on {', '.join(qids)} under the repaired key: "
+          + "; ".join(f"{q} passed {b} of {k} before, {f} of {k} after" for q, (b, f, k) in got.items()),
+          file=sys.stderr)
+
+
+def parse_at(t: str | None) -> datetime.datetime | None:
+    try:
+        d = datetime.datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def decided_at(a, c: dict) -> datetime.datetime | None:
+    """When the keep rule last rejected (or found inconclusive) candidate c."""
+    times = [t for t in (parse_at(d.get("at")) for d in stored_rows(a, "decision")
+                         if d.get("candidate_id") == c["id"] and d.get("result") in ("rejected", "inconclusive")) if t]
+    return max(times) if times else None
+
+
+def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
+    """The questions candidate c's decision read whose key was repaired after it."""
+    read = {q.get("qid") for q in stored_rows(a, "decision_question") if q.get("candidate_id") == c["id"]}
+    read |= set(c.get("targets") or [])
+    return sorted({g["qid"] for g in stored_rows(a, "golden")
+                   if g.get("status") == "repaired" and g.get("qid") in read
+                   and (parse_at(g.get("at")) or at) > at} | set(c.get("repaired_after_decision") or []))
+
+
+def reopen_changes(a, st: State, c: dict) -> list[str]:
+    """What changed since the keep rule rejected candidate c, in words: a new
+    keep rule, or a key its decision read repaired after it. Empty when
+    nothing did, or when no rule decided it (R reject closed it)."""
+    import accept
+    if c.get("kind") != "quality" or c.get("last") not in ("rejected", "inconclusive"):
+        return []
+    at = decided_at(a, c)
+    if at is None:
+        return []
+    changed = []
+    ver = int(c.get("rule_version") or 1)
+    if ver < accept.KEEP_RULE_VERSION:
+        changed.append(f"the keep rule changed (version {ver} decided it; it is {accept.KEEP_RULE_VERSION} now)")
+    repaired = repaired_since(a, c, at)
+    if repaired:
+        changed.append(f"key repaired after the decision: {', '.join(repaired)}")
+    return changed
+
+
+def reopen_candidate(a, st: State) -> int:
+    """Open a decided quality candidate again (`R candidate --reopen <id>`),
+    when something it was decided on has changed since: the keep rule's
+    version (accept.KEEP_RULE_VERSION), or the key of a question it read,
+    repaired after the decision (R repair). Refused otherwise: a rerun of the
+    same decision is not a reason. The candidate keeps its check and the
+    reruns it has, so R decide reuses its recorded runs and asks only for the
+    tries still missing. The reason and what changed are stored on its
+    `reopened` event and in its notes."""
+    import accept
+    if st.task() != "improve-quality":
+        raise Refused("only a quality candidate is reopened, in an improve-quality step.",
+                      "R begin --task improve-quality")
+    want = str(a.reopen).strip()
+    found = [(k, c) for k, c in st.cands().items() if want in (c.get("id"), k, f"c{k}")]
+    if not found:
+        raise Refused(f"no candidate {want} in workflow run {st.wf}.",
+                      "name it by its id (R status lists them) or its number")
+    k, c = found[0]
+    if c.get("kind") != "quality":
+        raise Refused(f"{c['id']} is a {c.get('kind') or 'latency'} candidate; only a quality one is reopened.",
+                      "measure a new latency candidate instead")
+    oc = st.open_candidate()
+    if oc:
+        raise Refused(f"candidate {oc[1]['id']} is open.", "R decide or R reject it first")
+    if c.get("last") not in ("rejected", "inconclusive"):
+        raise Refused(f"{c['id']} is {c.get('last')}; only a rejected or inconclusive candidate is reopened.",
+                      "open a new candidate instead")
+    why = why_given(a)
+    if len(why) < 20:
+        raise Refused("a reopen says why, in a sentence: what changed since the decision.",
+                      '--why "<the rule or key that changed, and where>"')
+    at = decided_at(a, c)
+    if at is None:
+        raise Refused(f"{c['id']} has no keep-rule decision stored (one R reject closed is the conductor's "
+                      f"call, not the rule's), so nothing it was decided on can have changed.",
+                      "open a new candidate instead")
+    ver = int(c.get("rule_version") or 1)
+    changed = reopen_changes(a, st, c)
+    repaired = repaired_since(a, c, at)
+    if not changed:
+        raise Refused(f"nothing {c['id']} was decided on has changed since {at.isoformat()}: the same keep rule "
+                      f"(version {ver}) and no key it read repaired since.",
+                      "open a new candidate if the edit is different; rerunning the same decision is not a reason")
+    if repaired:
+        rejudge_reopened(a, st, c, repaired, len(c.get("reopened") or []) + 1)
+    c["last"] = "open"
+    c.pop("plan", None)
+    c.pop("repaired_after_decision", None)
+    # The next decision is a new round, so it never overwrites the one that
+    # rejected it, and it gets the usual rerun rounds after it.
+    rounds = int(c.get("rounds") or 0) + 1
+    c.update(rounds=rounds, max_rounds=rounds + MAX_RERUN_ROUNDS)
+    c.setdefault("reopened", []).append({"at": now(), "why": why, "changed": changed})
+    event(a, st, c["id"], "reopened", reason=clip("candidate_event", "reason", f"{why} ({'; '.join(changed)})"))
+    notes(a, c["id"], f"Reopened: {why}. What changed since the decision: {'; '.join(changed)}.")
+    st.save()
+    print(f"# {c['id']} reopened: {'; '.join(changed)}. Serve its edit"
+          + (f" (it started from commit {c['base_commit'][:9]})" if c.get("base_commit") else "")
+          + ", then R decide: it reuses the candidate's recorded runs and asks only for the tries still missing.",
+          file=sys.stderr)
     return 0
 
 
@@ -3638,7 +5008,11 @@ def cmd_decide(a) -> int:
     if not oc and cf and not cf.get("decided"):
         return decide_confirm(a, st, cf)
     if not oc or oc[1].get("kind") == "latency":
-        raise Refused("no open quality candidate.", "R candidate --targets ... first")
+        offers = [(c["id"], ch) for c in st.cands().values() for ch in [reopen_changes(a, st, c)] if ch]
+        raise Refused("no open quality candidate." + "".join(
+            f" {cid} can be decided again: {'; '.join(ch)}." for cid, ch in offers),
+            (f'R candidate --reopen {offers[0][0]} --why "<what changed>", then R decide' if offers
+             else "R candidate --targets ... first"))
     n, c = oc
     bck = st["checks"].get(str(c.get("baseline_check") or st.get("baseline_check") or ""))
     cck = st["checks"].get(str(c.get("check") or ""))
@@ -3658,13 +5032,14 @@ def cmd_decide(a) -> int:
     if not c.get("base_labels") and base_is_origin(st, n):  # state was rebuilt
         c["base_labels"] = st["origin"]["a"] + st["origin"]["b"]
     base = rejudged(st, (c.get("base_labels") or bck["a"] + bck["b"]) + reruns.get("baseline", []))
-    cand = cck["a"] + cck["b"] + reruns.get("candidate", [])
+    cand = rejudged(st, cck["a"] + cck["b"] + reruns.get("candidate", []))
     if not base or not cand:
         raise Refused("the runs of these checks are not known here.", "measure the baseline again")
     base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in base]
     cand_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in cand]
     rounds = int(c.get("rounds") or 0)
-    final = rounds >= MAX_RERUN_ROUNDS
+    last_round = int(c.get("max_rounds") or MAX_RERUN_ROUNDS)
+    final = rounds >= last_round
     result = a.out / "accept" / f"{c['id']}_{rounds}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
@@ -3692,6 +5067,10 @@ def cmd_decide(a) -> int:
     if rc in (0, 1, 4, 5):
         write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
                        explanation=(a.explain or "").strip() if rc == 0 else "")
+        # What decided it, so R candidate --reopen can tell when that changed.
+        c["rule_version"] = int(read_result(result).get("ruleVersion") or 1)
+    if rc in (0, 1, 5):
+        record_change(a, st, c)
     if rc == 0:
         event(a, st, c["id"], "kept")
         c["last"] = "kept"
@@ -3718,8 +5097,11 @@ def cmd_decide(a) -> int:
                      "candidate": want.get("candidate") or [], "done": {"baseline": 0, "candidate": 0}}
         runs = RERUNS * (bool(c["plan"]["baseline"]) + bool(c["plan"]["candidate"]))
         st.save()
-        print(f"# {c['id']}: more runs needed (round {rounds + 1} of {MAX_RERUN_ROUNDS}). "
-              f"Next: R measure --rerun, {runs} times, then R decide.", file=sys.stderr)
+        print(f"# {c['id']}: more runs needed (round {rounds + 1} of {last_round}).", file=sys.stderr)
+        if not getattr(a, "no_auto", False) and fill_reruns(a, st, n, c):
+            return cmd_decide(a)
+        print(f"# Next: R measure --rerun, {runs} times, serving the model each names, then R decide.",
+              file=sys.stderr)
         return 0
     elif rc == 5:
         event(a, st, c["id"], "inconclusive")
@@ -3732,7 +5114,321 @@ def cmd_decide(a) -> int:
                       "the wrong model")
     st.save()
     print(f"# {c['id']}: {c['last']}", file=sys.stderr)
+    if c.get("served_by_r"):
+        # The next candidate starts from the base: the kept edit, or the base again.
+        serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+    after_decision(a, st, c, read_result(result))
     return 0
+
+
+def after_decision(a, st: State, c: dict, r: dict) -> None:
+    """Once a candidate is decided: repair each key the keep rule held or
+    halted on, when a repair agent is set, and say when the candidate can
+    then be decided again. Under `eval.py optimize` the reopen is made too."""
+    doubted = sorted(set(r.get("heldForRepair") or []) | set(r.get("doubtedGoldens") or []))
+    if not doubted:
+        return
+    if agent_command(a) is None or getattr(a, "no_auto", False):
+        print(f"# held for repair: {', '.join(doubted)}. Start the repair agent for each "
+              f"(reference/repair-agent.md).", file=sys.stderr)
+        return
+    for q in doubted:
+        got = auto_repair(a, State.load(a.out), q, why="the judge doubted its key in the decision of " + c["id"])
+        if got == "repaired":
+            # Kept on the candidate too: a repair in the same second as the
+            # decision cannot be told apart by the rows' times.
+            st2 = State.load(a.out)
+            c2 = next(x for x in st2.cands().values() if x["id"] == c["id"])
+            c2["repaired_after_decision"] = sorted({*(c2.get("repaired_after_decision") or []), q})
+            st2.save()
+    st2 = State.load(a.out)
+    c2 = next((x for x in st2.cands().values() if x["id"] == c["id"]), c)
+    ch = reopen_changes(a, st2, c2)
+    if ch:
+        print(f"# {c['id']} can be decided again: {'; '.join(ch)}. R candidate --reopen {c['id']} --why "
+              f"\"<what changed>\", then R decide.", file=sys.stderr)
+        st2.setdefault("reopen_offers", [])
+        if c["id"] not in st2["reopen_offers"]:
+            st2["reopen_offers"].append(c["id"])
+        st2.save()
+
+
+# ---------------------------------------------------------------- serving a model for R itself
+# R decide runs the reruns the keep rule asks for when it can serve each
+# model itself: with a `serve` command ($R_SERVE: "{side}" is candidate or
+# baseline, "{tree}" the git tree of the model's files), or, with eval.toml's [model] repo, by writing the files of
+# the tree R recorded for that side into the repo (watch mode reloads them)
+# and asking the model server to reload. Otherwise it asks the conductor.
+
+def snapshot_tree(a) -> str | None:
+    """The git tree of the model's files as they are now, through a scratch
+    index (the repo's own index is never touched). None with no repo."""
+    repo = model_repo(a)
+    if not repo:
+        return None
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(pathlib.Path(tmp) / "index")}
+        if git(repo, "read-tree", "HEAD", env=env) is None or \
+                git(repo, "add", "-A", "--", *model_paths(a, repo), env=env) is None:
+            return None
+        return (git(repo, "write-tree", env=env) or "").strip() or None
+
+
+def write_tree(a, tree: str) -> bool:
+    """Make the model's files those of `tree`: each file that differs is
+    written from it, each it lacks removed. The set inside the repo is left
+    alone. Returns False when git cannot."""
+    repo = model_repo(a)
+    now_tree = snapshot_tree(a)
+    if not repo or not now_tree:
+        return False
+    if now_tree == tree:
+        return True
+    # -z: each path as it is, NUL-separated. Without it git quotes a path
+    # with a non-ASCII character ("caf\303\251.malloy"), which names no file.
+    # The raw form gives each entry's new mode too: 120000 is a symlink.
+    diff = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--raw", now_tree, tree, "--",
+               *model_paths(a, repo))
+    # diff-tree names each path from the repository's root, and [model] repo
+    # may be a folder inside it, so a path is joined to the root, not the folder.
+    top = (git(repo, "rev-parse", "--show-toplevel") or "").strip()
+    if diff is None or not top:
+        return False
+    fields = diff.split("\0")
+    changes = [(meta.split()[-1], meta.split()[1], path) for meta, path in zip(fields[0::2], fields[1::2])]
+    # Every blob is read before any file is written, so a failure leaves the
+    # files as they were rather than half of each tree.
+    bodies = {}
+    for status, _, path in changes:
+        if status.startswith("D"):
+            continue
+        body = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{tree}:{path}"], capture_output=True)
+        if body.returncode != 0:
+            return False
+        bodies[path] = body.stdout
+    root = pathlib.Path(top)
+
+    def prune(d: pathlib.Path) -> None:
+        """Remove `d` and each parent left empty, up to the repository's root."""
+        while d != root and d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
+            d.rmdir()
+            d = d.parent
+
+    # Every removal first, deepest first, so a file an edit turned into a
+    # folder (or a folder into a file) has its place free before it is written.
+    for status, mode, path in sorted(changes, key=lambda c: -c[2].count("/")):
+        f = root / path
+        if f.is_symlink() or mode == "120000":
+            # Never written through: a link left in a file's place would
+            # write the file it points at, wherever that is.
+            f.unlink(missing_ok=True)
+        if path not in bodies:
+            f.unlink(missing_ok=True)
+            prune(f.parent)
+    for status, mode, path in changes:
+        if path not in bodies:
+            continue
+        f = root / path
+        prune(f)  # a folder the removals emptied, where this file goes
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "120000":
+            os.symlink(os.fsdecode(bodies[path]), f)
+        else:
+            f.write_bytes(bodies[path])
+    return True
+
+
+def reload_target(a, st: State) -> None:
+    """Ask the model server to reload the target, best effort: watch mode
+    reloads a saved file by itself, and R measure waits for the index."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        if not cfg.path:
+            return
+        base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
+    except Exception as exc:  # noqa: BLE001
+        print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
+              file=sys.stderr)
+
+
+def serve_command(a) -> str | None:
+    if os.environ.get("R_SERVE"):
+        return os.environ["R_SERVE"]
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        return cfg.get("optimize", "serve") if cfg.path else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def serve_model(a, st: State, c: dict, side: str) -> bool:
+    """Serve candidate c's edit (`candidate`) or the model it started from
+    (`baseline`). True when served. The candidate's own tree is recorded the
+    first time, from the files as the conductor left them."""
+    if side == "candidate" and not c.get("cand_tree"):
+        c["cand_tree"] = snapshot_tree(a)
+        st.save()
+    tree = c.get("cand_tree") if side == "candidate" else c.get("base_tree")
+    cmd = serve_command(a)
+    if cmd:
+        rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=c["id"], tree=tree or "")], a.env_file)
+        ok = rc == 0
+    elif tree:
+        ok = write_tree(a, tree)
+        if ok:
+            reload_target(a, st)
+    else:
+        return False
+    if ok:
+        c["served_by_r"] = True
+        c["serving"] = side
+        st.save()
+        print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
+    return ok
+
+
+def fill_reruns(a, st: State, n: int, c: dict) -> bool:
+    """Run the reruns R decide asked for, serving each model first, inside
+    the run's budget. False when R cannot serve a model itself: the conductor
+    then runs them."""
+    plan = c.get("plan") or {}
+    est = RERUNS * (len(plan.get("candidate") or []) + len(plan.get("baseline") or [])) * answer_cost(a)
+    budget_refusal(a, st, est, f"the {c['id']} reruns the keep rule asks for")
+    while True:
+        nxt = next_rerun(c)
+        if not nxt:
+            break
+        side = nxt[0]
+        if c.get("serving") != side and not serve_model(a, st, c, side):
+            if nxt == ("candidate", 1) or nxt[1] == 1:
+                print("# R cannot serve each model itself here (no $R_SERVE, no [model] repo): "
+                      "you serve each before its rerun.", file=sys.stderr)
+            return False
+        served_guards(a, st, "rerun")
+        wait_for_index(a, st)
+        rc = measure_rerun(a, st, [])
+        if rc != 0:
+            raise Refused(f"a rerun of {c['id']} stopped (exit {rc}); nothing decided.",
+                          "R measure --rerun when the cause is cleared, then R decide")
+    return True
+
+
+# ---------------------------------------------------------------- agents R calls for judgement
+# `eval.py optimize`, and R decide when one is set, call an agent for the
+# judgement a script cannot make: the conductor (choose and write an edit,
+# explain a trade) and the repair agent (a doubted key). The command is
+# $R_AGENT. It is run as
+#   <command> --role conductor|repair --request <file> --response <file> --transcript <file>
+# and writes one JSON object to --response, and its own transcript (stream
+# JSON) to --transcript. The conductor's transcripts are what the key audit
+# reads under optimize; the repair agent reads keys by design and is not.
+
+def agent_command(a) -> list[str] | None:
+    cmd = os.environ.get("R_AGENT")
+    if not cmd:
+        try:
+            import config
+            cfg = config.load(a.set_dir)
+            cmd = cfg.get("optimize", "agent") if cfg.path else None
+        except Exception:  # noqa: BLE001
+            cmd = None
+    return shlex.split(cmd) if cmd else None
+
+
+def run_agent(words: list[str]) -> int:
+    """Run one agent call. Tests replace this function."""
+    return subprocess.run(words, stdout=sys.stderr).returncode
+
+
+def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None:
+    """One judgement call. Returns the agent's response, or None when no
+    agent is set. Its cost (`cost_usd` in the response) counts against the
+    run's budget."""
+    cmd = agent_command(a)
+    if cmd is None:
+        return None
+    d = a.out / AGENT_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    k = int(st.get("agent_n") or 0) + 1
+    st["agent_n"] = k
+    st.save()
+    stem = d / f"{role}-{k:03d}-{slug(name)[:40]}"
+    req, resp, tr = (stem.with_suffix(".request.json"), stem.with_suffix(".response.json"),
+                     stem.with_suffix(".jsonl"))
+    req.write_text(json.dumps({"role": role, "set": str(a.set_dir), "out": str(a.out),
+                               "workdir": str(workdir(a)), **request}, indent=1))
+    # A response left at this name by an earlier run in this out folder (the
+    # count starts again with each new workflow) must never pass as this call's.
+    resp.unlink(missing_ok=True)
+    rc = run_agent([*cmd, "--role", role, "--request", str(req), "--response", str(resp), "--transcript", str(tr)])
+    try:
+        got = json.loads(resp.read_text())
+    except (OSError, ValueError):
+        got = {}
+    st2 = State.load(a.out)
+    st2["agent_usd"] = round(float(st2.get("agent_usd") or 0) + float(got.get("cost_usd") or 0), 4)
+    st2.save()
+    if rc != 0 and not got:
+        print(f"# the {role} agent exited {rc} with no response ({stem.name})", file=sys.stderr)
+    return got if isinstance(got, dict) else {}
+
+
+def r_verb(a, verb: str, *argv: str) -> int:
+    """Run one R verb in this process, on this run."""
+    return main([verb, "--out", str(a.out), "--set", str(a.set_dir), "--env-file", str(a.env_file),
+                 *(["--workdir", str(a.workdir)] if a.workdir else []),
+                 *(w for t in (getattr(a, "transcript", None) or []) for w in ("--transcript", t)), *argv])
+
+
+AUTO_REPAIR_WHY = ("the run repairs a doubted key on its own when three derivations agree; a person approves "
+                   "each repair in the pull request")
+
+
+def auto_repair(a, st: State, qid: str, why: str) -> str:
+    """Start the repair agent for one doubted key and store what it
+    settled: `repaired` only when three derivations agree (the truth model,
+    an agent that saw only the question and the raw tables, and a direct
+    query), else `held` for a person. Returns repaired, held or nothing."""
+    if qid in (st.get("repaired") or []) or qid in (st.get("held") or []):
+        print(f"# {qid}: already repaired or held in this run; not repaired again", file=sys.stderr)
+        return "nothing"
+    resp = agent_call(a, st, "repair", {"qid": qid, "why": why, "procedure": "reference/repair-agent.md",
+                                        "derivations": 3}, qid)
+    if resp is None:
+        return "nothing"
+    d = a.out / AGENT_DIR
+    outcome = resp.get("outcome")
+    reason = " ".join(str(resp.get("reason") or "").split())
+    if len(reason) < 40:
+        reason = (reason + " " if reason else "") + f"The judge doubted the key of {qid}; the repair agent ran on its own."
+    if outcome == "repaired" and isinstance(resp.get("golden"), dict):
+        rec = resp.get("record") or {}
+        rows = [rec.get("truthRows"), (rec.get("independent") or {}).get("rows"), (rec.get("direct") or {}).get("rows")]
+        if any(r is None for r in rows) or not (rows_agree(rows[0], rows[1]) and rows_agree(rows[0], rows[2])):
+            outcome = "hold"
+            reason += " Held: the three derivations did not all agree."
+        else:
+            g, rf = d / f"repair-{slug(qid)}.golden.json", d / f"repair-{slug(qid)}.record.json"
+            g.write_text(json.dumps(resp["golden"]))
+            rf.write_text(json.dumps(rec))
+            try:
+                r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
+                       "--derivations", "3", "--why", AUTO_REPAIR_WHY,
+                       *(["--reading", resp["reading"], "--still-wrong", resp.get("still_wrong") or "none"]
+                         if resp.get("reading") else []))
+                return "repaired"
+            except Refused as exc:
+                outcome = "hold"
+                reason += f" Held: R refused the repair ({str(exc).splitlines()[0][:200]})."
+    if outcome == "hold":
+        r_verb(a, "repair", "--qid", qid, "--hold", "--reason", reason)
+        return "held"
+    print(f"# {qid}: the repair agent found nothing to repair ({outcome})", file=sys.stderr)
+    return "nothing"
 
 
 EXPLAIN_WORDS = {"movement": "a lot of movement, lost at least as many as net", "easy_lost": "lost a question "
@@ -3911,6 +5607,7 @@ def cmd_predict(a) -> int:
     event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis,
           **extra)
     oc[1]["last"] = "predicted"
+    record_change(a, st, oc[1])
     st.save()
     return 0
 
@@ -3923,6 +5620,7 @@ def cmd_reject(a) -> int:
         raise Refused("no open candidate.", "nothing to reject")
     event(a, st, oc[1]["id"], "rejected", reason=a.reason)
     oc[1]["last"] = "rejected"
+    record_change(a, st, oc[1])
     notes(a, oc[1]["id"], f"Rejected ({a.reason}). {a.note or ''}")
     st.save()
     return 0
@@ -3951,7 +5649,206 @@ def cmd_pr(a) -> int:
     for _, c in ready:
         event(a, st, c["id"], "pr_opened", pr_url=a.url, pr_number=num)
         c["last"] = "pr_opened"
+        c["pr_url"] = a.url
+        with_pr_url(a, c["id"], a.url)
     st.save()
+    return 0
+
+
+# ---------------------------------------------------------------- what a change did to the model's files
+
+def git(repo: pathlib.Path, *args: str, env: dict | None = None) -> str | None:
+    """`git -C repo args`: its output, or None when git fails (no git, or not a repository)."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    except OSError:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def model_repo(a) -> pathlib.Path | None:
+    """eval.toml's [model] repo when it is a folder in a git repository: the
+    model's files, which every candidate edits. None otherwise."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        repo = cfg.get("model", "repo") if cfg.path else None
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: no repo to read
+        return None
+    if not repo or not pathlib.Path(repo).is_dir():
+        return None
+    return pathlib.Path(repo) if git(pathlib.Path(repo), "rev-parse", "--git-dir") is not None else None
+
+
+def repo_point(repo: pathlib.Path) -> dict:
+    """The repository's HEAD commit and branch ("" when detached)."""
+    branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    return {"commit": (git(repo, "rev-parse", "HEAD") or "").strip(), "branch": "" if branch == "HEAD" else branch}
+
+
+def model_paths(a, repo: pathlib.Path) -> list[str]:
+    """The pathspec of the model's files: the repo folder, without the set
+    when the set sits inside it (its cases and keys are not the model)."""
+    paths = ["."]
+    try:
+        rel = pathlib.Path(a.set_dir).resolve().relative_to(repo.resolve())
+        if str(rel) != ".":
+            paths.append(f":(exclude){rel.as_posix()}")
+    except (ValueError, OSError, TypeError):
+        pass
+    return paths
+
+
+def model_diff(a, repo: pathlib.Path, base: str, commit: str | None) -> str | None:
+    """The unified diff of the model's files from `base` to `commit`, or to
+    the working tree, new files included, when `commit` is None. The working
+    tree is read through a scratch index, so the repository's own index is
+    never touched."""
+    paths = model_paths(a, repo)
+    if commit:
+        return git(repo, "diff", "--no-color", "--no-ext-diff", base, commit, "--", *paths)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(pathlib.Path(tmp) / "index")}
+        if git(repo, "read-tree", "HEAD", env=env) is None or git(repo, "add", "-A", "--", *paths, env=env) is None:
+            return None
+        return git(repo, "diff", "--cached", "--no-color", "--no-ext-diff", base, "--", *paths, env=env)
+
+
+def diff_stats(text: str) -> tuple[list[str], int, int]:
+    """The files a unified diff touches, and its added and removed lines. A
+    line counts only inside a hunk, so a removed line that starts with "--"
+    is not read as a file header."""
+    files: list[str] = []
+    added = removed = 0
+    in_hunk = False
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
+            files.append(m[2] if m else line[len("diff --git "):])
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            added += 1
+        elif in_hunk and line.startswith("-"):
+            removed += 1
+    return files, added, removed
+
+
+def cap_diff(text: str, cap: int = DIFF_CAP) -> tuple[str, bool]:
+    """At most `cap` bytes of a diff, cut after a whole line, and whether it was cut."""
+    raw = text.encode()
+    if len(raw) <= cap:
+        return text, False
+    cut = raw[:cap].decode("utf-8", "ignore")
+    return (cut[:cut.rfind("\n") + 1] if "\n" in cut else cut), True
+
+
+def change_row(*, edit_id: str, workflow_run_id: str, target: str, diff: str, kind: str = "candidate",
+               candidate_id: str | None = None, base_commit: str | None = None, commit: str | None = None,
+               branch: str | None = None, pr_url: str | None = None, undoes: str | None = None,
+               caveat: str | None = None, at: str | None = None) -> dict:
+    """One model_edit row: the whole diff counted, at most DIFF_CAP bytes of it stored."""
+    files, added, removed = diff_stats(diff)
+    stored, truncated = cap_diff(diff)
+    return {"edit_id": edit_id, "candidate_id": candidate_id or None, "workflow_run_id": workflow_run_id,
+            "target": target, "kind": kind, "at": at or now(), "base_commit": base_commit or None,
+            "commit": commit or None, "branch": branch or None, "pr_url": pr_url or None,
+            "undoes": undoes or None, "caveat": (caveat or "").strip() or None, "files": ",".join(files) or None,
+            "added": added, "removed": removed, "diff": stored, "diff_bytes": len(diff.encode()),
+            "truncated": truncated}
+
+
+def record_change(a, st: State, c: dict) -> None:
+    """Store a candidate's edit as its run decided it: the diff of the
+    model's files from the commit `R candidate` opened it on. When the edit
+    is committed and the model's files are clean, the diff is to that commit
+    and the commit is stored; otherwise it is the working tree's, with no
+    commit. Nothing is stored when there is no git repository to read.
+    When R served the candidate itself, the edit is the tree it recorded
+    then: the checkout may hold the base now, after the reruns on it."""
+    repo = model_repo(a)
+    if not repo or not c.get("base_commit"):
+        return
+    head = repo_point(repo)
+    if c.get("cand_tree"):
+        paths = model_paths(a, repo)
+        diff = git(repo, "diff", "--no-color", "--no-ext-diff", c["base_commit"], c["cand_tree"], "--", *paths)
+        clean = bool(head["commit"]) and git(repo, "diff", "--quiet", head["commit"], c["cand_tree"],
+                                             "--", *paths) == ""
+    else:
+        clean = git(repo, "status", "--porcelain", "--", *model_paths(a, repo)) == ""
+        diff = model_diff(a, repo, c["base_commit"], head["commit"] if clean else None)
+    if diff is None:
+        print(f"# {c['id']}: git could not diff {repo}; its change is not stored", file=sys.stderr)
+        return
+    write(a.out, "model_edit", c["id"], [change_row(
+        edit_id=c["id"], candidate_id=c["id"], workflow_run_id=st.wf, target=st.get("target"), diff=diff,
+        base_commit=c["base_commit"], commit=head["commit"] if clean else None,
+        branch=head["branch"] or c.get("branch"), pr_url=c.get("pr_url"))])
+
+
+def with_pr_url(a, cid: str, url: str) -> None:
+    """The candidate's stored change, written again with its pull request."""
+    path = a.out / f"{table_name('model_edit', cid)}.csv"
+    if not path.is_file():
+        return
+    with path.open(newline="") as f:
+        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+    if rows:
+        write(a.out, "model_edit", cid, [{**r, "pr_url": url} for r in rows])
+
+
+def cmd_model_edit(a) -> int:
+    """Store one change to the model's files by hand: a candidate recorded
+    before R stored changes, or a change the run did not make, such as a flaw
+    planted for a demo (`--planted`, with the run's caveat). The diff comes
+    from the model repo (`--base` to `--commit`), or from `--diff`."""
+    st = State.load(a.out)
+    m = re.fullmatch(r"(.+)_c\d+", a.candidate or "")
+    wf = a.workflow or (m[1] if m else None) or st.get("workflow")
+    target = a.target or st.get("target")
+    cid = a.id or a.candidate
+    if not (wf and target and cid):
+        raise Refused("a change names its id, its workflow run and its target.",
+                      "--candidate <id> (or --id <id> --planted), --workflow <W> and --target <T>")
+    if a.planted and a.candidate:
+        raise Refused("a planted change is not a candidate.", "drop --candidate, and name it with --id")
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", cid):
+        raise Refused(f"--id {cid!r} is not a plain name.", "lowercase letters, digits and _, at most 40")
+    if a.diff:
+        try:
+            diff = a.diff.read_text()
+        except OSError as exc:
+            raise Refused(f"cannot read --diff {a.diff}: {exc}.", "name a unified diff file") from exc
+    else:
+        repo = a.repo or model_repo(a)
+        if not repo or not a.base or not a.commit:
+            raise Refused("with no --diff, the diff is read from the model repo, from --base to --commit.",
+                          "--base <commit> --commit <commit> [--repo <the model's folder>], or --diff <file>")
+        diff = model_diff(a, pathlib.Path(repo), a.base, a.commit)
+        if diff is None:
+            raise Refused(f"git could not diff {a.base}..{a.commit} in {repo}.", "check both commits exist there")
+    caveat = a.caveat
+    if a.planted and not caveat and wf == st.get("workflow"):
+        caveat = (st.get("workflow_row") or {}).get("caveat") or ""
+    if a.planted and not (caveat or "").strip():
+        raise Refused("a planted change carries the run's caveat, so a reader is warned wherever it shows.",
+                      '--caveat "<the run\'s caveat>"')
+    at = None
+    if a.at:
+        try:
+            # Stored in UTC: a stored timestamp keeps no offset, so a local time would read hours off.
+            t = datetime.datetime.fromisoformat(a.at)
+            at = (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).astimezone(
+                datetime.timezone.utc).isoformat(timespec="seconds")
+        except ValueError as exc:
+            raise Refused(f"--at {a.at!r} is not an ISO time.", "--at 2026-12-09T19:34:02+00:00") from exc
+    write(a.out, "model_edit", cid, [change_row(
+        edit_id=cid, candidate_id=a.candidate, workflow_run_id=wf, target=target, diff=diff,
+        kind="planted" if a.planted else "candidate", base_commit=a.base, commit=a.commit, branch=a.branch,
+        pr_url=a.pr_url, undoes=a.undoes, caveat=caveat, at=at)])
     return 0
 
 
@@ -4505,13 +6402,24 @@ def cmd_judge_check(a) -> int:
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])
+    if r.get("costUsd"):
+        # The judge check writes no run of its own, so spent_usd cannot find
+        # its spend in runs/: it is charged here, once per check.
+        st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(r["costUsd"]), 4)
+        st.save()
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
-          f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements.",
+          f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
+          + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
           file=sys.stderr)
     mixed = sorted({x["qid"] for x in r.get("rows") or [] if not x.get("stable", True) and x.get("qid")})
     if mixed:
         print(f"# mixed verdicts: {', '.join(mixed)}. The judge disagrees with itself on these answers, "
               f"so a failure there is the rubric's before it is the answerer's.", file=sys.stderr)
+    flips = run / "flips.jsonl"
+    if flips.is_file():
+        for line in route_unstable([json.loads(l) for l in flips.read_text().splitlines() if l.strip()],
+                                   set(mixed)):
+            print(line, file=sys.stderr)
     if judge_mixed_share(r) > JUDGE_MIXED_MAX:
         print(f"# more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts: usually fix those rubrics "
               f"(R repair --golden) before any candidate, then R judge-check --again. R candidate refuses "
@@ -4697,6 +6605,11 @@ def cmd_repair(a) -> int:
                           "agent that saw only the question and the raw tables.",
                           "start that agent (reference/repair-agent.md, step 4), write the record, then "
                           "--record FILE")
+        need = int(getattr(a, "derivations", 2) or 2)
+        if need >= 3 and not ("rows" in ((record or {}).get("direct") or {})
+                              and rows_agree(record["truthRows"], record["direct"]["rows"])):
+            raise Refused("this repair needs a third derivation (record.direct.rows, a direct query of the "
+                          "raw data) that agrees with the other two.", "hold it: R repair --hold, with all three")
         if not rows_agree(record["truthRows"], indep["rows"]):
             raise Refused("the independent derivation's rows differ from the new key's, so the key is not "
                           "changed.", "hold it for the end-of-run report: R repair --hold, with both "
@@ -4782,6 +6695,8 @@ def cmd_repair(a) -> int:
     set_store.ledger.seal_set(a.set_dir)
     if changed in ("key", "rubric"):
         rejudge_base(a, st, a.qid, k, changed, reason)
+    elif changed == "question":
+        reanswer_base(a, st, a.qid, k, reason)
     said = {"held": "held for a person: not scored until a person decides it, or lets an agent decide "
                     "(R repair --decide). The workflow run ends incomplete",
             "retired": "retired, as the agent decided at a person's request. Not measured from now on",
@@ -4867,52 +6782,163 @@ def rejudged(st: State, labels: list[str]) -> list[str]:
     return out
 
 
+def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) -> dict[str, tuple[int, int, int]]:
+    """Copy each run (its latest judged copy) to <label>-<suffix> and judge
+    it again on `qids` alone, under the set's keys now. Each copy judged is
+    mapped in st["rejudged"], so comparisons read it from then on. Returns
+    {qid: (passed before, passed after, runs judged)}; a run that could not
+    be judged again is left out and says so."""
+    import shutil
+    import accept
+    m = dict(st.get("rejudged") or {})
+    tally = {q: [0, 0, 0] for q in qids}
+    missing = []
+    for lab in dict.fromkeys(rejudged(st, labels)):
+        src = run_dir(a, lab)
+        if not (src / "run.json").is_file():
+            missing.append(lab)
+            continue
+        new = f"{lab}-{suffix}"
+        dst = run_dir(a, new)
+        if not dst.exists():
+            shutil.copytree(src, dst)
+            rc, _ = call([*eval_run(a, new), "--rejudge", "--only",
+                          ",".join(qids), "--skip-golden-check", "--no-coverage"], a.env_file)
+            if rc != 0:
+                shutil.rmtree(dst, ignore_errors=True)
+                missing.append(lab)
+                continue
+        v0, v1 = accept.verdicts(src), accept.verdicts(dst)
+        if not any((v1.get(q) or {}).get("verdict") is not None for q in qids):
+            missing.append(lab)
+            continue
+        for q in qids:
+            if (v1.get(q) or {}).get("verdict") is None:
+                continue
+            t = tally[q]
+            t[0] += (v0.get(q) or {}).get("passed") is True
+            t[1] += (v1.get(q) or {}).get("passed") is True
+            t[2] += 1
+        m[lab] = new
+    st["rejudged"] = m
+    st.save()
+    if missing:
+        print(f"# not judged again (not on this machine, or the judge failed): {', '.join(missing)}; those runs "
+              f"set the question aside.", file=sys.stderr)
+    return {q: tuple(t) for q, t in tally.items()}
+
+
 def rejudge_base(a, st: State, qid: str, k: int, changed: str, reason: str) -> None:
     """After a key or rubric repair, judge the base's answers to that question
     again under it: each base run is copied to <run>-rp<k> and judged on that
     question alone. The base side then reads those copies, and the repair's
     gain (how often the base passed it before and after) is stored apart
     from any edit's."""
-    import shutil
-    import accept
     bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
     origin = st.get("origin") or {}
-    labels = list(dict.fromkeys(rejudged(st, (st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or []))
-                                         + (origin.get("a") or []) + (origin.get("b") or []))))
-    m = dict(st.get("rejudged") or {})
-    before = after = n = 0
-    missing = []
-    for lab in labels:
-        src = run_dir(a, lab)
-        if not (src / "run.json").is_file():
-            missing.append(lab)
-            continue
-        new = f"{lab}-rp{k}"
-        dst = run_dir(a, new)
-        if not dst.exists():
-            shutil.copytree(src, dst)
-            rc, _ = call(["EVAL", "run", "--set", str(a.set_dir), "--label", new, "--rejudge", "--only", qid,
-                          "--skip-golden-check", "--no-coverage"], a.env_file)
-            if rc != 0:
-                shutil.rmtree(dst, ignore_errors=True)
-                missing.append(lab)
-                continue
-        v0, v1 = accept.verdicts(src).get(qid) or {}, accept.verdicts(dst).get(qid) or {}
-        if v1.get("verdict") is None:
-            missing.append(lab)
-            continue
-        n += 1
-        before += v0.get("passed") is True
-        after += v1.get("passed") is True
-        m[lab] = new
-    st["rejudged"] = m
-    st.setdefault("repairs", []).append({"qid": qid, "changed": changed, "reason": reason,
+    labels = list(dict.fromkeys((st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or []))
+                                + (origin.get("a") or []) + (origin.get("b") or [])))
+    before, after, n = rejudge_runs(a, st, labels, [qid], f"rp{k}")[qid]
+    st.setdefault("repairs", []).append({"qid": qid, "changed": changed, "reason": reason, "at": now(),
                                          "base_before": before, "base_after": after, "base_runs": n})
     st.save()
     print(f"# {qid}: the base's answers judged again under the new key: passed {before} of {n} before the "
-          f"repair, {after} of {n} after. That is the repair's gain, counted apart from any edit."
-          + (f" Not judged again (not on this machine, or the judge failed): {', '.join(missing)}; "
-             f"those runs set the question aside." if missing else ""), file=sys.stderr)
+          f"repair, {after} of {n} after. That is the repair's gain, counted apart from any edit.", file=sys.stderr)
+
+
+def base_labels_now(st: State) -> list[str]:
+    """The base's runs a repair judges or answers again: the base side of the
+    keep rule now, and the baseline check of every question."""
+    bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
+    origin = st.get("origin") or {}
+    return list(dict.fromkeys((st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or []))
+                              + (origin.get("a") or []) + (origin.get("b") or [])))
+
+
+def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
+    """After a question is reworded, its stored answers answered another
+    question, so each base run answers it again: that one question alone,
+    once per run (`<run>-rq<k>a`), spliced into a copy of the run
+    (`<run>-rq<k>`) that comparisons read from then on. Every other answer
+    is kept as it was. Nothing else is answered again. Each run answers it
+    on the model it measured: after a kept edit, the baseline check of every
+    question measured the model before it, which R serves for those runs
+    and then serves the kept edits again."""
+    import shutil
+    from ledger import read_jsonl
+    m = dict(st.get("rejudged") or {})
+    done = 0
+    bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
+    now_ = set(rejudged(st, st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or [])))
+    labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
+    labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
+    back = None
+    try:
+        for lab in labels:
+            src = run_dir(a, lab)
+            if not (src / "run.json").is_file():
+                continue
+            if lab not in now_ and back is None:
+                back = serve_origin_model(a, st) or {}
+                if back:
+                    # Held before the wait, so a refused index still serves
+                    # the kept edits again below.
+                    wait_for_index(a, st)
+            tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
+            budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
+            rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
+                                      "--skip-golden-check", "--no-coverage"], 1), a.env_file)
+            t = run_dir(a, tiny)
+            if rc != 0 or not (t / "events.jsonl").is_file():
+                print(f"# {lab}: {qid} not answered again (exit {rc}); that run sets the question aside", file=sys.stderr)
+                continue
+            dst = run_dir(a, new)
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+            kept = [e for e in read_jsonl(dst / "events.jsonl") if e.get("qid") != qid]
+            fresh = [e for e in read_jsonl(t / "events.jsonl") if e.get("qid") == qid]
+            (dst / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept + fresh))
+            if (t / "artifacts" / qid).is_dir():
+                shutil.rmtree(dst / "artifacts" / qid, ignore_errors=True)
+                shutil.copytree(t / "artifacts" / qid, dst / "artifacts" / qid)
+            m[lab] = new
+            done += 1
+    finally:
+        if back and not serve_model(a, st, back, "candidate"):
+            # Every measurement from here would measure the model before the
+            # kept edits: served_guards refuses until they are served again.
+            st["kept_unserved"] = back["id"]
+            st.save()
+            print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
+                  f"model before them: R measures nothing until they are", file=sys.stderr)
+    st["rejudged"] = m
+    st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
+                                         "base_runs": done})
+    st.save()
+    print(f"# {qid}: reworded, so the base answered it again: {done} run(s), that question alone", file=sys.stderr)
+
+
+def serve_origin_model(a, st: State) -> dict | None:
+    """Serve the model the baseline check of every question measured: the
+    base of this run's first candidate. Returns the kept candidate whose
+    edits to serve again afterwards; None when R cannot serve models itself
+    here, and the runs are then answered on the model served now (said).
+    The caller waits for the index after holding what it returns."""
+    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
+    kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
+    if not first or not kept or not first.get("base_tree"):
+        print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
+              "its runs answer the reworded question on the model served now", file=sys.stderr)
+        return None
+    if not kept.get("cand_tree"):
+        kept["cand_tree"] = snapshot_tree(a)  # the model served now: the kept edits
+        st.save()
+    if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
+        print("# the model before the kept edits could not be served: the baseline check's runs answer the "
+              "reworded question on the model served now", file=sys.stderr)
+        return None
+    return kept
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:
@@ -5416,7 +7442,12 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--base-version", default="")
     b.add_argument("--request", default="")
     b.add_argument("--agents-version", default="")
+    b.add_argument("--caveat", default="",
+                   help="a caveat shown wherever the run or its candidates appear, such as that the flaw it "
+                        "fixes was planted for a demo")
     b.add_argument("--new", action="store_true", help="always a new workflow run")
+    b.add_argument("--skip-set-audit", default="", metavar="WHY",
+                   help="run a quality run although the set audit found gaps; the reason is stored")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)
@@ -5453,18 +7484,30 @@ def parser() -> argparse.ArgumentParser:
                    help="quality: one rerun of the questions R decide asked for, on the model it names")
     m.add_argument("--workload", type=pathlib.Path, default=None,
                    help="latency: the queries to replay; default <set>/workload.jsonl")
+    m.add_argument("--rewritten", default=None, metavar="QIDS",
+                   help="latency, with --confirm and the candidate's rewritten --workload: the "
+                        "queries whose callers the candidate rewrote to run a stored named query or "
+                        "view by name, comma-separated. Each must return the baseline's rows")
     m.add_argument("extra", nargs=argparse.REMAINDER, help="-- then flags passed to eval.py")
 
     c = P("check", "quality: classify flips and test validity of run a and run b")
     c.add_argument("--skip-triage", action="store_true", help="when triage cannot run: unverified")
     c.add_argument("--abandon", action="store_true",
                    help="drop the open check (stored as INVALID, abandoned); the next R measure starts anew")
+    c.add_argument("--recover", action="store_true",
+                   help="answer each voided answer (failed, out of turns, contaminated) of the check's runs once "
+                        "more, then check again: the open check, or the last one when it is INVALID only for "
+                        "voided answers (then taken again as the next check)")
 
     cd = P("candidate", "open the next candidate")
     cd.add_argument("--targets", default="", help="quality: the qids it targets, comma-separated")
     cd.add_argument("--option", default="", help="latency: the simulated option it writes")
-    cd.add_argument("--title", required=True)
+    cd.add_argument("--title", default="")
+    cd.add_argument("--reopen", default="", metavar="CANDIDATE",
+                    help="quality: open a rejected or inconclusive candidate again, when the keep rule or a "
+                         "key it was decided on changed since; needs --why. R decide then reuses its runs")
     cd.add_argument("--what", default="")
+    cd.add_argument("--base-tree", default=None, help=argparse.SUPPRESS)
     cd.add_argument("--max-tries", type=int, default=MAX_TRIES,
                     help=f"past {MAX_TRIES} needs --why")
     cd.add_argument("--target-ok", default="", metavar="QIDS",
@@ -5478,6 +7521,8 @@ def parser() -> argparse.ArgumentParser:
                          "(refused only when the model content differs)")
 
     d = P("decide", "quality: keep or reject the open candidate, by eval.py accept")
+    d.add_argument("--no-auto", action="store_true",
+                   help="only say which reruns and repairs are needed; never run them")
     d.add_argument("--targets", default="", help="only when state was rebuilt and lost them")
     d.add_argument("--explain", default="",
                    help="one written explanation of the trade, needed to keep an edit when the keep rule "
@@ -5595,6 +7640,8 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--why", default="",
                     help="the reason to go past a limit R repair would otherwise refuse (more than 2 repairs in "
                          "a workflow run, or a second repair of one question); stored in the repair note")
+    rp.add_argument("--derivations", type=int, default=2,
+                    help="how many derivations must agree for a changed value (3 for an automatic repair)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
     rp.add_argument("--still-wrong", default=None,
@@ -5620,6 +7667,37 @@ def parser() -> argparse.ArgumentParser:
     pq = P("parquet", "each CSV as Parquet, for an append to its keyed table")
     pq.add_argument("files", nargs="+", type=pathlib.Path)
 
+    ch = P("model-edit", "store one change to the model's files by hand: an older candidate's, or a planted flaw")
+    ch.add_argument("--candidate", default=None, help="the candidate it is; its id names the change")
+    ch.add_argument("--id", default=None, help="the change's id, when it is not a candidate (with --planted)")
+    ch.add_argument("--planted", action="store_true",
+                    help="a change the run did not make and a reader must know about, such as a flaw planted "
+                         "for a demo; stored with the run's caveat")
+    ch.add_argument("--workflow", default=None, help="its workflow run; default the candidate's, else the open one")
+    ch.add_argument("--target", default=None, help="default the open run's target")
+    ch.add_argument("--repo", type=pathlib.Path, default=None, help="the model's folder; default eval.toml's [model] repo")
+    ch.add_argument("--base", default=None, help="the commit it started from")
+    ch.add_argument("--commit", default=None, help="its own commit")
+    ch.add_argument("--diff", type=pathlib.Path, default=None, help="a unified diff file, instead of reading the repo")
+    ch.add_argument("--branch", default=None)
+    ch.add_argument("--pr-url", default=None)
+    ch.add_argument("--undoes", default=None, metavar="CHANGE", help="the id of a change this one undoes")
+    ch.add_argument("--caveat", default=None, help="--planted: the run's caveat; default the open run's")
+    ch.add_argument("--at", default=None, help="when it was made (ISO time); default now")
+
+    cv = P("caveat", "set the open workflow run's caveat, shown wherever the run or its candidates appear")
+    cv.add_argument("--text", required=True, help="the caveat, in plain words; empty clears it")
+
+    sh = P("show", "the run as the conductor needs it: scores per group, working verdicts, clusters, what is next")
+    sh.add_argument("--json", action="store_true")
+
+    rec = P("publish-recording", "build the history app over this run's rows, after R end")
+    rec.add_argument("--package", default=None, help="the history package's editable copy; default eval.toml")
+    rec.add_argument("--recording", action="store_true", help="mark it a recording: nothing runs live")
+
+    ul = P("unlock", "clear this conductor's lock on the run; --force clears another's, when it is gone")
+    ul.add_argument("--force", action="store_true", help="clear the lock whoever holds it")
+
     pu = P("push", "load every CSV not loaded yet, with the set's [storage] loader")
     pu.add_argument("--database", default=None, help="command storage: overrides [storage] database")
     pu.add_argument("--per-batch", action="store_true",
@@ -5632,11 +7710,14 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
-         "flush": cmd_flush, "judge-check": cmd_judge_check}
+         "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat, "model-edit": cmd_model_edit,
+         "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording}
 
 
 def main(argv: list[str]) -> int:
     a = parser().parse_args(argv)
+    if a.command not in LOCK_FREE and a.command != "begin":
+        check_lock(a)
     return VERBS[a.command](a)
 
 

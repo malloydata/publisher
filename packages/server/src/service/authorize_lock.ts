@@ -46,6 +46,9 @@ export function decideLock(
     */
    assumeAdmitted?: (givenName: string) => boolean,
 ): LockOutcome {
+   // MALLOY-GAP(unfiled): BoundGivens.evaluate(condition). A second evaluator
+   // of a compiled condition under given values, strict on each value's type
+   // where Malloy's binding would coerce or refuse it first.
    const ctx: LockContext = {
       givenNameOf,
       givens,

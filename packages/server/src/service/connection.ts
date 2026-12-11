@@ -151,6 +151,7 @@ import {
    DUCKLAKE_CATALOG_UNAVAILABLE,
    DuckLakeCatalogUnavailableError,
 } from "./ducklake_catalog_unavailable";
+import { installDuckDBSpillMarking } from "./duckdb_spill";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import {
    duckDBKillerOf,
@@ -181,7 +182,7 @@ import {
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
-import { quoteIdentifier, tablePathParts } from "./quoting";
+import { quoteIdentifier, TablePath } from "./quoting";
 import { runSQLBounded } from "./bounded_sql";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
@@ -195,6 +196,10 @@ installDuckDBHardClose();
 // Statements a locked instance refuses, checked before any of the above
 // (duckdb_lockdown.ts).
 installDuckDBStatementLockdown();
+// A spill a package sandbox could not write, told apart from an encrypted
+// write with the same words (duckdb_spill.ts). Last, so it sees what the
+// caller gets.
+installDuckDBSpillMarking();
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 type ApiConnection = components["schemas"]["Connection"];
@@ -1116,7 +1121,7 @@ class DuckLakeConnection extends DuckDBConnection {
     * is it. Decided on the path's parts as DuckDB reads them, quoted or not.
     */
    private pathInCatalog(tablePath: string): string {
-      const parts = tablePathParts(tablePath, this.dialectName);
+      const parts = TablePath.parts(tablePath, this.dialectName);
       if (
          parts === undefined ||
          parts.length > 2 ||

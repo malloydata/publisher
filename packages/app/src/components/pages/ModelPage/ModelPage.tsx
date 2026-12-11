@@ -4,9 +4,12 @@
 import {
    DataAppViewer,
    encodeResourceUri,
+   Loading,
    Model,
+   ModelCode,
    packageFileUrl,
    useGivenUrlParams,
+   useRouterClickHandler,
    useServer,
 } from "@malloy-publisher/sdk";
 import Box from "@mui/material/Box";
@@ -14,8 +17,14 @@ import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import { useLocation, useParams } from "react-router-dom";
 import { MONO_FONT_FAMILY } from "../../../theme/colors";
+import {
+   codeViewHref,
+   codeViewRead,
+   isCodeSearch,
+} from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
 import { PAGE_FRAME_SX } from "../pageFrame";
@@ -26,12 +35,12 @@ function ModelPage() {
    // The path under the package, after the version segment a versioned
    // package's route carries (`/<env>/<pkg>/<version>/<path>`). The listing
    // is asked for on every route (the splat route does too, so it is shared).
-   const {
-      path: modelPath,
-      versionId,
-      versionSegment,
-      writable,
-   } = usePackageRoute({ always: true });
+   const route = usePackageRoute({ always: true });
+   const { path: modelPath, versionId, versionSegment, writable } = route;
+   const codeView = !!modelPath?.endsWith(".malloy") && isCodeSearch(search);
+   // Asked only for the Code view, and afresh each time it opens.
+   const watched = useWatchedEnvironment(params.environmentName, codeView);
+   const routerClick = useRouterClickHandler();
    const { server } = useServer();
    // Given values ride in the query string, beside `?source=`, so a link to a
    // model (and its Copy link) opens with the values the page was running with.
@@ -134,6 +143,36 @@ function ModelPage() {
       versionId,
    });
 
+   if (codeView) {
+      // The Code view's own read, never the Model view's: see `codeViewRead`.
+      const read = codeViewRead({ ...route, watched });
+      const environmentName = params.environmentName;
+      const packageName = params.packageName;
+      return (
+         <Box sx={PAGE_FRAME_SX}>
+            {read.ready ? (
+               <ModelCode
+                  resourceUri={resourceUri}
+                  includeHiddenFilesAndSources={
+                     read.includeHiddenFilesAndSources
+                  }
+                  sourceName={query.source}
+                  importHref={(path) =>
+                     codeViewHref(
+                        environmentName,
+                        packageName,
+                        versionSegment,
+                        path,
+                     )
+                  }
+                  onNavigate={(href, event) => routerClick(href, event)}
+               />
+            ) : (
+               <Loading text="Fetching code..." />
+            )}
+         </Box>
+      );
+   }
    if (modelPath?.endsWith(".malloy")) {
       return (
          <Box sx={PAGE_FRAME_SX}>

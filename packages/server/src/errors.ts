@@ -9,6 +9,7 @@ import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   classifyDriverError,
    hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
@@ -142,6 +143,11 @@ export type ErrorReason =
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
    | "CONNECTION_POOL_EXHAUSTED"
+   // 503 (no Retry-After): the database engine could not finish the query in
+   // the memory it may use, or could not spill to disk (a package sandbox
+   // cannot). The query is fine. A retry can succeed once other queries
+   // sharing the memory finish; a query that alone needs more fails each time.
+   | "QUERY_RESOURCES_EXHAUSTED"
    // 503 (with Retry-After): a package load's schema read found one
    // connection's database itself out of room (sessions, memory or time) or
    // lost its session. The database is shared, so another server meets the
@@ -349,7 +355,12 @@ const FILESYSTEM_ACCESS_DESCRIPTIONS: Record<string, string> = {
    EACCES: "permission denied",
    EPERM: "operation not permitted",
    EROFS: "read-only file system",
+   ENOSPC: "no space left on device",
+   EDQUOT: "disk quota exceeded",
 };
+
+/** The failures above that a full volume or a quota causes, not a permission. */
+const OUT_OF_SPACE_CODES = new Set(["ENOSPC", "EDQUOT"]);
 
 /**
  * The refused filesystem access behind `error`, if there is one: the error
@@ -396,8 +407,9 @@ export function databaseAccessFailure(
       return error;
    }
    const message = error instanceof Error ? error.message : String(error);
-   if (isCredentialRejection(error)) return new ConnectionAuthError(message);
-   if (isConnectionFailure(error)) return new ConnectionFailedError(message);
+   const kind = classifyDriverError(error);
+   if (kind === "auth") return new ConnectionAuthError(message);
+   if (kind === "unreachable") return new ConnectionFailedError(message);
    return undefined;
 }
 
@@ -461,6 +473,8 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * could not parse or resolve (a syntax error, a reserved word as an alias,
  * an unknown name), answered 400 with its message; every other reason
  * (access, a missing table, quota) keeps its status.
+ * Snowflake's missing object is read by its own `code` instead, in
+ * {@link snowflakeObjectMissing}.
  */
 export function statementRejection(
    error: unknown,
@@ -501,6 +515,101 @@ function isBigQueryInvalidQuery(error: Error): boolean {
 }
 
 /**
+ * Snowflake's error code for "Table/Schema/Database 'X' does not exist or not
+ * authorized", as its server sends it in `code`. Snowflake gives the same
+ * answer for an object that is absent and for one the role cannot see, on
+ * purpose, so this cannot tell them apart. Neither is a fault in the
+ * connection: the warehouse answered, and asking again, here or on another
+ * worker, gets the same answer.
+ */
+const SNOWFLAKE_OBJECT_MISSING = "002003";
+
+/** The object Snowflake named, as `<Kind> '<name>'`. */
+const SNOWFLAKE_OBJECT_MISSING_NAME =
+   /\b(Object|Table|View|Schema|Database) '([^']*)' does not exist or not authorized/;
+
+/** The database and schema a Snowflake connection's config names. */
+export interface SnowflakeHome {
+   database?: string | null;
+   schema?: string | null;
+}
+
+/** An identifier compared as Snowflake resolves an unquoted one: without quotes or case. */
+function snowflakeIdentifier(name: string): string {
+   return name.replace(/"/g, "").toUpperCase();
+}
+
+/**
+ * The parts of a dotted Snowflake name. A dot inside a quoted part
+ * (`DB."FINANCE.EU"`) belongs to that part.
+ */
+function snowflakeNameParts(name: string): string[] {
+   return name.match(/"(?:[^"]|"")*"|[^.]+/g) ?? [name];
+}
+
+/**
+ * Whether Snowflake named the connection's own database or schema, which every
+ * request on the connection reads. A schema arrives qualified (`DB.S`) or bare.
+ * Compared without case, so a near miss leans to the 502 that pages.
+ *
+ * Only a schema the config names is home. A connection that names a database
+ * but no schema reads Snowflake's implicit `PUBLIC`, which is not treated as
+ * home, so losing it answers 404.
+ */
+function namesSnowflakeHome(
+   kind: string,
+   name: string,
+   home: SnowflakeHome | undefined,
+): boolean {
+   if (!home) return false;
+   const same = (a: string, b: string | null | undefined) =>
+      !!b && snowflakeIdentifier(a) === snowflakeIdentifier(b);
+   if (kind === "Database") return same(name, home.database);
+   if (kind !== "Schema") return false;
+   const parts = snowflakeNameParts(name);
+   if (!same(parts[parts.length - 1], home.schema)) return false;
+   return parts.length === 1 || same(parts[0], home.database);
+}
+
+/**
+ * 404 TABLE_NOT_FOUND when Snowflake answered that an object the request names
+ * does not exist or the connection's role may not see it. Undefined for
+ * anything else.
+ *
+ * Undefined, too, when the object is the connection's own database or schema
+ * (`home`, from its config), so the failure stays a 502 that pages, as
+ * Postgres's 42501 and BigQuery's "Access Denied" do. A role that lost USAGE on
+ * it, or a dropped database, breaks every request on the connection: an
+ * outage, not one caller's mistyped name. What is left: when Snowflake names a
+ * table inside the home schema instead, this cannot tell a mistyped table from
+ * a revoked one, and answers 404.
+ *
+ * The message is rebuilt from the object's kind and name, rather than passed
+ * on: Snowflake can add text about the connection's own role, which is not the
+ * caller's to read. The name is usually one the caller sent, but not always:
+ * an object a view reads, when Snowflake fails while expanding the view, is
+ * named too.
+ */
+export function snowflakeObjectMissing(
+   error: unknown,
+   home?: SnowflakeHome,
+): TableNotFoundError | undefined {
+   for (const current of causeChain(error)) {
+      const { code } = current as Error & { code?: unknown };
+      if (code !== SNOWFLAKE_OBJECT_MISSING) continue;
+      const named = SNOWFLAKE_OBJECT_MISSING_NAME.exec(current.message);
+      if (named && namesSnowflakeHome(named[1], named[2], home)) {
+         return undefined;
+      }
+      const subject = named ? `${named[1]} '${named[2]}'` : "The object";
+      return new TableNotFoundError(
+         `${subject} does not exist, or the connection's role is not authorized to use it.`,
+      );
+   }
+   return undefined;
+}
+
+/**
  * One line naming a refused filesystem access, in Node's own shape
  * (`EACCES: permission denied, mkdir '/x'`), built from the errno's fields.
  */
@@ -510,6 +619,24 @@ export function describeFilesystemAccessFailure(
    const code = errno.code ?? "";
    const target = errno.path ? ` '${errno.path}'` : "";
    return `${code}: ${FILESYSTEM_ACCESS_DESCRIPTIONS[code] ?? code}, ${errno.syscall}${target}`;
+}
+
+/**
+ * `error`, with `path` set to `target` when it is a Node errno error that names
+ * none: a write to an open file fails at `write`, whose error carries no path,
+ * so the answer could not say which file it was.
+ */
+export function withFilesystemPath(error: unknown, target: string): unknown {
+   const errno = error as NodeJS.ErrnoException;
+   if (
+      error instanceof Error &&
+      typeof errno.code === "string" &&
+      typeof errno.syscall === "string" &&
+      errno.path === undefined
+   ) {
+      errno.path = target;
+   }
+   return error;
 }
 
 /**
@@ -676,10 +803,41 @@ export function internalFailureText(
  */
 function filesystemAccessMessage(error: Error): string {
    const access = filesystemAccessFailure(error)!;
+   const described = describeFilesystemAccessFailure(access);
+   const outOfSpace = OUT_OF_SPACE_CODES.has(access.code ?? "");
+   if (error instanceof WriteRollbackFailedError) {
+      // The new text landed and putting the old back failed: fixing the
+      // volume does not undo the write, so the reload-and-check
+      // instructions stay.
+      return (
+         `${error.message} The restore failed (${described}). ` +
+         (outOfSpace
+            ? `Free space on that volume, or raise its quota, before reloading.`
+            : `Give the user the server runs as access to it before reloading.`)
+      );
+   }
+   if (outOfSpace) {
+      return (
+         `The server ran out of space writing a path it needs (${described}). ` +
+         `Free space on that volume, or raise its quota, and retry.`
+      );
+   }
    return (
-      `The server cannot access a path it needs (${describeFilesystemAccessFailure(access)}). ` +
+      `The server cannot access a path it needs (${described}). ` +
       `Give the user the server runs as access to it.`
    );
+}
+
+/**
+ * What a filesystem failure logs. A failed rollback is logged where the
+ * rollback failed, so it is not logged again here.
+ */
+function filesystemAccessLog(error: Error): LogLine | undefined {
+   if (error instanceof WriteRollbackFailedError) return undefined;
+   const access = filesystemAccessFailure(error)!;
+   return OUT_OF_SPACE_CODES.has(access.code ?? "")
+      ? { summary: "Filesystem out of space", level: "warn" }
+      : { summary: "Filesystem access refused", level: "warn" };
 }
 
 /**
@@ -1315,6 +1473,37 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    constructor(message: string) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+   }
+}
+
+/**
+ * DuckDB could not finish a query within the memory it may use: it ran out of
+ * memory, or it needed to spill to disk and could not. The query is not
+ * malformed, so this is not the caller's 400: 503 with
+ * `reason: QUERY_RESOURCES_EXHAUSTED`. A package sandbox cannot spill at all
+ * today: Malloy's `sandboxed` policy forces `temp_file_encryption`, and the
+ * sandbox's frozen extensions cannot load the crypto module that writes an
+ * encrypted temp file, so any query or build that must spill fails here. The
+ * message is this server's own; DuckDB's text can quote a value and is logged.
+ */
+export class QueryResourcesExhaustedError extends ConnectionError {
+   override get kind(): "query_resources_exhausted" {
+      return "query_resources_exhausted";
+   }
+
+   /** True when DuckDB needed to spill and the sandbox could not write the encrypted temp file. */
+   readonly spillRefused: boolean;
+
+   constructor(
+      message: string,
+      options?: { spillRefused?: boolean; cause?: unknown },
+   ) {
+      super(message, { callerSafe: true });
+      this.name = "QueryResourcesExhaustedError";
+      this.spillRefused = options?.spillRefused ?? false;
+      if (options?.cause !== undefined) {
+         (this as { cause?: unknown }).cause = options.cause;
+      }
    }
 }
 
@@ -2858,12 +3047,15 @@ const SESSION_CAP = new RegExp(
 
 /**
  * What a schema read puts in front of the driver's message: Postgres's table
- * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
- * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ * read (`Error fetching schema for <path>: `), a `.sql()` source's read
+ * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
+ * Stripped before the markers are matched at the start, in the order
+ * `isTransientDatabaseMessage` strips them.
  */
 const SCHEMA_READ_PREFIXES = [
    /^Error fetching schema for [^:]*: /,
    /^Invalid SQL, /,
+   /^Error: /,
 ];
 
 /** The driver's own message inside a schema read's error. */
@@ -3023,6 +3215,7 @@ type ConnectionKind =
    | "connection"
    | "connection_failed"
    | "connection_pool_exhausted"
+   | "query_resources_exhausted"
    | "duckdb_instance_unrecoverable"
    | "connection_setup_crashed"
    | "store_unrecoverable"
@@ -3076,6 +3269,7 @@ interface ErrorByKind {
    connection_failed: ConnectionFailedError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
+   query_resources_exhausted: QueryResourcesExhaustedError;
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError;
    store_unrecoverable: StoreUnrecoverableError;
    result_truncated: ResultTruncatedError;
@@ -3198,6 +3392,7 @@ const ERROR_CLASSES: {
    connection_failed: ConnectionFailedError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
+   query_resources_exhausted: QueryResourcesExhaustedError,
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError,
    store_unrecoverable: StoreUnrecoverableError,
    result_truncated: ResultTruncatedError,
@@ -3632,9 +3827,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    conflict: { status: 409, mcp: { advice: "internal" } },
-   // A query-boundary denial is a deliberate 404; `not_found` also drops the
-   // source name this class is careful not to confirm.
-   not_queryable: NOT_FOUND,
+   // A query-boundary denial is a deliberate 404. Its message reads the same
+   // for a hidden name and a missing one, and names only what the caller sent
+   // and what is published, so it is passed through as REST sends it.
+   not_queryable: {
+      status: 404,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the same query is refused the same way.",
+            "Call get_context for this package and use the source names and model_path it returns, verbatim.",
+         ],
+      },
+   },
    off_surface: {
       status: 404,
       mcp: {
@@ -3843,6 +4048,26 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
             "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
+         ],
+      },
+   },
+   // The query is fine and the server is the one short of room, so not a
+   // 400. The memory limit is per instance and a package's queries share it,
+   // so a retry can succeed once the others finish. No Retry-After all the
+   // same: nothing says when, and a query that alone needs more never fits.
+   query_resources_exhausted: {
+      ...CONNECTION,
+      status: 503,
+      reason: "QUERY_RESOURCES_EXHAUSTED",
+      log: {
+         summary: "Query exceeded the database engine's memory",
+         level: "warn",
+      },
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+            "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory.",
          ],
       },
    },
@@ -4087,7 +4312,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    filesystem_access: {
       status: 500,
       message: filesystemAccessMessage,
-      log: { summary: "Filesystem access refused", level: "warn" },
+      log: filesystemAccessLog,
       mcp: { advice: "internal" },
    },
    // No specific answer: a generalized 500, its detail only logged.

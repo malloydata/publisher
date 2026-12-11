@@ -43,7 +43,7 @@ import type {
 } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import { ownModelNoteObjects } from "./annotations";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
 import {
    dashboardDescriptionNotes,
    isMarkdownNote,
@@ -265,14 +265,33 @@ const PUBLISHER_OWNED_TAGS: readonly string[] = [...OWNED_RESULT_TAGS, "theme"];
  */
 const RENDERER_CHILD_TAGS = ["colspan", "break", "subtitle", "borderless"];
 
+/**
+ * The tile tags a linear report reads as well. Both layouts draw a tile's
+ * heading and card the same way, so `# subtitle` and `# borderless` show in
+ * either; `# colspan` and `# break` place a tile in a grid, and a linear
+ * report is one column.
+ */
+const ANY_LAYOUT_TILE_TAGS = ["subtitle", "borderless"];
+
 const UNKNOWN_RENDER_TAG = /^Unknown render tag '([^']+)' on field '([^']*)'/;
+
+/**
+ * The tile layout tag (`colspan`, `break`, …) the renderer called unknown on a
+ * result's top level, or undefined when the message is anything else.
+ */
+function tileLayoutTagOnRoot(message: string | undefined): string | undefined {
+   const match = UNKNOWN_RENDER_TAG.exec(message ?? "");
+   if (!match) return undefined;
+   const [, tag, field] = match;
+   const root = tag.split(".")[0];
+   return RENDERER_CHILD_TAGS.includes(root) && field === "root"
+      ? root
+      : undefined;
+}
 
 /** The renderer calling a tile layout tag (`# colspan`, `# break`, …) unknown on a result's top level. */
 function isTileLayoutTagOnRoot(message: string | undefined): boolean {
-   const match = UNKNOWN_RENDER_TAG.exec(message ?? "");
-   if (!match) return false;
-   const [, tag, field] = match;
-   return RENDERER_CHILD_TAGS.includes(tag.split(".")[0]) && field === "root";
+   return tileLayoutTagOnRoot(message) !== undefined;
 }
 
 /**
@@ -293,29 +312,38 @@ export function tileTarget(
 
 /**
  * Drop the renderer's "unknown tag" finding for a tile layout tag on a view or
- * query a grid report names as a tile, and keep it everywhere else.
+ * query a report reads it from, and keep it everywhere else.
  *
- * A grid report reads `# colspan`, `# break`, `# subtitle` and `# borderless`
- * off the view each tile names ({@link ReportTileLayout}), with or without a
- * `dashboard { columns=N }` (without one the report lint says the tile is
- * clamped to the viewer's default). The renderer validates the view on its own
- * and calls the tag unknown, so without this the load reports a tag the grid
- * reads. A view no grid report names keeps the finding, including one in a
- * report file and a tile of a linear report, which is one column.
+ * A report reads `# colspan`, `# break`, `# subtitle` and `# borderless` off
+ * the view each tile names ({@link ReportTileLayout}). The renderer validates
+ * the view on its own and calls the tag unknown, so without this the load
+ * reports a tag the report reads. Which reports read which tag:
  *
- * `isGridTile` says whether a finding's subject is defined where a grid tile
- * is (`Model.definitionIdentity` over {@link tileTarget}), so a view a report
+ * - `# subtitle` and `# borderless`: a tile of any report.
+ * - `# colspan` and `# break`: a tile of a grid report, with or without a
+ *   `dashboard { columns=N }` (without one the report lint says the tile is
+ *   clamped to the viewer's default). A tile of a linear report keeps the
+ *   finding, because a linear report is one column.
+ *
+ * A view no report names keeps every finding, including one in a report file.
+ *
+ * `tileLayout` says which layout of report names a finding's subject as a tile
+ * (`Model.definitionIdentity` over {@link tileTarget}), so a view a report
  * imports from another file counts, and so does a copy of it inherited by an
- * extending source.
+ * extending source: `grid` when any grid report does, `linear` when only
+ * linear reports do, and undefined when none does.
  */
 export function dropGridTileLayoutFindings<T extends { message?: string }>(
    warnings: T[],
-   isGridTile: (warning: T) => boolean,
+   tileLayout: (warning: T) => ReportLayout | undefined,
 ): T[] {
-   return warnings.filter(
-      (warning) =>
-         !(isTileLayoutTagOnRoot(warning.message) && isGridTile(warning)),
-   );
+   return warnings.filter((warning) => {
+      const tag = tileLayoutTagOnRoot(warning.message);
+      if (tag === undefined) return true;
+      const layout = tileLayout(warning);
+      if (layout === "grid") return false;
+      return !(layout === "linear" && ANY_LAYOUT_TILE_TAGS.includes(tag));
+   });
 }
 
 /**
@@ -1874,11 +1902,10 @@ export async function compileTileGivens(
             ? target
             : (target as { as?: string; name?: string } | undefined)?.as ||
               (target as { name?: string } | undefined)?.name;
-      const gateReads = new Set<string>();
-      for (const expr of sourceName ? (gatesOf(sourceName) ?? []) : []) {
-         for (const name of referencedGivenNames(expr)) gateReads.add(name);
-      }
-      compiled.set(key, { reads, gateReads: Array.from(gateReads) });
+      const gateReads = gateGivens(
+         sourceName ? (gatesOf(sourceName) ?? []) : [],
+      );
+      compiled.set(key, { reads, gateReads });
    }
    return compiled;
 }

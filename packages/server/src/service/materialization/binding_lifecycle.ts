@@ -80,7 +80,7 @@ import {
    persistStoredColumnsOf,
 } from "./serve/bind";
 import type { ContractVerdict } from "./serve/serve_verdict";
-import { tablePathParts } from "../quoting";
+import { TablePath } from "../quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
@@ -121,7 +121,7 @@ export function toTableNameManifest(
 /** A bound table's path as a person reads it: its parts, unquoted. */
 function tableNameOf(name: string | undefined): { tableName?: string } {
    if (!name) return {};
-   return { tableName: (tablePathParts(name, "") ?? [name]).join(".") };
+   return { tableName: (TablePath.parts(name, "") ?? [name]).join(".") };
 }
 
 /** Tries to read a table a bind left unread, before polls alone retry it. */

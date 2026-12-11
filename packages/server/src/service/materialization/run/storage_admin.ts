@@ -27,7 +27,7 @@ import {
    storageDestinationFile,
    storageDestinationRoot,
 } from "../../connection_config";
-import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import { quoteIdentifier, TablePath } from "../../quoting";
 import { refuseUnderSimulation } from "../../simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
@@ -57,7 +57,7 @@ export function dropStorageTableSql(
    schema?: string,
 ): string {
    // Must name the table the way the build CREATEd it (see the CTAS sites).
-   return `DROP TABLE IF EXISTS ${quoteManifestTablePath(
+   return `DROP TABLE IF EXISTS ${TablePath.renderManifest(
       storageTablePath(destinationName, physicalTableName, schema),
       STORAGE_DIALECT,
    )}`;

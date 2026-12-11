@@ -50,6 +50,7 @@
         "annotationFields": {
           "name": "ov_by_region"
         },
+        "authorName": "ov -> by_region",
         "columns": [
           {
             "name": "region",

@@ -34,6 +34,7 @@ import {
    messageWithFilesystemCause,
    PackageNotFoundError,
    PublisherConfigError,
+   withFilesystemPath,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -3175,10 +3176,15 @@ export class EnvironmentStore
       );
       await fs.promises.mkdir(absoluteEnvironmentPath, { recursive: true });
       if (environment.readme) {
-         await fs.promises.writeFile(
-            safeJoinUnderRoot(absoluteEnvironmentPath, "README.md"),
-            environment.readme,
+         const readmePath = safeJoinUnderRoot(
+            absoluteEnvironmentPath,
+            "README.md",
          );
+         try {
+            await fs.promises.writeFile(readmePath, environment.readme);
+         } catch (error) {
+            throw withFilesystemPath(error, readmePath);
+         }
       }
       return absoluteEnvironmentPath;
    }

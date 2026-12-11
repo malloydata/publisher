@@ -17,7 +17,7 @@ import { quoteIdentifier } from "../quoting";
 import { snowflakeSettingName } from "../extracts/snowflake_table_path";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    assertSafeSqlIdentifier,
    groupColumnRowsIntoTables,
@@ -50,6 +50,9 @@ export const SNOWFLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForSnowflake,
       tables: listTablesForSnowflake,
+      // A schema without its database is listed under the connection's.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    attached: Object.freeze({
       attach: attachSnowflake,
@@ -450,11 +453,11 @@ async function listSnowflakeSchemasInDatabase(
    schema: string | null | undefined,
 ): Promise<SnowflakeSchemaRow[]> {
    const filters = [
-      `CATALOG_NAME = '${sqlLiteral(catalogStoredName(database), connection.type)}'`,
+      `CATALOG_NAME = ${sqlLiteralForType(catalogStoredName(database), connection.type)}`,
    ];
    if (schema) {
       filters.push(
-         `SCHEMA_NAME = '${sqlLiteral(catalogStoredName(schema), connection.type)}'`,
+         `SCHEMA_NAME = ${sqlLiteralForType(catalogStoredName(schema), connection.type)}`,
       );
    }
    // Identifier position, so validated rather than escaped. The name is
@@ -636,7 +639,7 @@ async function listTablesForSnowflake(
          const qualifiedSchema = `${databaseName}.${schemaOnly}`;
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM ${databaseName}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '${sqlLiteral(schemaOnly, connection.type)}' ${sqlInFilter("TABLE_NAME", tableNames, connection.type)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+            `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM ${databaseName}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ${sqlLiteralForType(schemaOnly, connection.type)} ${sqlInFilter("TABLE_NAME", tableNames, connection.type)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(

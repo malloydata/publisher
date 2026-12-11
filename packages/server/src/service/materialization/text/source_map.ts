@@ -21,7 +21,7 @@
  * Pure: it reads the compiled IR it is handed and nothing else.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../governance/ir/sql_embeds";
 import {

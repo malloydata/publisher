@@ -1,0 +1,54 @@
+<!doctype html>
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Intro to Publisher: FeederWatch</title>
+  <link rel="stylesheet" href="./board.css">
+</head>
+<body>
+  <header class="bar">
+    <span class="brand">Intro to Publisher</span>
+    <nav class="steps" aria-label="Tour steps"><ol id="steps"></ol></nav>
+  </header>
+  <section class="brief" aria-label="What the agent just said">
+    <p id="why" class="why">The agent shows Publisher's pages here as the tour goes. Keep this open beside Claude Code.</p>
+    <ul id="summary" class="summary" hidden></ul>
+    <p id="do" class="do" hidden></p>
+  </section>
+  <div class="tabs-row">
+    <nav class="tabs" aria-label="Board pages" id="tabs">
+      <button type="button" data-page="frame">This step's page</button>
+      <button type="button" data-page="how-it-works">How it works</button>
+      <button type="button" data-page="query">Malloy and SQL</button>
+      <button type="button" data-page="trace" hidden>How an agent answers</button>
+      <button type="button" data-page="overview">All steps</button>
+    </nav>
+    <div class="caption-actions" id="frame-actions">
+      <button type="button" id="back-to-step" hidden>Back<span class="wide"> to this step's page</span></button>
+      <a id="open-tab" target="_blank" rel="noopener" hidden>Open<span class="wide"> in new tab</span></a>
+    </div>
+  </div>
+  <div id="banner" class="banner" role="alert" hidden>
+    <div class="banner-line">
+      <strong id="banner-title"></strong>
+      <span class="banner-hint">Ask the agent to fix it. This clears when a save has no errors.</span>
+      <button type="button" id="banner-toggle" aria-expanded="false" aria-controls="banner-detail">Details</button>
+    </div>
+    <pre id="banner-detail" hidden></pre>
+  </div>
+  <p id="offsite" class="offsite" hidden></p>
+  <main class="pages">
+    <iframe id="frame" title="The page the agent is showing" hidden></iframe>
+    <section id="page-how-it-works" class="page" aria-label="How it works" hidden></section>
+    <section id="page-query" class="page" aria-label="Malloy and SQL" hidden></section>
+    <section id="page-trace" class="page" aria-label="How an agent answers" hidden></section>
+    <section id="page-overview" class="page" aria-label="All steps" hidden></section>
+  </main>
+  <script type="module" src="./board.js"></script>
+</body>
+</html>

@@ -15,7 +15,7 @@ import {
    metadataCatalogRef,
 } from "../../dialects/ducklake_catalog";
 import { POSTGRES } from "../../dialects/postgres";
-import { quoteIdentifier } from "../../quoting";
+import { duckdbLiteral, quoteIdentifier } from "../../quoting";
 
 /** Runs a statement on the session, its rows back. */
 export type CatalogRows = (sql: string) => Promise<Record<string, unknown>[]>;
@@ -39,11 +39,6 @@ export interface MetadataReader {
  */
 export function postgresLiteral(value: string): string {
    return `E'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
-}
-
-/** A DuckDB string literal, where a backslash is never an escape. */
-function duckdbLiteral(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /** The kind of database DuckLake catalog `catalog` keeps its metadata in. */

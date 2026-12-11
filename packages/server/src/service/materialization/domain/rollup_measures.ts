@@ -127,6 +127,12 @@ export interface RollupPlan {
     * `<pkg>__<file>__<base>_by_<grain>`.
     */
    prefix?: string;
+   /**
+    * This grain's own `#(rollup) name=` exactly as its author wrote it
+    * (`analytics.orders_by_day`); undefined when it writes none. Reported on
+    * the build plan entry (`authorTableName`), never read to name the table.
+    */
+   authorTableName?: string;
    /** The one grain, canonically sorted. */
    grainDimensions: string[];
    /** The measures served here, sorted by name. */

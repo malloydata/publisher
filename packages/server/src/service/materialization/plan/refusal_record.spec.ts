@@ -243,7 +243,11 @@ describe("persistRefusalWarnings", () => {
          {},
          {},
          {},
-         { [view]: { sourceName: "orders", viewName: "by_x" } },
+         {
+            persistedViews: {
+               [view]: { sourceName: "orders", viewName: "by_x" },
+            },
+         },
       ).map((w) => [w.subject, w.code]);
       expect(subjects).toEqual([
          ["orders -> by_x", "persist-view-not-built"],

@@ -69,6 +69,14 @@ whether their tables are bound, and the newest build. A persisted source whose
 table is not bound computes live, so a "before" number taken then is a number
 for the wrong thing. The replay warns about it.
 
+THE MODEL'S STATE is read first, from `GET /api/v0/status` `loadErrors[]`,
+and kept in run.json (`materialization.modelStatus`). An entry for the package
+with `stale: true` means it answers from the model it compiled before its last
+reload failed, not the files on disk, while every other route reads serving.
+The replay refuses such a package with the server's message and the fix,
+unless `--allow-stale`. A status it cannot read is recorded (`read: false`),
+not refused.
+
 SIMULATED MATERIALIZATION. On a server started with `--materialize-simulate`
 (and `--watch-env`), a query routed to a table is answered live, since the
 table is never built: its path report says `mode: simulated` and
@@ -108,6 +116,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import domains  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
 import slices  # noqa: E402
@@ -143,6 +152,13 @@ def source_of(query: str | None) -> str | None:
     return name
 
 
+def line_qid(r: dict[str, Any], default_model: str | None) -> str:
+    """A workload line's query id: its `qid`, else a hash of its query,
+    givens and model (workload)."""
+    key = json.dumps([r["query"], r.get("givens"), r.get("modelPath") or default_model], sort_keys=True)
+    return r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
 def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, Any]]:
     """The queries of a workload file: what people actually ran, from a host's logs.
 
@@ -170,8 +186,7 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
             raise SystemExit(f"Invalid {path}:{n}: expected an object with a `query` string. "
                              f'Fix: {{"query": "run: orders -> by_month"}}')
         model = r.get("modelPath") or default_model
-        key = json.dumps([r["query"], r.get("givens"), model], sort_keys=True)
-        qid = r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+        qid = line_qid(r, default_model)
         count = r.get("count", 1)
         # A count is runs a day when workload_from_logs.py or build_set.py
         # wrote the file, so a fraction (0.4286, three runs over a week) is valid.
@@ -393,6 +408,51 @@ def answering_version(base: str, environment: str, package: str) -> dict[str, An
         return {"version": publisher_rest.server_version(hosts[0]), "of": "host", "local": local}
     # Several hosts: no one release ran every query.
     return {"version": None, "of": "host", "local": local}
+
+
+def model_status(base: str, environment: str, package: str) -> dict[str, Any]:
+    """Whether the server serves the package's current model, from
+    `GET /api/v0/status` `loadErrors[]`. An entry for the package with
+    `stale: true` means it IS answering, but from the model it compiled before
+    its last reload failed (or, with `transient: true`, before the database
+    refused what would bring it current), not from the files on disk. Its
+    package entry and its package resource both still read serving; this
+    array is the only place that says so (AGENTS.md, "stale").
+
+    `read` False when the status could not be read (an older server, a host
+    that does not serve the route): unknown, never taken for current. Never
+    raises."""
+    try:
+        got = publisher_rest.get_json(base, "api/v0/status")
+    except Exception as e:                                  # noqa: BLE001 - unknown, not fatal
+        return {"read": False, "stale": None, "error": str(e)[:200]}
+    entries = [e for e in (got.get("loadErrors") if isinstance(got, dict) else None) or []
+               if isinstance(e, dict) and e.get("package") == package
+               and e.get("environment") in (None, environment)]
+    stale = [e for e in entries if e.get("stale")]
+    out: dict[str, Any] = {"read": True, "stale": bool(stale)}
+    if stale:
+        e = stale[0]
+        out.update({"message": str(e.get("message") or ""), "transient": bool(e.get("transient")),
+                    "failedAt": e.get("failedAt"), "codes": e.get("codes") or []})
+    return out
+
+
+def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, Any]) -> str:
+    """The refusal for a replay of a stale package: what the server said and the fix."""
+    if st.get("transient"):
+        why = ("the database refused what would bring it current, so it answers from what it served "
+               "before. That is not a model fault: it clears once the database answers. Fix: wait for "
+               "GET /api/v0/status to show no stale entry for it, then replay")
+    else:
+        why = ("its last reload failed, so it answers from the model it compiled before that, not "
+               "the files on disk. Fix: fix the model so it compiles and let the package reload (a "
+               "watched package reloads on save), check GET /api/v0/status shows no stale entry for "
+               "it, then replay")
+    return (f"Refused: {publisher} serves package {package} in {environment} stale: {why}. The server "
+            f"says: {st.get('message') or '(no message)'}"
+            + (f" (failed at {st['failedAt']})" if st.get("failedAt") else "")
+            + ". Times taken now would be the old model's. Pass --allow-stale to time it on purpose.")
 
 
 # --------------------------------------------------------------------------- path
@@ -1008,10 +1068,16 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
             moved: dict[str, list[int]] | None = None,
             expected: set[str] | None = None,
-            touched: set[str] | None = None) -> dict[str, Any]:
+            touched: set[str] | None = None,
+            rewritten: set[str] | None = None) -> dict[str, Any]:
     """Query-by-query comparison of two replays.
 
-    Only a query with the same text and givens in both is compared. Rows first:
+    Only a query with the same text and givens in both is compared, and a
+    query in `rewritten`: one whose caller the candidate rewrote on purpose
+    (an ad hoc query that now calls a stored named query or view by name,
+    improve-latency.md, "Rewriting callers"). Its new text must return the
+    old text's rows, and its time is compared like any other's; it is listed
+    under `rewritten`. Rows first:
     a query whose rows changed, or that ran before and errors now, blocks. So
     does a query the old replay ran and the new one did not (`missing`), unless
     the new replay was narrowed on purpose: `expected` is then the qids it set
@@ -1042,7 +1108,7 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
                            "missing": sorted(q for q in set(A) - set(B) if expected is None or q in expected),
                            "added": sorted(set(B) - set(A)), "rows_unverifiable": [],
-                           "query_changed": [], "unstable": [], "not_timed": [],
+                           "query_changed": [], "rewritten": [], "unstable": [], "not_timed": [],
                            "data_moved": [], "moved_sources": moved, "within_float_tolerance": [], "faster": [],
                            "slower": [],
                            "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
@@ -1050,8 +1116,10 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     for qid in sorted(set(A) & set(B)):
         a, b = A[qid], B[qid]
         if (a.get("query"), a.get("givens")) != (b.get("query"), b.get("givens")):
-            out["query_changed"].append(qid)
-            continue
+            if qid not in (rewritten or set()) or a.get("givens") != b.get("givens"):
+                out["query_changed"].append(qid)
+                continue
+            out["rewritten"].append(qid)
         if a.get("error") and b.get("error"):
             continue
         if b.get("error"):
@@ -1064,7 +1132,9 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             # Only the first rows came back, on one side or both: the same
             # hash over them says nothing about the rest.
             by_table = any((x.get("served_by") or {}).get("kind") not in (None, "live") for x in (a, b))
-            if touched is None or (b.get("source") or a.get("source")) in touched or by_table:
+            # Both sides' sources: a rewritten query can read a new source
+            # where the old text read one the edit touched.
+            if touched is None or touched & {a.get("source"), b.get("source")} or by_table:
                 out["compared"] += 1
                 out["rows_unverifiable"].append(qid)
                 out.setdefault("rows_capped", []).append(qid)
@@ -1177,6 +1247,9 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
                      f"the two replays ({said}): not a changed answer, and not a confirmed one. A stored "
                      f"table holds its source as of its build. To settle, replay the baseline and this "
                      f"model at the same time, right after a refresh: {', '.join(c['data_moved'])}")
+    if c.get("rewritten"):
+        lines.append(f"  compared across a rewrite of the caller (rows must match the old text's): "
+                     f"{', '.join(c['rewritten'])}")
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
     if c.get("not_timed"):
@@ -1359,6 +1432,15 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                          "Fix: pass a new --label or --out.")
     if a.baseline and unlike_baseline(a):
         raise SystemExit(unlike_baseline(a))
+    # Before anything is timed: a stale package answers from an older model,
+    # so its times and rows would be put down to the files on disk.
+    served_model = model_status(a.publisher, a.environment, a.package)
+    if served_model.get("stale"):
+        if not getattr(a, "allow_stale", False):
+            raise SystemExit(stale_refusal(a.publisher, a.environment, a.package, served_model))
+        served_model["allowed"] = True
+        print(f"! {a.package} is served stale (--allow-stale): these times are the old model's. "
+              f"The server says: {served_model.get('message')}", flush=True)
     if a.queries:
         default_model = a.model_path or cfg.set_meta.get("targetModelPath")
         queries = workload(a.queries, default_model)
@@ -1452,7 +1534,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                                                    summary["source_rows"]),
                                         {q["qid"] for q in queries} if (picked or a.only) else None,
                                         {s.strip() for s in a.touched.split(",") if s.strip()}
-                                        if a.touched is not None else None)}
+                                        if a.touched is not None else None,
+                                        {s.strip() for s in (a.rewritten or "").split(",") if s.strip()})}
         before = base_summary.get("build")
         summary["compare"]["build_before"] = before
         try:
@@ -1493,7 +1576,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # `publisherVersionOf` says which server it is.
         "publisherVersion": answered["version"], "publisherVersionOf": answered["of"],
         "localPublisherVersion": answered["local"], "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
-        "latencyBand": a.band, "materialization": mat,
+        # What GET /api/v0/status said of the package before anything was
+        # timed (model_status): kept with the materialization state, the
+        # other state read before the queries ran.
+        "latencyBand": a.band, "materialization": {**mat, "modelStatus": served_model},
         "materializationMode": summary["materialization_mode"],
         "harnessVersion": ledger.skills_git_sha(),
     }
@@ -1524,7 +1610,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"  source {src:30s} {v['queries']:3d} queries  {v['total_ms']:>10.1f} ms"
               + (f"  {v['slow']} slow" if v["slow"] else ""))
     for name, v in (s.get("by_surface") or {}).items():
-        print(f"  surface {name:29s} {v['queries']:3d} queries  {v['runs']:6d} runs  "
+        print(f"  surface {name:29s} {v['queries']:3d} queries  {domains.runs_text(v['runs'], 6)} runs  "
               f"{v['weighted_ms']:>12.1f} ms weighted")
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
@@ -1574,6 +1660,11 @@ def main(argv: list[str] | None = None) -> int:
                          "default row limit cut off blocks the comparison only on one of these "
                          "(or one a table answered); the rest are listed as unverified. "
                          "Default: every cut result blocks")
+    ap.add_argument("--rewritten", default=None, metavar="QIDS",
+                    help="with --baseline: the queries whose text the candidate rewrote on purpose "
+                         "(a caller that now runs a stored named query or view by name), "
+                         "comma-separated. Each is compared with the baseline's rows for its old "
+                         "text, and timed; any other changed text is not compared")
     ap.add_argument("--label", default=None,
                     help="the run's name under <workdir>/runs. Default: <set>-perf-<nn>")
     ap.add_argument("--out", type=pathlib.Path, default=None)
@@ -1602,6 +1693,9 @@ def main(argv: list[str] | None = None) -> int:
                          "rows logged since do not read as a changed answer; the rest are counted")
     ap.add_argument("--time-field", action="append", default=[], metavar="SOURCE=FIELD",
                     help="with --as-of: a log-shaped source and its time field (repeatable)")
+    ap.add_argument("--allow-stale", action="store_true",
+                    help="time the package even when GET /api/v0/status says it is served stale "
+                         "(its last reload failed, so it answers from an older model). Default: refuse")
     ap.add_argument("--cold", action="store_true",
                     help="refine every call with a filter that is always true and new each time, "
                          "so the warehouse's result cache answers none of them")

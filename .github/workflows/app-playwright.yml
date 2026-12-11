@@ -36,6 +36,55 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether the test jobs below can skip their work (.github/actions/test-gate):
+  # a documentation-only change, or, in the merge queue only, a commit whose
+  # content is the queued pull request's head, where these jobs passed in this
+  # workflow's run. The
+  # jobs below still report their required checks as passed. If this job
+  # fails, `skip` is empty and every job runs: the gate fails closed.
+  test_gate:
+    name: Test gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history for the diff, except on a push to main, which always runs everything.
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
+          persist-credentials: false
+      # Records that this run tests the head's own tree: the merge with the base
+      # added nothing. The merge queue reuses a run only when this step
+      # succeeded (scripts/ci/test-gate.mjs), so a head that never had a base
+      # commit, tested together with it, is not reused once that commit is
+      # reverted. These are steps of this job, not of the action, because the
+      # Actions API lists a composite action as one step.
+      - name: Compare the merge with the head
+        id: head
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Tested the head's own tree
+        if: steps.head.outputs.same == 'true'
+        run: echo "This run tests exactly the pull request head's tree."
+      - id: gate
+        uses: ./.github/actions/test-gate
+        with:
+          # The shards. The `Playwright (packages/app)` gate also passes on the
+          # skip path, so it proves nothing for reuse and is not named.
+          checks: |
+            Playwright shard (1/3)
+            Playwright shard (2/3)
+            Playwright shard (3/3)
+
   # The suite in three shards, each on its own runner with its own Publisher
   # (playwright.config.ts starts one through `webServer`), so no state is
   # shared between them; inside a shard it still runs on one worker. The
@@ -48,6 +97,8 @@ jobs:
   # None of these is the required check: the `playwright` gate below is.
   playwright_shard:
     name: "Playwright shard (${{ matrix.shard }}/3)"
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +251,7 @@ jobs:
     name: Playwright (packages/app)
     if: ${{ !cancelled() }}
     needs:
+      - test_gate
       - playwright_shard
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -207,9 +259,15 @@ jobs:
       - name: Require every Playwright shard to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
+          SKIP: ${{ needs.test_gate.outputs.skip }}
+          REASON: ${{ needs.test_gate.outputs.reason }}
         run: |
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+          if [ "$SKIP" = "true" ]; then
+            echo "Skipped by the test gate: $REASON"
+            exit 0
+          fi
+          echo "$NEEDS" | jq -r 'to_entries[] | select(.key != "test_gate") | "\(.key): \(.value.result)"'
+          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.key != "test_gate" and .value.result != "success") | .key] | join(", ")')
           if [ -n "$failed" ]; then
             echo "::error::Playwright shards did not pass: $failed"
             exit 1

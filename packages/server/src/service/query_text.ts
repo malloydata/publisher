@@ -22,7 +22,8 @@
  */
 
 import { ParseUtil } from "@malloydata/malloy-tag";
-import type { LogMessage } from "@malloydata/malloy";
+import { type LogMessage, malloyToQuery } from "@malloydata/malloy";
+import { queryToMalloy } from "@malloydata/malloy-interfaces";
 import {
    isNameCode,
    isSpaceCode,
@@ -69,14 +70,44 @@ export function extractRunTargetSourceName(query?: string): string | undefined {
  * any statement (`source`, `query`, …) as a run target.
  */
 export function extractRunTargetSourceNames(query?: string): string[] {
+   return extractRunTargets(query).map((target) => target.name);
+}
+
+/** A run target, as {@link extractRunTargets} reads it. */
+export interface RunTarget {
+   /** The name the target opens with. */
+   name: string;
+   /**
+    * Whether the name opens a connection call, `name.table(` or `name.sql(`,
+    * so it names a connection rather than a source.
+    */
+   connectionCall: boolean;
+}
+
+/**
+ * {@link extractRunTargetSourceNames}, with whether each target opens a
+ * connection call. The call is read from the tokens right after the name, on
+ * the text with comments and strings blanked, so a comment or a string that
+ * spells `name.table(` elsewhere cannot make a name read as a connection.
+ */
+export function extractRunTargets(query?: string): RunTarget[] {
    if (!query) return [];
    const tokens = tokenize(stripMalloyCommentsAndLiterals(query));
-   const targets: string[] = [];
+   const targets: RunTarget[] = [];
    for (let k = 0; k + 1 < tokens.count; k++) {
       if (!isWord(tokens, k, "run") || !textIs(tokens, k + 1, ":")) continue;
       let j = k + 2;
       while (textIs(tokens, j, "(") && tokens.kind[j] === PUNCT) j++;
-      if (isName(tokens, j)) targets.push(textOf(tokens, j));
+      if (isName(tokens, j)) {
+         targets.push({
+            name: textOf(tokens, j),
+            connectionCall:
+               isPunct(tokens, j + 1, ".") &&
+               (isWord(tokens, j + 2, "table") ||
+                  isWord(tokens, j + 2, "sql")) &&
+               isPunct(tokens, j + 3, "("),
+         });
+      }
    }
    if (targets.length > 0) return targets;
    for (let k = 0; k + 2 < tokens.count; k++) {
@@ -87,7 +118,7 @@ export function extractRunTargetSourceNames(query?: string): string[] {
          tokens.start[k + 2] === tokens.start[k + 1] + 1 &&
          opensLine(tokens, k)
       ) {
-         return [textOf(tokens, k)];
+         return [{ name: textOf(tokens, k), connectionCall: false }];
       }
    }
    return [];
@@ -207,6 +238,19 @@ function namesOutside(
  */
 export function extractRunViewCall(query?: string): RunViewCall | undefined {
    if (!query) return undefined;
+   const plain = plainCall(query);
+   if (plain) {
+      return plain.source === undefined
+         ? undefined
+         : {
+              source: plain.source,
+              view: plain.name,
+              refined: false,
+              laterStages: 0,
+              otherNames: new Set([RUN]),
+           };
+   }
+   // MALLOY-GAP(unfiled): parse-only API (Parse.statements) for refined run forms
    const tokens = tokenize(stripMalloyCommentsAndLiterals(query));
    let start = -1;
    for (let k = 0; k + 1 < tokens.count; k++) {
@@ -297,6 +341,24 @@ export interface RunQueryCall {
  */
 export function extractRunQueryCall(query?: string): RunQueryCall | undefined {
    if (!query) return undefined;
+   const plain = plainCall(query);
+   if (plain) {
+      // `run: s -> v` reads here as a call of `s` with one later stage.
+      return plain.source === undefined
+         ? {
+              query: plain.name,
+              refined: false,
+              laterStages: 0,
+              otherNames: new Set([RUN]),
+           }
+         : {
+              query: plain.source,
+              refined: false,
+              laterStages: 1,
+              otherNames: new Set([RUN, plain.name]),
+           };
+   }
+   // MALLOY-GAP(unfiled): parse-only API (Parse.statements) for refined run forms
    const tokens = tokenize(stripMalloyCommentsAndLiterals(query));
    let start = -1;
    for (let k = 0; k + 1 < tokens.count; k++) {
@@ -347,6 +409,62 @@ export function extractRunQueryCall(query?: string): RunQueryCall | undefined {
       laterStages,
       otherNames: namesOutside(tokens, start, start),
    };
+}
+
+/** The `run` keyword as Malloy prints it. */
+const RUN = "run";
+
+/**
+ * The call a text makes when Malloy's own parser (`malloyToQuery`) reads it as
+ * one plain `run: q` (no `source`) or `run: s -> v` (`name` is the view), or
+ * undefined when it reads anything else. Only a text that is exactly what
+ * `queryToMalloy` prints for that call is taken: no annotation, comment, `;`,
+ * parentheses, other spelling of `run:` or optional quoting. On every such
+ * text the lexer readers below answer the same (query_text_calls.spec.ts
+ * pins it over a corpus); the rest falls through to them.
+ *
+ * A text holding `{`, `(` or `+` is never parsed here: no plain call is
+ * printed with one outside a quoted name, so a refinement, a stage body or
+ * a call with arguments goes straight to the lexer readers, and a quoted
+ * name holding one does too, where they answer the same.
+ */
+export function plainCall(
+   text: string,
+): { source?: string; name: string } | undefined {
+   if (text.includes("{") || text.includes("(") || text.includes("+")) {
+      return undefined;
+   }
+   try {
+      const { query, logs } = malloyToQuery(text);
+      if (
+         !query ||
+         query.annotations !== undefined ||
+         logs?.some((log) => log.severity === "error")
+      ) {
+         return undefined;
+      }
+      const definition = query.definition;
+      const bare = (reference: {
+         path?: string[];
+         parameters?: unknown[];
+      }): boolean =>
+         reference.path === undefined && reference.parameters === undefined;
+      let call: { source?: string; name: string } | undefined;
+      if (definition.kind === "query_reference" && bare(definition)) {
+         call = { name: definition.name };
+      } else if (
+         definition.kind === "arrow" &&
+         definition.source.kind === "source_reference" &&
+         definition.view.kind === "view_reference" &&
+         bare(definition.source) &&
+         bare(definition.view)
+      ) {
+         call = { source: definition.source.name, name: definition.view.name };
+      }
+      return call && queryToMalloy(query) === text ? call : undefined;
+   } catch {
+      return undefined;
+   }
 }
 
 /** A compiled object's location in its file: zero-based lines and UTF-16 columns. */
@@ -852,18 +970,37 @@ export function scanIdentifiers(text: string): Set<string> {
 }
 
 /**
- * Every name the pre-compile lock should decide: the union of a scan of the
- * raw text and of the stripped text. Either view can hide a name the other
- * still shows (a string the stripper blanks, a span the raw scan reads as one
- * name), and a missed locked name is a schema oracle. Over-collection refuses
- * only a caller the lock already refuses on that name.
+ * Every name the pre-compile lock should decide: the names in the code of
+ * `text`, read with {@link stripMalloyCommentsAndLiterals}, so a name in a
+ * comment or a string literal is not one. A name the stripper blanked by
+ * mistake would let a compile error describe a locked source; it cannot
+ * change the rows a query reads, which the compiled gate decides.
  */
 export function collectIdentifierNames(text: string): Set<string> {
-   const names = scanIdentifiers(text);
-   for (const name of scanIdentifiers(stripMalloyCommentsAndLiterals(text))) {
-      names.add(name);
+   return scanIdentifiers(stripMalloyCommentsAndLiterals(text));
+}
+
+/**
+ * The names whose every use in the code of `text` is the head of a dotted
+ * path (`species.name`, `species.*`): never bare, never after a dot, never
+ * alone before one. Comments and string literals are not code, as in
+ * {@link collectIdentifierNames}.
+ */
+export function namesOnlyAsPathHeads(text: string): Set<string> {
+   const heads = new Set<string>();
+   const other = new Set<string>();
+   const tokens = tokenize(stripMalloyCommentsAndLiterals(text));
+   for (let i = 0; i < tokens.count; i++) {
+      if (!isName(tokens, i)) continue;
+      const name = textOf(tokens, i);
+      const head =
+         !textIs(tokens, i - 1, ".") &&
+         textIs(tokens, i + 1, ".") &&
+         (isName(tokens, i + 2) || isPunct(tokens, i + 2, "*"));
+      (head ? heads : other).add(name);
    }
-   return names;
+   for (const name of other) heads.delete(name);
+   return heads;
 }
 
 /**

@@ -41,7 +41,7 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { sqlStringLiteral, tablePathParts } from "../quoting";
+import { doubledQuoteString, TablePath } from "../quoting";
 import { hasUrlScheme } from "../duckdb_lockdown";
 import { catalogIO } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../single_select";
@@ -392,13 +392,16 @@ export async function describeDuckdbColumns(
    const definitionOf = (path: string) => {
       let p = tableSql.get(path);
       if (!p) {
-         const parts = tablePathParts(path, "duckdb", { strict: true });
+         const parts = TablePath.parts(path, "duckdb", { strict: true });
          if (parts === undefined) return Promise.resolve(undefined);
          const where = ["table_name", "schema_name", "database_name"]
             .slice(0, parts.length)
+            // Plain quote-doubled literals, not DuckDB's escaped `E'…'` form:
+            // the bounded reader below also reads the text without escapes,
+            // and would read a backslash-escaped quote as ending the string.
             .map(
                (column, i) =>
-                  `lower(${column}) = lower(${sqlStringLiteral(parts[parts.length - 1 - i])})`,
+                  `lower(${column}) = lower(${doubledQuoteString(parts[parts.length - 1 - i])})`,
             )
             .join(" AND ");
          p = io

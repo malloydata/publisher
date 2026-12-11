@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-us-share-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is count(SUB_ID) { where: SUBNATIONAL1_CODE ~ 'US-%' } / count(SUB_ID) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SUB_ID, st is SUBNATIONAL1_CODE } -> { aggregate: value is avg(pick 1 when substr(st, 1, 2) = 'US' else 0) }",
+ "truthRows": [
+  {
+   "value": 0.832744385026738
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 0.832744385026738
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}
