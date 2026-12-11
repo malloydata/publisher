@@ -110,6 +110,16 @@ there for the primitive, then follow the application you need.
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |
 | [testing-design.md](testing-design.md)                         | _Design proposal, nothing shipped:_ testing a Malloy package at parity with dbt — hermetic fixture tests, `#(test)` queries, field data tests, contracts — and how it lines up with the dbt roadmap and extracts. |
 
+## Design (proposed)
+
+Skeletons, nothing shipped: each records what is decided elsewhere and lists the open decisions.
+
+| Doc | Read it when you want to… |
+| --- | --- |
+| [freshness.md](freshness.md) | See the freshness and scheduling pass: the keys every stored-table annotation carries, what is decided, and what is open. |
+| [build-runner.md](build-runner.md) | See the proposed build runner: a Publisher started for exactly one build, which never serves queries. |
+| [materialization-architecture.md](materialization-architecture.md) | See the runtime contracts every built table shares (plan, instruction, run, manifest, status, serve verdict) and where today's code departs from them. |
+
 ## Full public docs
 
 The complete user guide lives at

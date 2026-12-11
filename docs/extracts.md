@@ -1514,6 +1514,13 @@ which may hold a newer generation. `EXTRACT_REFUSED` belongs to the version itse
 retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (each a 400), which no
 replica answers.
 
+> **Design note: this changes in 0.24.0.** This page describes today's behaviour. Under the
+> [inputs](inputs.md#5-serving-and-refusal) design, expiry becomes a contract break: at
+> `dataAsOf + freshness.max` Publisher removes the generation's binding, and a reader answers
+> `409 SOURCE_REFUSED` with `load-table-expired` until a newer generation lands and passes the
+> check. Every replica computes that instant from the same binding record, so `EXTRACT_EXPIRED`
+> and its retry on another replica are replaced, in 0.24.0.
+
 The message is
 `<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`
 `<phrase>` is `it has no built table here yet`, `it was refused when the package loaded`,
