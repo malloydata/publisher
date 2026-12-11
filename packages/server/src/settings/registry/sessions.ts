@@ -98,7 +98,7 @@ export const sessions = [
       type: boolean(),
       default: true,
       description: "Lower a database's session cap when it refuses a login.",
-      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal), its effective cap drops to the sessions open now less one, at least one, and climbs back by one with each login that succeeds. `false` turns it off.",
+      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal), its effective cap drops to the sessions open now less one, at least one, and climbs back by one with each login that succeeds or each 5 s cool-down that passes. For the 5 s after a refusal no login is tried: a caller only a new login could serve fails at once with `503 CONNECTION_POOL_EXHAUSTED`, `pool.cause` `breaker` and a `Retry-After` of the cool-down left, and one whose connection holds a session that can come free waits for it. `false` turns it off; a refused login then still holds the next one back for 1 s.",
    }),
    setting({
       key: "sessions.queryStatementTimeoutMs",

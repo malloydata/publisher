@@ -19,8 +19,8 @@ describe("a query's statement timeout", () => {
    });
 
    it("is never more than Postgres accepts", () => {
-      expect(statementTimeoutFor(10 * MAX_STATEMENT_TIMEOUT_MS)).toBe(
-         MAX_STATEMENT_TIMEOUT_MS,
-      );
+      // Postgres's own limit, written out: not read from the constant.
+      expect(MAX_STATEMENT_TIMEOUT_MS).toBe(2_147_483_647);
+      expect(statementTimeoutFor(2_200_000_000)).toBe(2_147_483_647);
    });
 });

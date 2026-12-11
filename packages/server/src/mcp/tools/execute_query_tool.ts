@@ -29,7 +29,10 @@ import { buildQueryEnvelope } from "../query_envelope";
 import { compactQueryPath, type QueryProvenance } from "../query_provenance";
 import { bigIntReplacer } from "../../json_utils";
 import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
-import { requestTimeoutMs } from "../../query_request_timeout";
+import {
+   MAX_REQUEST_TIMEOUT_MS,
+   requestTimeoutMs,
+} from "../../query_request_timeout";
 
 /**
  * Malloy's two ways of saying a name is not in the model's namespace: a bare
@@ -98,6 +101,7 @@ const executeQueryShape = {
       .number()
       .int()
       .positive()
+      .max(MAX_REQUEST_TIMEOUT_MS)
       .optional()
       .describe(
          "This query's timeout in milliseconds, in place of the server's default, up to the server's query.maxTimeoutMs; more is refused. Only for a query known to scan a lot; omit it otherwise.",

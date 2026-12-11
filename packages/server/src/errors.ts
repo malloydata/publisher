@@ -1414,6 +1414,28 @@ export class ConnectionFailedError extends ConnectionError {
 }
 
 /**
+ * A caller's own login to its database did not finish within
+ * `sessions.waitMs`: the database is slow or unreachable, not short of
+ * sessions, so it is answered as the database being unreachable
+ * (`CONNECTION_FAILED`), with this server-authored message, rather than as
+ * `CONNECTION_POOL_EXHAUSTED`. The login carries on; its session goes to the
+ * pool if it succeeds.
+ */
+export class SessionLoginTimeoutError extends ConnectionError {
+   override get kind(): "session_login_timeout" {
+      return "session_login_timeout";
+   }
+
+   constructor(connectionName: string, waitMs: number) {
+      super(
+         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (sessions.waitMs)`,
+         { callerSafe: true },
+      );
+      this.name = "SessionLoginTimeoutError";
+   }
+}
+
+/**
  * The database reported more rows than it returned, and no row limit cut
  * them: BigQuery returns one results page of about 10 MB, and the connector
  * reads only that page (malloydata/malloy#3243). A short answer is a wrong
@@ -3339,6 +3361,7 @@ type BadRequestKind =
 type ConnectionKind =
    | "connection"
    | "connection_failed"
+   | "session_login_timeout"
    | "connection_pool_exhausted"
    | "query_resources_exhausted"
    | "duckdb_instance_unrecoverable"
@@ -3393,6 +3416,7 @@ interface ErrorByKind {
    table_not_found: TableNotFoundError;
    connection: ConnectionError;
    connection_failed: ConnectionFailedError;
+   session_login_timeout: SessionLoginTimeoutError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
    query_resources_exhausted: QueryResourcesExhaustedError;
@@ -3518,6 +3542,7 @@ const ERROR_CLASSES: {
    table_not_found: TableNotFoundError,
    connection: ConnectionError,
    connection_failed: ConnectionFailedError,
+   session_login_timeout: SessionLoginTimeoutError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
    query_resources_exhausted: QueryResourcesExhaustedError,
@@ -4127,6 +4152,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Database unreachable",
       },
    },
+   // A login of this server's that outlasted sessions.waitMs: the database is
+   // slow or unreachable, answered as connection_failed is, with the
+   // server's own message, which names no host.
+   session_login_timeout: {
+      status: 502,
+      message: (error) => error.message,
+      reason: "CONNECTION_FAILED",
+      log: { summary: "Database login did not finish in time", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         message: (error, { identifier }) =>
+            `${error.message}, so the query for ${identifier} never ran: the database is slow to accept a login, or unreachable.`,
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them.",
+            "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query.",
+         ],
+         log: "Database login did not finish in time",
+      },
+   },
    unconfigured_connection: {
       status: 424,
       reason: "CONNECTION_NOT_FOUND",
@@ -4180,7 +4224,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit the message names (PUBLISHER_SESSIONS_PER_DATABASE or the connection's sessionLimit for one database, PUBLISHER_SESSIONS_TOTAL for the server).",
+            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing.",
          ],
       },
    },
@@ -4363,7 +4407,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database, or raise PUBLISHER_SESSIONS_PER_DATABASE when the message says this server opened all the sessions it may.",
+            "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",

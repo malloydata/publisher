@@ -7,6 +7,7 @@ import { requestTimeoutMs } from "./query_request_timeout";
 import { runWithQueryTimeout } from "./query_timeout";
 import { currentSessionScope } from "./service/sessions/scope";
 import { laneSettingsSQL } from "./service/sessions/postgres_sessions";
+import { settings } from "./settings";
 import { installSettings } from "./test_helpers/settings_env";
 
 describe("a query request's own timeoutMs", () => {
@@ -50,6 +51,28 @@ describe("a query request's own timeoutMs", () => {
          expect(requestTimeoutMs(99_000_000)).toBe(99_000_000);
       } finally {
          uncapped.restore();
+      }
+   });
+
+   it("is refused past the longest timer the runtime keeps, with no cap set", () => {
+      const uncapped = installSettings({
+         env: { PUBLISHER_QUERY_MAX_TIMEOUT_MS: "0" },
+      });
+      try {
+         expect(requestTimeoutMs(2_147_483_647)).toBe(2_147_483_647);
+         expect(() => requestTimeoutMs(2_147_483_648)).toThrow(
+            "at most 2147483647",
+         );
+      } finally {
+         uncapped.restore();
+      }
+      const over = installSettings({
+         env: { PUBLISHER_QUERY_MAX_TIMEOUT_MS: "2147483648" },
+      });
+      try {
+         expect(() => settings.get("query.maxTimeoutMs")).toThrow();
+      } finally {
+         over.restore();
       }
    });
 

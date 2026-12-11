@@ -14,6 +14,8 @@ import { Client } from "pg";
 import { installSettings } from "../../test_helpers/settings_env";
 import { EnvironmentPooledPostgresConnection } from "../connection";
 import { federateSourceForPassthrough } from "../dialects";
+import { POSTGRES } from "../dialects/postgres";
+import { releaseAttachReservations } from "./duckdb_attach";
 import { runInternalSQL, runInternalStatement } from "../duckdb_lockdown";
 import {
    createIsolatedBuildSession,
@@ -86,7 +88,7 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
    async function build(
       name: string,
       gate: () => Promise<void>,
-   ): Promise<{ copied: number; own: number }> {
+   ): Promise<{ copied: number; own: number; pool: string }> {
       const own = new EnvironmentPooledPostgresConnection({
          name: `own_${name}`,
          connectionString: at,
@@ -129,9 +131,18 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
                      "SELECT count(*)::INTEGER AS n FROM copied",
                   ),
                )[0].n as number;
+               // DuckDB's own pool for the attach, as it reports it: the
+               // physical bound the reservation stands for.
+               const [settings] = rowsOf(
+                  await runInternalSQL(
+                     session,
+                     `FROM postgres_configure_pool(catalog_name = '${federated.handle}')`,
+                  ),
+               );
                return {
                   copied,
                   own: (counted.rows[0] as { n: number }).n,
+                  pool: `${String(settings.max_connections)}/${String(settings.acquire_mode)}`,
                };
             } finally {
                await close?.();
@@ -162,14 +173,29 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          }
          await both;
       };
-      const results = await within(
-         120_000,
-         Promise.all([build("first", gate), build("second", gate)]),
+      // A build that fails, or a watchdog that fires, lets the other past
+      // the gate, and both settle before the database is dropped.
+      const runs = [build("first", gate), build("second", gate)].map((run) =>
+         run.catch((error: unknown) => {
+            release();
+            throw error;
+         }),
       );
+      let results: { copied: number; own: number; pool: string }[];
+      try {
+         results = await within(120_000, Promise.all(runs));
+      } finally {
+         release();
+         await Promise.allSettled(runs);
+      }
       // Both attaches held their reservation together: 1 session each.
       expect(heldAtOnce).toBe(2);
       for (const result of results) {
-         expect(result).toEqual({ copied: 2 * ROWS, own: ROWS });
+         expect(result).toEqual({
+            copied: 2 * ROWS,
+            own: ROWS,
+            pool: "1/wait",
+         });
       }
    });
 
@@ -178,10 +204,61 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          120_000,
          build("alone", async () => undefined),
       );
-      expect(result).toEqual({ copied: 2 * ROWS, own: ROWS });
+      expect(result).toEqual({ copied: 2 * ROWS, own: ROWS, pool: "1/wait" });
       // Everything given back.
       for (const g of sessionBroker().gauges()) {
          expect(g.inUse.build).toBe(0);
+      }
+   });
+
+   it("keeps an attach's session counted until a failed cap's catalog is detached", async () => {
+      const inUseQuery = () =>
+         Math.max(
+            0,
+            ...sessionBroker()
+               .gauges()
+               .map((g) => g.inUse.query),
+         );
+      for (const detachFails of [false, true]) {
+         const { session, dispose } = createIsolatedBuildSession(
+            `capfail_${detachFails}`,
+         );
+         // The cap statement fails after the ATTACH; the DETACH too, or not.
+         const run = session.runSQL.bind(session);
+         (session as { runSQL: typeof run }).runSQL = ((
+            sql: string,
+            ...rest: unknown[]
+         ) => {
+            if (sql.includes("postgres_configure_pool")) {
+               return Promise.reject(new Error("cap refused"));
+            }
+            if (detachFails && sql.startsWith("DETACH")) {
+               return Promise.reject(new Error("detach refused"));
+            }
+            return (run as (...a: unknown[]) => ReturnType<typeof run>)(
+               sql,
+               ...rest,
+            );
+         }) as typeof run;
+         try {
+            const before = inUseQuery();
+            const err = await POSTGRES.attached!.attach(
+               session as never,
+               {
+                  name: "capfail",
+                  type: "postgres",
+                  postgresConnection: { connectionString: at },
+               } as never,
+            ).catch((e: Error) => e);
+            expect((err as Error).message).toBe("cap refused");
+            // Detached: given back. Still attached: still counted, until its
+            // connection closes.
+            expect(inUseQuery()).toBe(detachFails ? before + 1 : before);
+            releaseAttachReservations(session);
+            expect(inUseQuery()).toBe(before);
+         } finally {
+            await dispose();
+         }
       }
    });
 });

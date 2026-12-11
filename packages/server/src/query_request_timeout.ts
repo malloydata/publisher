@@ -6,18 +6,28 @@
 import { BadRequestError } from "./errors";
 import { settings } from "./settings";
 
+/** The longest timer the runtime keeps (2^31 − 1 ms): a longer one fires at once. */
+export const MAX_REQUEST_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * The `timeoutMs` a query request asks for, or undefined when it asks for
  * none (`query.timeoutMs` then applies). Refused with a 400 naming the cap
  * when it is not a whole number of milliseconds of at least 1, or when it
- * is over `query.maxTimeoutMs` (0 there sets no cap).
+ * is over `query.maxTimeoutMs` (0 there sets no cap), or over the longest
+ * timer the runtime keeps.
  */
 export function requestTimeoutMs(raw: unknown): number | undefined {
    if (raw === undefined || raw === null) return undefined;
    const max = settings.get("query.maxTimeoutMs");
-   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
+   const most = max > 0 ? max : MAX_REQUEST_TIMEOUT_MS;
+   if (
+      typeof raw !== "number" ||
+      !Number.isInteger(raw) ||
+      raw < 1 ||
+      (max === 0 && raw > MAX_REQUEST_TIMEOUT_MS)
+   ) {
       throw new BadRequestError(
-         `timeoutMs must be a whole number of milliseconds, at least 1${max > 0 ? `, and at most ${max} (query.maxTimeoutMs)` : ""}; got ${JSON.stringify(raw)}.`,
+         `timeoutMs must be a whole number of milliseconds, at least 1, and at most ${most}${max > 0 ? " (query.maxTimeoutMs)" : ""}; got ${JSON.stringify(raw)}.`,
       );
    }
    if (max > 0 && raw > max) {

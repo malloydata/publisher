@@ -23,7 +23,10 @@
  * (`postgres_sessions.ts` for Postgres).
  */
 
-import { ConnectionPoolExhaustedError } from "../../errors";
+import {
+   ConnectionPoolExhaustedError,
+   SessionLoginTimeoutError,
+} from "../../errors";
 import { logger } from "../../logger";
 import {
    capForLongLivedAttaches,
@@ -224,6 +227,10 @@ interface Waiter<S> {
    /** Its scope's own statement timeout (a request's), if any. */
    statementTimeoutMs?: number;
    enqueuedAt: number;
+   /** Whether its own login is running now: a deadline then answers it as the database's slowness, not a full pool. */
+   loggingIn?: boolean;
+   /** Whether its wait went into the wait histogram: once per caller. */
+   waitRecorded?: boolean;
    blockedOn: ExhaustionCause;
    /** Whether the caller was answered already. */
    done: () => boolean;
@@ -279,6 +286,8 @@ interface Database<S> {
    loginsHeldUntil?: number;
    /** Wakes the waiters the cool-down held, as it ends, whatever the breaker does meanwhile. */
    loginsHeldTimer?: ReturnType<typeof setTimeout>;
+   /** Whether the hold is the breaker's cool-down, whose callers with nothing to wait for fail at once. */
+   loginsHeldFailFast?: boolean;
 }
 
 interface Member<S> extends BrokerMember<S> {
@@ -338,6 +347,11 @@ export interface BrokerTimings {
     * session try: the cool-down of docs/database-sessions.md §5.
     */
    breakerCooldownMs: number;
+   /**
+    * With the breaker off, how long a refused login still holds the next
+    * one back, so a database that refuses is not asked again in a loop.
+    */
+   refusedLoginBackoffMs: number;
 }
 
 const DEFAULT_TIMINGS: BrokerTimings = {
@@ -345,6 +359,7 @@ const DEFAULT_TIMINGS: BrokerTimings = {
    loginMs: 35_000,
    roundTripMs: 10_000,
    breakerCooldownMs: 5_000,
+   refusedLoginBackoffMs: 1_000,
 };
 
 /** Whether a nested lease throws (dev and specs) rather than only logging (production). */
@@ -537,6 +552,16 @@ export class SessionBroker {
    }
 
    /**
+    * Forget `connectionName`'s refused long-lived attaches: the connection
+    * is gone, so /status no longer reports them.
+    */
+   forgetRefusedAttaches(connectionName: string): void {
+      for (const db of this.databases.values()) {
+         db.refusedAttaches.delete(connectionName);
+      }
+   }
+
+   /**
     * The cap of the database `databaseKey` names: the lowest of
     * `sessions.perDatabase` and its connections' `sessionLimit`, as it would
     * be now, whether or not anything holds a session there yet.
@@ -662,7 +687,11 @@ export class SessionBroker {
          }
          if (reservation && member.spec.longLivedAttach) {
             // Only the query sessions above the floor: never waited for.
-            const attaches = db.longLived + k;
+            // Attaches still queued count, so two at once cannot both fit.
+            const queued = db.queues.query
+               .filter((w) => w.reservation && w.member.spec.longLivedAttach)
+               .reduce((sum, w) => sum + w.k, 0);
+            const attaches = db.longLived + queued + k;
             const cap = this.attachCap(db);
             if (attaches > longLivedAttachesAllowed(cap)) {
                db.refusedAttaches.set(member.connectionName, attaches);
@@ -732,10 +761,18 @@ export class SessionBroker {
          // The caller is answered at its deadline even while a login or a
          // reset is under way for it: the session that comes of it then goes
          // back to the pool, and its slot stays taken until it does.
+         // A waiter that leaves the queue may have been what held the ones
+         // behind it, so they are tried again.
          wait.timer = setTimeout(() => {
             waiter.settle({
-               error: this.exhausted(waiter, waiter.blockedOn),
+               error: waiter.loggingIn
+                  ? new SessionLoginTimeoutError(
+                       member.connectionName,
+                       limits.waitMs,
+                    )
+                  : this.exhausted(waiter, waiter.blockedOn),
             });
+            this.pump(db);
          }, limits.waitMs);
          (wait.timer as { unref?: () => void }).unref?.();
          if (signal) {
@@ -743,6 +780,7 @@ export class SessionBroker {
                waiter.settle({
                   error: abortError(signal),
                });
+               this.pump(db);
             };
             signal.addEventListener("abort", onAbort, { once: true });
          }
@@ -775,7 +813,7 @@ export class SessionBroker {
       const waitedMs = options.immediate
          ? 0
          : Math.round(this.now() - waiter.enqueuedAt);
-      recordSessionWait(db.label, waiter.lane, waitedMs);
+      this.recordWait(waiter, waitedMs);
       recordSessionExhausted(db.label, waiter.lane, cause);
       const detail = {
          connection: waiter.member.connectionName,
@@ -808,7 +846,18 @@ export class SessionBroker {
             if (outcome === "served") continue; // it left the queue
             waiter.blockedOn = outcome;
             // The lane is full for every waiter in it: the rest wait too.
-            if (outcome !== "total" && outcome !== "login_rate") break;
+            // Not when the waiter is held by its own build's reservation,
+            // full with that build's statements: the waiters behind it are
+            // other builds, or other statements of this one.
+            const ownGrantFull =
+               waiter.grant !== undefined && outcome === "lane";
+            if (
+               outcome !== "total" &&
+               outcome !== "login_rate" &&
+               !ownGrantFull
+            ) {
+               break;
+            }
             i++;
          }
       }
@@ -824,7 +873,16 @@ export class SessionBroker {
          // whatever its lane's ceiling; a real session, so still under the
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
-      } else if (!laneAdmits(lane, k, cap, db.inUse)) {
+      } else if (
+         !laneAdmits(
+            lane,
+            k,
+            cap,
+            db.inUse,
+            db.longLived,
+            waiter.reservation && waiter.member.spec.longLivedAttach === true,
+         )
+      ) {
          if (
             !waiter.reservation &&
             this.loginsHeld(db) &&
@@ -841,6 +899,17 @@ export class SessionBroker {
       const limits = this.limits();
       if (waiter.reservation) {
          // Sessions the attach opens itself: room for k under the caps.
+         // Checked before any idle session is closed, so one that cannot
+         // make room closes nothing a statement could have reused.
+         const idleHere = this.idleCount(db);
+         const idleAll = [...this.databases.values()].reduce(
+            (sum, d) => sum + this.idleCount(d as Database<unknown>),
+            0,
+         );
+         if (db.open + db.opening + k - idleHere > cap) return "cap";
+         if (this.totalOpen + this.totalOpening + k - idleAll > limits.total) {
+            return "total";
+         }
          while (db.open + db.opening + k > cap) {
             if (!this.evictIdle(db)) return "cap";
          }
@@ -882,8 +951,10 @@ export class SessionBroker {
          resetting.claimedBy = waiter;
          return "served";
       }
-      // A refused login holds the next one back for the cool-down.
+      // A refused login holds the next one back: for the breaker's
+      // cool-down, or with the breaker off for a short back-off.
       if (this.loginsHeld(db)) {
+         if (!db.loginsHeldFailFast) return "cap";
          return this.failFastDuringCooldown(waiter) ? "served" : "breaker";
       }
       // Room for a login: under the caps, or by closing an idle session,
@@ -923,13 +994,14 @@ export class SessionBroker {
     * ends: a login that succeeds meanwhile can close the breaker and its
     * timer, and a waiter held only by the cool-down must still try again.
     */
-   private holdLogins<S>(db: Database<S>): void {
-      db.loginsHeldUntil = this.now() + this.timings.breakerCooldownMs;
+   private holdLogins<S>(db: Database<S>, ms: number, failFast: boolean): void {
+      db.loginsHeldUntil = this.now() + ms;
+      db.loginsHeldFailFast = failFast;
       clearTimeout(db.loginsHeldTimer);
       db.loginsHeldTimer = setTimeout(() => {
          db.loginsHeldTimer = undefined;
          this.pump(db);
-      }, this.timings.breakerCooldownMs);
+      }, ms);
       (db.loginsHeldTimer as { unref?: () => void }).unref?.();
    }
 
@@ -945,12 +1017,14 @@ export class SessionBroker {
     * During the cool-down, a caller that only a new login could serve, its
     * group holding no session that could come free, is told at once
     * (CONNECTION_POOL_EXHAUSTED, cause breaker, Retry-After the cool-down
-    * left). One whose group holds sessions waits for one to come free.
+    * left). One whose group holds sessions waits for one to come free,
+    * unless its group is behind a transaction-mode pooler: its sessions are
+    * never lent again, so only a login could serve it.
     * True when it was told.
     */
    private failFastDuringCooldown<S>(waiter: Waiter<S>): boolean {
       const db = waiter.db;
-      if (waiter.group.open > 0) return false;
+      if (waiter.group.reuse && waiter.group.open > 0) return false;
       const left = (db.loginsHeldUntil ?? 0) - this.now();
       this.served(waiter);
       waiter.settle({
@@ -984,11 +1058,18 @@ export class SessionBroker {
       waiter.serving = true;
       const at = waiter.db.queues[waiter.lane].indexOf(waiter);
       if (at >= 0) waiter.db.queues[waiter.lane].splice(at, 1);
-      recordSessionWait(
-         waiter.db.label,
-         waiter.lane,
-         this.now() - waiter.enqueuedAt,
-      );
+      this.recordWait(waiter, this.now() - waiter.enqueuedAt);
+   }
+
+   /**
+    * Record how long `waiter` waited, once: a caller served for a login that
+    * is refused, then served again, or told at once after being served,
+    * waited one wait.
+    */
+   private recordWait<S>(waiter: Waiter<S>, waitedMs: number): void {
+      if (waiter.waitRecorded) return;
+      waiter.waitRecorded = true;
+      recordSessionWait(waiter.db.label, waiter.lane, waitedMs);
    }
 
    private takeToken<S>(db: Database<S>): boolean {
@@ -1021,6 +1102,7 @@ export class SessionBroker {
       this.totalOpening++;
       group.open++;
       let session: S;
+      waiter.loggingIn = true;
       try {
          session = await this.bounded(
             group.driver.open(),
@@ -1030,6 +1112,7 @@ export class SessionBroker {
             (late) => group.driver.close(late),
          );
       } catch (err) {
+         waiter.loggingIn = false;
          db.opening--;
          this.totalOpening--;
          group.open--;
@@ -1039,12 +1122,16 @@ export class SessionBroker {
          if (refused) {
             if (this.limits().breaker) {
                this.openBreaker(db);
-               this.holdLogins(db);
+               this.holdLogins(db, this.timings.breakerCooldownMs, true);
                this.armBreakerTimer(db);
+            } else {
+               this.holdLogins(db, this.timings.refusedLoginBackoffMs, false);
             }
-            // The database has no room now: the caller waits, until its
-            // deadline, for a session to come free or a login to succeed,
-            // rather than failing at once and logging in again.
+            // The database has no room now: the caller goes back to the
+            // queue rather than logging in again. During the cool-down it
+            // waits, until its deadline, only for a session of its group to
+            // come free; with none that could, it is told at once
+            // (failFastDuringCooldown).
             waiter.blockedOn = this.limits().breaker ? "breaker" : "cap";
             this.requeue(waiter, err);
          } else {
@@ -1058,6 +1145,7 @@ export class SessionBroker {
       this.totalOpening--;
       db.open++;
       this.totalOpen++;
+      waiter.loggingIn = false;
       recordSessionLogin(db.label, "ok");
       this.raiseBreaker(db);
       const entry: Entry<S> = { session, group, openedAt: this.now() };
@@ -1350,6 +1438,12 @@ export class SessionBroker {
    }
 
    /** Whether `db` holds an idle session that could be closed to make room. */
+   private idleCount<S>(db: Database<S>): number {
+      let n = 0;
+      for (const group of db.groups.values()) n += group.idle.length;
+      return n;
+   }
+
    private idleIn<S>(db: Database<S>): boolean {
       for (const group of db.groups.values()) {
          if (group.idle.length > 0) return true;

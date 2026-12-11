@@ -746,13 +746,18 @@ Publisher keeps one budget of sessions per Postgres **database** (host, port and
 behind an SSH tunnel, the database at the far end), shared by every connection and environment
 that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
-The design is [database-sessions.md](database-sessions.md).
+The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
+
+A connection test always logs in fresh, under its database's cap: it is never lent an idle session
+of a live connection with the same login, so it proves the credentials it was given, and its
+session is closed after the test. A `sessionLimit` on the connection being tested does not lower
+the cap while it runs.
 
 A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
 for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
 a scan wants more), and the build's own statements on that database run under that reservation, so
 a build never waits behind its own attach. As many builds run at once on one database as the build
-lane's ceiling allows: 1 at the default cap of 5, 3 from a cap of 10. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
 reads its catalog again waits on itself), and the admin API's DuckLake table lock (one session per
 write on the admin catalog's database).
@@ -781,7 +786,9 @@ write on the admin catalog's database).
   (at caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
   environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
   connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
-  connections' `sessionLimit`).
+  connections' `sessionLimit`). The packages count only their own environment's attaches: one
+  refused because another environment's attaches hold the room is reported in `/status` and the
+  log only.
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
@@ -791,7 +798,12 @@ write on the admin catalog's database).
   elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
   too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
   cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
-  database). The message always starts `Connection '<name>' has no free database session`.
+  database). The message always starts `Connection '<name>' has no free database session`. A
+  statement whose own login to the database is still running at the deadline is not short of a
+  session: it fails with `502 CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to
+  its database within 10 s (sessions.waitMs)`, as an unreachable database does (a package load
+  stops with `503 DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and
+  its session joins the pool if it succeeds.
 - **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
   `CONNECTION LIMIT` included, or a pooler's refusal), the breaker opens (`sessions.breaker`): the
   cap on statement sessions drops to those open less one, at least one, and no other login is

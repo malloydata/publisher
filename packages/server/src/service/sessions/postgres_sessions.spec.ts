@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import net from "node:net";
 import { Client } from "pg";
 import {
@@ -12,10 +12,19 @@ import {
    retirePostgresGroupKey,
 } from "./postgres_sessions";
 import { NestedSessionLeaseError, SessionBroker } from "./broker";
+import { sessionBroker } from "./instance";
+
+const sessionBrokerStatus = () => sessionBroker().status();
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
 import { laneSettingsSQL } from "./postgres_sessions";
-import { EnvironmentPooledPostgresConnection } from "../connection";
+import {
+   buildEnvironmentMalloyConfig,
+   EnvironmentPooledPostgresConnection,
+   testConnectionConfig,
+} from "../connection";
+import * as metrics from "./metrics";
+import { installSettings } from "../../test_helpers/settings_env";
 
 describe("the database a Postgres connection reaches", () => {
    // The driver fills an omitted port or database from libpq's variables.
@@ -80,6 +89,13 @@ describe("a session group's key", () => {
 });
 
 describe("a build statement's timeout", () => {
+   // The defaults, whatever the shell running the spec sets.
+   let restoreDefaults: (() => void) | undefined;
+   beforeEach(() => {
+      restoreDefaults = installSettings({ env: {} }).restore;
+   });
+   afterEach(() => restoreDefaults?.());
+
    it("is sessions.buildStatementTimeoutMs, 60 min, or the connection's own, higher or lower", () => {
       expect(laneSettingsSQL("build", "b", undefined)).toContain(
          "SET statement_timeout = 3600000",
@@ -116,7 +132,10 @@ describe("a Postgres login", () => {
          const started = Date.now();
          const err = await driver.open().catch((e: Error) => e);
          expect(err).toBeInstanceOf(Error);
+         // It waited for the connect timeout, not an early refusal.
+         expect(Date.now() - started).toBeGreaterThanOrEqual(150);
          expect(Date.now() - started).toBeLessThan(5_000);
+         expect((err as Error).message).toMatch(/timeout/i);
       } finally {
          silent.close();
       }
@@ -126,6 +145,13 @@ describe("a Postgres login", () => {
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
 describe.skipIf(!url)("a brokered Postgres statement", () => {
+   // The default timeouts, whatever the shell running the spec sets.
+   let restoreDefaults: (() => void) | undefined;
+   beforeEach(() => {
+      restoreDefaults = installSettings({ env: {} }).restore;
+   });
+   afterEach(() => restoreDefaults?.());
+
    it("is cancelled on the database when its scope aborts, and its session destroyed", async () => {
       const broker = new SessionBroker(() => ({
          perDatabase: 2,
@@ -152,14 +178,27 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       const pool = new BrokeredPgPool(member);
       const controller = new AbortController();
       const started = Date.now();
+      const marker = `cancel_spec_${process.pid}_${Date.now()}`;
       const sleeping = withSessionScope({ signal: controller.signal }, () =>
-         pool.query("SELECT pg_sleep(30)"),
+         pool.query(`SELECT pg_sleep(30) AS ${marker}`),
       ).catch((err: { code?: string }) => err);
       setTimeout(() => controller.abort(), 300);
       const err = (await sleeping) as { code?: string; message?: string };
       // Cancelled by the server (57014), or the session closed under it.
       expect(Date.now() - started).toBeLessThan(5_000);
       expect(err).toBeInstanceOf(Error);
+      // The statement stopped on the database, not only for the caller.
+      const watcher = new Client({ connectionString: url });
+      await watcher.connect();
+      try {
+         const { rows } = await watcher.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+            [`%${marker}%`],
+         );
+         expect(rows[0].n).toBe(0);
+      } finally {
+         await watcher.end();
+      }
       // A fresh session for the next statement: the cancelled one is gone.
       const next = await pool.query("SELECT 1 AS one");
       expect((next as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
@@ -181,13 +220,16 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       try {
          const client = await connection.schemaReadClient();
          await client.connect();
-         // As Malloy's .sql() schema read does, on the session it was lent.
-         await connection.connectionSetup(client);
-         const { rows } = await client.query(
-            "SELECT current_setting('statement_timeout') AS t",
-         );
-         expect(rows).toEqual([{ t: "30s" }]);
-         await client.end();
+         try {
+            // As Malloy's .sql() schema read does, on the session it was lent.
+            await connection.connectionSetup(client);
+            const { rows } = await client.query(
+               "SELECT current_setting('statement_timeout') AS t",
+            );
+            expect(rows).toEqual([{ t: "30s" }]);
+         } finally {
+            await client.end();
+         }
       } finally {
          await connection.close();
       }
@@ -202,11 +244,15 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       });
       const session = await driver.open();
       const c = session.client;
-      const pid = (await c.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
       const role = `reset_spec_${process.pid}`;
-      await c.query(`DROP ROLE IF EXISTS ${role}`);
-      await c.query(`CREATE ROLE ${role} NOLOGIN`);
       try {
+         const { pid, login } = (
+            await c.query(
+               "SELECT pg_backend_pid() AS pid, current_user AS login",
+            )
+         ).rows[0];
+         await c.query(`DROP ROLE IF EXISTS ${role}`);
+         await c.query(`CREATE ROLE ${role} NOLOGIN`);
          // Everything a caller can leave behind on its session.
          await c.query("SET search_path = nowhere");
          await c.query("CREATE TEMP TABLE left_behind (x int)");
@@ -238,7 +284,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             now() = statement_timestamp() AS no_open_transaction`);
          expect(rows[0]).toEqual({
             pid,
-            who: "postgres",
+            who: login,
             search_path: '"$user", public',
             no_temp: true,
             prepared: 0,
@@ -285,15 +331,68 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             }),
          }),
       );
-      await withSessionScope({}, async () => {
-         const held = await pool.connect();
-         const nested = await pool.query("SELECT 1").catch((e: Error) => e);
-         expect(nested).toBeInstanceOf(NestedSessionLeaseError);
-         held.release();
-         const after = await pool.query("SELECT 1 AS one");
-         expect((after as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
-      });
-      await pool.end();
+      try {
+         await withSessionScope({}, async () => {
+            const held = await pool.connect();
+            try {
+               const nested = await pool
+                  .query("SELECT 1")
+                  .catch((e: Error) => e);
+               expect(nested).toBeInstanceOf(NestedSessionLeaseError);
+            } finally {
+               held.release();
+            }
+            const after = await pool.query("SELECT 1 AS one");
+            expect((after as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
+         });
+      } finally {
+         await pool.end();
+      }
+   });
+
+   it("logs a connection test in fresh, though the live connection holds an idle session", async () => {
+      const parsed = new URL(url!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         databaseName: parsed.pathname.slice(1) || "postgres",
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      const live = buildEnvironmentMalloyConfig(
+         [{ name: "pg_live_probe", type: "postgres", postgresConnection: pg }],
+         "/tmp",
+      );
+      const logins = spyOn(metrics, "recordSessionLogin");
+      try {
+         const connection =
+            (await live.malloyConfig.connections.lookupConnection(
+               "pg_live_probe",
+            )) as unknown as EnvironmentPooledPostgresConnection;
+         await connection.runSQL("SELECT 1");
+         const idleOpen = () =>
+            sessionBrokerStatus().find((d) =>
+               d.connections.includes("pg_live_probe"),
+            )?.open;
+         // The live connection's session sits idle in its pool.
+         expect(idleOpen()).toBe(1);
+         logins.mockClear();
+         const result = await testConnectionConfig({
+            name: "pg_probe_fresh",
+            type: "postgres",
+            postgresConnection: pg,
+         });
+         expect(result.status).toBe("ok");
+         // The test logged in itself, rather than borrow the idle session.
+         expect(
+            logins.mock.calls.filter(([, outcome]) => outcome === "ok"),
+         ).toHaveLength(1);
+         // And its session was closed after: only the live one is open.
+         expect(idleOpen()).toBe(1);
+      } finally {
+         logins.mockRestore();
+         await live.releaseConnections();
+      }
    });
 
    it("cancels a build statement past its timeout on the database, and destroys its session", async () => {

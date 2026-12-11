@@ -10,7 +10,7 @@ the database at the far end), shared by every connection and environment that na
 are reused (`ROLLBACK`, `DISCARD ALL` and the connection's setup between callers) instead of one
 login per statement, logins go through a token bucket of 5 a second per database, and statements
 are admitted by lane (`query`, `metadata`, `build`) so catalog reads cannot take every session from
-queries. See [docs/database-sessions.md](docs/database-sessions.md) and
+queries. See the design in [#2456](https://github.com/malloydata/publisher/pull/2456) and
 [docs/connections.md](docs/connections.md#sizing-the-session-budget).
 
 What changes for an operator:
@@ -22,8 +22,11 @@ What changes for an operator:
 - **A statement waits 10 s for a session, not 30 s**, then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`; the body's new `pool` field says which
   connection and lane, the cap, the sessions in use and waiting, how long it waited and why
-  (`sessions.waitMs`, `sessions.queueMax`). A package load's schema read that waits it out still
-  stops the load with `503 DATABASE_BUSY`.
+  (`sessions.waitMs`, `sessions.queueMax`). A package load's schema read that waits it out stops
+  the load with the same `503 CONNECTION_POOL_EXHAUSTED`; `503 DATABASE_BUSY` stays for the
+  database's own refusals. A statement whose own login is still running at the deadline fails
+  instead with `502 CONNECTION_FAILED` ("did not finish logging in to its database"), as an
+  unreachable database does.
 - **New settings:** `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`,
   `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
   `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`,
@@ -51,7 +54,7 @@ What changes for an operator:
 - **DuckDB's own Postgres attaches are capped** at one session each, a build's or an extract's
   too, with `pg_pool_acquire_mode = 'wait'`, and an attached Postgres database or a build's
   attach counts against its database's cap. As many builds run at once on one database as the
-  build lane's ceiling: 1 at the default cap of 5, 3 from a cap of 10. A connection's attached Postgres database takes a query
+  build lane's ceiling: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8. A connection's attached Postgres database takes a query
   session from those above the query floor only (one attach per database at the default cap of 5);
   one past that room is refused at load and reported as `sessions-cap-too-small`, with the cap that
   would hold it, on the environment's packages, in `/status` and in the log. A DuckLake catalog in

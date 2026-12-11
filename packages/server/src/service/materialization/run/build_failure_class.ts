@@ -527,11 +527,15 @@ export function failedRunManifestOf(
    };
 }
 
-/** Whether retrying a whole run that threw `err` could succeed. */
+/**
+ * Whether retrying a whole run that threw `err` could succeed. The session
+ * broker's refusal is retryable wherever it is in the cause chain, so a
+ * wrapped one is not left unclassified.
+ */
 export function classifyRunFailure(err: unknown): BuildRetryable {
-   return err instanceof BuildRunFailedError
-      ? err.retryable
-      : classifyBuildError(err);
+   if (err instanceof BuildRunFailedError) return err.retryable;
+   if (brokerRefusalFields(err)) return true;
+   return classifyBuildError(err);
 }
 
 /**

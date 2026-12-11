@@ -22,6 +22,7 @@ import {
 import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
+import { errorCodeOf } from "../../error_code";
 import { errMessage } from "../../utils";
 import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
@@ -440,7 +441,7 @@ async function preflightDuckLakeCatalogFormat(
       ).catch((capError: unknown) =>
          logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
             dbName: tempDb,
-            error: errMessage(capError),
+            code: errorCodeOf(capError),
          }),
       );
       if (metadataSchema !== undefined) {
@@ -748,7 +749,7 @@ async function attachDuckLakeWithMode(
       ).catch((capError: unknown) =>
          logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
             dbName,
-            error: errMessage(capError),
+            code: errorCodeOf(capError),
          }),
       );
       // Origin and instance tell apart two attaches logged in one

@@ -110,6 +110,7 @@ import {
 import { secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import { releaseAttachReservations } from "./sessions/duckdb_attach";
+import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
    type BrokeredPgPool,
@@ -1392,6 +1393,8 @@ export interface PostgresSessionOptions {
    pooler?: "none" | "transaction";
    statementTimeoutMs?: number;
    buildStatementTimeoutMs?: number;
+   /** A connection test's: a group of its own, every session a fresh login, closed after use. */
+   probe?: boolean;
 }
 
 /**
@@ -1632,6 +1635,7 @@ function postgresSessionOptions(
          ? { buildStatementTimeoutMs: api.buildStatementTimeoutMs }
          : {}),
       ...(timeout !== undefined ? { statementTimeoutMs: timeout } : {}),
+      ...(metadata.probe ? { probe: true } : {}),
    };
 }
 
@@ -1874,6 +1878,7 @@ export function buildEnvironmentMalloyConfig(
       onDuckDBReopened,
       sessionsPerDestination,
       destinations = [],
+      probe = false,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1891,6 +1896,8 @@ export function buildEnvironmentMalloyConfig(
        * config says of them is never read.
        */
       destinations?: readonly ApiConnection[];
+      /** A connection test's: every session logs in fresh (`probe`). */
+      probe?: boolean;
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
@@ -1902,6 +1909,11 @@ export function buildEnvironmentMalloyConfig(
       environmentPath,
       origin,
    );
+   if (probe) {
+      for (const metadata of assembled.metadata.values()) {
+         metadata.probe = true;
+      }
+   }
    // Orders this build's attachments against other builds' on a shared
    // DuckDB instance (attachDatabasesToDuckDB).
    const generation = ++environmentConfigGenerations;
@@ -1959,9 +1971,12 @@ export function buildEnvironmentMalloyConfig(
    function closeOnce(connection: Connection): Promise<void> {
       let closePromise = closePromises.get(connection);
       if (!closePromise) {
-         closePromise = connection
-            .close()
-            .finally(() => releaseAttachReservations(connection));
+         closePromise = connection.close().finally(() => {
+            releaseAttachReservations(connection);
+            // A removed or replaced connection's refused attaches leave
+            // /status with it; a replacement that is refused again says so.
+            sessionBroker().forgetRefusedAttaches(connection.name);
+         });
          closePromises.set(connection, closePromise);
       }
       return closePromise;
@@ -3290,7 +3305,16 @@ export async function testConnectionConfig(
       // unsaved connection's sessionLimit must not lower the cap for every
       // connection that reaches that database while the test runs.
       const { sessionLimit: _probeLimit, ...probed } = connectionConfig;
-      environmentConfig = buildEnvironmentMalloyConfig([probed], testRoot);
+      // A probe logs in fresh: never lent the live connection's idle session,
+      // so the test proves the credentials it was given.
+      environmentConfig = buildEnvironmentMalloyConfig(
+         [probed],
+         testRoot,
+         false,
+         {
+            probe: true,
+         },
+      );
       const connection =
          await environmentConfig.malloyConfig.connections.lookupConnection(
             connectionConfig.name,

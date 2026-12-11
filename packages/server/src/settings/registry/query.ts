@@ -58,7 +58,8 @@ export const query = [
    }),
    setting({
       key: "query.maxTimeoutMs",
-      type: integer({ min: 0 }),
+      // The longest timer the runtime keeps: a longer one fires at once.
+      type: integer({ min: 0, max: 2_147_483_647 }),
       default: (resolving) => resolving.get("query.timeoutMs") as number,
       description:
          "Longest timeout a query request may ask for, in ms; 0 sets no cap.",
