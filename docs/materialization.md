@@ -1671,7 +1671,11 @@ dimension's note declares is its `indexPolicy` on `…/entities`, and on its ent
 `readsSourceEntityIds` is every planned source whose table the index's queries may be answered
 from: through extends, joins at any depth (declared ones included, whether the query uses them or
 not), query stages and `%{}` embeds (`#@ persist` and `#(materialize)`),
-and every rollup over a source on that reach. It is transitive, so an index over `y` built on `z`
+every rollup over a source on that reach, and every planned extract the index reads, by its address
+(an index on an extract's reader, `credible.table('orders')` or `orders extend { … }`, lists it). An
+extract's address is the same for each of its generations, so a run that builds a new generation
+names it in its manifest's entries and the recipe below re-embeds the index; an extract the plan
+refuses has no table and is not listed. It is transitive, so an index over `y` built on `z`
 lists both. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
 a stale index. They are content addresses, the keys of `BuildManifest.entries` and of a run's
 failures, unlike `BuildNode.dependsOn`, which names sourceIDs.

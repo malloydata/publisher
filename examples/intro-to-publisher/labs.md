@@ -41,7 +41,7 @@ it. It never changes your own work.
 - **Console:** Publisher's own web pages, at http://localhost:4000.
 - **Data app:** a web page in your package that shows charts and tables from the model.
 - **Board:** a page in your browser where the agent shows you the Publisher page that matters
-  for each step.
+  for each step, with a short summary and what to do now.
 - **Skill:** a written guide the agent follows for one kind of task. Each step lists the ones it
   uses.
 - **MCP:** how Claude Code connects to Publisher. Through it the agent gets its Malloy tools.
@@ -121,8 +121,20 @@ Skills: malloy-getting-started.
 
 ### The board
 
-Across the top of the board is a bar of the tour's steps. Below it is the Publisher page the
-agent is showing you, under one line on why it matters. The full explanation is in the chat.
+Across the top of the board is a bar of the tour's steps. Under it, the agent writes up to three
+short lines on what it just told you in the chat, and one line on what to do now. Below that is
+the page it is showing you. The full explanation is in the chat.
+
+Most of the time the page is one of Publisher's own. The board also has four pages of its own,
+which the agent opens when a step uses them, and which you can open from the board yourself:
+
+- **How it works:** the layers behind your app: the raw tables, the model, a query, and the app
+  and reports on top.
+- **Query:** one query in Malloy, the SQL Publisher turned it into, and the answer. You can
+  change the Malloy and press Run.
+- **How an agent answers:** one question, followed from what the agent searched for, to what it
+  found in your model, to the query and the answer.
+- **Overview:** every step on one page, to click back through at the end.
 
 You can click around inside the page. "Back to this step's page" returns to the page the agent
 showed. "Open in new tab" opens what you are looking at in its own tab. The agent also gives
@@ -170,28 +182,46 @@ http://localhost:4000/environments/default/packages/feederwatch-reference/.
 
 ## Step 3: "How was this built?"
 
-**Goal:** you see what is behind the app.
+**Goal:** you see what is behind the app, from the raw data to the charts.
 
-- The board shows the Console's model page. It lists each source your model offers, the other
-  sources it joins to, and each field with its description. In your app, the ⓘ on any chart or
-  table shows how it is made.
-- The agent tells you where it wrote down its assumptions: in each field's description, which
-  the Console shows, and under "Open decisions" in `modeling-notes.md`. Each definition is a
-  choice. Ask the agent to change any you disagree with.
-- The Console shows fields, not code. So the agent shows you the few lines of Malloy that define
-  one source and one measure, from your files, and says what each line does.
-- Ask it anything about how it works.
+The agent walks you through four stops, each on the board. Say "next" to go on.
 
-Skills: malloy-modeling. Look at: the Console's model page, on the board, the
-ⓘ on your app's tiles.
+1. **How it works.** The board's How it works page. The agent walks the layers on your own
+   files: the raw tables, the model that describes them, a query on the model, and the app and
+   reports that run those queries. It starts from the data and goes up, unless you choose to
+   start from the app and go down.
+2. **Malloy beside SQL.** The agent picks one chart or table of your app and opens its query on
+   the board's Query page: the Malloy, the SQL Publisher turned it into, and the answer. It
+   points out the SQL lines the query did not write, because the model supplied them: the joins,
+   the rule about which rows count, the fields computed from other columns. You can change the
+   Malloy and press Run.
+3. **One definition, used everywhere.** The agent shows the measure or dimension behind that
+   chart, and where its assumptions are written down: in each field's description, and under
+   "Open decisions" in `modeling-notes.md`. Every chart, report and agent answer that uses it
+   gets the same definition. The agent offers to change it live, for example to let in counts
+   FeederWatch's reviewers have not checked yet. Say yes, and you watch the number move on every
+   page. The agent changes it back afterwards, unless you ask to keep it.
+4. **Built on top (optional).** The agent adds a few views and a small report to your package
+   and opens it in the Console. Then you can open the report builder, drag or resize a chart and
+   save, and the agent shows you the lines of the file that changed.
+
+Each definition is a choice. Ask the agent to change any you disagree with, at any point.
+
+Skills: malloy-modeling, malloy-queries, malloy-reports. Look at: the board's How it works and
+Query pages, the Console's model page, your report.
 
 ## Step 4: "Ask it things."
 
 **Goal:** plain-language answers from your model.
 
 - For ideas, see `examples/feederwatch/QUESTIONS.md`, or ask your own.
+- For your first question, the agent shows how it found the answer, in the chat and on the
+  board's How an agent answers page: what it searched your model for, what it found (with the
+  field's description, or the value it matched), the query it ran, the SQL, and the answer.
 - The agent answers and states its assumptions. It also says which source and measures the
   query used, and whether Publisher ran it on the raw data or read a table it saved earlier.
+- It answers from your model, never from the raw tables under it, because the raw tables skip
+  the model's rules, such as which counts are kept.
 - When a question needs a measure or a view your model does not have yet, the agent adds it to
   the model and tells you. You see it on the board.
 
@@ -281,8 +311,9 @@ Skills: eval-report, malloy-materialization. Look at: the optimization app.
 
 ## Wrap up
 
-Say "Review it and wrap up." The agent reviews your model and lists what you built, with the
-page to open for each. It leaves the server running so the links work, and tells you how to stop
+Say "Review it and wrap up." The agent reviews your model, opens the board's Overview page,
+where you can click back through every step, and lists what you built, with the page to open for
+each. It leaves the server running so the links work, and tells you how to stop
 it and how to start it again (`npm start` in `examples/intro-to-publisher/work/`). Your package
 stays in `work/` for next time. If you want a copy that can no longer change, ask "Publish
 version 1.0" first (malloy-publish).

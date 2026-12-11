@@ -165,6 +165,8 @@ export async function buildFcjIndex(args: {
       environmentStore: PackageLookup;
       /** The read; indexValueFetcherFor in production, a stand-in in a spec. */
       fetcher: IndexValueFetcher;
+      /** See buildValueIndex's `read.boundData`. */
+      boundData?: (node: CatalogNode) => string;
    };
    /**
     * The build's LLM request budget, shared with the steps that ran before
@@ -269,6 +271,9 @@ export async function buildFcjIndex(args: {
                     environmentName,
                     packageName,
                     fetcher: args.valueRead.fetcher,
+                    ...(args.valueRead.boundData
+                       ? { boundData: args.valueRead.boundData }
+                       : {}),
                  },
               }
             : {}),

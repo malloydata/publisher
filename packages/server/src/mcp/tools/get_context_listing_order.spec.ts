@@ -15,6 +15,7 @@ import { registerGetContextTool } from "./get_context_tool";
 import { compareNamesIgnoringCase } from "../../compare_text";
 import {
    compileJoinFixture,
+   compileModelFiles,
    storeServing,
 } from "../../test_helpers/get_context_join_fixture";
 import { fakeOf } from "../../test_helpers/store_fakes";
@@ -296,5 +297,58 @@ describe("get_context listings are alphabetical, ignoring case", () => {
             c.entities?.map((e) => e.name),
          ]),
       ).toEqual([["orders", ["Amount", "count_all"]]]);
+   });
+});
+
+describe("a deny-all source the package does not export", () => {
+   // The value index reads every source's gate, exported or not, to skip a
+   // joined copy that passes a deny-all source. Discovery still reads only
+   // the exported sources, so this listing is what it was before.
+   const DENY_ALL = `##! experimental { access_modifiers givens }
+given: ROLE :: string
+
+#(authorize) false
+source: species is duckdb.sql("select 1 as sid, 'Pine Siskin' as name") extend {
+  #(index)
+  dimension: species_name is name
+}
+
+source: obs is duckdb.sql("select 1 as sid") extend {
+  dimension: obs_id is sid
+  join_one: species on sid = species.sid
+}
+
+export { obs }
+`;
+
+   it("leaves the package's sources and the joining source's fields as they were", async () => {
+      const { pkg } = await compileModelFiles({ "m.malloy": DENY_ALL });
+      const handler = handlerOver(storeServing(pkg));
+      const listing = await payloadOf(handler, {
+         scopes: [{ environment: "env", package: "pkg" }],
+      });
+      expect(
+         listing.sources.map((c: Card) => c.source_info.resource_id.source),
+      ).toEqual(["obs"]);
+      const fields = await payloadOf(handler, {
+         scopes: [{ environment: "env", package: "pkg", source: "obs" }],
+      });
+      expect(
+         fields.sources.map((c: Card) => [
+            c.source_info.resource_id.source,
+            c.entities?.map((e) => e.name),
+         ]),
+      ).toEqual([
+         [
+            "obs",
+            [
+               "obs_id",
+               "species",
+               "species.name",
+               "species.sid",
+               "species.species_name",
+            ],
+         ],
+      ]);
    });
 });
