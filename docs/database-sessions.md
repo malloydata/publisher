@@ -116,7 +116,8 @@ database name. For an SSH-proxied connection the key is the remote host, port an
 the tunnel, never the local endpoint, so a tunnel and a direct connection to one database share a
 cap. Within it, sessions are grouped by what makes one session unlike another: the role,
 the credentials and the digest of the connection's setup SQL. A session is lent only to a caller
-with the same group. Every group counts against the database's cap.
+with the same group. Every group counts against the database's cap. When the cap is full and
+another group holds idle sessions, the broker closes one of them to make room.
 
 Two caps apply. `sessions.perDatabase` (default 5) is the most sessions this server opens on one
 database. `sessions.total` (default 64) is the most it opens across all databases. A login that
@@ -128,16 +129,27 @@ database, the strictest wins: the database's cap is the lowest `sessionLimit` am
 `sessions.perDatabase` when none sets one. The field is additive to the API.
 
 **Sessions are reused.** A session goes back to the pool after each use, not closed. On return the
-broker runs, in order:
+broker runs, in order, each as its own round trip, since `DISCARD ALL` cannot run inside a
+transaction block:
 
 1. `ROLLBACK`, which ends any transaction a statement left open;
 2. `DISCARD ALL`, which resets `SET` and `SET ROLE`, drops temporary tables and prepared statements,
    and releases advisory locks;
 3. the connection's setup SQL again.
 
-Any error in a statement, or in any reset step, destroys the session instead. This replaces
-`maxUses: 1`, whose only job was to keep one caller's session state from reaching the next. The
-reset does the same job without a login per statement.
+A session is destroyed instead only on a connection error, a cancel, or a failed reset step. An
+ordinary statement error (a bad column, a type error) does not destroy it; the reset cleans up
+after it, as `catalog_io.ts` keeps its held session today. This replaces `maxUses: 1`, whose only
+job was to keep one caller's session state from reaching the next. The reset does the same job
+without a login per statement.
+
+**Lane settings at lend time.** The settings that differ by lane (§6) are applied when a session is
+lent and reset when it comes back, so one group's sessions serve every lane.
+
+**No nesting.** A holder never waits for a second lease. A load that holds a catalog session does
+not take another; if it would need one, it gives back the first before it asks. So two holders can
+never each wait for a session the other has.
+
 
 **The escape hatch.** `sessionReuse=false` on a connection restores one session per statement. It
 exists for a transaction-mode pooler, where `DISCARD ALL` is refused or meaningless
@@ -211,7 +223,9 @@ time. The breaker is on by default; `sessions.breaker` turns it off.
 
 ## 6. Per-session protection
 
-**Decided.** Each session's setup sets limits by lane, re-applied after each reset:
+**Decided.** Each session gets limits by lane, set when it is lent and reset when it comes back
+(§3):
+
 
 - `statement_timeout`, per lane: shorter for metadata, the query timeout for queries, longer for
   builds. A connection's own `statementTimeoutMilliseconds` still applies: when it is lower than
