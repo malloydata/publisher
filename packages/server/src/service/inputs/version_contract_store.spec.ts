@@ -163,8 +163,8 @@ describe("a version's input contract, behind a host", () => {
          hosted,
          JSON.stringify({
             ...forms,
-            machine: {
-               ...forms.machine,
+            schema: {
+               ...forms.schema,
                capturedAt: "2001-01-01T00:00:00.000Z",
             },
          }),

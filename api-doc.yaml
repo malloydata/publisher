@@ -6266,7 +6266,7 @@ components:
       description: >-
         A version's input contract in both forms (docs/inputs.md, §2), as the
         load that captured it returns it and a host keeps it.
-      required: [contractsMalloy, machine]
+      required: [contractsMalloy, schema]
       properties:
         contractsMalloy:
           type: string
@@ -6274,7 +6274,7 @@ components:
             The generated `contracts.malloy`: one `type:` per handle, with a
             comment where the type text loses a number kind or a native type.
             For authors to read and copy; not part of the package.
-        machine:
+        schema:
           type: object
           additionalProperties: true
           description: >-

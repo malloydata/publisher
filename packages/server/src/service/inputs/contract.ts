@@ -487,25 +487,25 @@ export interface PackageLoadInputs {
 export interface ContractForms {
    contractsMalloy: string;
    /** The {@link VersionContract}, opaque to a host. */
-   machine: { [key: string]: unknown };
+   schema: { [key: string]: unknown };
 }
 
 /** `contract` in both forms. */
 export function contractForms(contract: VersionContract): ContractForms {
    return {
       contractsMalloy: contractsMalloyText(contract),
-      machine: { ...contract },
+      schema: { ...contract },
    };
 }
 
 /** The machine form a host's stored {@link ContractForms} holds, or {@link ContractUnreadableError}. */
 export function decodeContractForms(raw: unknown): VersionContract {
-   if (!isRecord(raw) || !("machine" in raw)) {
+   if (!isRecord(raw) || !("schema" in raw)) {
       throw new ContractUnreadableError(
-         "The contract is unreadable: it is not an object with a `machine` form",
+         "The contract is unreadable: it is not an object with a `schema` (the machine form)",
       );
    }
-   return decodeContract(raw.machine);
+   return decodeContract(raw.schema);
 }
 
 /**
