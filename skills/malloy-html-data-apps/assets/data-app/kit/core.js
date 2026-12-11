@@ -187,6 +187,31 @@ export function query(q) {
   return cache.get(key)
 }
 
+/**
+ * The SQL Publisher ran for `q` under the givens now: a string, or null when the answer carried none. Asked only when
+ * a reader opens a query's SQL, and once per query and givens. It is read from the query route's full result (query()
+ * asks for compact rows, which leave the SQL out), so it is the SQL that ran: with the givens, the source's access
+ * filter and the table that answered. Never the compile route, which leaves the access filter out.
+ */
+const sqlCache = new Map()
+export function sqlFor(q) {
+  const givens = givensNow()
+  const key = answerKey(q, givens)
+  if (!sqlCache.has(key)) {
+    const p = new Promise((resolve, reject) => {
+      queue.push(() =>
+        Promise.resolve()
+          .then(() => Publisher.queryFull(config.model, q, givens ? { givens } : {}))
+          .then((full) => resolve(typeof full?.sql === 'string' && full.sql.trim() ? full.sql.trim() : null), reject),
+      )
+      pump()
+    })
+    p.catch(() => sqlCache.delete(key))
+    sqlCache.set(key, p)
+  }
+  return sqlCache.get(key)
+}
+
 /** d3, loaded once beside the first queries rather than ahead of them; nothing draws before it is in. */
 export const d3Ready = window.d3
   ? Promise.resolve()
