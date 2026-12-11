@@ -257,11 +257,16 @@ and an importer changes nothing in it: a test fixture in a test run, then the pa
 (`#(dbt)` for a dbt import), then an environment binding, then the runtime default (the handle read
 as a table path). So a test can bind any imported source to fixture rows, and a dev environment can
 bind a handle that no package provider supplies to a sample, with the generated files unchanged.
-That is a property of the handle, not of the import: a Snowflake, Databricks or Ossie import that
-reads the same table as a dbt import reads a handle the `#(dbt)` provider supplies. A handle a
-package provider supplies cannot also be bound by the environment: the binding fails the load (`load-virtual-source-bound-twice`,
-[inputs §3](inputs.md#the-resolution-order)); its dev data comes from the dbt target the provider
-resolves for that environment instead ([S10](dbt-roadmap.md#code-moves-forward-data-stays-put)).
+That is a property of the handle, not of the import: while a dbt import reads its table in the
+`conn.table()` form, a Snowflake, Databricks or Ossie import of the same table reads the same handle,
+the table path, which the `#(dbt)` provider supplies. Once the dbt source moves to the virtual form,
+its handle is the `unique_id`, and the other import's table-path handle is free to bind again. A
+handle a package provider supplies cannot also be bound by the environment
+([inputs §3](inputs.md#the-resolution-order)): an environment-binding write that collides with an
+existing provider fails its check and is never applied, and a package published after such a
+binding fails its strict load with `load-virtual-source-bound-twice`. Such a handle's dev data
+comes from the dbt target the provider resolves for that environment instead
+([S10](dbt-roadmap.md#code-moves-forward-data-stays-put)).
 
 **Freshness: a dbt run is the package-provider case.** Publisher can run Apache dbt-core itself, in
 a forked child, as a pipeline origin, as it runs a dlt ingest; or it can accept an external run's
