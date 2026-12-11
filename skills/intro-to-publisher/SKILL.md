@@ -218,7 +218,7 @@ starts.
    the person picks the other direction: ask with the question tool, from the data up as the
    recommended option, from the app down as the other.
 2. **Malloy beside SQL.** Pick one tile of the person's app, put its query in `query`, and
-   show `page: "query"`: the Malloy, the SQL Publisher compiled it to, and the answer. Point out
+   show `page: "query"`: the Malloy, the SQL Publisher ran for it, and the answer. Point out
    which SQL lines the model supplied rather than the query (the joins, the filters, the derived
    fields). Say they can edit the Malloy on that page and press Run.
 3. **One definition, used everywhere.** Show the measure or dimension behind that tile (in the
@@ -247,7 +247,7 @@ full address, so the person can tell it from the board.
   - `question`: the person's words; `targets`: the search targets you sent to `get_context`
     (`type`, `text`, and `values` for any `example_values`); `matches`: what came back and you
     used (`kind`, `name`, `source`, and its `doc` or the `value` it matched); `malloy`: the query
-    you ran; `answer`: one line. Bump `trace.rev`. The board compiles the SQL itself.
+    you ran; `answer`: one line. Bump `trace.rev`. The board runs it to show the SQL.
   Later questions answer in the chat only, unless the person asks to see one traced.
 - With each answer, say in one sentence which source and measures the query used, and whether
   Publisher ran it on the raw data or read a table it saved earlier (`execute_query`'s
