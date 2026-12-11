@@ -19,14 +19,11 @@
 
 import fs from "fs";
 import path from "path";
-import type { ModelDef } from "@malloydata/malloy";
 import { BuildTestsFailedError } from "../../errors";
 import { logger } from "../../logger";
 import { BuildCancelledError } from "../materialization/domain/build_cancelled";
-import { authoredNotes } from "../annotation_near_miss";
 import { duckdbStringExpression, quoteIdentifier, sqlString } from "../quoting";
 import { parseSourceID } from "../source_identity";
-import { readTestNotes } from "./test_discovery";
 import type { FieldCheck, TestDeclaration, TestScalar } from "./test_note";
 
 /** One test the gate runs, as the source's build sees it. */
@@ -128,18 +125,20 @@ export function gateTestsFor(
 
 /**
  * The gated tests of every source a package's models declare, by
- * {@link gateKey}. Per-test overrides in `publisher.json` apply: one that
+ * {@link gateKey}, from each model's written tests (its test inventory,
+ * which the package load worker reads as it compiles the model, so this
+ * walks no model). Per-test overrides in `publisher.json` apply: one that
  * lowers a test to `warn` takes it out of the gate. A test with no location
  * (no file to tie it to a source) is not gated.
  */
 export function gateTestsOf(
-   models: Iterable<ModelDef>,
+   models: Iterable<readonly TestDeclaration[]>,
    packagePath: string,
 ): ReadonlyMap<string, readonly GateTest[]> {
    const overrides = readOverrides(packagePath);
    const bySource = new Map<string, GateTest[]>();
-   for (const modelDef of models) {
-      for (const test of readTestNotes(authoredNotes(modelDef)).tests) {
+   for (const written of models) {
+      for (const test of written) {
          const gated = gateTestOf(test, overrides[test.name]);
          if (!gated || !test.at) continue;
          const key = gateKey(test.subject.split(".")[0], test.at.url);

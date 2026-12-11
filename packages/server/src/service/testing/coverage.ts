@@ -13,6 +13,8 @@ import type { TestDeclaration } from "./test_note";
 
 /** What coverage reads of one discovered model. */
 export interface CoverageModel {
+   /** The model's package-relative path: a source's identity is its file and name. */
+   path: string;
    inTestFile: boolean;
    tests: TestDeclaration[];
    querySource: (queryName: string) => string | undefined;
@@ -26,34 +28,96 @@ export interface PackageCoverage {
    queries: { covered: number; total: number; untested: string[] };
 }
 
+/** The model whose file `url` names, by the longest package path it ends with. */
+function modelOfUrl(
+   models: readonly CoverageModel[],
+   url: string | undefined,
+): string | undefined {
+   if (url === undefined) return undefined;
+   let file = url;
+   try {
+      file = decodeURIComponent(new URL(url).pathname);
+   } catch {
+      // Not a URL: match the text as written.
+   }
+   let best: string | undefined;
+   for (const m of models) {
+      if (
+         (file === m.path || file.endsWith(`/${m.path}`)) &&
+         m.path.length > (best?.length ?? -1)
+      ) {
+         best = m.path;
+      }
+   }
+   return best;
+}
+
+/**
+ * Coverage of one package. A source or named query is its model file and
+ * name, so two files that each define `orders` are two sources. A test
+ * covers the definition in the file its note is written in; a name that
+ * file does not export (a test file's query over an imported source) covers
+ * every exported definition of that name, since the import is not known here.
+ */
 export function coverageOf(
    environment: string,
    pkg: string,
    models: readonly CoverageModel[],
 ): PackageCoverage {
-   const sources = new Set<string>();
-   const queries = new Set<string>();
+   const key = (file: string, name: string) => JSON.stringify([file, name]);
+   const sources = new Map<string, { file: string; name: string }>();
+   const queries = new Map<string, { file: string; name: string }>();
    for (const m of models) {
       if (m.inTestFile) continue;
-      for (const s of m.exported.sources) sources.add(s);
-      for (const q of m.exported.queries) queries.add(q);
+      for (const s of m.exported.sources) {
+         sources.set(key(m.path, s), { file: m.path, name: s });
+      }
+      for (const q of m.exported.queries) {
+         queries.set(key(m.path, q), { file: m.path, name: q });
+      }
    }
+   const cover = (
+      all: Map<string, { file: string; name: string }>,
+      covered: Set<string>,
+      file: string,
+      name: string,
+   ) => {
+      const own = key(file, name);
+      if (all.has(own)) {
+         covered.add(own);
+         return;
+      }
+      for (const [k, d] of all) if (d.name === name) covered.add(k);
+   };
    const coveredSources = new Set<string>();
    const coveredQueries = new Set<string>();
    for (const m of models) {
       for (const t of m.tests) {
          if (t.tags.includes("generated")) continue;
+         const file = modelOfUrl(models, t.at?.url) ?? m.path;
          if (t.placement === "query") {
-            coveredQueries.add(t.subject);
+            cover(queries, coveredQueries, file, t.subject);
             const over = m.querySource(t.subject);
-            if (over) coveredSources.add(over);
+            if (over) cover(sources, coveredSources, file, over);
          } else {
-            coveredSources.add(t.subject.split(".")[0]);
+            cover(sources, coveredSources, file, t.subject.split(".")[0]);
          }
       }
    }
-   const part = (all: Set<string>, covered: Set<string>) => {
-      const untested = [...all].filter((n) => !covered.has(n)).sort();
+   const part = (
+      all: Map<string, { file: string; name: string }>,
+      covered: Set<string>,
+   ) => {
+      const names = new Map<string, number>();
+      for (const d of all.values()) {
+         names.set(d.name, (names.get(d.name) ?? 0) + 1);
+      }
+      const untested = [...all]
+         .filter(([k]) => !covered.has(k))
+         .map(([, d]) =>
+            (names.get(d.name) ?? 0) > 1 ? `${d.name} (${d.file})` : d.name,
+         )
+         .sort();
       return {
          covered: all.size - untested.length,
          total: all.size,

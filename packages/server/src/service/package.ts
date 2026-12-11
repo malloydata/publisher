@@ -4,6 +4,7 @@
 import { testResults } from "./testing/results_store";
 import { testWarningMessage } from "./testing/results";
 import { gateTestsOf, type GateTest } from "./testing/build_gate";
+import type { TestDeclaration } from "./testing/test_note";
 import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
@@ -2930,12 +2931,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public buildTestGates(): ReadonlyMap<string, readonly GateTest[]> {
       const memo = this.testGateMemo;
       if (memo?.forModels === this.models) return memo.value;
-      const defs: ModelDef[] = [];
+      const written: (readonly TestDeclaration[])[] = [];
       for (const model of this.models.values()) {
-         const def = model.getModelDef();
-         if (def) defs.push(def);
+         const inventory = model.testInventory();
+         if (inventory) written.push(inventory.written);
       }
-      const value = gateTestsOf(defs, this.packagePath);
+      const value = gateTestsOf(written, this.packagePath);
       this.testGateMemo = { forModels: this.models, value };
       return value;
    }

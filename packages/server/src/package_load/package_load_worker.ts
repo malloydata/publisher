@@ -127,6 +127,7 @@ import { renderTagTargets } from "../service/render_tag_targets";
 import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { authorSqlInventory } from "../service/author_sql_inventory";
 import { physicalTableReads } from "../service/physical_table_reads";
+import { modelTestInventory } from "../service/testing/model_tests";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -1280,6 +1281,7 @@ async function compileMalloyModel(
       annotationFindings: [...modelAnnotationFindings(modelDef)],
       authorSql: authorSqlInventory(modelDef),
       physicalTableReads: physicalTableReads(modelDef),
+      testInventory: modelTestInventory(modelDef),
    };
 }
 
@@ -1565,6 +1567,7 @@ async function compileNotebookModel(
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
       physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
+      testInventory: modelDef ? modelTestInventory(modelDef) : undefined,
    };
 }
 

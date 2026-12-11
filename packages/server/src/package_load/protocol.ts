@@ -38,6 +38,7 @@
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type { PhysicalTableRead } from "../service/physical_table_reads";
+import type { ModelTestInventory } from "../service/testing/model_tests";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -123,8 +124,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * `LoadPackageResult.refused`.
  *
  * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: `SerializedModel.testInventory`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 18;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -383,6 +386,13 @@ export interface SerializedModel {
     * not compile.
     */
    physicalTableReads?: PhysicalTableRead[];
+   /**
+    * The model's tests and what a run reads about them
+    * (`modelTestInventory` in service/testing/model_tests.ts), read here so
+    * a server run and a build gate never walk the IR for them on the main
+    * thread. Absent when the model did not compile.
+    */
+   testInventory?: ModelTestInventory;
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";

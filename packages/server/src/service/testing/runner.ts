@@ -26,7 +26,7 @@
  * written, with its real connections, and runs the `on="data"` tests.
  */
 
-import { Runtime, type ModelDef } from "@malloydata/malloy";
+import { Runtime } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import crypto from "crypto";
 import fs from "fs";
@@ -44,8 +44,7 @@ import {
 } from "../identity";
 import { QuerySlots } from "../../query_concurrency";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
-import { affectsReader } from "./affects";
-import { joinIntegrityTests } from "./join_integrity";
+import { modelTestInventory, type ModelTestInventory } from "./model_tests";
 import { criteriaOf } from "./criteria";
 import {
    contentAddress,
@@ -79,12 +78,8 @@ import { authoredNotes } from "../annotation_near_miss";
 import { modelDefOf } from "../governance/ir/compiled_model";
 import { readTestNotes } from "./test_discovery";
 
-/** The tests a compiled model declares in its own file. */
-function modelTests(modelDef: ModelDef) {
-   return readTestNotes(authoredNotes(modelDef));
-}
 import type { TestDeclaration, TestScalar } from "./test_note";
-import { publisherRouteOf, type AnnotationFinding } from "../annotation_reader";
+import { publisherRouteOf } from "../annotation_reader";
 
 export interface TestRunOptions {
    on: "fixtures" | "data";
@@ -360,24 +355,6 @@ function modelFiles(dir: string): string[] {
    return out.sort();
 }
 
-/** The model's `#(secure)` givens, by name. */
-function secureGivensOf(modelDef: ModelDef): Set<string> {
-   const out = new Set<string>();
-   for (const given of Object.values(modelDef.givens ?? {})) {
-      const a = given.annotations as
-         | { notes?: { text: string }[]; blockNotes?: { text: string }[] }
-         | undefined;
-      const notes = [...(a?.notes ?? []), ...(a?.blockNotes ?? [])];
-      // The route as the registry reads it, never a match in another note's text.
-      if (
-         notes.some((n) => publisherRouteOf(n.text.trimStart()) === "secure")
-      ) {
-         out.add(given.name);
-      }
-   }
-   return out;
-}
-
 /**
  * Each `#(test)` note written above `primary_key:`, which Malloy drops
  * without a word (testing design, open question 14): a key test there would
@@ -427,90 +404,31 @@ export function primaryKeyNoteProblems(
    return out;
 }
 
-/** Whether a named query writes its own `order_by:` (Malloy's default order does not count). */
-function orderedReader(modelDef: ModelDef): (name: string) => boolean {
-   return (name: string) => {
-      const entry = (
-         modelDef.contents as Record<
-            string,
-            {
-               type?: string;
-               pipeline?: { orderBy?: unknown[]; defaultOrderBy?: boolean }[];
-            }
-         >
-      )[name];
-      if (entry?.type !== "query" || !entry.pipeline?.length) return false;
-      const last = entry.pipeline[entry.pipeline.length - 1];
-      return (
-         Array.isArray(last.orderBy) &&
-         last.orderBy.length > 0 &&
-         !last.defaultOrderBy
-      );
-   };
-}
-
+/**
+ * What a run reads of one model, from its test inventory (model_tests.ts):
+ * the package load worker's on a server, read here for a fixture compile.
+ */
 function discovered(
    modelPath: string,
-   modelDef: ModelDef,
-   onFinding?: (finding: AnnotationFinding) => void,
+   inventory: ModelTestInventory,
 ): DiscoveredModel {
-   const { tests: written, findings } = modelTests(modelDef);
    // A model file's own joins get their generated tests; a test file's
    // sources are the tests' own.
-   const tests = isTestPath(modelPath)
-      ? written
-      : [...written, ...joinIntegrityTests(modelDef)];
-   // A model file's findings fail its load, which reports them; a test
-   // file's are the run's (the load skips the file).
-   if (isTestPath(modelPath)) for (const f of findings) onFinding?.(f);
+   const inTestFile = isTestPath(modelPath);
+   const ordered = new Set(inventory.ordered);
+   const affects = new Map(inventory.affects);
+   const querySources = new Map(inventory.querySources);
    return {
       path: modelPath,
-      inTestFile: isTestPath(modelPath),
-      tests,
-      ordered: orderedReader(modelDef),
-      affects: affectsReader(modelDef),
-      secureGivens: secureGivensOf(modelDef),
-      querySource: querySourceReader(modelDef),
-      exported: exportedOf(modelDef),
-   };
-}
-
-/** What a model exports: its sources and its named queries. */
-function exportedOf(modelDef: ModelDef): {
-   sources: string[];
-   queries: string[];
-} {
-   const contents = modelDef.contents as Record<
-      string,
-      { type?: string; fields?: unknown }
-   >;
-   const sources: string[] = [];
-   const queries: string[] = [];
-   for (const name of modelDef.exports ?? []) {
-      const entry = contents[name];
-      if (entry?.type === "query") queries.push(name);
-      else if (Array.isArray(entry?.fields)) sources.push(name);
-   }
-   return { sources, queries };
-}
-
-/** The source a named query runs over, as the model names it. */
-function querySourceReader(
-   modelDef: ModelDef,
-): (queryName: string) => string | undefined {
-   return (name: string) => {
-      const entry = (
-         modelDef.contents as Record<
-            string,
-            {
-               type?: string;
-               structRef?: string | { as?: string; name?: string };
-            }
-         >
-      )[name];
-      if (entry?.type !== "query") return undefined;
-      const ref = entry.structRef;
-      return typeof ref === "string" ? ref : (ref?.as ?? ref?.name);
+      inTestFile,
+      tests: inTestFile
+         ? inventory.written
+         : [...inventory.written, ...inventory.joins],
+      ordered: (name) => ordered.has(name),
+      affects: (subject) => affects.get(subject) ?? [],
+      secureGivens: new Set(inventory.secureGivens),
+      querySource: (name) => querySources.get(name),
+      exported: inventory.exported,
    };
 }
 
@@ -570,24 +488,29 @@ async function discoverOnFixtures(
          }
          try {
             const model = await runtime.loadModel(url).getModel();
-            plan.models.push(
-               discovered(rel, modelDefOf(model), (f) =>
-                  problems.push({
-                     severity: "error",
-                     code: f.code,
-                     message: `${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
-                     environment: plan.environment,
-                     package: plan.name,
-                     file: displayPath(plan, rel),
-                     ...(f.at
-                        ? {
-                             line: f.at.range.start.line + 1,
-                             column: f.at.range.start.character + 1,
-                          }
-                        : {}),
-                  }),
-               ),
-            );
+            const modelDef = modelDefOf(model);
+            // A model file's findings fail its load, which reports them; a
+            // test file's are the run's (the load skips the file).
+            const findings = isTestPath(rel)
+               ? readTestNotes(authoredNotes(modelDef)).findings
+               : [];
+            plan.models.push(discovered(rel, modelTestInventory(modelDef)));
+            for (const f of findings) {
+               problems.push({
+                  severity: "error",
+                  code: f.code,
+                  message: `${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
+                  environment: plan.environment,
+                  package: plan.name,
+                  file: displayPath(plan, rel),
+                  ...(f.at
+                     ? {
+                          line: f.at.range.start.line + 1,
+                          column: f.at.range.start.character + 1,
+                       }
+                     : {}),
+               });
+            }
          } catch (error) {
             const message =
                error instanceof Error ? error.message : String(error);
@@ -1240,10 +1163,12 @@ export async function runPlanned(
          if (!pkg) continue;
          // Every query reads the version discovery read, when it has one.
          plan.versionId ??= pkg.getVersionId();
+         // The package load worker read each model's tests as it compiled
+         // it: nothing here walks a model.
          for (const rel of pkg.getModelPaths()) {
-            const def = pkg.getModel(rel)?.getModelDef();
-            if (!def || !rel.endsWith(".malloy")) continue;
-            plan.models.push(discovered(rel, def));
+            if (!rel.endsWith(".malloy")) continue;
+            const inventory = pkg.getModel(rel)?.testInventory();
+            if (inventory) plan.models.push(discovered(rel, inventory));
          }
          const duplicates = duplicateNames(plan.models);
          for (const model of plan.models) {
