@@ -5414,3 +5414,46 @@ describe("a Postgres connection looked up with no name", () => {
       }
    });
 });
+
+describe("a connection test", () => {
+   it("takes its session under its database's cap, never lowering it with its own sessionLimit", async () => {
+      // Accepts the socket and never answers: the test's login waits on it.
+      const sockets: import("net").Socket[] = [];
+      const silent = (await import("net")).createServer((socket) => {
+         sockets.push(socket);
+      });
+      await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+      const port = (silent.address() as import("net").AddressInfo).port;
+      const pg = { host: "127.0.0.1", port, databaseName: "d", userName: "u" };
+      const live = buildEnvironmentMalloyConfig(
+         [{ name: "pg_live", type: "postgres", postgresConnection: pg }],
+         "/tmp",
+      );
+      try {
+         const connection =
+            (await live.malloyConfig.connections.lookupConnection(
+               "pg_live",
+            )) as unknown as PooledPostgresConnection;
+         await connection.getPool();
+         const capNow = () =>
+            sessionBroker()
+               .status()
+               .find((d) => d.connections.includes("pg_live"))?.cap;
+         const before = capNow();
+         const testing = testConnectionConfig({
+            name: "pg_probe",
+            type: "postgres",
+            postgresConnection: pg,
+            sessionLimit: 1,
+         });
+         await new Promise((r) => setTimeout(r, 300));
+         // The probe is on the database, and the cap is what it was.
+         expect(capNow()).toBe(before);
+         for (const socket of sockets) socket.destroy();
+         expect((await testing).status).toBe("failed");
+      } finally {
+         silent.close();
+         await live.releaseConnections();
+      }
+   });
+});

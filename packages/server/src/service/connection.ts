@@ -3286,10 +3286,11 @@ export async function testConnectionConfig(
       testRoot = await fs.mkdtemp(
          path.join(os.tmpdir(), "publisher-conn-test-"),
       );
-      environmentConfig = buildEnvironmentMalloyConfig(
-         [connectionConfig],
-         testRoot,
-      );
+      // A test takes its session under its database's cap as it is: an
+      // unsaved connection's sessionLimit must not lower the cap for every
+      // connection that reaches that database while the test runs.
+      const { sessionLimit: _probeLimit, ...probed } = connectionConfig;
+      environmentConfig = buildEnvironmentMalloyConfig([probed], testRoot);
       const connection =
          await environmentConfig.malloyConfig.connections.lookupConnection(
             connectionConfig.name,
