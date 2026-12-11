@@ -562,6 +562,51 @@ given: G :: number is 1
       });
    });
 
+   for (const [label, p, q] of [
+      [
+         "keyed p, bare extension: looser, p builds (main refused both)",
+         '#@ persist name="p1"',
+         "#@ persist",
+      ],
+      [
+         "both keyed with one name=: looser, p builds (main refused both)",
+         '#@ persist name="p1"',
+         '#@ persist name="p1"',
+      ],
+   ] as const) {
+      it(label, async () => {
+         expect(await outcome(chain(p, q))).toEqual({
+            sources: [
+               [
+                  "p",
+                  "materialize",
+                  "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+               ],
+            ],
+            refused: [["q", "inherited_where_with_given"]],
+            readTime: [["p", ["given: a = $G"]]],
+         });
+      });
+   }
+
+   it("one bare statement declaring both: stricter, the extension is refused (main planned it at p's address); answers and p's address unchanged", async () => {
+      expect(
+         await outcome(
+            "#@ persist\nsource:\n  p is (raw -> { select: a, b }) extend { where: a = $G }\n  q is p extend { dimension: c is a + 1 }\n",
+         ),
+      ).toEqual({
+         sources: [
+            [
+               "p",
+               "materialize",
+               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
+            ],
+         ],
+         refused: [["q", "inherited_where_with_given"]],
+         readTime: [["p", ["given: a = $G"]]],
+      });
+   });
+
    it("bare: looser, p builds (main refused both), at a lone bare p's address, its where: kept at read", async () => {
       expect(await outcome(chain("#@ persist", "#@ persist"))).toEqual({
          sources: [

@@ -669,17 +669,34 @@ function gateDepsFor(
  */
 async function addFoldSiblings(
    parts: BuildPlanParts,
-   refused: readonly { sourceID?: string }[],
-   args: { runtime?: Runtime; malloyModel: MalloyModel },
+   refused: readonly { sourceID?: string; sourceName?: string }[],
+   args: { runtime?: Runtime; malloyModel: MalloyModel; modelPath: string },
 ): Promise<void> {
    const ids = new Set(
       refused.flatMap((r) => (r.sourceID === undefined ? [] : [r.sourceID])),
    );
    if (ids.size === 0 || !args.runtime) return;
-   const targets = await args.runtime
-      .getBuildTargets(args.malloyModel)
-      .catch(() => undefined);
-   if (!targets) return;
+   let targets: Awaited<ReturnType<Runtime["getBuildTargets"]>>;
+   try {
+      targets = await args.runtime.getBuildTargets(args.malloyModel);
+   } catch (error) {
+      // Not fail-closed: the refused sources are refused either way, and a
+      // sibling that loses its fold only moves address (rebuilt once), never
+      // answers wrong. Said, so a moved address is never silent.
+      reportPlanDiagnostic(
+         "warn",
+         "fold_siblings_unplanned",
+         "The #@ persist sources of a model could not be planned, so refused ones are left out of the name fold; a source sharing a build with one may move address and rebuild once",
+         {
+            modelPath: args.modelPath,
+            sources: refused
+               .flatMap((r) => (r.sourceName ? [r.sourceName] : []))
+               .sort(),
+            code: errorCodeOf(error),
+         },
+      );
+      return;
+   }
    for (const source of plannedSources(targets)) {
       if (!ids.has(source.sourceID)) continue;
       const target = plannedTargetOf(source);

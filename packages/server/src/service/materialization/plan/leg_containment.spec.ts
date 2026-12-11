@@ -141,6 +141,9 @@ describe("runContainedLeg", () => {
             p.builds.push({ order: [] } as never);
             p.accessReads = ["t0", "t1"];
             p.persistedViews["x"] = {} as never;
+            p.persistedQueries["x"] = { queryName: "x" };
+            // A refused source the leg kept in the name fold.
+            p.foldSiblings[`refused@${M}`] = {} as never;
             throw new Error("leg failed");
          },
       );
