@@ -268,6 +268,44 @@ describe("DuckDB instance memory", () => {
       }
    });
 
+   it("starts no read on any instance while an earlier read's native work is still unsettled", async () => {
+      const stuck = listed(await sandboxOf(packageConfig()));
+      const other = listed(await sandboxOf(packageConfig()));
+      const instance = stuck.activeDB.instance as unknown as {
+         connect(): Promise<unknown>;
+      };
+      const connect = instance.connect;
+      let unblock!: () => void;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      let settled!: () => void;
+      const done = new Promise<void>((resolve) => (settled = resolve));
+      instance.connect = async function (this: unknown) {
+         // Native work that does not settle until the spec lets it.
+         await blocked;
+         const fresh = await connect.call(this);
+         setTimeout(settled, 50);
+         return fresh;
+      };
+      try {
+         const late = await readDuckDBMemoryOf([stuck], 50);
+         expect(late?.leftOut).toBe(1);
+
+         const connects = spyOnConnects(other.activeDB);
+         const held = await readDuckDBMemoryOf([other], 10_000);
+         connects.restore();
+         expect(connects.count).toBe(0);
+         expect(held?.read).toBe(0);
+         expect(held?.leftOut).toBe(1);
+      } finally {
+         unblock();
+         await done;
+         instance.connect = connect;
+      }
+
+      const after = await readDuckDBMemoryOf([other], 10_000);
+      expect(after?.read).toBe(1);
+   });
+
    it("never touches an instance that attached a catalog", async () => {
       const warehouse = environmentConnection();
       await warehouse.runSQL("ATTACH ':memory:' AS side");

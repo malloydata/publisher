@@ -23,7 +23,9 @@
  * A read stops starting instances after its budget, and one whose connect
  * finishes past it runs no statement: those count at their last reading, 0
  * before their first. So a first scrape that runs out of budget under-reports
- * until a later one reaches them.
+ * until a later one reaches them. While a read that outlived its budget has
+ * not settled, no later read starts any instance, so native work that never
+ * settles holds one instance open, not one more per scrape.
  */
 
 import { logger } from "../logger";
@@ -81,6 +83,13 @@ let readBudgetMs = READ_BUDGET_MS;
 const lastBytes = new WeakMap<DuckDBActiveInstance, number>();
 /** Instances whose read is still running (one that outlived its budget). */
 const reading = new WeakSet<DuckDBActiveInstance>();
+/**
+ * Reads whose native work has not settled, across every instance. Reads run
+ * one at a time, so one is outstanding past its read only when it outlived
+ * its budget; while one is, no read starts another, so native work that does
+ * not settle holds at most one instance open, not one more per scrape.
+ */
+let outstanding = 0;
 /** Whose pin holds an instance open during a read (duckdb_lockdown.ts records it). */
 const READER = {};
 /** Why a read whose connect outlasted the budget ran no statement. */
@@ -195,7 +204,8 @@ async function bytesOf(
       return previous;
    }
    const remaining = deadline - Date.now();
-   if (remaining <= 0) {
+   // Past the budget, or an earlier read's native work still unsettled.
+   if (remaining <= 0 || outstanding > 0) {
       snapshot.leftOut += 1;
       return previous;
    }
@@ -205,6 +215,7 @@ async function bytesOf(
       return 0;
    }
    reading.add(activeDB);
+   outstanding += 1;
    const read = withFreshDuckDBConnection(activeDB, async (fresh) => {
       // A connect that waited out the budget runs nothing: its answer would
       // be dropped, and the statement would take a native worker for it.
@@ -213,6 +224,7 @@ async function bytesOf(
       return Number(reader.getRows()[0]?.[0] ?? 0);
    }).finally(() => {
       reading.delete(activeDB);
+      outstanding -= 1;
       if (isStrandedDuckDBInstance(activeDB)) {
          // The fresh connection failed to disconnect: closing the instance
          // under it could free what it still uses, so the pin stays and the
