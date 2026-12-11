@@ -124,7 +124,7 @@ describe("lane limits", () => {
       });
       expect(laneLimits(2)).toEqual({
          floor: { query: 0, metadata: 0, build: 0 },
-         ceiling: { query: 2, metadata: 2, build: 2 },
+         ceiling: { query: 2, metadata: 2, build: 1 },
       });
    });
 

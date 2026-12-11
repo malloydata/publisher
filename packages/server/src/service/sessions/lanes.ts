@@ -36,14 +36,16 @@ const BUILD_MAX = 3;
  * `build`'s is the same at most 3, and at least 1: where the floors leave
  * nothing (a cap of 3), its one session comes out of `query`'s share, never
  * `metadata`'s floor ({@link laneAdmits}). At 1 or 2 there are no floors,
- * every ceiling is the cap, and a free session goes by priority instead
- * ({@link LANES}' order).
+ * `query`'s and `metadata`'s ceilings are the cap and `build`'s is 1, and a
+ * free session goes by priority instead ({@link LANES}' order).
  */
 export function laneLimits(cap: number): LaneLimits {
    if (cap < 3) {
+      // No floors; at 2 a build takes at most one, so a query always has
+      // the other.
       return {
          floor: { query: 0, metadata: 0, build: 0 },
-         ceiling: { query: cap, metadata: cap, build: cap },
+         ceiling: { query: cap, metadata: cap, build: 1 },
       };
    }
    const floor: PerLane = {
