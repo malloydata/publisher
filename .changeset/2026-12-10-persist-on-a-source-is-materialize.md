@@ -18,10 +18,11 @@ Unchanged:
 
 **Migration.**
 
-- **Nothing rebuilds on upgrade, and nothing is stricter.** A query-shaped `#@ persist` source stores its query's output, as its table always held it, and is served with its own `extend` run (renames, filters, dimensions) applied at read, as before. Each `#@ persist` source of a chain is built from the warehouse, as its table always was. Its table keeps its content address, so a bound table keeps serving and an incremental source does not seed again. Moving its line to `#(materialize)` rebuilds it once, since `#(materialize)` also stores the `extend` dimensions.
+- **Nothing rebuilds on upgrade.** A query-shaped `#@ persist` source stores its query's output, as its table always held it, and is served with its own `extend` run (renames, filters, dimensions) applied at read, as before. Each `#@ persist` source of a chain is built from the warehouse, as its table always was. Its table keeps its content address, so a bound table keeps serving and an incremental source does not seed again, including when a source sharing its build is refused (a `#@ persist` extension that inherits its given-reading `where:`). A source that had no table before (the looser shapes below) is built for the first time. Moving its line to `#(materialize)` rebuilds it once, since `#(materialize)` also stores the `extend` dimensions.
 - **Looser: a table-shaped `#@ persist` source builds.** That is a filtered pass-through, a table with added fields, or an inline join. It used to fail the load as `persist-not-materializable`, a code now removed.
+- **Looser: a bare `#@ persist` source whose bare `#@ persist` extension inherits its given-reading `where:` builds.** Both were refused; now only the extension is (`inherited_where_with_given`), and the source's `where:` is applied at read.
 - **Looser: a rollup on a gated extension of a stored source is planned** over the base's table, with its gate applied at read. This matches a `#(materialize)` base.
-- **Stricter, as `#(materialize)` always was: two `#@ persist` sources writing one `name=`** on a connection are refused at load (`materialization-table-collision`). Such a package was already refused at publish.
+- **The one stricter case, as `#(materialize)` always was: two `#@ persist` sources writing one `name=`** on a connection are refused at load (`materialization-table-collision`). Such a package was already refused at publish.
 
 **[breaking] Three API values no server sends are removed**, following the 0.23.0 rule that the spec lists only values a server produces:
 

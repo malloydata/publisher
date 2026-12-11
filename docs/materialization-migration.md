@@ -70,6 +70,10 @@ source its own `name=`.
 - **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
   imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table.
+- **A bare `#@ persist` source whose bare `#@ persist` extension inherits its given-reading
+  `where:`**: both were refused; now the source builds, its `where:` applied at read, and only the
+  extension is refused (`inherited_where_with_given`). Keyed, the source kept its table and keeps its
+  address.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 
