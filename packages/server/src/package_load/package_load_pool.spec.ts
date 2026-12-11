@@ -1842,6 +1842,45 @@ source: orders is duckdb.table('shared_t') extend {
       }
    });
 
+   it("answers a job its limit stopped with the timeout, though one of its reads was refused as busy before", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m0.malloy"),
+         `source: s0 is duckdb.table('hang_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "m1.malloy"),
+         `source: s1 is duckdb.table('busy_t')\n`,
+      );
+      const busy =
+         "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 1500,
+      });
+      const realFetch = duckdb.fetchSchemaForTables;
+      let busyAnswered = false;
+      // One read never answers; the other is refused as busy.
+      duckdb.fetchSchemaForTables = async (tables) => {
+         if (Object.values(tables).includes("hang_t")) {
+            return new Promise(() => {});
+         }
+         busyAnswered = true;
+         return {
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.keys(tables).map((key) => [key, busy]),
+            ),
+         };
+      };
+      try {
+         const failure = await load(false).catch((error: unknown) => error);
+         expect(busyAnswered).toBe(true);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         await tearDown();
+      }
+   });
+
    it("stops a job at its load's deadline when that comes before twice the compile budget", async () => {
       fs.writeFileSync(
          path.join(tempDir, "stuck.malloy"),

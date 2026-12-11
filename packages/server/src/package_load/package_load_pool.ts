@@ -998,7 +998,7 @@ export class PackageLoadPool {
       // Before the caller hears of it: a load it retries must not be sent to
       // this worker, which is about to exit and would fail it.
       pw.retiring = true;
-      this.failJob(jobId, error);
+      this.failJob(jobId, error, true);
       void pw.worker.terminate();
       // The exit handler fails any residual jobs and redispatches.
    }
@@ -1319,8 +1319,14 @@ export class PackageLoadPool {
       });
    }
 
-   /** Fail a job out-of-band (timeout, worker exit). */
-   private failJob(jobId: string, error: Error): void {
+   /**
+    * Fail a job out-of-band (timeout, cancel, worker exit). A job stopped
+    * (`stopped`: its limit, its load's deadline, a cancel) answers why it was
+    * stopped, not a refusal one of its reads recorded earlier: the load did
+    * not end because the database was busy. A worker that exited keeps the
+    * refusal, as a job that completes does.
+    */
+   private failJob(jobId: string, error: Error, stopped = false): void {
       const ctx = this.jobs.get(jobId);
       if (!ctx) return;
       this.jobs.delete(jobId);
@@ -1329,7 +1335,7 @@ export class PackageLoadPool {
       // that exited): nothing waits on them now.
       ctx.cancel.abort(error);
       handOnPlanFindings(ctx);
-      ctx.reject(ctx.refusal ?? error);
+      ctx.reject(stopped ? error : (ctx.refusal ?? error));
    }
 
    /**
