@@ -106,7 +106,9 @@ query output, so its build is the source itself and its address does not move. T
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
 refused before 0.24.0): `monthly` would consume rows that bound excludes, so it is built from the
 warehouse. A persisted view,
-named query or rollup over stored sources, joined or in another file, reads their tables. An
+named query or rollup over stored sources, joined or in another file, reads their tables; a rollup
+records as its upstreams only the stored sources its build SQL reads, so a joined source none of
+its fields reads is not one (#2480). An
 extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
