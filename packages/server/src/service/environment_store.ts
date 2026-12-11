@@ -40,6 +40,7 @@ import {
    PackageNotFoundError,
    PublisherConfigError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -259,6 +260,8 @@ export function packageLoadProblems(
             environment: environmentName,
             package: packageName,
             stale: true,
+            // A part's own coded lines, though it is the entry's only part.
+            ...codesField(part.message ?? ""),
             ...part,
          });
          return;
@@ -301,10 +304,16 @@ export function packageLoadProblems(
    for (const t of transient) {
       if (!t.serving) continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      // A recompile that ran out of time is said as such, not as a
+      // database's error.
+      const cause =
+         t.failure.lastErrorObject instanceof PackageLoadTimeoutError
+            ? "its recompile ran out of time on every attempt"
+            : "a transient database error stopped every attempt";
       const message =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+            ? `Version ${t.versionId} could not be rebound from the store: ${cause} for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${cause} for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
       add(t.packageName, {
          message,
          failedAt: t.failure.failedAt,

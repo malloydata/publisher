@@ -66,6 +66,43 @@ describe("a load failure's code", () => {
       expect(entry.message).toContain("upstream_unread");
       // The message keeps the coded line a line of its own, as `codes` is
       // documented to be read from it.
-      expect(codesOfLines(entry.message ?? "")).toEqual(["package-load-timeout"]);
+      expect(codesOfLines(entry.message ?? "")).toEqual([
+         "package-load-timeout",
+      ]);
+   });
+
+   it("reaches an entry whose only part is a store rebind that ran out of time, said as a timeout", async () => {
+      const timeout = new PackageLoadTimeoutError(
+         "pkg",
+         "compiling",
+         "packageLoad.jobTimeoutMs",
+         240_000,
+      );
+      const env = {
+         getFailedPackages: () => new Map<string, string>(),
+         getFailedExtractFindings: () => new Map(),
+         getStaleCompileErrors: () => new Map(),
+         getExhaustedTransientFailures: () => [
+            {
+               work: "rebind",
+               packageName: "pkg",
+               versionId: "1.0.0",
+               serving: true,
+               failure: {
+                  attempts: 4,
+                  firstFailedAt: 0,
+                  lastError: timeout.message,
+                  lastErrorObject: timeout,
+                  failedAt: "2026-12-11T00:00:00.000Z",
+                  exhausted: true,
+               },
+            },
+         ],
+         getKeptUnreadUpstreams: () => [],
+      } as unknown as Parameters<typeof packageLoadProblems>[1];
+      const [entry] = packageLoadProblems("env", env);
+      expect(entry.codes).toEqual(["package-load-timeout"]);
+      expect(entry.message).toContain("ran out of time");
+      expect(entry.message).not.toContain("transient database error");
    });
 });
