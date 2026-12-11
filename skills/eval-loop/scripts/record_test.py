@@ -5948,14 +5948,15 @@ class SetIntegrityTest(Base):
         self.stored("case", "q1", 2, question="an older wording")
         self.stored("golden", "q2", 5, golden={"kind": "scalar", "status": "verified", "value": {"n": 9}})
         self.stored("case", "q3", 7)  # the same content as the set file's
-        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        late = "the test measures a set file behind storage on purpose"
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--stale-set", late)
         self.R("measure")
         mine = lambda t, q: [r for r in self.rows(f"opt_{t}__") if r["qid"] == q and r["workflow_run_id"] != "earlier"]
         self.assertEqual([r["revision"] for r in mine("case", "q1")], ["3"])
         stored_again = [r for r in self.rows("opt_case__") if r["qid"] == "q3"]
         self.assertEqual([r["revision"] for r in stored_again], ["7", "7"])  # stored content keeps its number
         self.R("end")
-        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)  # the run stored the file: current
         self.R("repair", "--qid", "q2", "--hold", "--reason", RepairTest.REASON)
         # The measured set's key went in above the stored 5, and the hold above that.
         got = sorted(mine("golden", "q2"), key=lambda r: int(r["revision"]))
@@ -5998,6 +5999,23 @@ class SetIntegrityTest(Base):
         self.assertIn("1 question(s) name a case or golden row that is not stored", msg)
         self.assertIn(f"{TARGET}/q4: case_sha ", msg)
         self.assertIn("named by answer ", msg)
+
+    def test_begin_refuses_a_set_behind_the_stored_keys_unless_given_a_reason(self):
+        old = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev", "goldenRevision": 1, "golden": old}) + "\n"
+            for q in QIDS))
+        self.stored("golden", "q4", 1, golden=old)
+        self.stored("golden", "q4", 2, golden={**old, "status": "repaired", "value": {"n": 2}})
+        msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("behind the stored rows for 1 question(s): q4 (golden: storage has revision 2, "
+                      "the set file 1)", msg)
+        self.assertIn("pull_set.py --target", msg)
+        self.assertIn("--stale-set", msg)
+        self.assertEqual(self.rows("opt_workflow__"), [])     # no run was opened
+        self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET,
+                                "--stale-set", "measuring the old key on purpose, to compare")[0], 0)
+        self.assertIn("the reason given: measuring the old key on purpose", self.err)
 
 
 if __name__ == "__main__":

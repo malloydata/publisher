@@ -177,6 +177,74 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
     return out
 
 
+# What makes two stored rows of a case or a golden the same row; the rest
+# (when and by which run it was written, its revision, its key) does not.
+ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
+
+
+def same_row(x: dict, y: dict) -> bool:
+    """Two rows of a case or a golden hold the same content (ROW_IDENTITY_SKIP aside)."""
+    norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))  # noqa: E731
+                      for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
+    nx, ny = norm(x), norm(y)
+    return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+
+
+def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]) -> list[dict]:
+    """The questions whose case or golden in the set directory is older than
+    the newest one stored, so a run on it would score against a key a person
+    or a repair has since replaced.
+
+    `stored` maps `case` and `golden` to their stored rows (dicts, as any
+    reader gives them). For each question the newest stored row (`latest`) is
+    compared with the set file's: the same content (the file's caseSha or
+    goldenSha naming it, or the same row) is current. The file is behind
+    when it holds content storage has at an older revision, or a lower
+    revision than the newest. Content storage has never seen, at a revision
+    not below the newest, is a local change not yet stored: not behind. A
+    question stored as selected that the set does not hold at all is behind
+    too (`missing`).
+
+    Returns [{"qid", "table", "why", "file_revision", "stored_revision"}],
+    sorted by qid then table; `why` is `older` or `missing`."""
+    cases = read_cases(set_dir)
+    held = read_jsonl(set_dir / NOT_SELECTED)
+    mine = {t: [r for r in stored.get(t) or [] if str(r.get("target") or "") == target] for t in ("case", "golden")}
+    newest = {t: latest(rs) for t, rs in mine.items()}
+    file_rows: dict[str, dict[str, dict]] = {"case": {}, "golden": {}}
+    for c in cases + held:
+        file_rows["case"].setdefault(c["qid"], case_row(c, target, "", ""))
+    for c in cases:
+        st = (c.get("golden") or {}).get("status") if isinstance(c.get("golden"), dict) else None
+        rec_path = ledger.gold_record(set_dir, c["qid"])
+        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        # A pulled set carries a reviewed key's effective status (`invalid`),
+        # which is never stored: that row is compared by its goldenSha stamp.
+        g = golden_row(c, rec, target, "", "", st if st in GOLDEN_STATUSES else "needs_review")
+        if g:
+            file_rows["golden"][c["qid"]] = g
+    stamps = {"case": {c["qid"]: c.get("caseSha") for c in cases + held},
+              "golden": {c["qid"]: c.get("goldenSha") for c in cases}}
+    out = []
+    for t in ("case", "golden"):
+        for (_, qid), new in newest[t].items():
+            row = file_rows[t].get(qid)
+            if row is None:
+                if t == "case" and (new.get("state") or "selected") == "selected":
+                    out.append({"qid": qid, "table": t, "why": "missing", "file_revision": None,
+                                "stored_revision": revision(new)})
+                continue
+            stamp = stamps[t].get(qid)
+            if (stamp and stamp == new.get("content_sha")) or same_row(row, new):
+                continue
+            older = [s for s in mine[t] if str(s.get("qid") or "") == qid
+                     and ((stamp and s.get("content_sha") == stamp) or same_row(row, s))]
+            if older or revision(row) < revision(new):
+                out.append({"qid": qid, "table": t, "why": "older", "file_revision": revision(row),
+                            "stored_revision": revision(new)})
+    return sorted(out, key=lambda m: (m["qid"], m["table"]))
+
+
 # ---------------------------------------------------------------- rows -> set
 
 def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:

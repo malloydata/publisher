@@ -327,5 +327,30 @@ class DanglingHashesTest(unittest.TestCase):
                                                     "answer": rows["answer"][:1]}), [])
 
 
+class SetBehindTest(unittest.TestCase):
+    def test_older_content_and_a_missing_question_are_behind_and_a_local_change_is_not(self):
+        g = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
+        file_cases = [{"qid": "same", "question": "q", "split": "dev", "golden": g},
+                      {"qid": "old", "question": "q", "split": "dev", "golden": g},
+                      {"qid": "local", "question": "q", "split": "dev", "goldenRevision": 3,
+                       "golden": {**g, "value": {"n": 7}}},
+                      {"qid": "stamped", "question": "q", "split": "dev", "goldenSha": "s9",
+                       "golden": {**g, "status": "invalid"}}]
+        at = "2026-12-01T00:00:00+00:00"
+        row = lambda c, rev, **over: {**set_store.golden_row({**c, "goldenRevision": rev}, None, "t", "w", at),  # noqa: E731
+                                      **over}
+        stored = {"golden": [row(file_cases[0], 4),              # the same content, renumbered: current
+                             row(file_cases[1], 1), row({**file_cases[1], "golden": {**g, "value": {"n": 2}}}, 2),
+                             row(file_cases[2], 2, value_json="{}"),   # the file's revision 3 is newer
+                             row(file_cases[0], 5, qid="stamped", content_sha="s9")],
+                  "case": [set_store.case_row({"qid": "gone", "question": "q", "split": "dev"}, "t", "w", at)]}
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in file_cases))
+            got = set_store.set_behind(d, "t", stored)
+        self.assertEqual([(m["qid"], m["table"], m["why"], m["file_revision"], m["stored_revision"]) for m in got],
+                         [("gone", "case", "missing", None, 1), ("old", "golden", "older", 1, 2)])
+
+
 if __name__ == "__main__":
     unittest.main()

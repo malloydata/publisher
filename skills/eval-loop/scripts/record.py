@@ -7,12 +7,14 @@ into <out> and prints one JSON line per CSV, to load into storage.
 
   R begin --task T --target X [--origin local|hosted] [--base-version V]
           [--request "..."] [--agents-version V] [--caveat "..."] [--new]
-          [--skip-set-audit "<why>"]
+          [--skip-set-audit "<why>"] [--stale-set "<why>"]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one).
                     A new quality run audits the set first (set_audit.py)
                     and refuses on a gap, unless --skip-set-audit gives a
-                    reason, which is stored.
+                    reason, which is stored. It also refuses a set behind
+                    the newest stored keys (pull it again), unless
+                    --stale-set gives a reason.
                     Every begin prints a key-audit mark last: the audit
                     reads the transcript of the agent that got it back
   R caveat --text "..."
@@ -1915,6 +1917,8 @@ def begin(a) -> int:
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
     audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
+    if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+        set_behind_check(a)
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind")}
@@ -1981,6 +1985,41 @@ def run_set_audit(a) -> dict | None:
             "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
             "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
             "retrieval_configured": mode, "retrieval_previous": previous}
+
+
+def set_behind_check(a) -> None:
+    """Refuse a new quality run on a set directory that is behind the newest
+    stored case or golden rows (set_store.set_behind): it would score
+    against a key a person or a repair has since replaced. The conductor
+    may go on with `--stale-set "<why>"`. It reads what R can read (its out
+    folder and a local store); other storage is not read here, and it says so."""
+    import set_store
+    try:
+        cases = set_store.read_cases(a.set_dir)
+    except OSError:
+        return
+    if not cases:
+        return
+    target = a.target or set_target(a.set_dir)
+    if local_rows_dir(a) is None:
+        print("# set check: storage is not a local folder, so the set was compared with this out folder's "
+              "rows only", file=sys.stderr)
+    late = set_store.set_behind(a.set_dir, target, {t: stored_rows(a, t) for t in ("case", "golden")})
+    if not late:
+        return
+    said = [f"{m['qid']} ({m['table']}: " + ("stored as selected, not in the set" if m["why"] == "missing" else
+            f"storage has revision {m['stored_revision']}, the set file {m['file_revision']}") + ")"
+            for m in late]
+    why = " ".join((getattr(a, "stale_set", "") or "").split())
+    if why:
+        print(f"# set check: going on with a set behind storage for {', '.join(m['qid'] for m in late)}; "
+              f"the reason given: {why}", file=sys.stderr)
+        return
+    raise Refused(f"the set at {a.set_dir} is behind the stored rows for {len(late)} question(s): "
+                  f"{'; '.join(said)}. A run on it scores against keys storage has replaced.",
+                  f"pull the set again (python3 pull_set.py --target {target} --out {a.set_dir} --csv <the "
+                  f"stored rows> or --publisher <url> --environment <env>), or run anyway with "
+                  f"R begin ... --stale-set \"<why this run uses the older set>\"")
 
 
 def local_rows_dir(a) -> pathlib.Path | None:
@@ -6119,9 +6158,9 @@ def cmd_set_rows(a) -> int:
     return 0
 
 
-# What makes two stored rows of a case or a golden the same row; the rest
-# (when and by which run it was written, its revision, its key) does not.
-ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
+# What makes two stored rows of a case or a golden the same row, and the
+# comparison itself: set_store defines both, for R begin's set check too.
+from set_store import ROW_IDENTITY_SKIP, same_row  # noqa: E402
 
 
 def stored_rows(a, table: str) -> list[dict]:
@@ -6137,14 +6176,6 @@ def stored_rows(a, table: str) -> list[dict]:
     except Refused:
         pass
     return pull_set.from_csv([d for d in dirs if d.is_dir()], tables={table: None}).get(table, [])
-
-
-def same_row(x: dict, y: dict) -> bool:
-    """Two rows of a case or a golden hold the same content (ROW_IDENTITY_SKIP aside)."""
-    norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))  # noqa: E731
-                      for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
-    nx, ny = norm(x), norm(y)
-    return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
 
 
 def of_question(stored: list[dict], target: str, qid: str) -> list[dict]:
@@ -7545,6 +7576,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--new", action="store_true", help="always a new workflow run")
     b.add_argument("--skip-set-audit", default="", metavar="WHY",
                    help="run a quality run although the set audit found gaps; the reason is stored")
+    b.add_argument("--stale-set", default="", metavar="WHY",
+                   help="run a quality run on a set behind the newest stored keys; the reason is printed")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)
