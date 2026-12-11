@@ -84,6 +84,17 @@ describe("CodeViewToggle on a file", () => {
       expect(where()).toBe("/env/pkg/sales/base.malloy?source=orders");
    });
 
+   it("offers Model / Code on a report whose route would open another file", () => {
+      // `report.malloy.malloy`'s route is `report.malloy`, which opens that
+      // file's Model view, not the report, so there is no Report to offer.
+      reportListing = {
+         reports: [{ path: "report.malloy.malloy" }],
+         settled: true,
+      };
+      renderAt("/env/pkg/report.malloy.malloy?view=code");
+      expect(buttons()).toEqual(["Model", "Code"]);
+   });
+
    it("waits for the report listing before offering either", () => {
       reportListing = { reports: [], settled: false };
       renderAt("/env/pkg/sales/q3.malloy?view=code");
