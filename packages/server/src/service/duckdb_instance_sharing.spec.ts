@@ -766,6 +766,33 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
       }
    });
 
+   it("a connection joining the instance a refused setupSQL locked opens on it", async () => {
+      const env = await Environment.create("testEnv", envPath, [
+         duck("BEGIN TRANSACTION"),
+      ]);
+      try {
+         const refused = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         await expect(refused.runSQL("SELECT 1")).rejects.toThrow(
+            /leaves a transaction open/,
+         );
+         await env.update({
+            name: "testEnv",
+            connections: [duck("SELECT 1")],
+         } as never);
+         const joiner = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         expect(instanceOf(joiner)).toBe(instanceOf(refused));
+         expect((await joiner.runSQL("SELECT 2 AS v")).rows).toEqual([
+            { v: 2 },
+         ]);
+      } finally {
+         await env.closeAllConnections();
+      }
+   });
+
    it("refuses a setupSQL that leaves a transaction open on a connection's own instance", async () => {
       const connection = open({
          databasePath: path.join(dir, "open-txn.duckdb"),

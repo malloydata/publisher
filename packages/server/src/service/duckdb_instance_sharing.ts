@@ -600,9 +600,11 @@ export function installDuckDBInstanceSharing(): void {
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
       await runAsOperatorSetup(async () => {
          await setupOnce.call(this);
+         // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
+         if (this.normalized.lockConfiguration === true)
+            markInstanceLocked(this);
          await refuseOpenSetupTransaction(this);
       });
-      if (this.normalized.lockConfiguration === true) markInstanceLocked(this);
    };
 
    // A confined connection's allowlist also takes its root's cwd-anchored

@@ -19,7 +19,9 @@
  * which Publisher reaches when `@malloydata/db-duckdb` moves to it.
  */
 
+import { errorCodeOf } from "../error_code";
 import { ConnectionError } from "../errors";
+import { logger } from "../logger";
 
 /** Asks whether a transaction is open: a BEGIN inside one fails, and with none open the pair leaves none. */
 export const TRANSACTION_PROBE = "BEGIN; ROLLBACK";
@@ -44,7 +46,16 @@ export async function refuseSetupLeftTransactionOpen(
    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!ALREADY_IN_TRANSACTION.test(message)) throw error;
-      await run("ROLLBACK").catch(() => undefined);
+      await run("ROLLBACK").catch((rollbackError: unknown) => {
+         // The refusal below still stands; a failed ROLLBACK leaves no transaction open.
+         logger.warn(
+            "Could not roll back the transaction a setupSQL left open",
+            {
+               connectionName,
+               code: errorCodeOf(rollbackError),
+            },
+         );
+      });
       throw new ConnectionError(
          `The setupSQL of DuckDB connection "${connectionName}" leaves a transaction open. End every transaction it begins with COMMIT or ROLLBACK.`,
          { callerSafe: true },
