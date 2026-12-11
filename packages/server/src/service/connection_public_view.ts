@@ -193,6 +193,7 @@ const PUBLIC_CONNECTION: PublicShape = {
    configEtag: "scalar",
    sessionLimit: "scalar",
    pooler: "scalar",
+   buildStatementTimeoutMs: "scalar",
    // Free-form property bags the contract documents as non-secret and
    // round-tripped verbatim, so they cannot be enumerated field by field.
    queryMetadata: "any",

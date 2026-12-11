@@ -452,6 +452,16 @@ function validateSessionFields(connection: ApiConnection): void {
          `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
       );
    }
+   const build: unknown = connection.buildStatementTimeoutMs;
+   if (
+      build !== undefined &&
+      build !== null &&
+      !(typeof build === "number" && Number.isInteger(build) && build >= 0)
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has buildStatementTimeoutMs ${JSON.stringify(build)}: expected a whole number of milliseconds, 0 for none.`,
+      );
+   }
    const pooler: unknown = connection.pooler;
    if (
       pooler !== undefined &&

@@ -1548,6 +1548,14 @@ export const CONTRACT: Record<string, Case[]> = {
          ),
       },
    ],
+   "sessions.buildStatementTimeoutMs": [
+      { name: "unset: 60 min", expect: value(3_600_000) },
+      {
+         name: "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(0),
+      },
+   ],
    "sessions.metadataStatementTimeoutMs": [
       {
          name: "unset",

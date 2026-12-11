@@ -804,7 +804,10 @@ write on the admin catalog's database).
   `sessions.queryStatementTimeoutMs` for queries (30 s less than the query's timeout, so the
   database cancels it first and the caller gets its error: 270 s at the default 300 s; under 60 s,
   half; never under 1 s),
-  `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, none for builds, and a
+  `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, `sessions.buildStatementTimeoutMs`
+  (60 min) for builds, which a connection's `buildStatementTimeoutMs` replaces, higher or lower (a
+  build statement past it is cancelled on the database, its session destroyed, and the build fails
+  as a timed-out build does), and a
   connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
   `application_name` naming its lane and path.

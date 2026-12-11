@@ -580,6 +580,13 @@ paths:
                     The `sessionLimit` of `Connection`: the most sessions this
                     server opens on the connection's database, lowering
                     `sessions.perDatabase` there and never raising it.
+                buildStatementTimeoutMs:
+                  type: integer
+                  minimum: 0
+                  description: >
+                    The `buildStatementTimeoutMs` of `Connection`: a build
+                    statement's timeout on this connection, replacing
+                    `sessions.buildStatementTimeoutMs`, higher or lower.
                 pooler:
                   type: string
                   enum: [none, transaction]
@@ -11124,6 +11131,17 @@ components:
             database at the far end), shared by every connection, in any
             environment, that names it: when several set one, the lowest wins.
             Applies to Postgres connections; other types ignore it for now.
+        buildStatementTimeoutMs:
+          type: integer
+          minimum: 0
+          description: >
+            Optional. The `statement_timeout`, in milliseconds, of a
+            materialization or extract build's statement on this connection's
+            database, replacing `sessions.buildStatementTimeoutMs` (60 min by
+            default) for this connection, higher or lower. A statement past it
+            is cancelled on the database and the build fails as a timed-out
+            build does. `statementTimeoutMilliseconds` still wins when it is
+            lower. `0` sets none. Applies to Postgres connections.
         pooler:
           type: string
           enum: [none, transaction]

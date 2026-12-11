@@ -162,6 +162,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "sessions.breaker": () => brokerLimitsFromSettings().breaker,
    "sessions.queryStatementTimeoutMs": () =>
       laneSettingsSQL("query", "probe", undefined),
+   "sessions.buildStatementTimeoutMs": () =>
+      settings.get("sessions.buildStatementTimeoutMs"),
    "sessions.metadataStatementTimeoutMs": () =>
       laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),

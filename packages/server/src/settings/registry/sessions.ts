@@ -108,6 +108,15 @@ export const sessions = [
       defaultText: "{query.timeoutMs} less 30 s",
    }),
    setting({
+      key: "sessions.buildStatementTimeoutMs",
+      type: integer({ min: 0 }),
+      default: 3_600_000,
+      description:
+         "statement_timeout of a database session lent to a build, in ms; 0 sets none.",
+      notes: "The `statement_timeout` a session gets while it runs a materialization or extract build's statement. A statement past it is cancelled on the database, its session destroyed, and the build fails as a timed-out build does. A connection's `buildStatementTimeoutMs` replaces it for that connection, higher or lower; a connection's own `statementTimeoutMilliseconds` still wins when it is lower. `0` sets none.",
+      defaultText: "`3600000` (60 min)",
+   }),
+   setting({
       key: "sessions.metadataStatementTimeoutMs",
       type: integer({ min: 0 }),
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,

@@ -1897,6 +1897,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--sessions-statements-per-database",
    "--sessions-query-statement-timeout-ms",
    "--sessions-metadata-statement-timeout-ms",
+   "--sessions-build-statement-timeout-ms",
    "--memory-max-bytes",
    "--memory-high-water-fraction",
    "--memory-low-water-fraction",

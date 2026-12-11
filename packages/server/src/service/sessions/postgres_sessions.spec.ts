@@ -14,6 +14,7 @@ import {
 import { NestedSessionLeaseError, SessionBroker } from "./broker";
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
+import { laneSettingsSQL } from "./postgres_sessions";
 import { EnvironmentPooledPostgresConnection } from "../connection";
 
 describe("the database a Postgres connection reaches", () => {
@@ -59,6 +60,28 @@ describe("a session group's key", () => {
       expect(postgresGroupKeyCount()).toBe(before + 1);
       retirePostgresGroupKey(key);
       expect(postgresGroupKeyCount()).toBe(before);
+   });
+});
+
+describe("a build statement's timeout", () => {
+   it("is sessions.buildStatementTimeoutMs, 60 min, or the connection's own, higher or lower", () => {
+      expect(laneSettingsSQL("build", "b", undefined)).toContain(
+         "SET statement_timeout = 3600000",
+      );
+      expect(
+         laneSettingsSQL("build", "b", undefined, undefined, 7_200_000),
+      ).toContain("SET statement_timeout = 7200000");
+      expect(
+         laneSettingsSQL("build", "b", undefined, undefined, 1_000),
+      ).toContain("SET statement_timeout = 1000");
+      // statementTimeoutMilliseconds still wins when lower.
+      expect(
+         laneSettingsSQL("build", "b", 500, undefined, 7_200_000),
+      ).toContain("SET statement_timeout = 500");
+      // 0 sets none.
+      expect(
+         laneSettingsSQL("build", "b", undefined, undefined, 0),
+      ).not.toContain("statement_timeout");
    });
 });
 
@@ -255,5 +278,44 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          expect((after as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
       });
       await pool.end();
+   });
+
+   it("cancels a build statement past its timeout on the database, and destroys its session", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_build_timeout",
+         connectionString: url!,
+         sessions: { buildStatementTimeoutMs: 300 },
+      });
+      try {
+         const pidOf = async () =>
+            Number(
+               (
+                  await connection.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT pg_backend_pid() AS pid) t",
+                  )
+               ).rows[0].pid,
+            );
+         const err = await withSessionScope(
+            { lane: "build", path: "build" },
+            async () => {
+               const before = await pidOf();
+               const failed = await connection
+                  .runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT pg_sleep(5)::text AS s) t",
+                  )
+                  .catch((e: { code?: string }) => e);
+               return { before, failed };
+            },
+         );
+         expect((err.failed as { code?: string }).code).toBe("57014");
+         // The cancelled session was destroyed: the next is another backend.
+         const after = await withSessionScope(
+            { lane: "build", path: "build" },
+            pidOf,
+         );
+         expect(after).not.toBe(err.before);
+      } finally {
+         await connection.close();
+      }
    });
 });

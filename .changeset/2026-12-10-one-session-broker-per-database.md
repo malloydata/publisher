@@ -26,15 +26,18 @@ What changes for an operator:
   stops the load with `503 DATABASE_BUSY`.
 - **New settings:** `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`,
   `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
-  `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs` and
-  `sessions.metadataStatementTimeoutMs`. A database that refuses a login for lack of connections
+  `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`,
+  `sessions.metadataStatementTimeoutMs`, `sessions.buildStatementTimeoutMs` and `query.maxTimeoutMs`. A database that refuses a login for lack of connections
   opens a breaker (`sessions.breaker`): its cap drops, no login is tried for a 5 s cool-down, and a
   statement that would need one fails at once with `503 CONNECTION_POOL_EXHAUSTED`, its
   `Retry-After` the cool-down left.
 - **A query may ask for its own timeout:** the REST query body and MCP `execute_query` take
   `timeoutMs`, up to the new `query.maxTimeoutMs` (by default `query.timeoutMs`, so nothing changes
   until an operator raises it); more is a 400 naming the cap. Its statements get 30 s less.
-- **New connection fields:** `sessionLimit`, and `pooler: "transaction"` for a connection behind a
+- **Builds get a statement timeout:** `sessions.buildStatementTimeoutMs`, 60 min by default; a
+  connection's new `buildStatementTimeoutMs` replaces it, higher or lower. A build statement past it
+  is cancelled on the database and the build fails as a timed-out build does.
+- **New connection fields:** `buildStatementTimeoutMs`, `sessionLimit`, and `pooler: "transaction"` for a connection behind a
   transaction-mode pooler such as PgBouncer, which turns session reuse off.
 - **Each lent session carries its lane's settings:** a `statement_timeout` (for queries 30 s less than the query's timeout, so the database cancels
   first and the caller gets its classified error; a connection's own

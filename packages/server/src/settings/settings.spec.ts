@@ -107,6 +107,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "sessions.breaker": "PUBLISHER_SESSIONS_BREAKER",
    "sessions.queryStatementTimeoutMs":
       "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+   "sessions.buildStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
    "sessions.metadataStatementTimeoutMs":
       "PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",

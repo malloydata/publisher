@@ -70,6 +70,7 @@
     "statementsPerDatabase": null,
     "breaker": true,
     "queryStatementTimeoutMs": null,
+    "buildStatementTimeoutMs": 3600000,
     "metadataStatementTimeoutMs": 30000
   },
   "duckdb": {

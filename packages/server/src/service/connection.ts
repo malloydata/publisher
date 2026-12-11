@@ -1391,6 +1391,7 @@ export interface PostgresSessionOptions {
    sessionLimit?: number;
    pooler?: "none" | "transaction";
    statementTimeoutMs?: number;
+   buildStatementTimeoutMs?: number;
 }
 
 /**
@@ -1626,6 +1627,10 @@ function postgresSessionOptions(
          ? { sessionLimit: api.sessionLimit }
          : {}),
       ...(api.pooler ? { pooler: api.pooler } : {}),
+      ...(api.buildStatementTimeoutMs !== undefined &&
+      api.buildStatementTimeoutMs !== null
+         ? { buildStatementTimeoutMs: api.buildStatementTimeoutMs }
+         : {}),
       ...(timeout !== undefined ? { statementTimeoutMs: timeout } : {}),
    };
 }
