@@ -594,17 +594,24 @@ the marker. Until then the check is only as complete as the memory of the proces
 
 A table a build wrote is refused whatever its schema: a table PUT that would replace a table, or a load into
 one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership mark a database-tier build
-writes as its comment ([whose table it is](materialization.md#whose-table-it-is)), and `detail.owner` is the
-`<environment>/<package>` that built it. This holds on an admin-only listener too, because it reads the mark
-from the catalog, not from the loaded environments. Write another table, or drop this one first with a table
-DELETE, which this check does not refuse. A table PUT that creates a table, and a table PUT or load into a table whose
-comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not affected. Not covered:
-an extract's generation tables, which carry no mark, so on an admin-only listener nothing protects them; a
-table whose build could not write its mark (the mark is best-effort); and a compaction or a schema DELETE, which
-only `SCHEMA_IS_DESTINATION` refuses. A build that replaces the table in the instant between the check and the
-write's own transaction is not caught; a build that commits after the transaction began fails the write with
-`409 LOAD_CONFLICT`. The main API's `TABLE_OWNED_ELSEWHERE` ([the drop route](materialization.md#the-drop-route))
-hides who holds a table; the admin API, the operator's surface, names the holder in `detail.owner`.
+writes as its comment ([whose table it is](materialization.md#whose-table-it-is)). The answer has no `detail`;
+its message names the package that built the table, because the admin API is the operator's surface, while the
+serving API's refusal of the same name ([the drop route](materialization.md#the-drop-route)) hides the holder.
+This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
+environments. Write another table. To drop the build's table, use the package's drop route on the serving
+API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
+write leaves the package serving the new rows. A table PUT that creates a table, and a table PUT or load into
+a table whose comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not
+affected.
+
+Not covered: an extract's generation tables, which carry no mark, so on an admin-only listener nothing
+protects them; a table whose build could not write its mark (the mark is best-effort); and a compaction or a
+schema DELETE, which only `SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
+ways. It is its own query before the write's transaction begins, with the session's setup (attach, settings,
+lockdown) between them, so a build that replaces the table in that window is overwritten; a build that commits
+after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table PUT's commit failure answers
+500. And a database-tier build writes its mark after it commits its table, best-effort, so a write in that
+unmarked stretch passes, and the build's late mark then names the written table as the package's.
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data

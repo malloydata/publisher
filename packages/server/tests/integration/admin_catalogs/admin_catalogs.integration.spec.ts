@@ -754,7 +754,7 @@ describe.skipIf(!SUPERUSER)(
                      409,
                      "TABLE_OWNED_ELSEWHERE",
                   ]);
-                  expect(error.detail).toEqual({ owner: "env/pkg" });
+                  expect(error.detail).toBeUndefined();
                   expect(error.message).toContain("env/pkg");
                }
                expect(await rows("owned")).toBe(2);
@@ -763,7 +763,7 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
-         it("refuses a folded-case name too", async () => {
+         it("refuses a folded-case name too, as a copy and as a load", async () => {
             await marked("owned_case", ownedTableComment("env/pkg"));
             try {
                const error = await refusal(
@@ -776,6 +776,17 @@ describe.skipIf(!SUPERUSER)(
                   ),
                );
                expect([error.status, error.reason]).toEqual([
+                  409,
+                  "TABLE_OWNED_ELSEWHERE",
+               ]);
+               const load = await refusal(
+                  admin.loadTable("ds_standalone", "stage", "OWNED_Case", {
+                     mode: "merge",
+                     key: ["id"],
+                     objects: [await parquet("owned_case")],
+                  }),
+               );
+               expect([load.status, load.reason]).toEqual([
                   409,
                   "TABLE_OWNED_ELSEWHERE",
                ]);

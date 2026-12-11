@@ -439,6 +439,8 @@ def fix_for(error: ApiError) -> str | None:
         return "another request changed the table while this load ran, and nothing was written: run again"
     if error.reason == "SCHEMA_IS_DESTINATION":
         return "a storage destination builds into this schema: use another sync name or catalog"
+    if error.reason == "TABLE_OWNED_ELSEWHERE":
+        return "a materialization build wrote this table, so a package may serve it: use another sync name or catalog, or drop it through that package's drop route on Publisher's serving API (the admin API's table DELETE does not check whether a package serves it)"
     if error.reason == "IDEMPOTENCY_KEY_REUSED":
         return "the load's key was used for a different request: run again, a new run gets new keys"
     if error.reason == "CATALOG_DATABASE_NOT_CONFIGURED":

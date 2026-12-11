@@ -24,6 +24,7 @@ import { Client, type QueryConfig } from "pg";
 import type { components } from "../api";
 import { BadRequestError, ConflictError } from "../errors";
 import { logger } from "../logger";
+import { isSafePackageName } from "../path_safety";
 import { countLoadRejection, LoadSlots } from "../query_concurrency";
 import {
    attachDuckLakeForCreate,
@@ -140,21 +141,28 @@ const notFound = (name: string) =>
    );
 const badRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
-/** A refusal to write a table a build marked as its own, naming the drop that clears it. */
+/** A refusal to write a table a build marked as its own, with no `detail`: the message names the holder for the operator, as the serving API's refusal does not. */
 export const tableOwnedElsewhere = (
    schema: string,
    table: string,
    owner: string,
 ) => {
-   const [environment = "", pkg = ""] = owner.split("/");
+   // The ellipsis is not a name character, so a cut owner gets no route.
+   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
+   const [environment, pkg, ...extra] = named.split("/");
+   // A mark can be forged through the catalog, so only two plain names make a URL.
+   const route =
+      extra.length === 0 &&
+      isSafePackageName(environment) &&
+      isSafePackageName(pkg)
+         ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{physicalTableName})`
+         : "";
    return new CatalogAdminError(
       409,
       "TABLE_OWNED_ELSEWHERE",
-      `Table '${schema}.${table}' is a table a materialization of '${owner.slice(0, 200)}' built, so it is not written. ` +
-         "Write another table, or drop this one first: the admin API's table DELETE, or the main API's " +
-         `DELETE /api/v0/environments/${encodeURIComponent(environment)}/packages/${encodeURIComponent(pkg)}` +
-         "/connections/{connectionName}/materializedTables/{physicalTableName}.",
-      { owner },
+      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not written. ` +
+         "Write another table. To drop it, use that package's drop route on the serving API" +
+         `${route}, which checks whether the package still serves the table; the admin API's table DELETE does not.`,
    );
 };
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
@@ -880,13 +888,15 @@ export class CatalogAdmin {
          async (lock) => {
             const { pg, tag, assertLockHeld } = lock;
             const owner = await this.schemaOwner(pg, name);
-            const exists = await liveTableExists(pg, name, schema, table);
+            const { exists, owner: marked } = await readLiveTable(
+               pg,
+               name,
+               schema,
+               table,
+            );
             if (exists && ifAbsent) {
                throw tableExistsRefusal(name, schema, table);
             }
-            const marked = exists
-               ? await readTableMarkOwner(pg, name, schema, table)
-               : undefined;
             if (marked !== undefined) {
                throw tableOwnedElsewhere(schema, table, marked);
             }
@@ -1448,7 +1458,12 @@ export class CatalogAdmin {
          keyDigest ? { keyDigest, replayOf } : undefined,
          async (lock) => {
             const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
-            const marked = await readTableMarkOwner(pg, name, schema, table);
+            const { owner: marked } = await readLiveTable(
+               pg,
+               name,
+               schema,
+               table,
+            );
             if (marked !== undefined) {
                throw tableOwnedElsewhere(schema, table, marked);
             }
@@ -2772,19 +2787,23 @@ async function liveTableExists(
    return found.length > 0;
 }
 
-/** The package (`<environment>/<package>`) a build's ownership mark on this live table names, or undefined when the table is absent or carries no mark. */
-async function readTableMarkOwner(
+/** Whether the catalog records a live table by this folded name, and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
+async function readLiveTable(
    pg: CatalogQuery,
    catalog: string,
    schema: string,
    table: string,
-): Promise<string | undefined> {
+): Promise<{ exists: boolean; owner?: string }> {
    const meta = pgIdent(catalog);
    const [row] = await pg(
-      `SELECT value FROM ${meta}.ducklake_tag WHERE object_id = ${liveTable(meta, schema, table, "table_id")} ` +
-         "AND key = 'comment' AND end_snapshot IS NULL",
+      `SELECT tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id) t ` +
+         `LEFT JOIN ${meta}.ducklake_tag tag ON tag.object_id = t.id AND tag.key = 'comment' AND tag.end_snapshot IS NULL ` +
+         "WHERE t.id IS NOT NULL ORDER BY tag.begin_snapshot DESC LIMIT 1",
    );
-   return parseOwnedTableComment(row?.value);
+   return {
+      exists: row !== undefined,
+      owner: parseOwnedTableComment(row?.value),
+   };
 }
 
 /**

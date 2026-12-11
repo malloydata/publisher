@@ -1390,9 +1390,6 @@ describe("the admin API's documented reasons", () => {
       expect(Object.keys(unreadable!.detail!).sort()).toEqual(
          [...schemas.ObjectUnreadableDetail.required].sort(),
       );
-      expect(
-         Object.keys(tableOwnedElsewhere("s", "t", "env/pkg").detail!).sort(),
-      ).toEqual([...schemas.TableOwnedElsewhereDetail.required].sort());
       const table = read(
          resolve(
             SERVER_SRC,
@@ -1410,6 +1407,32 @@ describe("the admin API's documented reasons", () => {
          expect(
             [...limit![1].matchAll(/^\s*(\w+)/gm)].map((m) => m[1]).sort(),
          ).toEqual([...schema.required].sort());
+      }
+   });
+
+   it("answers TABLE_OWNED_ELSEWHERE with no detail, and a drop route only for a plain <env>/<pkg>", () => {
+      const plain = tableOwnedElsewhere("s", "t", "env/pkg");
+      expect([plain.status, plain.reason, plain.detail]).toEqual([
+         409,
+         "TABLE_OWNED_ELSEWHERE",
+         undefined,
+      ]);
+      expect(plain.message).toContain("'env/pkg'");
+      expect(plain.message).toContain(
+         "DELETE /api/v0/environments/env/packages/pkg/connections/{connectionName}/materializedTables/{physicalTableName}",
+      );
+      expect(plain.message).toContain("admin API's table DELETE does not");
+      for (const owner of [
+         "../x/pkg",
+         "env/..",
+         "env/pkg/extra",
+         "env",
+         "a%2Fb/pkg",
+         `${"n".repeat(250)}/pkg`,
+      ]) {
+         const forged = tableOwnedElsewhere("s", "t", owner);
+         expect(forged.message).not.toContain("DELETE /api/v0");
+         expect(forged.message).toContain("Write another table");
       }
    });
 
