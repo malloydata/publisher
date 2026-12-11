@@ -16,7 +16,7 @@ import {
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -30,6 +30,8 @@ import {
    type BuildPlanParts,
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
+import * as probeCompiler from "../../probe_compiler";
+import { GeneratedFiles } from "../text/generated_files";
 import type { BoundTableContract } from "../domain/plan_input";
 import type { ColumnContract } from "../domain/column_contract";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -169,6 +171,23 @@ describe("a stored source declared under a dot-directory", () => {
       });
 
       it(`plans the parent an extension it reaches builds over (${mode})`, async () => {
+         // One importer, reaching only `c`: `a` is planned because `c` builds
+         // over it, not because another model imports it.
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": SHARED,
+               "m.malloy": importing(".shared", "c"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(outcome(parts)).toEqual({
+            planned: ["a", "c"],
+            edges: ["c<-a"],
+         });
+      });
+
+      it(`merges a second importer of the parent without planning it twice (${mode})`, async () => {
          const parts = await planPackage(
             {
                ".shared/base.malloy": SHARED,
@@ -340,6 +359,165 @@ describe("a keyed #@ persist source under a dot-directory", () => {
                .filter((f) => f.code === "deprecated-persist-keys")
                .map((f) => [f.subject, f.model]),
          ).toEqual([["a", ".shared/base.malloy"]]);
+      });
+   }
+});
+
+describe("the #@ line findings of a dot-directory file, by source identity", () => {
+   for (const mode of MODES) {
+      it(`keeps a reached unannotated source's malformed line (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+#(materialize) name="dd_m0"
+source: m0 is raw -> { group_by: a, b }
+#@ refresh="incremental
+source: mid is m0 extend { dimension: a2 is a + 1 }
+#(materialize) name="dd_me"
+source: me is mid extend { where: a > 0 }
+`,
+               "m.malloy": importing(".shared", "me"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(parts.annotationFindings.map((f) => [f.code, f.model])).toEqual(
+            [["persist-unparseable", ".shared/base.malloy"]],
+         );
+      });
+
+      it(`leaves out a local source that only shares a name with an imported one (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               "root.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+#(materialize) name="dd_root_a"
+source: a is raw -> { group_by: a, b }
+`,
+               ".shared/base.malloy": `##! experimental { persistence }
+import { external is a } from "../root.malloy"
+source: raw2 is duckdb.sql("SELECT 3 AS a")
+#@ persist name="dd_local_a"
+source: a is raw2 -> { group_by: a }
+#(materialize) name="dd_x"
+source: x is external extend { where: a > 0 }
+`,
+               "m.malloy": importing(".shared", "x"),
+            },
+            ["root.malloy", "m.malloy"],
+            mode,
+         );
+         expect(parts.annotationFindings).toEqual([]);
+      });
+   }
+});
+
+// `e`, served through `a`'s table, writes a tighter window than `a`'s; a
+// model that queries through `e` makes it vote that window into `a`'s.
+describe("a reached dot-directory source served through a stored one", () => {
+   for (const mode of MODES) {
+      it(`votes its freshness into that table's (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="df_a" freshness.window="24h"
+source: a is raw -> { select: a }
+#@ freshness.window="1h"
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": `##! experimental { persistence }
+import { a, e } from ".shared/base.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+            },
+            ["m.malloy"],
+            mode,
+         );
+         const plan = derivePackagePlan(
+            finishBuildPlan(parts, {
+               connectionDigests: { duckdb: "digest" },
+               connections: new Map(),
+               versionScoped: false,
+               keepIncrementalUnbuildable: true,
+            }),
+            null,
+         ).plan;
+         expect(
+            Object.values(plan?.sources ?? {}).map((s) => [
+               s.name,
+               s.freshness,
+            ]),
+         ).toEqual([["a", { window: "1h" }]]);
+      });
+   }
+});
+
+describe("a dot-directory file's companion, kept to the reached sources", () => {
+   for (const mode of MODES) {
+      it(`probes in its own compile only the sources it plans (${mode})`, async () => {
+         const spy = spyOn(probeCompiler, "probeSourceDependence");
+         try {
+            await planPackage(
+               {
+                  ".shared/base.malloy": SHARED,
+                  "m.malloy": importing(".shared", "a"),
+               },
+               ["m.malloy"],
+               mode,
+            );
+            // `a` twice: the scoped companion and the file's shared one (the
+            // cross-file base lookup compiles the file whole, once per
+            // package); the sources the model does not reach, only there.
+            expect(spy.mock.calls.map((call) => call[1]).sort()).toEqual([
+               "a",
+               "a",
+               "c",
+               "unrelated",
+            ]);
+         } finally {
+            spy.mockRestore();
+         }
+      });
+   }
+});
+
+describe("a dot-directory file whose own compile fails", () => {
+   for (const mode of MODES) {
+      it(`omits the sources the model reaches there, by ID (${mode})`, async () => {
+         const original = GeneratedFiles.prototype.compile;
+         const spy = spyOn(
+            GeneratedFiles.prototype,
+            "compile",
+         ).mockImplementation(function (this: GeneratedFiles, url, ...rest) {
+            if (String(url).endsWith("/.shared/base.malloy")) {
+               return Promise.reject(new Error("injected compile failure"));
+            }
+            return original.call(this, url, ...rest);
+         });
+         try {
+            const parts = await planPackage(
+               {
+                  ".shared/base.malloy": SHARED,
+                  "m.malloy": importing(".shared", "a"),
+               },
+               ["m.malloy"],
+               mode,
+            );
+            expect(
+               parts.omittedSources.map((o) => ({
+                  ...o,
+                  ...("sourceID" in o
+                     ? { sourceID: o.sourceID.split("@")[0] }
+                     : {}),
+               })),
+            ).toEqual([
+               { sourceID: "a", reason: "materialize_companion_failed" },
+            ]);
+         } finally {
+            spy.mockRestore();
+         }
       });
    }
 });

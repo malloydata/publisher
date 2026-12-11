@@ -74,7 +74,9 @@ import {
    type PackageAnnotationFinding,
    routeDeletesKey,
    routeGroup,
+   routeOfNote,
 } from "../../annotation_reader";
+import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    materializeNotes,
    readNotesIfAny,
@@ -772,7 +774,26 @@ async function collectGeneratedMaterialize(
       omitted,
       { failure, modelPath: args.modelPath },
    );
-   await addFoldSiblings(parts, refused, args);
+   // Only a `#@ persist` synonym was ever in a name fold: an explicit
+   // `#(materialize)` refusal needs no walk, and no fold warning.
+   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   await addFoldSiblings(
+      parts,
+      refused.filter((r) => {
+         const def = Object.values(contents).find(
+            (d) =>
+               (d as { sourceID?: unknown } | null)?.sourceID === r.sourceID,
+         );
+         return (
+            def !== undefined &&
+            !declaredNotes(
+               def as Parameters<typeof declaredNotes>[0],
+               contents,
+            ).some((note) => routeOfNote(note.text) === "materialize")
+         );
+      }),
+      args,
+   );
    if (!generated) return undefined;
    for (const [key, compile] of generated.checkCompilers) {
       args.keyCheckCompilers?.set(key, compile);
@@ -1762,10 +1783,12 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
-   args: CollectArgs,
+   args: Pick<CollectArgs, "modelPath" | "malloyModel">,
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
+   /** Only these sourceIDs (a dot-directory file's reached readers). */
+   only?: ReadonlySet<string>,
 ): void {
    for (const [name, object] of Object.entries(contents)) {
       const def = object as
@@ -1776,6 +1799,7 @@ function recordServedThroughFreshness(
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, href)) continue;
+      if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
@@ -1999,17 +2023,22 @@ function foldSharedAddressFreshness(
 function dotDirectoryFiles(
    args: Pick<CollectArgs, "malloyModel" | "packagePath">,
    parts: BuildPlanParts,
-): { href: string; modelPath: string; sourceIDs: Set<string> }[] {
+): {
+   href: string;
+   modelPath: string;
+   sourceIDs: Set<string>;
+   /** Every source of the file the model reaches, stored or served through one. */
+   readers: Set<string>;
+}[] {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
    const files = new Map<
       string,
-      { modelPath: string; sourceIDs: Set<string> }
+      { modelPath: string; sourceIDs: Set<string>; readers: Set<string> }
    >();
    for (const node of SourceMap.of(authorDef).nodes()) {
       const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:")) continue;
-      if (parts.tables[node.sourceID] !== undefined) continue;
       let relative: string;
       try {
          relative = path.relative(args.packagePath, fileURLToPath(at.url));
@@ -2020,16 +2049,21 @@ function dotDirectoryFiles(
       if (stepsOutside(relative)) continue;
       const segments = relative.split(path.sep);
       if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
-      const def = node.def as Parameters<typeof tableOwnerOf>[0];
-      if (tableOwnerOf(def, contents) !== "materialize") continue;
       const file = files.get(at.url) ?? {
          modelPath: segments.join("/"),
          sourceIDs: new Set<string>(),
+         readers: new Set<string>(),
       };
-      file.sourceIDs.add(node.sourceID);
       files.set(at.url, file);
+      file.readers.add(node.sourceID);
+      if (parts.tables[node.sourceID] !== undefined) continue;
+      const def = node.def as Parameters<typeof tableOwnerOf>[0];
+      if (tableOwnerOf(def, contents) !== "materialize") continue;
+      file.sourceIDs.add(node.sourceID);
    }
-   return [...files].map(([href, file]) => ({ href, ...file }));
+   return [...files]
+      .filter(([, file]) => file.sourceIDs.size > 0)
+      .map(([href, file]) => ({ href, ...file }));
 }
 
 /**
@@ -2046,21 +2080,19 @@ function dotDirectoryPersistLines(
 ): void {
    const def = modelDefOf(model);
    const map = SourceMap.of(def);
+   // By identity, never by name: a source the chain reaches through an
+   // import under another name is not one the file declares.
    const reached = new Set<string>();
    for (const id of file.sourceIDs) {
-      for (const up of map.refinementChain(id)) {
-         const name = parseSourceID(up)?.name;
-         if (name !== undefined) reached.add(name);
-      }
+      for (const up of map.refinementChain(id)) reached.add(up);
    }
    for (const finding of persistLineFindings(
       (def.contents ?? {}) as Record<string, unknown>,
       (url) => sameFile(url, file.href),
       file.modelPath,
+      reached,
    )) {
-      if (finding.subject !== undefined && reached.has(finding.subject)) {
-         addAnnotationFinding(parts, finding);
-      }
+      addAnnotationFinding(parts, finding);
    }
 }
 
@@ -2189,6 +2221,8 @@ async function collectGeneratedTables(
       kind: "materialize" | "persisted_view" | "rollup",
       file: string,
       run: () => Promise<T>,
+      /** The sources a failure omits, when known; else the whole file. */
+      sourceIDs?: () => readonly string[],
    ) =>
       runContainedLeg(
          parts,
@@ -2198,6 +2232,7 @@ async function collectGeneratedTables(
             caches: [crossFileCompanions, keyCheckCompilers].filter(
                (c): c is Map<string, never> => c !== undefined,
             ),
+            ...(sourceIDs ? { sourceIDs } : {}),
          },
          run,
       );
@@ -2236,26 +2271,44 @@ async function collectGeneratedTables(
       // the sources it declares that this model reaches are planned in that
       // file's own compile, as a model's are.
       for (const file of dotDirectoryFiles(args, parts)) {
-         const dotMat = await leg("materialize", file.href, async () => {
-            const compiled = await GeneratedFiles.over(getRuntime).compile(
-               new URL(file.href),
-            );
-            await collectGeneratedMaterialize(parts, {
-               modelPath: file.modelPath,
-               packagePath,
-               getRuntime,
-               malloyModel: compiled.model,
-               materializer: compiled.materializer,
-               runtime: compiled.runtime,
-               keyCheckCompilers,
-               crossFileCompanions,
-               only: file.sourceIDs,
-               ...(args.boundTableContract
-                  ? { boundTableContract: args.boundTableContract }
-                  : {}),
-            });
-            dotDirectoryPersistLines(parts, compiled.model, file);
-         });
+         const dotMat = await leg(
+            "materialize",
+            file.href,
+            async () => {
+               const compiled = await GeneratedFiles.over(getRuntime).compile(
+                  new URL(file.href),
+               );
+               await collectGeneratedMaterialize(parts, {
+                  modelPath: file.modelPath,
+                  packagePath,
+                  getRuntime,
+                  malloyModel: compiled.model,
+                  materializer: compiled.materializer,
+                  runtime: compiled.runtime,
+                  keyCheckCompilers,
+                  crossFileCompanions,
+                  only: file.sourceIDs,
+                  ...(args.boundTableContract
+                     ? { boundTableContract: args.boundTableContract }
+                     : {}),
+               });
+               dotDirectoryPersistLines(parts, compiled.model, file);
+               // The file's reached sources served through a stored source's
+               // table vote their freshness into it, as a model's own do.
+               const def = modelDefOf(compiled.model);
+               recordServedThroughFreshness(
+                  parts,
+                  { modelPath: file.modelPath, malloyModel: compiled.model },
+                  file.href,
+                  def,
+                  (def.contents ?? {}) as Record<string, unknown>,
+                  file.readers,
+               );
+            },
+            // A failure omits the sources this model reaches there, as a
+            // failed companion of its own file names its sources.
+            () => [...file.sourceIDs],
+         );
          recordLegOutcome(parts, dotMat, file.modelPath);
       }
       materialized = await withOtherFileBases(mat.value, args);

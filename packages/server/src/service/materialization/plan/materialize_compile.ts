@@ -78,7 +78,11 @@ import {
    GeneratedFiles,
    type SynthesizedRuntimeFactory,
 } from "../text/generated_files";
-import { exportListsWith, persistBlankedText } from "../text/persist_blanking";
+import {
+   exportListsWith,
+   exportsAddedTo,
+   persistBlankedText,
+} from "../text/persist_blanking";
 import { stepsOutside } from "../../../path_safety";
 import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
@@ -442,10 +446,17 @@ async function planWithProbes(
 ): Promise<ReturnType<typeof planModelMaterialize>> {
    // Not a local file (a host, another scheme): planned.
    const declaredHere = declaredInModel(modelFile, true);
+   // Kept to `only` (a dot-directory file's reached sources and the parents
+   // they build over) before probing: the file's other sources are never
+   // planned, so they are never probed either.
    const probed = args.probe
       ? await probeMaterializeDimensions(
            args.probe,
-           planModelMaterialize(args.contents, declaredHere, args.givens).plans,
+           selected(
+              planModelMaterialize(args.contents, declaredHere, args.givens),
+              args.only,
+              args.contents,
+           ).plans,
            args.contents,
         )
       : undefined;
@@ -1482,6 +1493,22 @@ function withGivenImports(
  * the source each build copy is for by its URL, and, when known outright, the
  * failing source.
  */
+/**
+ * The name a companion compile failed to redefine when that name is one a
+ * model's export list hides and the generated build alone exports
+ * ({@link exportsAddedTo}): a documented limit, not a Publisher bug.
+ */
+function hiddenNameRedefined(error: CompanionCompileError): string | undefined {
+   const name = /Cannot redefine '([^']+)'/.exec(
+      compileProblemOf(error).message,
+   )?.[1];
+   if (name === undefined) return undefined;
+   for (const text of error.overlay.values()) {
+      if (exportsAddedTo(text).includes(name)) return name;
+   }
+   return undefined;
+}
+
 class CompanionCompileError extends Error {
    constructor(
       readonly error: unknown,
@@ -1787,10 +1814,13 @@ function nextRound(
       return plans.filter((p) => p !== plan);
    }
    if (plan) {
+      const hidden = hiddenNameRedefined(error);
       reportPlanDiagnostic(
-         "error",
+         hidden === undefined ? "error" : "warn",
          "generated_build_failed",
-         "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are",
+         hidden === undefined
+            ? "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are"
+            : "A #(materialize) source's generated build collides with a name its model's export list hides; it is not built, and the model's other sources are",
          {
             modelPath,
             sourceName: plan.sourceName,
@@ -1808,8 +1838,11 @@ function nextRound(
             },
          },
          reason:
-            "its generated build did not compile, so it is not built " +
-            `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
+            hidden === undefined
+               ? "its generated build did not compile, so it is not built " +
+                 `(a Publisher bug; please report it): ${compileProblemOf(error).message}`
+               : `the model's export list hides '${hidden}', which an importing ` +
+                 `model redefines; select the names you import, or rename one`,
       });
       return plans.filter((p) => p !== plan);
    }
@@ -2031,7 +2064,7 @@ export async function otherFileBases(
          reportPlanDiagnostic(
             "warn",
             "cross_file_parent_unplanned",
-            "A stored base's model in another file could not be walked for its build targets; downstreams over its sources build without its tables",
+            "A stored base's model in another file could not be walked for its build targets; its stored sources are unavailable to downstream planning, and each downstream reports its own outcome",
             {
                modelPath: args.modelPath,
                parentFile: path.relative(args.packagePath, file),

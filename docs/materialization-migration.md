@@ -74,15 +74,18 @@ leaves out one of its own stored sources still plans that source. To do that, Pu
 it to the build it generates, and to nothing else. A file that imports such a model without a
 name list (`import "a.malloy"`), declares its own source under the unexported stored source's
 name, and also extends a source of that model, can collide with it in its own build. Each of its
-stored sources whose build meets the collision is refused (`generated_build_failed`, "Cannot
-redefine …") and answered live, with the same answers. Rename one of the two sources, or import
+stored sources whose build meets the collision is refused (`generated_build_failed`, "the
+model's export list hides '…', which an importing model redefines") and answered live, with the
+same answers. Rename one of the two sources, or import
 the model with a name list (`import { a } from "a.malloy"`).
 
 **What now loads or builds that did not:**
 
-- **A table-shaped source** (a filtered pass-through, a table with added fields, an inline join):
-  it failed the load as `persist-not-materializable` and now builds, as `#(materialize)` stores a
-  source as written. The `persist-not-materializable` code is removed.
+- **A table-shaped source** (a filtered pass-through, a table with added fields, a source with a
+  reference join): it failed the load as `persist-not-materializable` and now builds, as
+  `#(materialize)` stores a source as written. The `persist-not-materializable` code is removed. To
+  store a join's columns in the table, write `#(materialize) inline=[…]`: `inline=` is not a key
+  `#@ persist` reads, and on it the load fails (`persist-unknown-key`), as before 0.24.0.
 - **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
   or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
   so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
@@ -105,9 +108,17 @@ the model with a name list (`import { a } from "a.malloy"`).
 query output, so its build is the source itself and its address does not move. The one exception
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
 refused before 0.24.0): `monthly` would consume rows that bound excludes, so it is built from the
-warehouse. A persisted view,
-named query or rollup over stored sources, joined or in another file, reads their tables. An
-extension that writes its own `#@` line inherits its base's keys, as before.
+warehouse. So is a query over a refinement written in the query's own statement
+(`monthly is daily extend { join_one: … } -> { … }`): it names no source over `daily`, so it reads
+none of the stored tables its statement reaches and recomputes them (on 0.23.x it read them). Name
+the refinement as a source (`source: daily_x is daily extend { … }`, then
+`monthly is daily_x -> { … }`) for the query to read `daily`'s table. A persisted view,
+named query or rollup over stored sources, joined or in another file, reads their tables when the
+downstream's model imports each stored source's declaring file itself. A base reached only through
+another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not
+substituted: the downstream is refused (`upstream_table_unusable`) and answered live, never
+recomputed from the warehouse. Import the stored source's file directly in the downstream's model.
+An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
 
@@ -148,7 +159,12 @@ no future in v2:
    `VERSION_CONFLICT`). In watch mode the edited files are the package: reload it instead
    (`GET …/packages/{pkg}?reload=true`). On a standalone server nothing builds on publish: run
    `malloy-pub materialize --environment <env> --package <pkg> --wait`, or
-   `POST …/packages/{pkg}/materializations`. Expect every migrated source to build once, even with
+   `POST …/packages/{pkg}/materializations`. Both build the package's `latest`. Under
+   `versionPromotion: "explicit"` a publish does not move `latest`, so they would build the old
+   version: build the new one by id (`POST …/packages/{pkg}/materializations` with
+   `{"versionId": "<new version>"}`; the CLI takes no version), or promote it first
+   (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`) and then build as above.
+   Expect every migrated source to build once, even with
    `name=` unchanged ([addresses](#addresses-what-moves-once)). An incremental source starts again
    from a full build. A source whose build cannot be generated or compiled is refused on its own
    (`materialize-not-built`), and the rest of the package still builds; an extension whose build

@@ -7605,8 +7605,12 @@ components:
             told apart from the one it inherits; `subject` the source),
             `materialize-not-built` (a `#(materialize)` source, or a
             `#@ persist` one, its synonym; `subject` the source), `persist-view-not-built` and
-            `persist-query-not-built` (a persisted view or named query;
-            `subject` the view or query), and `rollup-not-built`
+            `persist-query-not-built` (a persisted view or named query
+            declared with `#@ persist`; `subject` the view or query),
+            `materialize-view-not-built` and `materialize-query-not-built`
+            (a persisted view or named query declared with
+            `#(materialize)`; `subject` the view or query), and
+            `rollup-not-built`
             (a `#(rollup)` rollup; `subject`
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
