@@ -298,6 +298,34 @@ class BeforeAndAfter(unittest.TestCase):
         self.assertEqual(out.splitlines(), [f"l-{wf}-1,true,false", f"l-{wf}-3,false,true"])
 
 
+class QuestionsOfTheSet(unittest.TestCase):
+    def test_the_set_is_counted_from_its_members_with_the_members_split(self):
+        """plan C3: 88 members with 53 case rows gave 53 questions, and each took the split of its newest case row."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        import pull_set
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        qids = [f"q{i:02d}" for i in range(88)]
+        # 53 questions have a case row, written as `dev`; a retired question is no member; q00 has a newer
+        # revision than its member names, with other text
+        write(d, "case", [{"qid": q, "revision": 1, "split": "dev", "state": "selected", "question": f"text {q}"}
+                          for q in qids[:53]] + [{"qid": "old", "revision": 1, "state": "retired", "question": "old"}])
+        shas = {r["qid"]: r["content_sha"] for r in pull_set.from_csv([d], tables={"case": None})["case"]}
+        write(d, "case", [{"qid": "q00", "revision": 2, "split": "dev", "state": "selected", "question": "newer"}])
+        write(d, "set_version", [{"set_sha": "s1", "at": "2026-12-10T01:00:00+00:00", "questions": 1}])
+        write(d, "set_member", [{"set_sha": "s1", "qid": "gone", "split": "dev", "state": "selected"}])
+        write(d, "set_version", [{"set_sha": "s2", "at": "2026-12-10T02:00:00+00:00", "questions": 88}])
+        write(d, "set_member", [{"set_sha": "s2", "qid": q, "split": "holdout" if i < 25 else "dev",
+                                 "state": "selected", "case_sha": shas.get(q, "")} for i, q in enumerate(qids)])
+        out = run_sql(d, "question_status", "select count(*), count(*) filter (where split = 'dev'), "
+                                            "count(*) filter (where split = 'holdout'), count(question), "
+                                            "count(*) filter (where state = 'retired') from {x}")
+        self.assertEqual(out, "89,63,25,54,1")
+        self.assertEqual(run_sql(d, "question_status", "select question, split from {x} where qid in ('q00', 'q30', 'q60')"
+                                                       " order by qid"), "text q00,holdout\ntext q30,dev\nNULL,dev")
+
+
 class IncompleteRecord(unittest.TestCase):
     def test_a_member_with_no_case_row_fails_the_build_naming_the_question(self):
         """plan B3: a hand-trimmed recording lost 35 questions' case rows, and the app showed gaps."""

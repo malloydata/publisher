@@ -138,12 +138,16 @@ LOST_AFTER_HOURS = 2  # a step started and never ended this long ago is lost, no
 RECENT_DAYS = 7  # "recently asked": asked in this many days before a check
 
 
-def raw_sql(table: str, batches: list[str], target: str | None, every_revision: bool = False) -> str:
+def raw_sql(table: str, batches: list[str], target: str | None, every_revision: bool = False,
+            every_content: bool = False) -> str:
     """Every batch of one table, cast to the declared types, one row per key,
     and only the target's rows when one is named. A typed empty first row
     names every column, so a batch written before a column existed reads it
     as null instead of failing the union. `every_revision` keeps one row per
-    key and revision instead: a key's history."""
+    key and revision instead: a key's history. `every_content` keeps one row
+    per key and content hash (the set's tables, record.CONTENT_TABLES): every
+    content ever stored, even two at one revision, for a reader that finds a
+    row by the hash another row names."""
     _, cols = SCHEMA[table]
     names = ["key", *(c for c, _, _ in cols)]
     empty = ", ".join(f'null::varchar as "{c}"' for c in names)
@@ -170,7 +174,8 @@ def raw_sql(table: str, batches: list[str], target: str | None, every_revision: 
     return ("select * exclude (\"__part\") from (\n    select " + ",\n      ".join(casts) + ', "__part"'
             f"\n    from (\n        {union}\n    ){where}"
             f"\n    qualify row_number() over (partition by {part}"
-            + (', "revision"' if every_revision else "") + f" order by {order}) = 1\n    )")
+            + (', "revision"' if every_revision else "") + (', "content_sha"' if every_content else "")
+            + f" order by {order}) = 1\n    )")
 
 
 def local_part(folder: pathlib.Path | str) -> str:
@@ -666,15 +671,47 @@ MEASUREMENT_TOTALS = """select m.*,
                      from ({timing}))
                group by run_id) t using (run_id)"""
 
-# One row per case: its golden's kind and status, never its value. Status,
-# defined once for the app (set_store.effective_status is the same rule for a
-# run): a key that needs review, or one an agent repaired, is verified by an
-# `accept` review of that revision, and invalid after a `reject`.
-# `key_status` is the same status with `no_key` for a question that has no
-# golden, and its words; `answers_right` and `answers_scored` count the
+# One row per question of the set: its golden's kind and status, never its
+# value. The set is the one the latest run measured: the target's newest
+# `set_version`, and a row per `set_member` (its split and state are the
+# member's). Each member's case and golden are the rows its hashes name
+# (`case_sha`, `golden_sha`), at whatever revision; a member whose hash names
+# no stored row takes the question's newest row, and a member with no case
+# row at all is still a question of the set (its text is empty; the build
+# refuses such a record, set_store.dangling_hashes). A case no member names
+# is kept only when it is retired, or when its target has no set version (a
+# record written before set versions were stored reads its case rows).
+# Status, defined once for the app (set_store.effective_status is the same
+# rule for a run): a key that needs review, or one an agent repaired, is
+# verified by an `accept` review of that revision, and invalid after a
+# `reject`. `key_status` is the same status with `no_key` for a question that
+# has no golden, and its words; `answers_right` and `answers_scored` count the
 # question's answers over every measurement.
-QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
-    select c.*, g.kind as golden_kind, g.revision as golden_revision, g.agree as golden_agree,
+QUESTION_STATUS = """with v as (
+      select target, set_sha from ({set_version})
+      qualify row_number() over (partition by target order by "at" desc nulls last, set_sha desc) = 1),
+    mem as (select s.* from ({set_member}) s join v using (target, set_sha)),
+    mc as (select m.target, m.qid, m.split, m.state, m.golden_sha,
+             coalesce(hc.content_sha, lc.content_sha) as case_pick
+           from mem m
+           left join ({case_every}) hc on hc.target = m.target and hc.qid = m.qid and hc.content_sha = m.case_sha
+           left join ({case}) lc on lc.target = m.target and lc.qid = m.qid),
+    c0 as (
+      select ce.* replace (coalesce(ce."key", mc.target || '|' || mc.qid) as "key", mc.target as target,
+                           mc.qid as qid, mc.split as split, mc.state as state),
+        mc.golden_sha as member_golden_sha
+      from mc left join ({case_every}) ce on ce.target = mc.target and ce.qid = mc.qid and ce.content_sha = mc.case_pick
+      union all by name
+      select lc.*, null::varchar as member_golden_sha from ({case}) lc
+      where not exists (select 1 from mem where mem.target = lc.target and mem.qid = lc.qid)
+        and (lc.state = 'retired' or lc.target not in (select target from v))),
+    c as (select c0.* exclude (member_golden_sha), coalesce(gh.content_sha, gl.content_sha) as golden_pick
+          from c0
+          left join ({golden_every}) gh on gh.target = c0.target and gh.qid = c0.qid
+            and gh.content_sha = c0.member_golden_sha
+          left join ({golden}) gl on gl.target = c0.target and gl.qid = c0.qid)
+    select q.*, {key_label} as key_status_label from (
+    select c.* exclude (golden_pick), g.kind as golden_kind, g.revision as golden_revision, g.agree as golden_agree,
       g.derived_at as golden_derived_at,
       case when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
            when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
@@ -685,10 +722,8 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
            else coalesce(nullif(g.status, ''), 'no_key') end as key_status,
       coalesce(a.answers_right, 0) as answers_right, coalesce(a.answers_scored, 0) as answers_scored,
       coalesce(k.asks, 0) as asks, k.users, k.first_seen, k.last_seen
-    -- every question a run measured has a case row: R stores the set
-    -- version a run measured (record.measured_set)
-    from ({case}) c
-    left join ({golden}) g on g.target = c.target and g.qid = c.qid
+    from c
+    left join ({golden_every}) g on g.target = c.target and g.qid = c.qid and g.content_sha = c.golden_pick
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
       and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)
     left join (select target, qid, count(*) filter (where outcome = 'pass') as answers_right,
@@ -3148,6 +3183,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     body: dict[str, str] = {t: raw_sql(t, batches.get(t, []), target) for t in SCHEMA}
     body["golden_all"] = raw_sql("golden", batches.get("golden", []), target, every_revision=True)
     body["case_all"] = raw_sql("case", batches.get("case", []), target, every_revision=True)
+    body["case_every"] = raw_sql("case", batches.get("case", []), target, every_content=True)
+    body["golden_every"] = raw_sql("golden", batches.get("golden", []), target, every_content=True)
     body["kinds"] = KIND_ROWS
     # A check with the runs it compared, as a person reads them (run_a,
     # run_b), and its first run, which names its selection: from check_run,
@@ -3171,7 +3208,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("kind_status", KIND_STATUS, "steps")
     part("steps_labelled", STEPS_LABELLED, "steps")
     part("kind_status_labelled", KIND_STATUS_LABELLED, "kind_status")
-    part("question_status", QUESTION_STATUS, "case golden review answer case_ask",
+    part("question_status", QUESTION_STATUS,
+         "set_version set_member case case_every golden golden_every review answer case_ask",
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
