@@ -1,0 +1,340 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Watch mode keeps extracts serving across a package reload and an edit to
+ * an in-package data file.
+ *
+ * - An extract over a package's own CSV hashes the file into its address.
+ *   The file is hashed once per package load, so a build's commit, which
+ *   recompiles the models over its stored tables, computes the address the
+ *   build plan computed, and readers never answer EXTRACT_AWAITING_BUILD
+ *   after a build. A package reload hashes it again, so the plan and serving
+ *   move to the new address together; in the environment watch mode
+ *   reloads, an edit to the file is that reload.
+ *
+ * A real server process over a DuckLake catalog in Postgres (the managed
+ * database, a `managed` connection and a storage destination named
+ * `credible`) and a Postgres origin. Two watched environments: `e` is the one
+ * watch mode reloads on a save, `m` is mounted in place but never reloaded.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   pollUntil,
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+setDefaultTimeout(600_000);
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+/** Watched and reloaded on a save. */
+const WATCHED = "e";
+/** Mounted in place, never reloaded on a save. */
+const MOUNTED = "m";
+
+const STORED = `
+#(materialize)
+source: stored is pg.table('public.amounts') extend { measure: total is amount.sum() }
+`;
+const csvPackage = (into: string) =>
+   `#(extract) into="credible.${into}"
+query: a is duckdb.table('data/orders.csv') -> { select: id, amount }
+${STORED}`;
+const pgPackage = (into: string) =>
+   `#(extract) into="credible.${into}"
+query: a is pg.table('public.orders') -> { select: id, amount }
+${STORED}`;
+
+const CSV_ROWS = "id,amount\n1,1.5\n2,2.25\n";
+const CSV_ROWS_EDITED = "id,amount\n1,1.5\n2,2.25\n3,9.75\n";
+
+const PACKAGES: Record<string, Record<string, string>> = {
+   [WATCHED]: { csv: csvPackage("w_csv"), pg: pgPackage("w_pg") },
+   [MOUNTED]: { csv: csvPackage("m_csv") },
+};
+
+type Answer = { status: number; rows?: unknown[]; code?: string };
+
+describe.skipIf(!url)("watch mode: extracts across reloads", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDbs: Record<string, string> = {
+      [WATCHED]: `wxr_catalog_e_${token}`,
+      [MOUNTED]: `wxr_catalog_m_${token}`,
+   };
+   const originDb = `wxr_origin_${token}`;
+   let admin: PostgresConnection;
+   let origin: PostgresConnection;
+   const cleanups: (() => void)[] = [];
+   /** Each package's directory, by environment then package. */
+   const dirs: Record<string, Record<string, string>> = {};
+   let server: SpawnedServer;
+
+   const api = (env: string, pkg: string) =>
+      `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}`;
+
+   /** Build every source of the package; the address of each entry, by source. */
+   async function build(env: string, pkg: string) {
+      const res = await fetch(`${api(env, pkg)}/materializations`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({}),
+      });
+      expect(res.status).toBe(201);
+      const { id } = (await res.json()) as { id: string };
+      let run: Record<string, unknown> = {};
+      await pollUntil(async () => {
+         run = (await (
+            await fetch(`${api(env, pkg)}/materializations/${id}`)
+         ).json()) as Record<string, unknown>;
+         return [
+            "MANIFEST_FILE_READY",
+            "FAILED",
+            "CANCELLED",
+            "MANIFEST_FAILED",
+         ].includes(String(run.status));
+      }, 240_000);
+      expect(run.status).toBe("MANIFEST_FILE_READY");
+      const entries = Object.values(
+         (
+            run.manifest as {
+               entries?: Record<string, Record<string, string>>;
+            }
+         )?.entries ?? {},
+      );
+      const physical = (source: string) =>
+         entries.find((e) => e.sourceName === source)?.physicalTableName;
+      return {
+         /** The extract's address: its table's name without the generation. */
+         extract: physical("a")?.replace(/__g\d+$/, ""),
+         stored: physical("stored"),
+      };
+   }
+
+   async function answer(env: string, pkg: string, query: string) {
+      const res = await fetch(`${api(env, pkg)}/models/m.malloy/query`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ query, compactJson: true }),
+      });
+      const body = (await res.json()) as Record<string, unknown>;
+      return res.status === 200
+         ? { status: 200, rows: JSON.parse(String(body.result)) }
+         : { status: res.status, code: String(body.message).split(":")[0] };
+   }
+   const extractCount = (env: string, pkg: string) =>
+      answer(env, pkg, "run: a -> { aggregate: c is count() }");
+
+   async function reload(env: string, pkg: string) {
+      const res = await fetch(`${api(env, pkg)}?reload=true`);
+      expect(res.status).toBe(200);
+      await res.body?.cancel();
+   }
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      for (const db of [...Object.values(catalogDbs), originDb]) {
+         await admin.runSQL(`CREATE DATABASE ${db}`);
+      }
+      origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${pg.userName}:${pg.password}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      for (const table of ["orders", "amounts"]) {
+         await origin.runSQL(
+            `CREATE TABLE public.${table} (id bigint primary key, amount numeric(12,2))`,
+         );
+         await origin.runSQL(
+            `INSERT INTO public.${table} VALUES (1, 1.10), (2, 2.20)`,
+         );
+      }
+      const environments = [];
+      for (const env of [WATCHED, MOUNTED]) {
+         const data = tempDir(`wxr-data-${env}-`);
+         cleanups.push(data.cleanup);
+         const dataPath = data.dir + "/";
+         const catalogDb = catalogDbs[env];
+         const instance = await DuckDBInstance.create(":memory:");
+         const w = await instance.connect();
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
+         );
+         await w.run("CREATE SCHEMA lake.extracts");
+         w.closeSync();
+         instance.closeSync();
+         dirs[env] = {};
+         for (const [name, text] of Object.entries(PACKAGES[env])) {
+            const dir = tempDir(`wxr-${env}-${name}-`);
+            cleanups.push(dir.cleanup);
+            fs.writeFileSync(path.join(dir.dir, "m.malloy"), text);
+            fs.mkdirSync(path.join(dir.dir, "data"));
+            fs.writeFileSync(
+               path.join(dir.dir, "data", "orders.csv"),
+               CSV_ROWS,
+            );
+            fs.writeFileSync(
+               path.join(dir.dir, "publisher.json"),
+               JSON.stringify({ name, version: "0.0.1" }),
+            );
+            dirs[env][name] = dir.dir;
+         }
+         const catalog = {
+            postgresConnection: { ...pg, databaseName: catalogDb },
+         };
+         environments.push({
+            name: env,
+            packages: Object.entries(dirs[env]).map(([name, location]) => ({
+               name,
+               location,
+            })),
+            connections: [
+               {
+                  name: "pg",
+                  type: "postgres",
+                  postgresConnection: { ...pg, databaseName: originDb },
+               },
+               {
+                  name: "credible",
+                  type: "ducklake",
+                  managed: true,
+                  ducklakeConnection: {
+                     catalog,
+                     storage: { bucketUrl: dataPath },
+                  },
+               },
+            ],
+            storageDestinations: [
+               {
+                  name: "credible",
+                  type: "ducklake",
+                  ducklakeConnection: {
+                     catalog,
+                     storage: { bucketUrl: dataPath },
+                     destinationSchema: "extracts",
+                  },
+               },
+            ],
+         });
+      }
+      server = await spawnServer({
+         config: { frozenConfig: false, environments },
+         env: { PUBLISHER_WATCH_ENVIRONMENTS: `${WATCHED},${MOUNTED}` },
+      });
+      await server.waitUntilServing(200_000);
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      await origin?.close();
+      for (const db of [...Object.values(catalogDbs), originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close();
+      for (const c of cleanups) c();
+   });
+
+   it("an edited package file moves the build plan and serving together, at a reload", async () => {
+      const first = await build(MOUNTED, "csv");
+      expect(first.stored).toBeDefined();
+      expect(await extractCount(MOUNTED, "csv")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
+      });
+
+      fs.writeFileSync(
+         path.join(dirs[MOUNTED].csv, "data", "orders.csv"),
+         CSV_ROWS_EDITED,
+      );
+      // This environment is never reloaded on a save: the load's hash of
+      // the file holds until a reload, for the plan and serving alike. The
+      // run commits its stored table, which recompiles the models.
+      for (let i = 0; i < 2; i++) {
+         const next = await build(MOUNTED, "csv");
+         expect(next.extract).toBe(first.extract);
+         expect(await extractCount(MOUNTED, "csv")).toEqual({
+            status: 200,
+            rows: [{ c: 3 }],
+         });
+      }
+
+      // A reload hashes the file again: the old generation is not this
+      // address's, so readers wait for a build, which writes the new one.
+      await reload(MOUNTED, "csv");
+      expect(await extractCount(MOUNTED, "csv")).toMatchObject({
+         status: 409,
+         code: "EXTRACT_AWAITING_BUILD",
+      });
+      const moved = await build(MOUNTED, "csv");
+      expect(moved.extract).toBeDefined();
+      expect(moved.extract).not.toBe(first.extract);
+      expect(await extractCount(MOUNTED, "csv")).toEqual({
+         status: 200,
+         rows: [{ c: 3 }],
+      });
+      // And the next build's commit keeps it.
+      expect((await build(MOUNTED, "csv")).extract).toBe(moved.extract);
+      expect(await extractCount(MOUNTED, "csv")).toEqual({
+         status: 200,
+         rows: [{ c: 3 }],
+      });
+   });
+
+   it("watch mode reloads a package when a data file its extract hashes is saved", async () => {
+      const first = await build(WATCHED, "csv");
+      expect(await extractCount(WATCHED, "csv")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
+      });
+
+      fs.writeFileSync(
+         path.join(dirs[WATCHED].csv, "data", "orders.csv"),
+         CSV_ROWS_EDITED,
+      );
+      // The save reloads the package: the address moves, so its readers
+      // wait for a build.
+      let last: Answer | undefined;
+      await pollUntil(async () => {
+         last = await extractCount(WATCHED, "csv");
+         return last.status === 409;
+      }, 60_000);
+      expect(last).toMatchObject({
+         status: 409,
+         code: "EXTRACT_AWAITING_BUILD",
+      });
+
+      const moved = await build(WATCHED, "csv");
+      expect(moved.extract).not.toBe(first.extract);
+      expect(await extractCount(WATCHED, "csv")).toEqual({
+         status: 200,
+         rows: [{ c: 3 }],
+      });
+   });
+});

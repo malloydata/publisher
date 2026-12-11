@@ -1040,6 +1040,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.workflows.watched;
    }
 
+   /**
+    * The package-relative data files whose content this load's extract
+    * addresses hash: an edit to one is a package reload, which hashes it
+    * again and derives the build plan with it.
+    */
+   public extractHashedFiles(): readonly string[] {
+      return extractBinderOf(this.malloyConfig)?.hashedFiles() ?? [];
+   }
+
+   /**
+    * Whether `relative`, package-relative, is a data file this load's
+    * extracts read by content (hashed, or matched by a pattern they read):
+    * a save of one is a package reload in watch mode.
+    */
+   public extractReadsFile(relative: string): boolean {
+      return extractBinderOf(this.malloyConfig)?.readsFile(relative) ?? false;
+   }
+
    private servedSource(definitionSha?: string): ApiServedSource {
       const versionId = this.getVersionId();
       return {

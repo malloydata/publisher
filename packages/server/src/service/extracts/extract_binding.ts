@@ -3096,17 +3096,69 @@ export class ExtractBinder {
    private entriesAtLoad: readonly ExtractManifestEntry[] = [];
 
    /**
-    * The package files `relative` names, by content: read at each compile,
-    * each file's hash cached while its real path, mtime and size hold, so
-    * watch mode sees an edited file.
+    * Each pattern's files as this package load read them
+    * ({@link packageFiles}), by the pattern as written.
+    */
+   private readonly loadFiles = new Map<
+      string,
+      ReturnType<typeof packageFilesIdentity>
+   >();
+
+   /** The package-relative files {@link loadFiles} named by content. */
+   private readonly hashed = new Set<string>();
+
+   /**
+    * The package files `relative` names, by content, read once per package
+    * load: the build plan is derived only at a load, so every later compile
+    * of this load (a run's commit recompiling over its tables, a plan
+    * refresh) hashes what the plan hashed, and serving and builds agree on
+    * the extract's address. An edited file is read by the next package
+    * load (a reload; watch mode reloads on it, {@link hashedFiles}), which
+    * derives the plan again. A read that fails is not kept.
     */
    private packageFiles(
       relative: string,
    ): ReturnType<typeof packageFilesIdentity> {
-      return packageFilesIdentity(
-         nodePath.resolve(this.pkg.packagePath),
-         relative,
-      );
+      let found = this.loadFiles.get(relative);
+      if (!found) {
+         found = packageFilesIdentity(
+            nodePath.resolve(this.pkg.packagePath),
+            relative,
+         );
+         this.loadFiles.set(relative, found);
+         found.then(
+            (named) => {
+               if (!("identity" in named)) return;
+               const files = JSON.parse(named.identity) as [string][];
+               for (const [file] of files) this.hashed.add(file);
+            },
+            () => this.loadFiles.delete(relative),
+         );
+      }
+      return found;
+   }
+
+   /**
+    * The package files, package-relative, whose content this load's
+    * extract addresses hash: an edit to one changes what the package
+    * serves only through a package reload.
+    */
+   hashedFiles(): readonly string[] {
+      return [...this.hashed];
+   }
+
+   /**
+    * Whether `relative`, a package-relative path, is a file this load's
+    * extracts read by content: one it hashed, or one a pattern it read
+    * matches (a file added under `data/*.csv`, or one that was missing),
+    * so watch mode reloads the package for it.
+    */
+   readsFile(relative: string): boolean {
+      if (this.hashed.has(relative)) return true;
+      for (const pattern of this.loadFiles.keys()) {
+         if (globRe(pattern).test(relative)) return true;
+      }
+      return false;
    }
 
    /** Each declaration's describe notices, by its file and line. */

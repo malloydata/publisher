@@ -2717,42 +2717,55 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       }
    });
 
-   it("reads an edited package file again: its address moves in the same binding", async () => {
+   it("reads a package file once per load: an edit moves its address at the next load, never within one", async () => {
       const dir = writePackage("edited", {
          "q.malloy": `#(extract) into="credible.q"
 query: q_extract is pg.table('data/a.csv') -> { select: * }
 `,
          "data/a.csv": "id\n1\n",
       });
-      const binder = binderFor("edited", dir);
-      const first = [
-         ...((await binder.lookup("credible")) as ExtractBoundConnection)
-            .addresses,
-      ][0];
+      const addressOf = async (binder: ExtractBinder) =>
+         [
+            ...(
+               (await binder.lookup(
+                  "credible",
+                  await binder.scan(),
+               )) as ExtractBoundConnection
+            ).addresses,
+         ][0];
+      const load = binderFor("edited", dir);
+      const first = await addressOf(load);
+      expect(load.hashedFiles()).toEqual(["data/a.csv"]);
+      expect(load.readsFile("data/a.csv")).toBe(true);
+      expect(load.readsFile("data/b.csv")).toBe(false);
       fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n2\n3\n");
-      const second = [
-         ...(
-            (await binder.lookup(
-               "credible",
-               await binder.scan(),
-            )) as ExtractBoundConnection
-         ).addresses,
-      ][0];
+      // A later compile of the same load (a run's commit) hashes what the
+      // load's build plan hashed.
+      expect(await addressOf(load)).toBe(first);
+      const second = await addressOf(binderFor("edited", dir));
       expect(second).not.toBe(first);
       // Edited in place to the same size and modification time: its
-      // change time still moves, and it is read again.
+      // change time still moves, and the next load reads it again.
       const stats = fs.statSync(path.join(dir, "data/a.csv"));
       fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n9\n9\n9\n");
       fs.utimesSync(path.join(dir, "data/a.csv"), stats.atime, stats.mtime);
-      const third = [
-         ...(
-            (await binder.lookup(
-               "credible",
-               await binder.scan(),
-            )) as ExtractBoundConnection
-         ).addresses,
-      ][0];
+      const third = await addressOf(binderFor("edited", dir));
       expect(third).not.toBe(second);
+   });
+
+   it("reads a file added under a pattern it reads as one of its files", async () => {
+      const dir = writePackage("globbed", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("globbed", dir);
+      await binder.lookup("credible", await binder.scan());
+      expect(binder.hashedFiles()).toEqual(["data/a.csv"]);
+      expect(binder.readsFile("data/b.csv")).toBe(true);
+      expect(binder.readsFile("data/nested/b.csv")).toBe(false);
+      expect(binder.readsFile("data/b.parquet")).toBe(false);
    });
 
    it("binds a table named in full, or a file by URL or a path inside the package", async () => {
