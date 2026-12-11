@@ -393,3 +393,44 @@ source: x is external extend { where: a > 0 }
       });
    }
 });
+
+// `e`, served through `a`'s table, writes a tighter window than `a`'s; a
+// model that queries through `e` makes it vote that window into `a`'s.
+describe("a reached dot-directory source served through a stored one", () => {
+   for (const mode of MODES) {
+      it(`votes its freshness into that table's (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="df_a" freshness.window="24h"
+source: a is raw -> { select: a }
+#@ freshness.window="1h"
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": `##! experimental { persistence }
+import { a, e } from ".shared/base.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+            },
+            ["m.malloy"],
+            mode,
+         );
+         const plan = derivePackagePlan(
+            finishBuildPlan(parts, {
+               connectionDigests: { duckdb: "digest" },
+               connections: new Map(),
+               versionScoped: false,
+               keepIncrementalUnbuildable: true,
+            }),
+            null,
+         ).plan;
+         expect(
+            Object.values(plan?.sources ?? {}).map((s) => [
+               s.name,
+               s.freshness,
+            ]),
+         ).toEqual([["a", { window: "1h" }]]);
+      });
+   }
+});

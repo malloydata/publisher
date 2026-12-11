@@ -1783,10 +1783,12 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
-   args: CollectArgs,
+   args: Pick<CollectArgs, "modelPath" | "malloyModel">,
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
+   /** Only these sourceIDs (a dot-directory file's reached readers). */
+   only?: ReadonlySet<string>,
 ): void {
    for (const [name, object] of Object.entries(contents)) {
       const def = object as
@@ -1797,6 +1799,7 @@ function recordServedThroughFreshness(
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, href)) continue;
+      if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
@@ -2020,17 +2023,22 @@ function foldSharedAddressFreshness(
 function dotDirectoryFiles(
    args: Pick<CollectArgs, "malloyModel" | "packagePath">,
    parts: BuildPlanParts,
-): { href: string; modelPath: string; sourceIDs: Set<string> }[] {
+): {
+   href: string;
+   modelPath: string;
+   sourceIDs: Set<string>;
+   /** Every source of the file the model reaches, stored or served through one. */
+   readers: Set<string>;
+}[] {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
    const files = new Map<
       string,
-      { modelPath: string; sourceIDs: Set<string> }
+      { modelPath: string; sourceIDs: Set<string>; readers: Set<string> }
    >();
    for (const node of SourceMap.of(authorDef).nodes()) {
       const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:")) continue;
-      if (parts.tables[node.sourceID] !== undefined) continue;
       let relative: string;
       try {
          relative = path.relative(args.packagePath, fileURLToPath(at.url));
@@ -2041,16 +2049,21 @@ function dotDirectoryFiles(
       if (stepsOutside(relative)) continue;
       const segments = relative.split(path.sep);
       if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
-      const def = node.def as Parameters<typeof tableOwnerOf>[0];
-      if (tableOwnerOf(def, contents) !== "materialize") continue;
       const file = files.get(at.url) ?? {
          modelPath: segments.join("/"),
          sourceIDs: new Set<string>(),
+         readers: new Set<string>(),
       };
-      file.sourceIDs.add(node.sourceID);
       files.set(at.url, file);
+      file.readers.add(node.sourceID);
+      if (parts.tables[node.sourceID] !== undefined) continue;
+      const def = node.def as Parameters<typeof tableOwnerOf>[0];
+      if (tableOwnerOf(def, contents) !== "materialize") continue;
+      file.sourceIDs.add(node.sourceID);
    }
-   return [...files].map(([href, file]) => ({ href, ...file }));
+   return [...files]
+      .filter(([, file]) => file.sourceIDs.size > 0)
+      .map(([href, file]) => ({ href, ...file }));
 }
 
 /**
@@ -2274,6 +2287,17 @@ async function collectGeneratedTables(
                   : {}),
             });
             dotDirectoryPersistLines(parts, compiled.model, file);
+            // The file's reached sources served through a stored source's
+            // table vote their freshness into it, as a model's own do.
+            const def = modelDefOf(compiled.model);
+            recordServedThroughFreshness(
+               parts,
+               { modelPath: file.modelPath, malloyModel: compiled.model },
+               file.href,
+               def,
+               (def.contents ?? {}) as Record<string, unknown>,
+               file.readers,
+            );
          });
          recordLegOutcome(parts, dotMat, file.modelPath);
       }
