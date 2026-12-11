@@ -40,6 +40,9 @@ export const withoutCodeView = (search: string): string => {
  * release, say) is not editable, and shows only what it publishes, as a
  * published version does. If the watch status cannot be read, it is taken as
  * not watched.
+ *
+ * The package page lists the hidden files under the same rule, so it names a
+ * file only where the Code view can open it.
  */
 export function codeViewRead(route: {
    listed: boolean;
