@@ -563,3 +563,30 @@ query: qe is e -> { aggregate: n is count() }
       }
    }
 });
+
+describe("a reached dot-directory reader's malformed #@ line", () => {
+   for (const mode of MODES) {
+      it(`is reported though the reader owns no table (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dr_a"
+source: a is raw -> { select: a }
+#@ refresh="incremental
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": `##! experimental { persistence }
+import { a, e } from ".shared/base.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(parts.annotationFindings.map((f) => [f.code, f.model])).toEqual(
+            [["persist-unparseable", ".shared/base.malloy"]],
+         );
+      });
+   }
+});

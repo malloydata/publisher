@@ -2091,14 +2091,20 @@ function dotDirectoryFiles(
 function dotDirectoryPersistLines(
    parts: BuildPlanParts,
    model: MalloyModel,
-   file: { href: string; modelPath: string; sourceIDs: ReadonlySet<string> },
+   file: {
+      href: string;
+      modelPath: string;
+      sourceIDs: ReadonlySet<string>;
+      readers: ReadonlySet<string>;
+   },
 ): void {
    const def = modelDefOf(model);
    const map = SourceMap.of(def);
    // By identity, never by name: a source the chain reaches through an
-   // import under another name is not one the file declares.
+   // import under another name is not one the file declares. Every reached
+   // source of the file, the ones served through a table too.
    const reached = new Set<string>();
-   for (const id of file.sourceIDs) {
+   for (const id of [...file.sourceIDs, ...file.readers]) {
       for (const up of map.refinementChain(id)) reached.add(up);
    }
    for (const finding of persistLineFindings(
