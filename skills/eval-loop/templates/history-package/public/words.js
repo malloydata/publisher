@@ -871,6 +871,11 @@ export function missWords(a, issues = []) {
     : 'Not by a candidate: the agent chose wrong.'
   return { split: a.split, what, owner, act }
 }
+/**
+ * The rows of a measurement's misses, each with missWords: `parts` is [[misses, issues], ...], one pair per part of a
+ * try, so a miss is read with its own part's issues only. Two parts that share a question never lend each other theirs.
+ */
+export const missRows = (parts) => (parts || []).flatMap(([ms, is]) => (ms || []).map((a) => ({ a, w: missWords(a, (is || []).filter((x) => x.qid === a.qid)) })))
 /** What one point of the quality trend measured, for its hover label. `planted`: its run's model had a planted flaw. */
 export function qualityPointWhat(p, planted = false) {
   const tryOf = /try \d+ of \d+/.exec(String(p?.label || ''))?.[0]
@@ -1077,7 +1082,7 @@ export function tableAnnotations(diff) {
       const tag = /^\s*#\((materialize|rollup)\)(.*)$/.exec(l.text)
       if (!l.add || !tag) return
       const next = lines.slice(i + 1).find((x) => !/^\s*#/.test(x.text) && x.text.trim())?.text || ''
-      const grain = /grain=\[([^\]]*)\]/.exec(tag[2])?.[1].split(',').map((g) => g.trim().replace(/^"|"$/g, '')).filter(Boolean) || []
+      const grain = /grain=\[([^\]]*)\]/.exec(tag[2])?.[1].split(',').map((g) => g.trim().replace(/^"|"$/g, '').trim()).filter(Boolean) || []
       out.push({ kind: tag[1] === 'materialize' ? 'persist' : 'rollup', line: l.text.trim(), source: /^\s*source:\s*(\w+)/.exec(next)?.[1] || inside,
         field: /^\s*(\w+)\s+is\b/.exec(next)?.[1] || null, grain, file: f.path })
     })
@@ -1097,7 +1102,9 @@ function rollupNote(b, notes) {
   if (rollups.length < 2) return rollups[0]
   const [src, rest = ''] = String(b.source ?? '').split('__rollup__')
   const tail = rest.replace(/_+[0-9a-f]{8}$/, '').replace(/_+$/, '')
-  return tail ? rollups.find((n) => n.source === src && n.grain.map((g) => g.replace(/\W/g, '_')).join('_').startsWith(tail)) : undefined
+  // The planner names a rollup from its grain trimmed, without repeats and sorted, whatever order the note wrote.
+  const slug = (n) => [...new Set(n.grain.map((g) => g.trim()))].sort().map((g) => g.replace(/\W/g, '_')).join('_')
+  return tail ? rollups.find((n) => n.source === src && slug(n).startsWith(tail)) : undefined
 }
 /**
  * One built table in words, matched to the annotation that asked for it: "A stored copy of checklists", "Species
@@ -1108,7 +1115,7 @@ export function builtTableWords(b, notes = []) {
   const persist = b.kind === 'persist' || b.kind === 'materialize'
   const note = persist ? notes.find((n) => n.kind === 'persist' && n.source === b.source) : rollupNote(b, notes)
   const what = persist ? `A stored copy of ${b.source}`
-    : note?.field ? `${cap1(fieldWords(note.field))}, rolled up by ${listWords(note.grain.map(fieldWords))}`
+    : note?.field ? `${cap1(fieldWords(note.field))}, rolled up by ${listWords([...new Set(note.grain)].map(fieldWords))}`
     : `A rolled-up table${b.grain ? ` by ${b.grain}` : ''}`
   const NR = 'not recorded'
   return {
@@ -1492,6 +1499,8 @@ export const unchangedWords = (p) => `${secs(p.before)} → ${secs(p.after)}, ${
 /** A query a stored table answered before, that ran live with the candidate: its real change, never "unchanged". */
 export const LOST_TABLE = 'answered live, a stored table answered it before'
 export const lostWords = (p) => `${secsChange(p.before, p.after)}, ${LOST_TABLE}`
+/** Every query a result left answered live: the ones live before too, and the ones that lost their stored table. */
+export const liveNow = (r) => [...(r?.live || []), ...(r?.lost || [])]
 
 // ---- What a set of tables left slow, and why ----
 /** Each reason code the simulator gives for a query no table answers, in one plain line. */
@@ -1599,7 +1608,7 @@ export function queriesCard(r) {
 /** Latency › What it left slow: the live queries over a second, and the biggest reason. */
 export function slowCard(r, reasons) {
   if (!r || !r.total) return { numbers: [], say: 'Nothing measured yet.' }
-  const slow = r.live.filter((p) => p.after >= 1000)
+  const slow = liveNow(r).filter((p) => p.after >= 1000)
   return { numbers: [['Still over 1 s', String(slow.length)], ['Reasons', String((reasons || []).length)]],
     say: reasons && reasons[0] ? reasons[0].words : 'Every slow query is answered from a stored table now.' }
 }

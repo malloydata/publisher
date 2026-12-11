@@ -67,6 +67,7 @@ import config  # noqa: E402
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
 import query_replay as qr  # noqa: E402
+import rules  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
 
@@ -190,16 +191,19 @@ def surface_tiles(path: pathlib.Path, rows: list[dict[str, Any]], surface: str,
     """The surface's tiles: one per workload line whose `surface` is this one.
     qr.workload merges two lines of the same query into one row (their
     counts add), but two identical tiles on a page are two requests, so a
-    row is repeated once per line of it on this surface. `rows` is
-    qr.workload's reading of `path`, which has checked every line."""
+    row is repeated once per line of it on this surface. A line with no
+    surface is on the "(not named)" surface, as rules.by_surface reports it. `rows` is qr.workload's reading of `path`, which
+    has checked every line."""
     by_qid = {q["qid"]: q for q in rows}
     tiles = []
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
         r = json.loads(line)
-        if (r.get("surface") or "").strip() == surface:
-            tiles.append(by_qid[qr.line_qid(r, model)])
+        q = by_qid[qr.line_qid(r, model)]
+        on = (r.get("surface") or "").strip() or rules.UNNAMED_SURFACE
+        if on == surface:
+            tiles.append(q)
     return tiles
 
 

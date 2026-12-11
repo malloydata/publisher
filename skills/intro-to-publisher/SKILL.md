@@ -289,8 +289,9 @@ Walk through it in three stops, one message each, each ending with "Next stop?" 
    `examples/feederwatch-evals/recorded-run/edits/` with one sentence on what it does.
 2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run
    used a bigger dataset than the person's: every FeederWatch season since 1988-89, 45 million
-   counts, behind a dashboard of ten charts. Say first, in plain words, that Publisher saved the
-   results of slow queries as tables and answered from those. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
+   counts, behind a dashboard of ten charts. Say first, in plain words, that Publisher stored a copy of
+   some of the data and a few small summaries as tables, answered some slow queries from those, and
+   ran the rest on the raw data as before. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
    with one sentence on what it does. Never run `fetch.sh --all` or load the slow and fast
    packages unless the person asks.
 3. **The record.** Show the runs' pages from the table in `examples/feederwatch-evals/README.md`
@@ -308,8 +309,9 @@ one sentence, in the words the app uses, and move on.
 - Publisher logs no one in. Each request says who it is for (Publisher calls these values givens,
   for example "analyst, New York"). When you query "as" someone, say that you are filling these in
   by hand. On a laptop anyone can pick anyone, so the rules show how access behaves but lock
-  nothing. In a real deployment, the login system in front of Publisher fills them in from the
-  person's account, and the person cannot change them.
+  nothing. In a real deployment, a gateway in front of Publisher logs the person in, fills these in
+  from their account and replaces any the request sent. That holds only while the gateway is the
+  only way to reach Publisher; a caller who can reach its ports directly can send any values.
 - Step 4 teaches the search in `get_context`, which only the Malloy tools have. If they are
   missing, ask the person to reconnect `/mcp` first, and do not answer it over REST.
 - **Lab 2 is step 6, a walkthrough of the pre-built example** (see "Lab 2"). Step 5 ends by

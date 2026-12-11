@@ -112,6 +112,25 @@ class SurfaceLoad(unittest.TestCase):
         [lvl] = json.loads(f.read_text())["levels"]
         self.assertEqual((lvl["tiles"], SerialStub.calls), (2, 2))
 
+    def test_the_unnamed_lines_of_a_query_named_elsewhere_are_the_not_named_surface(self):
+        # qr.workload puts the line with no surface under "(not named)" when
+        # another line of the query names one; that surface opens it.
+        q = {"query": "run: s -> v", "modelPath": "m.malloy"}
+        self.wl.write_text(json.dumps({**q, "surface": "dashboard"}) + "\n" + json.dumps(q) + "\n")
+        _, _, f = self.run_main("--users", "1", "--surface", "(not named)")
+        [lvl] = json.loads(f.read_text())["levels"]
+        self.assertEqual((lvl["tiles"], SerialStub.calls), (1, 1))
+
+    def test_a_query_never_named_is_on_the_not_named_surface(self):
+        # rules.by_surface reports a query no line names a surface for under
+        # "(not named)", so that surface opens it too.
+        a = {"query": "run: s -> v", "modelPath": "m.malloy", "surface": "dashboard"}
+        b = {"query": "run: s -> w", "modelPath": "m.malloy"}
+        self.wl.write_text(json.dumps(a) + "\n" + json.dumps(b) + "\n")
+        _, _, f = self.run_main("--users", "1", "--surface", "(not named)")
+        [lvl] = json.loads(f.read_text())["levels"]
+        self.assertEqual((lvl["tiles"], SerialStub.calls), (1, 1))
+
     def test_two_users_wait_for_each_other(self):
         _, _, f = self.run_main("--users", "2")
         [lvl] = json.loads(f.read_text())["levels"]

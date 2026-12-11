@@ -1081,12 +1081,37 @@ test('two rollups: each built table is said from its own annotation', () => {
   assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__season_state_province_0a1b2c3d' }, notes).what, 'Richness, rolled up by season and state province')
   assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__month_0a1b2c3d' }, notes).what, 'A rolled-up table')
 })
+test('two rollups: a grain written out of order still matches its build, named from the sorted grain', () => {
+  const diff = ['diff --git a/m.malloy b/m.malloy', '--- a/m.malloy', '+++ b/m.malloy', '@@ -1,6 +1,8 @@ source: observations is base extend {', '   measure:',
+    '+    #(rollup) grain=["state_province", "season", " season"]', '     richness is count(species)',
+    '+    #(rollup) grain=["species.species_level_code"]', '     birds is sum(how_many)', ' }', ''].join('\n')
+  const b = builtTableWords({ kind: 'rollup', source: 'observations__rollup__season_state_province__0a1b2c3d' }, tableAnnotations(diff))
+  assert.equal(b.what, 'Richness, rolled up by state province and season')
+  assert.notEqual(b.annotation, 'not recorded')
+})
 test('a query a stored table answered before, and that ran live with the candidate, shows its real change', async () => {
   const { lostWords, LOST_TABLE } = await import('./words.js')
   const r = latencyResult([pair('dash-decade', 14, 3583), pair('heavy', 16234, 16039), pair('dash-a', 11477, 51)], new Set(['dash-a']), new Set(), new Set(['dash-decade', 'dash-a']))
   assert.deepEqual([r.stored, r.live, r.lost].map((g) => g.map((p) => p.query_id)), [['dash-a'], ['heavy'], ['dash-decade']])
   assert.equal(lostWords(r.lost[0]), `0.01 s → 3.58 s, ${LOST_TABLE}`)
   assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '1'], ['Live now, from a table before', '1']])
+})
+test('a query that lost its stored table counts as slow, with its reason', async () => {
+  const { liveNow } = await import('./words.js')
+  const r = latencyResult([pair('dash-decade', 14, 3583), pair('dash-a', 11477, 51)], new Set(['dash-a']), new Set(), new Set(['dash-decade', 'dash-a']))
+  assert.deepEqual(liveNow(r).map((p) => p.query_id), ['dash-decade'])
+  const reasons = slowReasons(liveNow(r), new Map([['dash-decade', 'NOT_A_VIEW: written out']]))
+  assert.deepEqual(reasons.map((g) => [g.code, g.queries]), [['NOT_A_VIEW', ['dash-decade']]])
+  assert.deepEqual(slowCard(r, reasons).numbers, [['Still over 1 s', '1'], ['Reasons', '1']])
+  assert.notEqual(slowCard(r, reasons).say, 'Every slow query is answered from a stored table now.')
+})
+test('a try in parts pairs each miss with its own part\'s issues, never another part\'s', async () => {
+  const { missRows } = await import('./words.js')
+  const a1 = { qid: 'q1', split: 'dev', judge_reason: 'Wrong season.' }
+  const a2 = { qid: 'q1', split: 'dev', judge_reason: 'Wrong count.' }
+  const b = { qid: 'q2', split: 'dev', judge_reason: 'No.' }
+  const rows = missRows([[[a1], [{ qid: 'q1', owner: 'model' }]], [[a2, b], [{ qid: 'q2', owner: 'retrieval' }]]])
+  assert.deepEqual(rows.map((r) => [r.a.judge_reason, r.w.owner]), [['Wrong season.', 'The model’s docs'], ['Wrong count.', 'The agent’s judgement'], ['No.', 'Search']])
 })
 test('a try measured in parts reads every part, and rows without run_ids read the one run', async () => {
   const { partRunIds } = await import('./words.js')

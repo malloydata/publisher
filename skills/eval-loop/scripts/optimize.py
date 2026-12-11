@@ -266,7 +266,11 @@ def restore_base(run: Run, cid: str | None, base_tree: str | None) -> None:
     elif base_tree:
         if record.snapshot_tree(run.ns) == base_tree:
             return  # already the base: R decide served it, or the conductor undid its edit
-        ok = record.write_tree(run.ns, base_tree)
+        try:
+            ok = record.write_tree(run.ns, base_tree)
+        except OSError as exc:  # a file the edit made a folder, say: stopped below, said
+            run.say(f"{cid or 'the edit'}: writing the base back failed: {exc}")
+            ok = False
         if ok:
             record.reload_target(run.ns, st)
     else:

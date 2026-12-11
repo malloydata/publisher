@@ -646,13 +646,15 @@ export function lines(el, labels, series, opts = {}) {
     const dots = svg.append('g').style('pointer-events', 'none')
     const nearest = (px) => labels[Math.max(0, Math.min(labels.length - 1, Math.round((px - x.range()[0]) / x.step())))]
     const surface = onBrush ? brushAcross(svg, x, m.t, height - m.b, labels, band, onBrush).select('.overlay') : svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', w - m.l - m.r).attr('height', height - m.t - m.b).style('fill', 'transparent')
-    surface.on('mousemove.tip', (ev) => {
-      const l = nearest(d3.pointer(ev, svg.node())[0])
+    // The rule, the dots and the tooltip at one label: from the pointer, or from the keyboard on that label's button.
+    const showAt = (ev, l) => {
       const i = labels.indexOf(l)
       rule.attr('x1', x(l)).attr('x2', x(l)).style('opacity', 1)
       dots.selectAll('circle').data(series.filter((s) => num(s.values[i]))).join('circle').attr('cx', x(l)).attr('cy', (s) => y(s.values[i])).attr('r', 4).style('fill', (s) => paint(s.color))
       tipShow(ev, [l, ...(tip ? tip(i) : series.filter((s) => s.tip !== false).map((s) => `${s.name}: ${num(s.values[i]) ? format(s.values[i]) : num(series.find((t) => t.tip === false && t.color === s.color)?.values[i]) ? `${format(series.find((t) => t.tip === false && t.color === s.color).values[i])} (partial)` : 'no value'}`)), onPick ? pickHint : onBrush ? 'Drag to zoom to a period.' : ''])
-    }).on('mouseleave.tip', () => { rule.style('opacity', 0); dots.selectAll('*').remove(); tipHide() })
+    }
+    const hideAt = () => { rule.style('opacity', 0); dots.selectAll('*').remove(); tipHide() }
+    surface.on('mousemove.tip', (ev) => showAt(ev, nearest(d3.pointer(ev, svg.node())[0]))).on('mouseleave.tip', hideAt)
     if (onPick && !onBrush) {
       surface.style('cursor', 'pointer').on('click', (ev) => onPick(nearest(d3.pointer(ev, svg.node())[0])))
       // The same picks for a keyboard: a named button per label, a column the pointer passes through to the surface.
@@ -662,6 +664,7 @@ export function lines(el, labels, series, opts = {}) {
           const r = keys.append('rect').attr('x', x(l) - 6).attr('y', m.t).attr('width', 12).attr('height', height - m.t - m.b).style('fill', 'transparent')
           const said = series.filter((s) => s.tip !== false && num(s.values[i])).map((s) => `${s.name}: ${format(s.values[i])}`)
           pickable(r.node(), l, onPick, [l, ...said].join(', ')).removeAttribute('data-link') // never lit by linked hover
+          r.on('focus.tip', (ev) => showAt(ev, l)).on('blur.tip', hideAt)
         })
       }
     }

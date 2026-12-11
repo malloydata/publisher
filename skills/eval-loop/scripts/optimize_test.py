@@ -389,6 +389,18 @@ class GitOptimizeTest(OptimizeBase):
         self.assertIn("candidate not opened", self.err)
         self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
 
+    def test_a_restore_that_cannot_write_the_files_stops_the_run_cleanly(self):
+        # Writing the base back fails on disk (a read-only file, a full disk):
+        # the run stops, ends its step and releases its lock, rather than
+        # raising out of optimize.
+        from unittest import mock
+        self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
+        with mock.patch.object(record, "write_tree", side_effect=PermissionError("read-only")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("could not be put back to its base", self.err)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
+
 
 class PiecesTest(record_test.Base):
     """Each autonomy piece on its own: R show, the lock, publish-recording,

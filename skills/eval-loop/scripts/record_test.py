@@ -2006,7 +2006,8 @@ class LatencyTest(Base):
         self.assertNotEqual(self.state()["workflow"], wf)
         self.R("measure", "--confirm", f"{wf}_c1")
         last = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
-        self.assertEqual(last[last.index("--baseline") + 1], f"l-{wf}-1")
+        # The baseline's folder under --workdir: a bare label is looked up under eval.toml's.
+        self.assertEqual(last[last.index("--baseline") + 1], str(self.work / "runs" / f"l-{wf}-1"))
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
 
@@ -2151,7 +2152,7 @@ class LatencyTest(Base):
         base, conf = replays
         self.assertEqual((base[base.index("--package") + 1], base[base.index("--target-version") + 1]),
                          (TARGET, "1"))
-        self.assertEqual(conf[conf.index("--baseline") + 1], base[base.index("--label") + 1])
+        self.assertEqual(conf[conf.index("--baseline") + 1], base[base.index("--out") + 1])
         roles = {r["run_id"]: r["role"] for r in self.rows("opt_measurement__")}
         self.assertEqual(roles[base[base.index("--label") + 1]], "baseline")
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
@@ -5676,6 +5677,246 @@ class RefusalMessageTest(unittest.TestCase):
     def test_a_gate_denial_is_not_mistaken_for_it(self):
         self.assertFalse(record.inherited_filter_refused('HTTP 403: {"reason":"ACCESS_DENIED"}'))
         self.assertTrue(record.inherited_filter_refused(self.DENIED))
+
+
+
+
+class LockRaceTest(unittest.TestCase):
+    """A begin that loses the race for a later lock place gives back the
+    places it took first, and never a lock that was held before it."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.out, self.repo = self.tmp / "out", self.tmp / "repo-git"
+        self.out.mkdir()
+        self.repo.mkdir()
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp)])
+        self._places, self._read = record.lock_places, record.read_lock
+        record.lock_places = lambda a: [self.out, self.repo]
+        self.rival = {"holder": "conductor-2", "workflow": None, "out": "elsewhere", "at": record.now()}
+
+        def read_lock(place, reads=[0]):
+            # The repository's lock is free when this conductor reads it (in
+            # its check, then in its loop), and another conductor creates it
+            # before this one can.
+            if place == self.repo and reads[0] < 2:
+                reads[0] += 1
+                if reads[0] < 2:
+                    return None
+                (self.repo / record.LOCK_NAME).write_text(json.dumps(self.rival))
+                return None
+            return self._read(place)
+        record.read_lock = read_lock
+        os.environ["R_HOLDER"] = "conductor-1"
+
+    def tearDown(self):
+        record.lock_places, record.read_lock = self._places, self._read
+        os.environ.pop("R_HOLDER", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def take(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
+            record.take_lock(self.a, None)
+        self.assertIn("conductor-2", str(e.exception))
+        self.assertEqual(json.loads((self.repo / record.LOCK_NAME).read_text())["holder"], "conductor-2")
+
+    def test_the_out_folder_lock_this_call_took_is_given_back(self):
+        self.take()
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
+    def test_a_lock_held_before_the_call_stays(self):
+        mine = {"holder": "conductor-1", "workflow": "w", "out": str(self.out), "at": record.now()}
+        (self.out / record.LOCK_NAME).write_text(json.dumps(mine))
+        self.take()
+        self.assertEqual(json.loads((self.out / record.LOCK_NAME).read_text())["holder"], "conductor-1")
+
+
+class WriteTreeLinkTest(unittest.TestCase):
+    """Serving a recorded tree writes each file as the tree holds it: a
+    symlink the conductor left in place of a file is replaced, never
+    written through, and a symlink in the tree is made a symlink again."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.repo, self.outside = self.tmp / "repo", self.tmp / "outside.malloy"
+        self.repo.mkdir()
+        self.outside.write_text("not the model's\n")
+        for x in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+            self.git(*x)
+        (self.tmp / "set").mkdir()
+        (self.tmp / "set" / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
+        self.a = record.parser().parse_args(["show", "--out", str(self.tmp / "out"), "--set", str(self.tmp / "set")])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def git(self, *x):
+        subprocess.run(["git", "-C", str(self.repo), *x], capture_output=True, check=True)
+
+    def test_a_symlink_in_place_of_a_file_is_replaced_not_written_through(self):
+        (self.repo / "m.malloy").write_text("base\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        (self.repo / "m.malloy").unlink()
+        (self.repo / "m.malloy").symlink_to(self.outside)
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertEqual(self.outside.read_text(), "not the model's\n")
+        self.assertFalse((self.repo / "m.malloy").is_symlink())
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
+
+    def test_a_symlink_in_the_tree_is_served_as_a_symlink(self):
+        (self.repo / "shared.malloy").write_text("shared\n")
+        (self.repo / "m.malloy").symlink_to("shared.malloy")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        (self.repo / "m.malloy").unlink()
+        (self.repo / "m.malloy").write_text("edit\n")
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertTrue((self.repo / "m.malloy").is_symlink())
+        self.assertEqual(os.readlink(self.repo / "m.malloy"), "shared.malloy")
+        self.assertEqual(record.snapshot_tree(self.a), base)
+
+    def test_a_file_an_edit_made_a_folder_is_a_file_again_and_back(self):
+        (self.repo / "models").write_text("a file\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        (self.repo / "models").unlink()
+        (self.repo / "models").mkdir()
+        (self.repo / "models" / "a.malloy").write_text("in a folder\n")
+        edit = record.snapshot_tree(self.a)
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertEqual((self.repo / "models").read_text(), "a file\n")
+        self.assertEqual(record.snapshot_tree(self.a), base)
+        self.assertTrue(record.write_tree(self.a, edit))
+        self.assertEqual((self.repo / "models" / "a.malloy").read_text(), "in a folder\n")
+        self.assertEqual(record.snapshot_tree(self.a), edit)
+
+
+class ReanswerServesKeptTest(unittest.TestCase):
+    """A reworded question answered on the model before the kept edits:
+    the kept edits are served again whatever stops the answering, and when
+    they cannot be, no measurement runs until they are."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.out, self.work = self.tmp / "out", self.tmp / "work"
+        (self.tmp / "set").mkdir()
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set"),
+                                             "--workdir", str(self.work)])
+        st = record.State.load(self.out)
+        st.update({"workflow": "w", "checks": {"2": {"a": ["k-a"], "b": ["k-b"]}}, "baseline_check": 2,
+                   "origin": {"a": ["o-a"], "b": []}, "base_candidate": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": "T0", "cand_tree": "T1", "last": "kept"}}})
+        st.save()
+        for lab in ("k-a", "k-b", "o-a"):
+            (self.work / "runs" / lab).mkdir(parents=True)
+            (self.work / "runs" / lab / "run.json").write_text("{}")
+            (self.work / "runs" / lab / "events.jsonl").write_text("")
+        self.served, self.serve_ok = [], True
+        self._serve, self._wait, self._call = record.serve_model, record.wait_for_index, record.call
+        record.serve_model = self.serve
+        record.call = self.answer
+
+    def tearDown(self):
+        record.serve_model, record.wait_for_index, record.call = self._serve, self._wait, self._call
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def answer(self, words, env_file, capture=False):
+        d = pathlib.Path(words[words.index("--out") + 1])
+        d.mkdir(parents=True)
+        (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "q1", "verdict": "match"}) + "\n")
+        return 0, ""
+
+    def serve(self, a, st, c, side):
+        self.served.append((c["id"], side))
+        return self.serve_ok or side == "baseline"
+
+    def index_refuses(self, a, st):
+        raise record.Refused("the model server cannot build the target's retrieval index.", "fix it")
+
+    def test_an_index_refusal_still_serves_the_kept_edits_again(self):
+        record.wait_for_index = self.index_refuses
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused):
+            record.reanswer_base(self.a, st, "q1", 1, "reworded")
+        self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
+
+    def test_kept_edits_not_served_again_block_the_next_measurement_until_they_are(self):
+        record.wait_for_index = lambda a, st: None
+        self.serve_ok = False
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.reanswer_base(self.a, st, "q1", 1, "reworded")
+        self.assertEqual(record.State.load(self.out)["rejudged"]["o-a"], "o-a-rq1")  # the answers are kept
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
+            record.served_guards(self.a, st, "baseline")
+        self.assertIn("w_c1", str(e.exception))
+        self.serve_ok = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.served_guards(self.a, record.State.load(self.out), "baseline")
+        self.assertEqual(self.served[-1], ("w_c1", "candidate"))
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+
+class KeptUnservedFilesTest(unittest.TestCase):
+    """Kept edits a repair could not serve again are put back only over the
+    files the repair left (the model before them): never over an edit the
+    conductor made since, which is refused rather than overwritten."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        for x in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+            subprocess.run(["git", "-C", str(self.repo), *x], capture_output=True, check=True)
+        (self.tmp / "set").mkdir()
+        (self.tmp / "set" / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
+        self.out = self.tmp / "out"
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set")])
+        self.m = self.repo / "m.malloy"
+        self.m.write_text("origin\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "o"], capture_output=True, check=True)
+        origin = record.snapshot_tree(self.a)
+        self.m.write_text("origin\nkept edit\n")
+        kept = record.snapshot_tree(self.a)
+        st = record.State.load(self.out)
+        st.update({"workflow": "w", "base_candidate": "w_c1", "kept_unserved": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": origin, "cand_tree": kept, "last": "kept"},
+                                  "2": {"id": "w_c2", "last": "open", "base_tree": origin}}})
+        st.save()
+        self._reload = record.reload_target
+        record.reload_target = lambda *_: None
+
+    def tearDown(self):
+        record.reload_target = self._reload
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def guard(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.serve_kept_again(self.a, record.State.load(self.out))
+
+    def test_over_the_model_the_repair_left_the_kept_edits_are_served(self):
+        self.m.write_text("origin\n")
+        self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_kept_edits_already_back_clear_the_block(self):
+        self.guard()  # the files are the kept edits already
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_an_edit_made_since_is_refused_never_overwritten(self):
+        self.m.write_text("origin\nconductor's new edit\n")
+        with self.assertRaises(record.Refused):
+            self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nconductor's new edit\n")
+        self.assertIn("kept_unserved", record.State.load(self.out))
 
 
 if __name__ == "__main__":
