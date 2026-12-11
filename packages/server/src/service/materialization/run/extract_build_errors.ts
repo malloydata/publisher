@@ -128,6 +128,7 @@ export function extractFailureOf(
          sourceName: planned.queryName,
          reason: error.message,
          code: error.code,
+         failedTests: error.failedTests,
          materializedTableId: order.instruction.materializedTableId,
          physicalTableName: order.table,
          connectionName: planned.originConnection,

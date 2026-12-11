@@ -12,15 +12,17 @@
  *
  * Results are never mixed across packages or versions, and are kept against
  * the content they ran on: a result recorded for other content (a watched
- * package saved since) is not served. Records are {@link SharedTestResult}s:
- * counts and codes, never a row value.
+ * package saved since) is not served. Records are {@link StoredTestResult}s:
+ * counts and codes, never a row value, each with the gate of the source it
+ * read, so a read withholds a gated source's counts from a reader its gate
+ * refuses (D6). One replica for now: runs live in this process's memory.
  */
 
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { logger } from "../../logger";
-import type { SharedTestResult } from "./results";
+import type { StoredTestResult } from "./results";
 
 /** The latest results of one package version. */
 export interface PackageTestResults {
@@ -37,7 +39,7 @@ export interface PackageTestResults {
     */
    testsConfig?: { packageDir: string; sha: string };
    /** The latest result of each test, by name. */
-   results: Record<string, SharedTestResult>;
+   results: Record<string, StoredTestResult>;
 }
 
 const UNVERSIONED = "_unversioned";
@@ -137,7 +139,7 @@ export class TestResultsStore {
    record(
       where: { environment: string; package: string; versionId?: string },
       contentSha: string,
-      results: readonly SharedTestResult[],
+      results: readonly StoredTestResult[],
       testsConfig?: { packageDir: string; sha: string },
    ): void {
       const key = keyOf(where.environment, where.package, where.versionId);
@@ -159,7 +161,7 @@ export class TestResultsStore {
          // A dictionary with no prototype: a test named `__proto__` is an
          // entry like any other, not the object's prototype.
          results: Object.assign(
-            Object.create(null) as Record<string, SharedTestResult>,
+            Object.create(null) as Record<string, StoredTestResult>,
             kept,
          ),
       };
@@ -177,7 +179,7 @@ export class TestResultsStore {
       pkg: string,
       versionId: string | undefined,
       contentSha: string,
-   ): readonly SharedTestResult[] {
+   ): readonly StoredTestResult[] {
       const record = this.byKey.get(keyOf(environment, pkg, versionId));
       if (!record || record.contentSha !== contentSha) return [];
       if (

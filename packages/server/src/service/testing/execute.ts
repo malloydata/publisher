@@ -25,6 +25,7 @@ import {
    type DiffEntry,
    type Row,
 } from "./compare";
+import type { GivenValue } from "@malloydata/malloy";
 import { quotedIdentifier } from "../malloy_text";
 import { safeJoinUnderRoot, stepsOutside } from "../../path_safety";
 import { checkQueries, splitSubject } from "./check_queries";
@@ -74,6 +75,11 @@ export interface TestContext {
    fixtureSet?: string;
    /** Default givens for data tests (`publisher.json` `tests.givens`). */
    defaultGivens: Record<string, TestScalar>;
+   /**
+    * Givens the run's request carries (a server run's body). They reach a
+    * test that runs as the caller, never a system test (D6). Absent: none.
+    */
+   requestGivens?: Record<string, GivenValue>;
    /** The model's `#(secure)` givens, which a system run may not set (D6). */
    secureGivens: ReadonlySet<string>;
    /**
@@ -97,6 +103,7 @@ export type Outcome = Pick<
    | "details"
    | "reproduce"
    | "reason"
+   | "reasonCode"
    | "actual"
 > & {
    /** Who it ran as, when the run decided it (a secure given: D6). */
@@ -119,7 +126,6 @@ export async function executeTest(
          details: [],
       };
    }
-   const givens = { ...ctx.defaultGivens, ...test.setup.givens };
    // D6: a test that sets a `#(secure)` given runs as a caller, since it
    // asks for the gates; written as a system run, it is refused.
    const secure = Object.keys(test.setup.givens).filter((g) =>
@@ -130,7 +136,7 @@ export async function executeTest(
          status: "not_run",
          failures: 0,
          message: `it sets the #(secure) given ${secure.join(", ")}, and a run without the data-management bypass keeps the secure givens its request carries; run it from CI, or over REST with the x-publisher-bypass-authorize header`,
-         reason: "no-bypass",
+         reason: "no_bypass",
          details: [],
       };
    }
@@ -145,6 +151,13 @@ export async function executeTest(
       }
       test = { ...test, runAs: "caller" };
    }
+   // D6: a request's givens are the caller's, so they reach a caller test
+   // only; a system test runs on the package's own givens and its note's.
+   const givens = {
+      ...ctx.defaultGivens,
+      ...(test.runAs === "caller" ? ctx.requestGivens : {}),
+      ...test.setup.givens,
+   } as Record<string, TestScalar>;
    let outcome: Outcome;
    try {
       outcome =
@@ -173,12 +186,16 @@ function firstLine(text: string): string {
 }
 
 /**
- * Why a query did not run, as a code a shared record may carry: the access
- * outcome and Publisher's reason (`error/EXTRACT_NOT_BUILT`), never the
- * database's own text, which can quote a value.
+ * Why a query did not run, as codes a shared record may carry: the access
+ * outcome as the reason (`denied_lock`, `error`), and Publisher's own reason
+ * apart (`EXTRACT_NOT_BUILT`), never the database's text, which can quote a
+ * value.
  */
-function refusalReason(outcome: string, code: string | undefined): string {
-   return code ? `${outcome}/${code}` : outcome;
+function refusalReason(
+   outcome: string,
+   code: string | undefined,
+): { reason: string; reasonCode?: string } {
+   return { reason: outcome, ...(code ? { reasonCode: code } : {}) };
 }
 
 /** Strict xfail: a failure is expected, and a pass fails the run. */
@@ -269,7 +286,7 @@ async function runQueryTest(
          status: "not_run",
          failures: 0,
          message: `the query was refused (${outcome}${code ? `, ${code}` : ""}): ${firstLine(message)}`,
-         reason: refusalReason(outcome, code),
+         ...refusalReason(outcome, code),
          details: [],
       };
    }
@@ -567,7 +584,7 @@ async function runFieldTest(
          status: "not_run",
          failures: 0,
          message: `the check's query was refused (${a.refused.outcome}): ${firstLine(a.refused.message)}`,
-         reason: refusalReason(a.refused.outcome, a.refused.code),
+         ...refusalReason(a.refused.outcome, a.refused.code),
          details: [],
       };
    };

@@ -660,6 +660,10 @@ export function recordInstructedBuildFailure(
       buildErr instanceof BuildTestsFailedError
          ? { code: buildErr.code }
          : {}),
+      // The build gate's failing tests, by name and count (no row value).
+      ...(buildErr instanceof BuildTestsFailedError
+         ? { failedTests: buildErr.failedTests }
+         : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure
    // from `ManifestEntry.error`; without it they would see the source as

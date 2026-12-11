@@ -6,10 +6,37 @@ import { criteriaOf } from "./criteria";
 import type { TestPlacement } from "./test_keys";
 import { readTestNote } from "./test_note";
 
-const criteria = (note: string, placement: TestPlacement, subject: string) =>
-   criteriaOf(readTestNote(note, placement, subject).tests[0]);
+const criteriaWithMeasure = (
+   note: string,
+   placement: TestPlacement,
+   subject: string,
+) => criteriaOf(readTestNote(note, placement, subject).tests[0]);
+
+const criteria = (note: string, placement: TestPlacement, subject: string) => {
+   const { measure: _measure, ...rest } = criteriaWithMeasure(
+      note,
+      placement,
+      subject,
+   );
+   return rest;
+};
 
 describe("criteriaOf", () => {
+   it("says what expected and actual hold", () => {
+      const m = (note: string, placement: TestPlacement = "source") =>
+         criteriaWithMeasure(note, placement, placement === "query" ? "q" : "o")
+            .measure;
+      expect(m("#(test) rows.min=1")).toBe("value");
+      expect(m("#(test) rows.min=1 max_failures=1")).toBe("failures");
+      expect(m('#(test) recency.field="loaded_at" recency.max_age="24h"')).toBe(
+         "value",
+      );
+      expect(m('#(test) not_null=["id"]')).toBe("failures");
+      expect(m('#(test) expect.refused="denied_lock"', "query")).toBe(
+         "outcome",
+      );
+   });
+
    it("adds nothing the test's name already says", () => {
       expect(
          criteria("#(test) unique", "dimension", "orders.order_id"),

@@ -22,6 +22,12 @@ export interface Criteria {
    details: Detail[];
    /** The value the test allows. */
    expected: string;
+   /**
+    * What `expected` and the run's `actual` hold: `failures`, the failing
+    * rows or values that `max_failures=` bounds; `value`, the row count or
+    * the newest row's age itself; or `outcome`, a refusal.
+    */
+   measure: "failures" | "value" | "outcome";
 }
 
 function range(min?: number, max?: number): string {
@@ -36,6 +42,7 @@ export function criteriaOf(test: TestDeclaration): Criteria {
    const plain = (...details: Detail[]): Criteria => ({
       details,
       expected: allowed,
+      measure: "failures",
    });
    if (test.check.kind === "query") {
       const e = test.check.expect;
@@ -50,6 +57,7 @@ export function criteriaOf(test: TestDeclaration): Criteria {
             return {
                details: [],
                expected: why ? `refused (${why})` : "refused",
+               measure: "outcome",
             };
          }
       }
@@ -79,7 +87,7 @@ export function criteriaOf(test: TestDeclaration): Criteria {
       case "rows":
          return test.maxFailures > 0
             ? plain({ label: "Rows", value: range(c.min, c.max) })
-            : { details: [], expected: range(c.min, c.max) };
+            : { details: [], expected: range(c.min, c.max), measure: "value" };
       case "recency":
          return test.maxFailures > 0
             ? plain(
@@ -89,6 +97,7 @@ export function criteriaOf(test: TestDeclaration): Criteria {
             : {
                  details: [{ label: "Field", value: c.field }],
                  expected: `≤ ${c.maxAge}`,
+                 measure: "value",
               };
       case "use":
          // A custom name may not say which view it runs.

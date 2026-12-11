@@ -105,7 +105,7 @@ describe("runPassed and the summary line", () => {
       const s = summary([result()], {
          problems: [
             {
-               severity: "warning",
+               severity: "warn",
                code: "test-override-unmatched",
                message: "x",
             },
@@ -218,7 +218,7 @@ describe("junitXml", () => {
                   package: "tested-shop",
                   file: "tests/expected/x.csv",
                },
-               { severity: "warning", code: "w", message: "only a warning" },
+               { severity: "warn", code: "w", message: "only a warning" },
             ],
          }),
       );

@@ -456,10 +456,11 @@ async function runContextQuery(
    const testNotes =
       typeof (pkgIndex.pkg as { getSourceContentSha?: unknown })
          .getSourceContentSha === "function"
-         ? readerTestNotes(
+         ? await readerTestNotes(
               environmentName,
               packageName,
               pkgIndex.pkg as unknown as Parameters<typeof readerTestNotes>[2],
+              resolved.givens,
            )
          : [];
    const ctx: ListingContext = {

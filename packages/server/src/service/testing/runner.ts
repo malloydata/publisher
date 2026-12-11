@@ -26,7 +26,7 @@
  * written, with its real connections, and runs the `on="data"` tests.
  */
 
-import { Runtime } from "@malloydata/malloy";
+import { Runtime, type GivenValue } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import crypto from "crypto";
 import fs from "fs";
@@ -47,8 +47,10 @@ import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
 import { modelTestInventory, type ModelTestInventory } from "./model_tests";
 import { criteriaOf } from "./criteria";
 import {
+   CHANGED,
    contentAddress,
    inShard,
+   LAST_FAILED,
    selectsByState,
    stateKey,
    type TestState,
@@ -128,8 +130,11 @@ interface PackagePlan {
     * data-management bypass, as any query must. Absent: it does.
     */
    bypass?: boolean;
-   /** Givens the run's request supplies, over `publisher.json`'s (D6). */
-   requestGivens?: Record<string, TestScalar>;
+   /**
+    * Givens the run's request supplies, over `publisher.json`'s, for the
+    * tests that run as the caller; a system test never reads them (D6).
+    */
+   requestGivens?: Record<string, GivenValue>;
    /** Each picked test's content address, by name (T6). */
    addresses: Map<string, string>;
    /** Tests that run, each with its group key. */
@@ -682,7 +687,7 @@ function readConfig(
                // --check would fail on it. A data run loads the config as
                // written, which compiles it.
                problems.push({
-                  severity: on === "fixtures" ? "error" : "warning",
+                  severity: on === "fixtures" ? "error" : "warn",
                   code: "test-not-run",
                   message:
                      on === "fixtures"
@@ -1226,10 +1231,11 @@ export async function runPlanned(
             affects: model.affects,
             ...(item.group?.now ? { now: item.group.now } : {}),
             ...(item.group?.set ? { fixtureSet: item.group.set.name } : {}),
-            defaultGivens:
-               options.on === "data"
-                  ? { ...plan.manifest.givens, ...plan.requestGivens }
-                  : {},
+            defaultGivens: options.on === "data" ? plan.manifest.givens : {},
+            // A request's givens reach the tests that run as the caller only:
+            // a system test's givens are the package's own (D6).
+            requestGivens:
+               options.on === "data" ? (plan.requestGivens ?? {}) : {},
             secureGivens: model.secureGivens,
             update: options.update && !options.ci,
             goldensRead: reads,
@@ -1255,9 +1261,10 @@ export async function runPlanned(
             outcome.status === "not_run" &&
             outcome.reason?.startsWith("denied_lock")
          ) {
+            const { reasonCode: _code, ...rest } = outcome;
             outcome = {
-               ...outcome,
-               reason: "no-bypass",
+               ...rest,
+               reason: "no_bypass",
                message: `it runs as the system, and ${test.subject.split(".")[0]} is gated: the run needs the data-management bypass (${plan.surface === "mcp" ? "MCP accepts none: start it over REST with the x-publisher-bypass-authorize header, or from CI" : "send the x-publisher-bypass-authorize header"}), or write run_as="caller" with givens that pass the gate`,
             };
          }
@@ -1279,10 +1286,17 @@ export async function runPlanned(
          const c = criteriaOf({ ...test, maxFailures: result.maxFailures });
          result.settings = c.details;
          result.expected = c.expected;
+         result.measure = c.measure;
          result.actual ??= String(result.failures);
       }
       const address = plan.addresses.get(test.name);
       if (address !== undefined) result.address = address;
+      // The source it reads, whose gate a shared record answers to (D6).
+      const source =
+         test.placement === "query"
+            ? model.querySource(test.subject)
+            : test.subject.split(".")[0];
+      if (source !== undefined) result.source = source;
       plan.results.push(result);
    }
 
@@ -1298,8 +1312,9 @@ export async function runPlanned(
             (n) => n.split(".").slice(-1)[0] === name.split(".").slice(-1)[0],
          );
          problems.push({
-            severity: "warning",
+            severity: "warn",
             code: "test-override-unmatched",
+            model: "publisher.json",
             message: `publisher.json tests.overrides["${name}"] names no test, so it changes nothing${near ? ` (did you mean "${near}"?)` : ""}`,
             environment: plan.environment,
             package: plan.name,
@@ -1355,11 +1370,29 @@ export async function runPlanned(
       }
    }
 
+   const results = plans.flatMap((p) => p.results);
+   // A selection that picks nothing checked nothing: a typo ("tags:x") must
+   // not pass green. `changed` and `last-failed` may rightly pick nothing,
+   // and so may one shard of a run.
+   if (
+      results.length === 0 &&
+      !options.shard &&
+      options.select.some((s) => s !== CHANGED && s !== LAST_FAILED)
+   ) {
+      problems.push({
+         severity: "error",
+         code: "test-selection-empty",
+         message: `the selection ${options.select.map((s) => JSON.stringify(s)).join(", ")} picks no ${options.on} test, so nothing was checked: a selector is a test name or glob, "tag:<tag>", "path:<glob>" or "source:<name>"`,
+         ...(plans.length === 1
+            ? { environment: plans[0].environment, package: plans[0].name }
+            : {}),
+      });
+   }
    return {
       seed: options.seed,
       on: options.on,
       durationMs: performance.now() - started,
-      results: plans.flatMap((p) => p.results),
+      results,
       problems,
    };
 }
@@ -1434,10 +1467,11 @@ export async function testFilesNotRunOnServer(
    };
    await walk("");
    return found.sort().map((file) => ({
-      severity: "warning" as const,
+      severity: "warn" as const,
       code: "test-file-not-run",
       message: `${file} holds #(test) notes a server run does not run: a server loads no test file, so they run in CI and from the CLI (publisher --check --check-tests)`,
       ...where,
+      model: file,
       file,
    }));
 }
@@ -1450,7 +1484,8 @@ export interface DataRunRequest {
    packageDir: string;
    versionId?: string;
    select: readonly string[];
-   givens: Record<string, TestScalar>;
+   /** The request's givens: for the tests that run as the caller only (D6). */
+   givens: Record<string, GivenValue>;
    surface: "rest" | "mcp";
    /** The request presented the data-management bypass (never over MCP). */
    bypass: boolean;

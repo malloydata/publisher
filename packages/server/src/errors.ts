@@ -206,6 +206,8 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 409: a test run of the package version is in progress; one at a time.
+   | "TEST_RUN_ACTIVE"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -1976,7 +1978,12 @@ export class BuildTestsFailedError extends Error {
 
    constructor(
       sourceName: string,
-      readonly failed: ReadonlyArray<{ name: string; message: string }>,
+      readonly failed: ReadonlyArray<{
+         name: string;
+         message: string;
+         failures: number;
+         maxFailures: number;
+      }>,
    ) {
       super(
          `The build of ${sourceName} failed ${failed.length === 1 ? "its test" : `${failed.length} of its tests`} ` +
@@ -1984,6 +1991,19 @@ export class BuildTestsFailedError extends Error {
             `the previous table, if any, keeps serving. Fix the data or the test, then build again.`,
       );
       this.name = "BuildTestsFailedError";
+   }
+
+   /** `SourceFailure.failedTests`: each failing test's name and counts. */
+   get failedTests(): {
+      name: string;
+      failures: number;
+      maxFailures: number;
+   }[] {
+      return this.failed.map(({ name, failures, maxFailures }) => ({
+         name,
+         failures,
+         maxFailures,
+      }));
    }
 }
 
@@ -2353,6 +2373,25 @@ export class TestRunNotFoundError extends Error {
    constructor(message: string) {
       super(message);
       this.name = "TestRunNotFoundError";
+   }
+}
+
+/**
+ * A test run refused because another run of the same package version is in
+ * progress: one at a time per version (409 `TEST_RUN_ACTIVE`).
+ */
+export class TestRunActiveError extends Error {
+   get kind(): "test_run_active" {
+      return "test_run_active";
+   }
+
+   constructor(
+      message: string,
+      /** The run in progress, for the caller that started it. */
+      readonly activeRunId?: string,
+   ) {
+      super(message);
+      this.name = "TestRunActiveError";
    }
 }
 
@@ -3309,6 +3348,7 @@ interface ErrorByKind {
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
    test_run_not_found: TestRunNotFoundError;
+   test_run_active: TestRunActiveError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    extract_unavailable: ExtractUnavailableError;
@@ -3433,6 +3473,7 @@ const ERROR_CLASSES: {
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
    test_run_not_found: TestRunNotFoundError,
+   test_run_active: TestRunActiveError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    extract_unavailable: ExtractUnavailableError,
@@ -4111,7 +4152,27 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    materialization_not_found: { status: 404, mcp: { advice: "internal" } },
-   test_run_not_found: { status: 404, mcp: { advice: "internal" } },
+   test_run_not_found: {
+      status: 404,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The run is gone: this server keeps its last 100 test runs in memory and none across a restart. Start a new run with run_tests and no runId.",
+            "The latest result of each test is kept: GET …/test-results reads it.",
+         ],
+      },
+   },
+   test_run_active: {
+      status: 409,
+      reason: "TEST_RUN_ACTIVE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Another test run of this package version is in progress, and one runs at a time. Wait for it to end, then call run_tests again.",
+            "A run you started yourself answers with its id: call run_tests with that runId to read it.",
+         ],
+      },
+   },
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",

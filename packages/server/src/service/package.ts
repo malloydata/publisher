@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { testResults } from "./testing/results_store";
-import { testWarningMessage } from "./testing/results";
+import { testWarningMessage, withholdCounts } from "./testing/results";
 import { gateTestsOf, type GateTest } from "./testing/build_gate";
 import type { TestDeclaration } from "./testing/test_note";
 import { outsideQueryPin } from "./extracts/extract_pin";
@@ -2945,6 +2945,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * The latest data run's `test-failed` and `test-not-run` results for this
     * version, as package warnings, every audience (D5): a map lookup, cheap
     * on the `/status` poll. A result recorded on other content is not one.
+    * A warning has no reader to judge, so a gated source's counts are left
+    * out of every one (D6).
     */
    private testResultWarnings(): ApiPackageWarning[] {
       return testResults
@@ -2955,10 +2957,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             this.sourceContentSha,
          )
          .filter((r) => r.status === "failed" || r.status === "not_run")
+         .map(({ gate, ...r }) => (gate ? withholdCounts(r) : r))
          .map(
             (r): ApiPackageWarning => ({
                code: r.code ?? "test-failed",
-               ...(r.model !== null ? { model: r.model } : {}),
+               ...(r.model !== undefined ? { model: r.model } : {}),
                subject: r.subject,
                message: testWarningMessage(r),
                severity: r.severity,

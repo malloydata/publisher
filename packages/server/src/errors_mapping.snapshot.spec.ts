@@ -68,6 +68,7 @@ import {
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    TestRunNotFoundError,
+   TestRunActiveError,
    ModelCompilationError,
    ModelNotFoundError,
    NotQueryableError,
@@ -458,6 +459,8 @@ const CASES: Array<[string, () => unknown]> = [
             {
                name: "orders.order_id.unique",
                message: "2 failing rows, 0 allowed",
+               failures: 2,
+               maxFailures: 0,
             },
          ]),
    ],
@@ -633,6 +636,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new MaterializationNotFoundError("No materialization m1"),
    ],
    ["TestRunNotFoundError", () => new TestRunNotFoundError("No test run r1")],
+   [
+      "TestRunActiveError",
+      () => new TestRunActiveError("A test run of p is in progress"),
+   ],
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),

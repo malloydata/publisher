@@ -116,7 +116,7 @@ beforeAll(async () => {
    fs.cpSync(EXAMPLE, pkg, { recursive: true });
    fs.appendFileSync(
       path.join(pkg, "models", "orders.malloy"),
-      "\n#(test) rows.min=1\n#(authorize) 'analyst' = $ROLE\nsource: gated_orders is orders extend {}\n",
+      "\n#(test) rows.min=1\n#(test) rows.max=1 name=\"gated_orders.too_many\" severity=warn\n#(authorize) 'analyst' = $ROLE\nsource: gated_orders is orders extend {}\n",
    );
    const config = path.join(root, "publisher.config.json");
    fs.writeFileSync(
@@ -221,9 +221,9 @@ describe("data runs on a serving server (e2e)", () => {
          headers: { "x-publisher-bypass-authorize": BYPASS_SECRET },
          body: JSON.stringify({ seed: 3 }),
       });
-      if (started.status !== 202)
+      if (started.status !== 201)
          console.error(JSON.stringify(started.body), stderr.slice(-4000));
-      expect(started.status).toBe(202);
+      expect(started.status).toBe(201);
       expect(started.body).toMatchObject({
          status: "running",
          versionId: "1.0.0",
@@ -234,15 +234,17 @@ describe("data runs on a serving server (e2e)", () => {
       const run = await finished(started.body.id, {
          "x-publisher-bypass-authorize": BYPASS_SECRET,
       });
-      expect(run.status).toBe("failed");
+      expect(run.status).toBe("completed");
+      expect(run.passed).toBe(false);
+      expect(run.completedAt).toBeDefined();
       expect(run.recorded).toBe(true);
       // A server loads no test file, so orders.test.malloy's tests run only
       // in CI and the CLI, and the run says so rather than leaving them out.
       expect(run.problems).toContainEqual(
          expect.objectContaining({
             code: "test-file-not-run",
-            severity: "warning",
-            file: "orders.test.malloy",
+            severity: "warn",
+            model: "orders.test.malloy",
          }),
       );
       const byName = Object.fromEntries(
@@ -268,6 +270,13 @@ describe("data runs on a serving server (e2e)", () => {
       // bypass the request presented.
       expect(byName["governed_orders.rows"].status).toBe("passed");
       expect(byName["gated_orders.rows"].status).toBe("passed");
+      // Its starter reads a gated source's counts: it held the bypass.
+      expect(byName["gated_orders.too_many"]).toMatchObject({
+         status: "failed",
+         measure: "value",
+      });
+      expect(byName["gated_orders.too_many"].actual).toBeDefined();
+      expect(byName["gated_orders.too_many"].withheld).toBeUndefined();
       expect(byName["customers.unique"].status).toBe("passed");
       // Query tests are fixture tests: a data run does not run them.
       expect(byName["gross_revenue"]).toBeUndefined();
@@ -289,6 +298,23 @@ describe("data runs on a serving server (e2e)", () => {
       expect(unique).toMatchObject({ status: "failed", failures: 1 });
       expect(unique.detail).toBeUndefined();
       expect(unique.affects.length).toBeGreaterThan(0);
+      // Absent, never null.
+      expect(Object.values(unique)).not.toContain(null);
+      // A gated source's counts go to the bypass only (D6).
+      const gated = body.results.find(
+         (r: any) => r.name === "gated_orders.too_many",
+      );
+      expect(gated).toMatchObject({ status: "failed", withheld: true });
+      expect(gated.actual).toBeUndefined();
+      expect(gated.failures).toBeUndefined();
+      const withBypass = await json(`${rest}${BASE}/test-results`, {
+         headers: { "x-publisher-bypass-authorize": BYPASS_SECRET },
+      });
+      const shown = withBypass.body.results.find(
+         (r: any) => r.name === "gated_orders.too_many",
+      );
+      expect(shown.withheld).toBeUndefined();
+      expect(shown.actual).toBeDefined();
    });
 
    it("reports the failures as package warnings, every audience", async () => {
@@ -296,13 +322,19 @@ describe("data runs on a serving server (e2e)", () => {
       const tests = (body.warnings ?? []).filter((w: any) =>
          String(w.code).startsWith("test-"),
       );
-      // In test-name order: orders.recency, then orders.unique.
+      // In test-name order: gated_orders.too_many, orders.recency, then
+      // orders.unique.
       expect(tests.map((w: any) => [w.code, w.subject, w.severity])).toEqual([
+         ["test-failed", "gated_orders", "warn"],
          ["test-failed", "orders", "warn"],
          ["test-failed", "orders", "error"],
       ]);
-      expect(tests[1].message).toContain("orders.unique failed");
-      expect(tests[1].message).toContain("An order is one row");
+      // A warning has no reader to judge: a gated source's count is left out.
+      expect(tests[0].message).toBe(
+         "Test gated_orders.too_many failed: the row count is outside its bounds",
+      );
+      expect(tests[2].message).toContain("orders.unique failed");
+      expect(tests[2].message).toContain("An order is one row");
       // A warning carries counts, never the duplicated order's values.
       expect(JSON.stringify(tests)).not.toContain("120");
    });
@@ -327,16 +359,24 @@ describe("data runs on a serving server (e2e)", () => {
          body: JSON.stringify({ select: ["gated_orders.*"] }),
       });
       const run = await finished(started.body.id);
+      run.results.sort((a: any, b: any) => a.name.localeCompare(b.name));
       expect(run.results).toEqual([
          expect.objectContaining({
             name: "gated_orders.rows",
             status: "not_run",
-            message: "did not run (no-bypass)",
+            reason: "no_bypass",
+            message: "did not run (no_bypass)",
+         }),
+         expect.objectContaining({
+            name: "gated_orders.too_many",
+            status: "not_run",
+            reason: "no_bypass",
          }),
       ]);
       expect(run.results[0].detail).toContain(
          "send the x-publisher-bypass-authorize header",
       );
+      expect(run.results[0].reasonCode).toBeUndefined();
       // A run with less than the bypass does not replace what readers see.
       expect(run.recorded).toBe(false);
       const latest = await json(`${rest}${BASE}/test-results`);
@@ -344,6 +384,67 @@ describe("data runs on a serving server (e2e)", () => {
          latest.body.results.find((r: any) => r.name === "gated_orders.rows"),
       ).toMatchObject({ status: "passed" });
    }, 60_000);
+
+   it("never hands a request's givens to a system test (D6)", async () => {
+      // ROLE=analyst passes gated_orders' lock: a system test that read the
+      // request's givens would run on it without the bypass.
+      const started = await json(`${rest}${BASE}/test-runs`, {
+         method: "POST",
+         body: JSON.stringify({
+            select: ["gated_orders.rows"],
+            givens: { ROLE: "analyst" },
+         }),
+      });
+      expect(started.status).toBe(201);
+      const run = await finished(started.body.id);
+      expect(run.results).toEqual([
+         expect.objectContaining({
+            name: "gated_orders.rows",
+            status: "not_run",
+            reason: "no_bypass",
+         }),
+      ]);
+   }, 60_000);
+
+   it("takes the version in the body, refuses unknown keys and an empty selection", async () => {
+      const unknown = await json(`${rest}${BASE}/test-runs`, {
+         method: "POST",
+         body: JSON.stringify({ selct: ["orders.*"] }),
+      });
+      expect(unknown.status).toBe(400);
+      const missing = await json(`${rest}${BASE}/test-runs`, {
+         method: "POST",
+         body: JSON.stringify({ versionId: "9.9.9" }),
+      });
+      expect(missing.status).toBe(404);
+      const started = await json(`${rest}${BASE}/test-runs`, {
+         method: "POST",
+         body: JSON.stringify({ versionId: "1.0.0", select: ["tags:x"] }),
+      });
+      expect(started.status).toBe(201);
+      expect(started.body.versionId).toBe("1.0.0");
+      const run = await finished(started.body.id);
+      expect(run).toMatchObject({ status: "completed", passed: false });
+      expect(run.problems).toContainEqual(
+         expect.objectContaining({
+            code: "test-selection-empty",
+            severity: "error",
+         }),
+      );
+   }, 60_000);
+
+   it("lists the runs, newest first, filtered by status", async () => {
+      const all = await json(`${rest}${BASE}/test-runs?limit=2`);
+      expect(all.status).toBe(200);
+      expect(all.body).toHaveLength(2);
+      expect(all.body[0].results).toBeUndefined();
+      expect(all.body[0].startedAt >= all.body[1].startedAt).toBe(true);
+      const done = await json(`${rest}${BASE}/test-runs?status=completed`);
+      expect(done.body.length).toBeGreaterThan(2);
+      expect(done.body.every((r: any) => r.status === "completed")).toBe(true);
+      const bad = await json(`${rest}${BASE}/test-runs?status=passed`);
+      expect(bad.status).toBe(400);
+   });
 
    it("shows a bypass run's detail only to a reader presenting the bypass", async () => {
       const withBypass = await json(`${rest}${BASE}/test-runs/${firstRunId}`, {
@@ -355,6 +456,11 @@ describe("data runs on a serving server (e2e)", () => {
       expect(detailOf(withBypass.body)).toBeGreaterThan(0);
       expect(detailOf(without.body)).toBe(0);
       expect(without.body.results).toHaveLength(withBypass.body.results.length);
+      const gated = without.body.results.find(
+         (r: any) => r.name === "gated_orders.too_many",
+      );
+      expect(gated.withheld).toBe(true);
+      expect(gated.actual).toBeUndefined();
    }, 60_000);
 
    it("runs MCP's tests with no bypass: an ungated source's run, a gated one's refused", async () => {
@@ -363,7 +469,8 @@ describe("data runs on a serving server (e2e)", () => {
          packageName: "tested-shop",
          select: ["orders.unique", "gated_orders.rows"],
       });
-      expect(reply.status).toBe("failed");
+      expect(reply).toMatchObject({ status: "completed", passed: false });
+      expect(typeof reply.id).toBe("string");
       const byName = Object.fromEntries(
          reply.results.map((r: any) => [r.name, r]),
       );
@@ -373,9 +480,27 @@ describe("data runs on a serving server (e2e)", () => {
       });
       expect(byName["gated_orders.rows"]).toMatchObject({
          status: "not_run",
-         message: "did not run (no-bypass)",
+         reason: "no_bypass",
+         message: "did not run (no_bypass)",
       });
       // MCP replies carry the shared record only.
       expect(byName["gated_orders.rows"].detail).toBeUndefined();
+      // A problem is an object, as REST serves it.
+      expect(reply.problems).toContainEqual(
+         expect.objectContaining({
+            code: "test-file-not-run",
+            severity: "warn",
+         }),
+      );
+      // runId reads a run; it does not take a new run's arguments.
+      const refused = await mcpCall("run_tests", {
+         environmentName: "shop",
+         packageName: "tested-shop",
+         runId: reply.id,
+         select: ["orders.unique"],
+      });
+      expect(JSON.stringify(refused)).toContain(
+         "runId reads a run already started",
+      );
    }, 60_000);
 });

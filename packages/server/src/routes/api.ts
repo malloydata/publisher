@@ -986,15 +986,20 @@ function registerQueryRoutes(
 
 /**
  * Data runs of a package version's `#(test)` notes (docs/testing.md,
- * "Running tests on a server"): start one as a job, read it, and read the
- * latest result of each test. A run starts with 202 and runs in the
- * background; its record answers `running` until it ends.
+ * "Running tests on a server"): start one as a job (201, like a
+ * materialization), list and read them, and read the latest result of each
+ * test. A run runs in the background; its record answers `running` until it
+ * ends. The body's `versionId` names the version, or the query's does.
  */
 function registerTestRoutes(
    app: express.Express,
    pkg: string,
    { testRunService }: AppServices,
 ): void {
+   const reader = (req: express.Request) => ({
+      caller: accessIdentityOf(req.headers).caller,
+      bypass: readBypassAuthorize(req) === true,
+   });
    app.post(
       `${pkg}/test-runs`,
       apiRoute(
@@ -1002,13 +1007,28 @@ function registerTestRoutes(
             testRunService.start(
                req.params.environmentName,
                req.params.packageName,
-               versionRefOf(req),
-               (req.body ?? {}) as Record<string, unknown>,
+               createBodyWithVersionId(req),
                "rest",
                accessIdentityOf(req.headers).caller,
                readBypassAuthorize(req) === true,
             ),
-         { status: 202 },
+         { status: 201 },
+      ),
+   );
+   app.get(
+      `${pkg}/test-runs`,
+      apiRoute((req) =>
+         testRunService.list(
+            req.params.environmentName,
+            req.params.packageName,
+            {
+               limit: limitParam(req),
+               offset: parseNonNegativeIntParam(req.query.offset),
+               versionId: versionRefOf(req),
+               status: req.query.status,
+            },
+            reader(req),
+         ),
       ),
    );
    app.get(
@@ -1018,10 +1038,7 @@ function registerTestRoutes(
             req.params.environmentName,
             req.params.packageName,
             req.params.runId,
-            {
-               caller: accessIdentityOf(req.headers).caller,
-               bypass: readBypassAuthorize(req) === true,
-            },
+            reader(req),
          ),
       ),
    );
@@ -1032,6 +1049,7 @@ function registerTestRoutes(
             req.params.environmentName,
             req.params.packageName,
             versionRefOf(req),
+            reader(req),
          ),
       ),
    );

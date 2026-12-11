@@ -415,7 +415,7 @@
     },
     {
       "name": "run_tests",
-      "description": "Run a package's data tests (its #(test) notes with on=\"data\" or on=\"both\") against its real connections, and report each test's result. Use it to check a package's data before you rely on it, or after its data changed.\n\n## Behavior\nTests run with the givens you pass and no authorize bypass, which MCP does not accept: a test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize) reports not_run with reason no-bypass, and runs over REST with the bypass header (POST …/test-runs) or in CI. Every test on an ungated source runs. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.\n\n## Response\nThe run: status (passed, failed, error, or running when it took longer than 60s: call again with its runId), counts by status, and one result per test with its name, subject, status, failures, severity and message. Results carry counts and codes, never row values.",
+      "description": "Run a package's data tests (its #(test) notes with on=\"data\" or on=\"both\") against its real connections, and report each test's result. Use it to check a package's data before you rely on it, or after its data changed.\n\n## Behavior\nTests run with no authorize bypass, which MCP does not accept. A test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize), and a test that sets a #(secure) given itself, report not_run with reason no_bypass: they run over REST with the bypass header (POST …/test-runs) or in CI. The givens you pass reach the tests that run as the caller only. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.\n\n## Response\nThe run: id; status (completed, failed when the run itself could not finish, or running when it took longer than 60s: call again with its id as runId); passed, the verdict of a completed run; counts by status; one result per test with its name, subject, status, reason (lower_snake, for a test that did not run), failures, severity and message; and problems outside any one test, each with severity, code and message. Results carry counts and codes, never row values. An empty selection is a problem, so a selector that matches nothing fails.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -434,21 +434,18 @@
             },
             "description": "Which tests: a test name or glob (\"orders.*\"), \"tag:<tag>\", \"path:<glob>\" or \"source:<name>\". Omitted: every data test."
           },
+          "versionId": {
+            "type": "string",
+            "description": "The package version to test, as list_packages and get_status name it. Omitted: latest."
+          },
           "givens": {
             "type": "object",
-            "additionalProperties": {
-              "type": [
-                "string",
-                "number",
-                "boolean",
-                "null"
-              ]
-            },
-            "description": "Givens for the tests that run as the caller, as execute_query takes them."
+            "additionalProperties": {},
+            "description": "Givens for the tests that run as the caller, as execute_query takes them. A test that runs as the system never reads them."
           },
           "runId": {
             "type": "string",
-            "description": "Read a run this tool started earlier and answered `running`, instead of starting one."
+            "description": "Read a run this tool started earlier and answered `running`, instead of starting one. Send it alone: select, givens and versionId belong to a new run."
           }
         },
         "required": [

@@ -7,6 +7,7 @@ import os from "os";
 import path from "path";
 import { TestResultsStore, testsConfigSha } from "./results_store";
 import {
+   forReader,
    sharedMessage,
    sharedResult,
    type SharedTestResult,
@@ -194,5 +195,47 @@ describe("expected and actual", () => {
          "no repeated order_id",
          "3 rows failing",
       ]);
+   });
+});
+
+describe("forReader (D6)", () => {
+   const gated = {
+      ...shared({ model: "m.malloy", source: "orders" }),
+      gate: { source: "orders", lock: true, rowFilter: false },
+   };
+   const filtered = {
+      ...shared({ model: "m.malloy" }),
+      name: "filtered",
+      gate: { source: "orders", lock: false, rowFilter: true },
+   };
+   const open = { ...shared({ model: "m.malloy" }), name: "open" };
+
+   it("withholds a gated source's counts from a reader its gate refuses", async () => {
+      const [g, f, o] = await forReader([gated, filtered, open], {
+         bypass: false,
+      });
+      expect(g).toMatchObject({ status: "failed", withheld: true });
+      expect(g.failures).toBeUndefined();
+      expect(g.actual).toBeUndefined();
+      expect(g.message).not.toMatch(/\d/);
+      expect("gate" in g).toBe(false);
+      expect(f.withheld).toBe(true);
+      expect(o.withheld).toBeUndefined();
+      expect(o.failures).toBe(3);
+   });
+
+   it("shows them to the bypass, and a lock (never a row filter) to givens that pass it", async () => {
+      const all = await forReader([gated, filtered], { bypass: true });
+      expect(all.map((r) => r.withheld)).toEqual([undefined, undefined]);
+      const asked: string[] = [];
+      const byLock = await forReader([gated, filtered], {
+         bypass: false,
+         passesLock: (model, source) => {
+            asked.push(`${model}:${source}`);
+            return true;
+         },
+      });
+      expect(byLock.map((r) => r.withheld)).toEqual([undefined, true]);
+      expect(asked).toEqual(["m.malloy:orders"]);
    });
 });

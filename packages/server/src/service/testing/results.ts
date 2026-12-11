@@ -78,11 +78,18 @@ export interface TestResult {
    /** One line: what happened. For the run's caller: it may quote the data. */
    message?: string;
    /**
-    * Why a test did not run, as a code (`clock`, `error`, `no-bypass`,
-    * `error/EXTRACT_NOT_BUILT`, …): what a shared record says in place of
-    * the message.
+    * Why a test did not run, in lower_snake (`clock`, `error`, `no_bypass`,
+    * `fixture_set_incomplete`, or the access outcome of a refused query such
+    * as `denied_lock`): what a shared record says in place of the message.
     */
    reason?: string;
+   /** A refused query's Publisher reason (`EXTRACT_NOT_BUILT`), when it has one. */
+   reasonCode?: string;
+   /**
+    * The source the test reads: its subject's, or a named query's own. A
+    * shared record withholds its counts from a reader its gate refuses (D6).
+    */
+   source?: string;
    /** Detail lines for a person: the diff, the failing rows (fixtures only). */
    details: string[];
    /**
@@ -100,6 +107,8 @@ export interface TestResult {
    expected?: string;
    /** The value the run found: a count or an age, never a row value. */
    actual?: string;
+   /** What `expected` and `actual` hold (criteria.ts). */
+   measure?: "failures" | "value" | "outcome";
 }
 
 /** Whether a result fails the run. */
@@ -120,12 +129,16 @@ export interface RunSummary {
    problems: RunProblem[];
 }
 
+/** A problem outside any one test, at the check format's severities. */
 export interface RunProblem {
-   severity: "error" | "warning";
+   severity: "error" | "warn";
    code: string;
    message: string;
    environment?: string;
    package?: string;
+   /** Package-relative file it is about. */
+   model?: string;
+   /** For display: relative to the working directory. */
    file?: string;
    line?: number;
    column?: number;
@@ -235,10 +248,12 @@ export function resultLines(summary: RunSummary, github: boolean): string[] {
    }
    for (const p of summary.problems) {
       const text = `${p.message} (${p.code})`;
+      // The console's word for a warn-level problem, as check mode prints it.
+      const sev = p.severity === "error" ? "error" : "warning";
       lines.push(
-         `${where(p)}: ${p.severity}: ${text}${p.file ? ` [${p.environment ?? ""}/${p.package ?? ""}]` : ""}`,
+         `${where(p)}: ${sev}: ${text}${p.file ? ` [${p.environment ?? ""}/${p.package ?? ""}]` : ""}`,
       );
-      if (github) lines.push(githubCommand(p.severity, p, text));
+      if (github) lines.push(githubCommand(sev, p, text));
    }
    return lines;
 }
@@ -357,7 +372,13 @@ export function summaryBlock(summary: RunSummary, color: boolean): string[] {
 
 // ── Records and JUnit ───────────────────────────────────────────────────
 
-/** The JSON document: one record per test, never a row value. */
+/**
+ * `--check-tests-json`'s document: the run, then one record per test, never
+ * a row value. It is the CLI's own document, not the check format's, and its
+ * records carry the CLI's fields (`environmentName`, `fixtureSet`, the run's
+ * `message`); a server's `GET …/test-results` serves {@link SharedTestResult}.
+ * A field with nothing to say is absent, never null.
+ */
 export function resultsDocument(summary: RunSummary, runId: string) {
    return {
       run: {
@@ -373,28 +394,70 @@ export function resultsDocument(summary: RunSummary, runId: string) {
          subject: r.subject,
          kind: r.kind,
          status: r.status,
-         code: STATUS_CODES[r.status] ?? null,
+         ...present("code", STATUS_CODES[r.status]),
          severity: r.severity,
          failures: r.failures,
          maxFailures: r.maxFailures,
-         description: r.description ?? null,
+         ...present("description", r.description),
          audience: r.audience,
          runAs: r.runAs,
          on: r.on,
          tags: r.tags,
-         environment: r.environment,
-         package: r.package,
-         model: r.model ?? null,
-         line: r.line ?? null,
-         fixtureSet: r.fixtureSet ?? null,
-         case: r.caseId ?? null,
+         environmentName: r.environment,
+         packageName: r.package,
+         ...present("model", r.model),
+         ...present("line", r.line),
+         ...present("fixtureSet", r.fixtureSet),
+         ...present("caseName", r.caseId),
          durationMs: Math.round(r.durationMs),
-         message: r.message ?? null,
+         ...present("message", r.message),
+         ...present("reason", r.reason),
+         ...present("reasonCode", r.reasonCode),
+         ...(r.settings && r.settings.length > 0
+            ? { settings: r.settings }
+            : {}),
+         ...present("expected", r.expected),
+         ...present("actual", r.actual),
+         ...present("measure", r.measure),
          affects: r.affects,
          runId,
       })),
-      problems: summary.problems,
+      problems: summary.problems.map(problemRecord),
    };
+}
+
+/** `{ [key]: value }` when there is a value, else nothing: fields are absent, never null. */
+function present<K extends string, V>(
+   key: K,
+   value: V | undefined,
+): { [P in K]?: V } {
+   return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
+}
+
+/** A problem as a record carries it: the API's names, absent-only. */
+export function problemRecord(p: RunProblem): TestRunProblem {
+   return {
+      severity: p.severity,
+      code: p.code,
+      message: p.message,
+      ...present("environmentName", p.environment),
+      ...present("packageName", p.package),
+      ...present("model", p.model),
+      ...present("line", p.line),
+      ...present("column", p.column),
+   };
+}
+
+/** A problem outside any one test, as `TestRunProblem` in the API. */
+export interface TestRunProblem {
+   severity: "error" | "warn";
+   code: string;
+   message: string;
+   environmentName?: string;
+   packageName?: string;
+   model?: string;
+   line?: number;
+   column?: number;
 }
 
 function xml(text: string): string {
@@ -482,37 +545,116 @@ export function junitXml(summary: RunSummary): string {
  * A result as everyone who can read the package sees it: the results read,
  * the package warnings and `get_context`. Built from the result's structured
  * fields only, never its message or details, which are for the run's caller
- * and may quote the data (D6: a result never carries row values).
+ * and may quote the data (D6: a result never carries row values). A field
+ * with nothing to say is absent, never null.
  */
 export interface SharedTestResult {
    name: string;
    subject: string;
+   /** `query`, or the check. An open set: a generated join test is `join_fanout`. */
    kind: string;
    status: TestStatus;
-   code: string | null;
+   code?: string;
    severity: "error" | "warn";
-   failures: number;
+   /**
+    * Rows (or values) that failed. Absent when {@link withheld}: a count of a
+    * gated source is the source's data.
+    */
+   failures?: number;
    maxFailures: number;
-   description: string | null;
+   description?: string;
    audience: "readers" | "maintainers";
    runAs: "system" | "caller";
-   model: string | null;
-   line: number | null;
-   case: string | null;
+   model?: string;
+   line?: number;
+   caseName?: string;
    /** What happened, in words built from the fields above. */
    message: string;
+   /** Why it did not run, in lower_snake (`no_bypass`, `clock`, `denied_lock`, …). */
+   reason?: string;
+   /** A refused query's Publisher reason (`EXTRACT_NOT_BUILT`). */
+   reasonCode?: string;
    /** The settings its name does not say ("Columns order_id"). */
    settings: { label: string; value: string }[];
    /** The value it allows ("0", "≥ 1", "≤ 24h"). */
-   expected: string | null;
+   expected?: string;
    /** The value the run found: a count or an age, never a row value. */
-   actual: string | null;
+   actual?: string;
+   /** What `expected` and `actual` hold: `failures`, `value` or `outcome` (criteria.ts). */
+   measure?: "failures" | "value" | "outcome";
+   /**
+    * True when the source the test reads is gated and this reader does not
+    * pass its gate: `failures`, `actual` and the counts in `message` are
+    * left out (D6). The status stands.
+    */
+   withheld?: true;
    /** The fields, views and named queries a failure affects. */
    affects: string[];
    runId: string;
    /** When the run that produced it started (ISO). */
    ranAt: string;
    durationMs: number;
+}
+
+/**
+ * A shared result as the store keeps it: with the gate of the source it
+ * read, decided when the run recorded it, so each read can withhold that
+ * source's counts from a reader the gate refuses. Never served as is.
+ */
+export type StoredTestResult = SharedTestResult & {
+   gate?: ResultGate;
+};
+
+/** The gate on the source a result read: its lock, its row filter or both. */
+export interface ResultGate {
+   /** The source, as the model names it. */
+   source: string;
+   /** It has an `#(authorize)` lock, which a reader's givens may pass. */
+   lock: boolean;
+   /** It has an `#(access_filter)`: a system run counted rows a reader may not see. */
+   rowFilter: boolean;
+}
+
+/**
+ * Whether a reader passes a result's gate: the bypass passes any; a
+ * reader's givens pass a lock (and never a row filter, since the counts are
+ * every row's); `passesLock` answers for one source.
+ */
+export interface ResultReader {
+   bypass: boolean;
+   passesLock?: (model: string, source: string) => boolean | Promise<boolean>;
+}
+
+/**
+ * Stored results as `reader` may read them: a result of a gated source this
+ * reader does not pass keeps its status and loses its counts (D6).
+ */
+export async function forReader(
+   results: readonly StoredTestResult[],
+   reader: ResultReader,
+): Promise<SharedTestResult[]> {
+   const out: SharedTestResult[] = [];
+   for (const { gate, ...r } of results) {
+      const passes =
+         gate === undefined ||
+         reader.bypass ||
+         (!gate.rowFilter &&
+            reader.passesLock !== undefined &&
+            r.model !== undefined &&
+            (await reader.passesLock(r.model, gate.source)));
+      out.push(passes ? r : withholdCounts(r));
+   }
+   return out;
+}
+
+/** A result without its counts: status, codes and bounds only. */
+export function withholdCounts(r: SharedTestResult): SharedTestResult {
+   const { failures: _failures, actual: _actual, ...rest } = r;
+   return {
+      ...rest,
+      message: countFreeMessage(r),
+      withheld: true,
+   };
 }
 
 /**
@@ -528,19 +670,37 @@ export function testWarningMessage(r: SharedTestResult): string {
 /** {@link SharedTestResult}'s message: counts and codes, no data. */
 export function sharedMessage(r: TestResult): string {
    const n = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
-   const over =
-      r.kind === "query"
-         ? "the rows differ from the expected ones"
-         : r.kind === "recency"
-           ? "the newest row is older than the bound"
-           : r.kind === "rows"
-             ? "the row count is outside its bounds"
-             : `${n(r.failures, "failing row")}, ${r.maxFailures} allowed`;
+   if (r.status === "failed") {
+      const over =
+         r.kind === "query"
+            ? "the rows differ from the expected ones"
+            : r.kind === "recency"
+              ? "the newest row is older than the bound"
+              : r.kind === "rows"
+                ? "the row count is outside its bounds"
+                : `${n(r.failures, "failing row")}, ${r.maxFailures} allowed`;
+      return `failed: ${over}`;
+   }
+   return countFreeMessage(r);
+}
+
+/** The message with no count in it, for every status. */
+function countFreeMessage(r: {
+   status: TestStatus;
+   kind: string;
+   reason?: string;
+}): string {
    switch (r.status) {
       case "passed":
          return "passed";
       case "failed":
-         return `failed: ${over}`;
+         return r.kind === "query"
+            ? "failed: the rows differ from the expected ones"
+            : r.kind === "recency"
+              ? "failed: the newest row is older than the bound"
+              : r.kind === "rows"
+                ? "failed: the row count is outside its bounds"
+                : "failed: rows fail the check, more than it allows";
       case "xfailed":
          return "failed, as its xfail marker expects";
       case "xpassed":
@@ -566,20 +726,23 @@ export function sharedResult(
       subject: r.subject,
       kind: r.kind,
       status: r.status,
-      code: STATUS_CODES[r.status] ?? null,
+      ...present("code", STATUS_CODES[r.status]),
       severity: r.severity,
       failures: r.failures,
       maxFailures: r.maxFailures,
-      description: r.description ?? null,
+      ...present("description", r.description),
       audience: r.audience,
       runAs: r.runAs,
-      model: r.model ?? null,
-      line: r.line ?? null,
-      case: r.caseId ?? null,
+      ...present("model", r.model),
+      ...present("line", r.line),
+      ...present("caseName", r.caseId),
       message: sharedMessage(r),
+      ...present("reason", r.reason),
+      ...present("reasonCode", r.reasonCode),
       settings: r.settings ?? [],
-      expected: r.expected ?? null,
-      actual: r.actual ?? null,
+      ...present("expected", r.expected),
+      ...present("actual", r.actual),
+      ...present("measure", r.measure),
       affects: r.affects,
       runId: run.id,
       ranAt: run.startedAt,

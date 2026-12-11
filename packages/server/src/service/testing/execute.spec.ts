@@ -311,7 +311,7 @@ describe("executeTest: a named query", () => {
          port,
       );
       expect(out.status).toBe("not_run");
-      expect(out.reason).toBe("no-bypass");
+      expect(out.reason).toBe("no_bypass");
       expect(port.requests).toEqual([]);
    });
 
@@ -362,6 +362,23 @@ describe("executeTest: a named query", () => {
          port,
       );
       expect(port.requests[0].givens).toEqual({ A: "mine", B: "b" });
+   });
+
+   it("a request's givens reach a caller test, never a system test (D6)", async () => {
+      const port = fakePort(rows([]));
+      const ctx = context({
+         defaultGivens: { B: "b" },
+         requestGivens: { ROLE: "admin" },
+      });
+      await executeTest(declare("#(test) expect.empty"), ctx, port);
+      expect(port.requests[0].system).toBe(true);
+      expect(port.requests[0].givens).toEqual({ B: "b" });
+      await executeTest(
+         declare('#(test) run_as="caller" expect.empty'),
+         ctx,
+         port,
+      );
+      expect(port.requests[1].givens).toEqual({ B: "b", ROLE: "admin" });
    });
 
    it("a port that throws is not_run, not a crash", async () => {

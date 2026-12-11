@@ -3665,15 +3665,50 @@
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: No test run r1",
+      "message": "No test run r1",
       "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
+        "The run is gone: this server keeps its last 100 test runs in memory and none across a restart. Start a new run with run_tests and no runId.",
+        "The latest result of each test is kept: GET …/test-results reads it."
       ],
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: No test run r1",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "TestRunActiveError": {
+    "class": "TestRunActiveError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "A test run of p is in progress",
+        "reason": "TEST_RUN_ACTIVE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A test run of p is in progress",
+      "suggestions": [
+        "Another test run of this package version is in progress, and one runs at a time. Wait for it to end, then call run_tests again.",
+        "A run you started yourself answers with its id: call run_tests with that runId to read it."
+      ],
+      "reason": "TEST_RUN_ACTIVE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: A test run of p is in progress",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

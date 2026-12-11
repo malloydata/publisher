@@ -3,9 +3,9 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod/v3";
+import { InvalidArgumentError } from "../../errors";
 import { accessIdentityOf } from "../../service/access_record";
 import type { TestRunService } from "../../service/testing/test_runs";
-import { VersionRef } from "../../service/identity";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
@@ -26,27 +26,33 @@ const runTestsShape = {
       .describe(
          'Which tests: a test name or glob ("orders.*"), "tag:<tag>", "path:<glob>" or "source:<name>". Omitted: every data test.',
       ),
-   givens: z
-      .record(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+   versionId: z
+      .string()
       .optional()
       .describe(
-         "Givens for the tests that run as the caller, as execute_query takes them.",
+         "The package version to test, as list_packages and get_status name it. Omitted: latest.",
+      ),
+   givens: z
+      .record(z.unknown())
+      .optional()
+      .describe(
+         "Givens for the tests that run as the caller, as execute_query takes them. A test that runs as the system never reads them.",
       ),
    runId: z
       .string()
       .optional()
       .describe(
-         "Read a run this tool started earlier and answered `running`, instead of starting one.",
+         "Read a run this tool started earlier and answered `running`, instead of starting one. Send it alone: select, givens and versionId belong to a new run.",
       ),
 };
 
 const RUN_TESTS_DESCRIPTION = `Run a package's data tests (its #(test) notes with on="data" or on="both") against its real connections, and report each test's result. Use it to check a package's data before you rely on it, or after its data changed.
 
 ## Behavior
-Tests run with the givens you pass and no authorize bypass, which MCP does not accept: a test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize) reports not_run with reason no-bypass, and runs over REST with the bypass header (POST …/test-runs) or in CI. Every test on an ungated source runs. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.
+Tests run with no authorize bypass, which MCP does not accept. A test that runs as the system (the default for a field, source or use= test) on a source gated by #(authorize), and a test that sets a #(secure) given itself, report not_run with reason no_bypass: they run over REST with the bypass header (POST …/test-runs) or in CI. The givens you pass reach the tests that run as the caller only. Fixture tests run in CI (publisher --check --check-tests), not on a server. A run here reports to you only: the package's latest results, which get_context and the package's warnings read, are set by a REST run with the bypass header.
 
 ## Response
-The run: status (passed, failed, error, or running when it took longer than ${WAIT_MS / 1000}s: call again with its runId), counts by status, and one result per test with its name, subject, status, failures, severity and message. Results carry counts and codes, never row values.`;
+The run: id; status (completed, failed when the run itself could not finish, or running when it took longer than ${WAIT_MS / 1000}s: call again with its id as runId); passed, the verdict of a completed run; counts by status; one result per test with its name, subject, status, reason (lower_snake, for a test that did not run), failures, severity and message; and problems outside any one test, each with severity, code and message. Results carry counts and codes, never row values. An empty selection is a problem, so a selector that matches nothing fails.`;
 
 /**
  * Registers run_tests: a data run of one package's tests, waited for.
@@ -77,10 +83,20 @@ export function registerRunTestsTool(
          packageName,
       }),
       run: async (
-         { environmentName, packageName, select, givens, runId },
+         { environmentName, packageName, select, givens, versionId, runId },
          uri,
          extra,
       ) => {
+         if (
+            runId !== undefined &&
+            (select !== undefined ||
+               givens !== undefined ||
+               versionId !== undefined)
+         ) {
+            throw new InvalidArgumentError(
+               "runId reads a run already started, so it takes no select, givens or versionId: send runId alone, or start a new run without it",
+            );
+         }
          // The caller the gateway names: on each query's access record, and
          // the reader who may see the run it started.
          const { caller } = accessIdentityOf(extra?.requestInfo?.headers);
@@ -90,10 +106,10 @@ export function registerRunTestsTool(
                await testRuns.start(
                   environmentName,
                   packageName,
-                  VersionRef.LATEST,
                   {
                      ...(select ? { select } : {}),
                      ...(givens ? { givens } : {}),
+                     ...(versionId ? { versionId } : {}),
                   },
                   "mcp",
                   caller,
@@ -107,13 +123,15 @@ export function registerRunTestsTool(
             caller ? { caller } : {},
          );
          return jsonResource(uri, {
-            runId: run.id,
+            id: run.id,
             status: run.status,
+            ...(run.passed !== undefined ? { passed: run.passed } : {}),
             ...(run.versionId !== undefined
                ? { versionId: run.versionId }
                : {}),
             ...(run.counts ? { counts: run.counts } : {}),
             ...(run.error ? { error: run.error } : {}),
+            ...(run.errorWithheld ? { errorWithheld: true } : {}),
             // Shared records only: an MCP reply may reach readers other
             // than the caller, so it carries no executor detail.
             ...(run.results
@@ -124,7 +142,7 @@ export function registerRunTestsTool(
                  }
                : {}),
             ...(run.problems && run.problems.length > 0
-               ? { problems: run.problems.map((p) => p.message) }
+               ? { problems: run.problems }
                : {}),
          });
       },
