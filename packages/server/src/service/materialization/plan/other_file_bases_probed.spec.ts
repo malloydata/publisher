@@ -6,7 +6,8 @@
  * model is collected is planned by `otherFileBases` with the same probe
  * the base's own collection uses, so the cached plan is the one the
  * package builds: a dimension that reads the query time zone is left out
- * of the table in both.
+ * of the table in both. A file whose build targets cannot be walked is left
+ * out alone, with a finding that names it.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -21,6 +22,8 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { newCrossFileCompanions, otherFileBases } from "./materialize_compile";
+import { collectPlanDiagnostics } from "./plan_diagnostics";
+import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { installSettings } from "../../../test_helpers/settings_env";
 
 const dirs: string[] = [];
@@ -80,5 +83,61 @@ describe("otherFileBases", () => {
       } finally {
          restore();
       }
+   });
+});
+
+describe("otherFileBases, when one file's build targets cannot be walked", () => {
+   it("records why, naming the file, and keeps the others", async () => {
+      const companion = (getBuildTargets: () => Promise<unknown>) =>
+         Promise.resolve({
+            text: "",
+            modelFile: "",
+            modelDef: { contents: {} },
+            generated: {
+               plans: [],
+               files: new Map(),
+               model: {},
+               runtime: { getBuildTargets },
+            },
+         } as never);
+      const companions = newCrossFileCompanions();
+      companions.set(
+         "/pkg/bad.malloy",
+         companion(async () => {
+            throw new Error("walk failed");
+         }),
+      );
+      companions.set(
+         "/pkg/good.malloy",
+         companion(async () => ({ connections: [], unbuildable: [] })),
+      );
+      const diagnostics: PlanDiagnostic[] = [];
+      const out = await collectPlanDiagnostics(diagnostics, () =>
+         otherFileBases(
+            {
+               packagePath: "/pkg",
+               modelPath: "m.malloy",
+               getRuntime: (() => {
+                  throw new Error("not compiled here");
+               }) as never,
+               crossFileCompanions: companions,
+            },
+            ["/pkg/bad.malloy", "/pkg/good.malloy"],
+         ),
+      );
+      expect([...out.keys()]).toEqual(["/pkg/good.malloy"]);
+      expect(
+         diagnostics.map((d) => ({
+            code: d.code,
+            level: d.level,
+            parentFile: d.fields.parentFile,
+         })),
+      ).toEqual([
+         {
+            code: "cross_file_parent_unplanned",
+            level: "warn",
+            parentFile: "bad.malloy",
+         },
+      ]);
    });
 });

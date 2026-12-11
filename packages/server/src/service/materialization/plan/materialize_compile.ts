@@ -1975,7 +1975,17 @@ export async function otherFileBases(
       let targets;
       try {
          targets = await generated.runtime.getBuildTargets(generated.model);
-      } catch {
+      } catch (error) {
+         reportPlanDiagnostic(
+            "warn",
+            "cross_file_parent_unplanned",
+            "A stored base's model in another file could not be walked for its build targets; downstreams over its sources build without its tables",
+            {
+               modelPath: args.modelPath,
+               parentFile: path.relative(args.packagePath, file),
+               code: errorCodeOf(error),
+            },
+         );
          continue;
       }
       const planned = new Map<string, PersistSource>();
