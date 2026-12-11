@@ -1,0 +1,344 @@
+# Database sessions: one budget per database, and pressure that backs off
+
+> **Status: proposed. A design; nothing in it ships.** Every setting, code, metric and route below
+> is a sketch until it is built. It says how Publisher opens, shares, limits and gives back the
+> sessions it holds against a customer database, and how it behaves when that database is under
+> pressure. Where Publisher runs behind a host that places, rolls out and scales servers, this page
+> says what Publisher does and what it asks of the host.
+
+## 1. The problem and the rule
+
+**What went wrong.** The failures we have seen were not a database running out of connection slots.
+They were a burst of logins and statements against one database:
+
+- A release made each package load open about ten times as many short-lived sessions. Collation
+  reads ran one statement per session, because every pooled Postgres session is destroyed after
+  one use, so one load logged in about 300 times instead of about 30.
+- A rollout then cold-loaded many versions over the same databases at once. The database reported
+  `out of shared memory`, not "too many connections". Publisher's own pool for each connection
+  timed out waiting for a free session.
+- Load workers were held table by table on the busy database, and retries and re-sends from clients
+  multiplied the load.
+- Earlier, a catalog connection with no connect timeout hung, and clients retried into it.
+
+Each of these is fixed on main ([§2](#2-today)). None of them came from the per-connection
+session count. A database or role connection limit (`53300`) has never been hit in production;
+tests guard against it. Nothing shows sessions held idle for long. So the risks, in order:
+
+| Risk | What drives it |
+| --- | --- |
+| Login rate and churn | one session per statement; every pod cold-loading at once |
+| Concurrent statements on one database | many loads reading the catalog at once, which can exhaust locks or shared memory |
+| Per-pod caps multiplied across a fleet | a rollout runs old and new pods together |
+| Retry amplification | a failed read logs in again, and clients re-send |
+| Concurrent session count | the secondary guard: a hard ceiling under all of the above |
+
+**The rule.** Publisher holds one budget per database, not per connection or per environment.
+Every session it opens against that database, for any purpose, counts against it. Sessions are
+reused, logins are rate-limited, statements are admitted by lane, and pressure is met by waiting
+in a bounded queue, never by logging in again.
+
+| Term | Meaning |
+| --- | --- |
+| **Database** | one database on one server: host, port and database name. Two connections, in one environment or two, that name the same database share its budget |
+| **Session** | one open server connection to the database (one Postgres backend) |
+| **Login** | opening a session: a TCP and TLS handshake, authentication, and the connection's setup SQL |
+| **Statement** | one SQL statement in flight on a session |
+| **Lane** | the kind of work a statement does: `query` (a user's query), `metadata` (schema, catalog and collation reads, connection tests) or `build` (materialization and extract builds) |
+| **Cap** | the most sessions this server may hold open on one database, across every lane and path |
+| **Broker** | the process-wide component that owns every pool, the caps, the lanes and the login rate |
+
+## 2. Today
+
+The Postgres path, on main:
+
+- `EnvironmentPooledPostgresConnection` (`packages/server/src/service/connection.ts:1372`) opens a
+  pg-pool with `max` set to `postgres.poolMax` (default 5) and `maxUses: 1`
+  (`connection.ts:1361`), so every query logs in, runs one statement and closes. The pool waits
+  30 s for a free session, then fails with `503 CONNECTION_POOL_EXHAUSTED`.
+- There is one pool per connection name per environment config generation (the
+  `postgresConnectionCache` at `connection.ts:1851`). Two environments over one database hold two
+  pools and two caps. A connection edit makes a new generation and a new pool beside the old one
+  until it drains.
+- Load workers read schemas over RPC to the main thread
+  (`packages/server/src/package_load/package_load_pool.ts:1538`, `:1687`), so their reads go
+  through these pools.
+- Collation reads hold one session for a load
+  (`packages/server/src/service/materialization/serve/collation/catalog_io.ts`): it is given back
+  after 1 s idle (`SESSION_IDLE_MS`, `:188`) and handed to a waiting query after a 250 ms slice
+  (`SESSION_SLICE_MS`).
+- Other reads run on the same pools with their own concurrency: upstream schema reads
+  (`materialization/run/upstream_schema_read.ts`), bind and catalog reads
+  (`materialization/run/database_column_read.ts`, `BIND_READ_CONCURRENCY = 4` at `:56`) and schema
+  search (`service/db_utils.ts`, `SCHEMA_READ_CONCURRENCY = 8` at `:39`).
+- A DuckDB `ATTACH ... (TYPE postgres)` (`service/dialects/postgres.ts`) keeps its own pool inside
+  DuckDB, with no `pg_connection_limit` set, so it is outside `postgres.poolMax`. A DuckLake load's
+  advisory-lock client (`service/postgres_conninfo.ts`, `connectPgClient`) is a single unpooled
+  session.
+- Timeouts that race a promise stop waiting but do not cancel the statement on the server.
+- `query.maxConcurrent` (default 32) caps in-flight work per process, across every database.
+
+Fixes already on main: a held catalog session per load (`catalog_io.ts`); a load that stops at a
+busy database's first schema read with `503 DATABASE_BUSY` (#2058); a bounded, jittered retry of a
+refused read (#2081); the `postgres_session_budget` integration spec, which counts logins from the
+database's own connection log (#2090); and transient errors classified so one never takes a version
+out of service (#2177). A connect timeout and a non-retryable error fixed the hung catalog
+connection.
+
+Other drivers: Snowflake keeps a pool with `min` 1 and keep-alive. MySQL and Databricks use one
+session per connection. BigQuery and Trino have no sessions to speak of; they have request
+concurrency.
+
+## 3. One pool per database
+
+**Decided.** The broker keeps one pool per database for the whole process, keyed by host, port and
+database name. Within it, sessions are grouped by what makes one session unlike another: the role,
+the credentials and the digest of the connection's setup SQL. A session is lent only to a caller
+with the same group. Every group counts against the database's cap.
+
+Two caps apply. `sessions.perDatabase` is the most sessions this server opens on one database.
+`sessions.total` is the most it opens across all databases. A login that would cross either waits.
+
+**Sessions are reused.** A session goes back to the pool after each use, not closed. On return the
+broker runs, in order:
+
+1. `ROLLBACK`, which ends any transaction a statement left open;
+2. `DISCARD ALL`, which resets `SET` and `SET ROLE`, drops temporary tables and prepared statements,
+   and releases advisory locks;
+3. the connection's setup SQL again.
+
+Any error in a statement, or in any reset step, destroys the session instead. This replaces
+`maxUses: 1`, whose only job was to keep one caller's session state from reaching the next. The
+reset does the same job without a login per statement.
+
+**The escape hatch.** `sessionReuse=false` on a connection restores one session per statement. It
+exists for a transaction-mode pooler, where `DISCARD ALL` is refused or meaningless
+([§9](#9-external-poolers-and-sizing)).
+
+**Pool shape.** `min` 0: an idle server holds no sessions. An idle session closes after about 10 s.
+A session is closed after about 30 min of life, even if busy, at its next return, so a failover or
+a credential rotation is picked up.
+
+**Everything counts.** The cap covers every path that opens a session on the database:
+
+- user queries and authoring compiles;
+- schema, catalog, collation and bind reads;
+- connection tests and connection edits (an edited connection's pool takes over the old one's
+  budget; it does not add to it);
+- a DuckDB `TYPE postgres` attach, which reserves a slice of the cap and is opened with
+  `pg_connection_limit` set to that slice and its connection cache off;
+- a DuckLake load's advisory-lock session.
+
+## 4. Login rate and rollout start
+
+**Decided.** Logins to one database go through a token bucket: a steady rate with a small burst.
+A caller that finds no idle session and no token waits in the queue. This bounds churn even when
+the cap is high, and it is the control aimed at the incident above.
+
+**A jittered start.** When many replicas start at once, each delays its first package loads by a
+random amount within a window. The window spreads a rollout's cold loads over time, so the
+databases see a ramp, not a wall. Whether Publisher owns this or the host does is open
+([§14](#14-decided-and-open)). The host should, at least, roll out in batches.
+
+## 5. Admission: lanes, statements, queue, refusal
+
+**Decided.** Every statement is admitted before it gets a session.
+
+**Lanes.** Each lane has a floor and a ceiling, as a share of the cap. The floor is held for that
+lane: other lanes may not take it. The ceiling is the most that lane may use. So queries keep
+running while metadata reads saturate, and a burst of loads cannot take every session from users.
+A sketch, for a cap of 10: `query` floor 4, ceiling 10; `metadata` floor 1, ceiling 4; `build`
+floor 0, ceiling 3.
+
+**Concurrent statements.** Separate from sessions, a cap on statements in flight per database.
+Sessions can be idle (held between a load's statements, or by a DuckDB attach); statements are
+what press on the database's locks and memory. The statement cap is what limits many loads reading
+the catalog at once.
+
+**The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
+with a deadline (`sessions.waitMs`). When the queue is full (`sessions.queueMax`), or the deadline
+passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. The message
+names the connection and the lane. A load's metadata read keeps today's `503 DATABASE_BUSY`.
+
+**The breaker.** A login refused with `53300` (too many connections), a role's connection limit, or
+a pooler's refusal opens a breaker for that database. While it is open the effective cap drops (to
+the sessions open now, less one, at least one) for a cool-down, then climbs back one session at a
+time. Whether the breaker is on by default is open.
+
+## 6. Per-session protection
+
+**Decided.** Each session's setup sets limits by lane, re-applied after each reset:
+
+- `statement_timeout`, per lane: shorter for metadata, the query timeout for queries, longer for
+  builds;
+- `lock_timeout`, so a catalog read never waits behind a long DDL lock;
+- `idle_in_transaction_session_timeout`, so a session a client abandoned mid-transaction is ended
+  by the database;
+- `default_transaction_read_only` on the metadata lane, so a catalog read cannot write;
+- `application_name` naming the lane and path (`malloy-publisher/metadata/collation`, say), so
+  `pg_stat_activity` shows what each session is for.
+
+**Real cancel.** When a client-side timeout fires, the broker sends the database a cancel request
+for that statement, and destroys the session if the cancel does not land. Today a timed-out
+statement keeps running on the server.
+
+**Result caps.** A row cap and a byte cap per result, by lane. A statement over either is cancelled
+and fails, rather than filling the server's memory.
+
+## 7. Fewer statements
+
+The cheapest session is the one never opened. Three changes cut statements:
+
+- **Batch catalog reads.** One read per schema, not per table: a file's first schema read today
+  holds a load worker for every table on a busy database (issue #2162).
+- **Compile served versions from stored contracts.** The [inputs design](inputs.md#8-how-publisher-builds-it)
+  compiles a published version against its stored contracts, with no live schema fetch per load.
+  It is the biggest structural reduction: a cold load of a version reads the catalog once, to
+  check its contracts, not once per file.
+- **A shared catalog cache.** A short-lived cache of catalog and capability reads, keyed by
+  database, shared across environments, so two environments over one database read it once.
+
+## 8. Retries that do not amplify
+
+**Decided.**
+
+- Backoff is exponential with full jitter.
+- Each database has a retry budget: retries may add at most a fixed share of its recent statements.
+  Past the budget, a failure is returned, not retried.
+- A caller retries by waiting in the queue for a session, not by logging in again.
+- A statement that is not idempotent is never retried automatically. Reads are; builds retry only
+  where the build itself is idempotent.
+- A `503` answers with `Retry-After`, so well-behaved clients back off rather than re-send at once.
+
+## 9. External poolers and sizing
+
+**Decided.** A connection may sit behind a pooler (PgBouncer in transaction mode, a cloud proxy).
+Publisher either detects it (the server reports itself, or `DISCARD ALL` is refused) or the
+connection declares it. In pooler mode, session reuse is off, and so is every feature that relies
+on session state: held sessions, `SET` in setup that must outlive a statement, and session advisory
+locks. A DuckLake catalog behind a transaction-mode pooler is refused with a clear error, since its
+lock cannot hold.
+
+**Sizing.** For one database, the cap times the replicas that may connect to it, plus headroom for
+other clients, must stay under the database's `max_connections` (and under the role's
+`CONNECTION LIMIT`):
+
+```
+sessions.perDatabase x replicas + headroom <= max_connections
+```
+
+During a rollout old and new pods run together, so "replicas" is the peak, not the steady state.
+The host should size each pod's cap for that peak. For a large fleet, put a pooler in front of the
+database and let it hold the connections.
+
+## 10. Observability
+
+**Decided.** Metrics per database and lane:
+
+- sessions open, in use and idle;
+- callers waiting, and wait time;
+- logins per second, and logins refused;
+- statements in flight;
+- exhaustions (`CONNECTION_POOL_EXHAUSTED`) and refusals;
+- breaker state, and the effective cap.
+
+`GET /api/v0/status` gains a `databases` block with the same numbers per database, by a name that
+leaves out credentials. Alert guidance: logins per second well above the steady rate; a breaker
+open; exhaustions above zero for a sustained window; waits approaching `sessions.waitMs`.
+
+## 11. Other drivers
+
+The broker's caps and lanes apply to every driver; what it can do with a session differs.
+
+| Driver | Under this design |
+| --- | --- |
+| Postgres | everything above |
+| Snowflake | the pool's `max` comes from the cap; `min` 0, so an idle server holds no session |
+| SQL Server, MySQL, Databricks | the single session is wrapped with lanes and a reset between uses |
+| BigQuery, Trino | no sessions: a concurrency cap per database (project, catalog) only |
+
+## 12. The session budget spec
+
+The `postgres_session_budget` spec today pins the logins main measures, ceilings that only go down.
+Under this design its numbers become invariants against the cap:
+
+- never more sessions open at once than the cap;
+- logins per step at most the cap plus a small reconnect allowance;
+- refused logins 0.
+
+New steps:
+
+- two environments over one database share one cap;
+- a connection edit stays under the cap while the old pool drains;
+- queries proceed while metadata reads saturate their lane.
+
+## 13. Phases
+
+Few, large PRs, in order:
+
+1. **The broker core, for Postgres:** one pool per database with reuse and reset (§3), admission,
+   lanes, the statement cap, the queue and the breaker (§5), per-session protection with real
+   cancel (§6), retries (§8) and metrics (§10). The session budget spec moves to invariants (§12).
+2. **Rate and fleet:** the login token bucket and the jittered start (§4), pooler mode, and the
+   sizing guidance in [configuration.md](configuration.md) and [deployment.md](deployment.md) (§9).
+3. **Other drivers** (§11).
+
+Inputs PR 1 (#2452) waits on PR 1 here for its session budget. The fewer-statements changes (§7)
+land with their own designs.
+
+## 14. Decided, and open
+
+Decided:
+
+1. One process-wide pool per database, with a cap per database and per server. Sessions are reused
+   (`ROLLBACK`, `DISCARD ALL`, setup again; destroyed on any error), with `sessionReuse=false` for
+   transaction-mode poolers. `min` 0, an idle timeout near 10 s, a life near 30 min. A DuckDB
+   Postgres attach, the DuckLake lock, connection tests and edits count against the cap.
+2. A token bucket on logins per database, and a jittered start of package loads across replicas.
+3. Admission by lane (`query`, `metadata`, `build`, each with a floor and ceiling), a separate cap
+   on concurrent statements, a bounded queue with a deadline, then `503 CONNECTION_POOL_EXHAUSTED`
+   with `Retry-After`, and a breaker that lowers the cap on a refused login.
+4. Per-session `statement_timeout` by lane, `lock_timeout`,
+   `idle_in_transaction_session_timeout`, read-only metadata, real server-side cancel,
+   `application_name` per lane and path, and row and byte caps.
+5. Fewer statements: batched catalog reads, contract-compiled versions, a shared catalog cache.
+6. Retries with jittered exponential backoff, a budget per database, waiting rather than logging
+   in again, and no automatic retry of a statement that is not idempotent.
+7. Pooler mode, detected or declared, turns off reuse and session-state features; the sizing rule
+   in §9.
+8. Metrics per database and lane, and a `databases` block in status.
+9. The other drivers as §11 says.
+10. The session budget spec as invariants against the cap.
+
+Open:
+
+1. **A per-connection `sessionLimit`** that lowers the cap for one connection's share of a
+   database. Additive to the API.
+2. **Setting names:** `sessions.perDatabase`, `sessions.total`, `sessions.waitMs`,
+   `sessions.queueMax`; and whether `postgres.poolMax` becomes an alias of `sessions.perDatabase`.
+3. **A `sessions.replicas` hint**, and a startup check of the cap times replicas against the
+   database's `max_connections`, which warns.
+4. **The DuckDB attach reservation:** how much of the cap an attach holds.
+5. **A third `build` lane**, or builds in `metadata`.
+6. **The breaker on by default.**
+7. **The default for the concurrent-statement cap.**
+8. **The default login rate and burst.**
+9. **Who owns the jittered start:** Publisher, or the host.
+
+## Appendix A: settings sketch
+
+Names follow the settings registry; each gets its `PUBLISHER_` variable and its flag from the key.
+
+| Key | Sketch default | Meaning |
+| --- | --- | --- |
+| `sessions.perDatabase` | 5 | most sessions this server opens on one database |
+| `sessions.total` | 64 | most sessions this server opens across all databases |
+| `sessions.waitMs` | 10000 | how long a caller waits in the queue before `503` |
+| `sessions.queueMax` | 100 | callers that may wait per database and lane |
+| `sessions.idleMs` | 10000 | an idle session closes after this |
+| `sessions.maxLifetimeMs` | 1800000 | a session closes at its next return after this |
+| `sessions.loginsPerSecond` | open | the steady login rate per database |
+| `sessions.statementsPerDatabase` | open | the concurrent-statement cap |
+
+Codes: `503 CONNECTION_POOL_EXHAUSTED` (with `Retry-After`) for a request that waited out the queue;
+`503 DATABASE_BUSY` for a load's metadata read, as today. Both exist on main.
