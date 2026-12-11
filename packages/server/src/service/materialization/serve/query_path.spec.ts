@@ -811,6 +811,35 @@ describe("buildQueryPath", () => {
       ]);
    });
 
+   it("names only the bound table the served copy read ACCESS_UNPROVEN when governance refused its answer", () => {
+      // `daily` extends `orders`, both stored and fresh; the served copy
+      // answered from `daily`'s table alone, and governance refused that
+      // answer while it allowed live's. `orders`' table was not read.
+      const daily = storageOf("daily");
+      const orders = storageOf("orders");
+      const live = unprovenAnswer({
+         leg: "served",
+         considered: [{ kind: "served", outcome: "used" }],
+         answer: {
+            tablesRead: [{ ...daily, virtualHandle: "id_daily" }],
+         },
+         pastEntryPointGate: true,
+         runFailed: false,
+         databaseRead: new Set(),
+      } as unknown as RoutedAnswer);
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")]),
+            storage: { all: [daily, orders], fresh: [daily, orders] },
+            considered: live.considered,
+         }),
+      );
+      expect(report.servedBy).toEqual({ kind: "live" });
+      expect(
+         report.considered.map((c) => [c.tableId, c.outcome, c.reason]),
+      ).toEqual([["id_daily", "skipped", "ACCESS_UNPROVEN"]]);
+   });
+
    it("reports a run-time served copy failure without its error text", () => {
       const daily = storageOf("daily");
       const report = buildQueryPath(

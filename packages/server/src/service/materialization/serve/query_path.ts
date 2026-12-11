@@ -632,6 +632,15 @@ function storageTableDecisions(
                markUsed(t);
                storageAnswered = true;
             }
+         } else if (
+            storageDecision.code === "served_copy_access_unproven" &&
+            storageDecision.tableIds !== undefined &&
+            (t.tableId === undefined ||
+               !storageDecision.tableIds.includes(t.tableId))
+         ) {
+            // Governance refused an answer the served copy read from other
+            // tables: this one was not read, and is not why.
+            continue;
          } else {
             // A table only the served copy reads skipped for the served
             // copy's reason, whichever candidate the tier reported.
