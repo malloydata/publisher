@@ -21,6 +21,7 @@ import { loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
 import { BadRequestError } from "../errors";
+import { parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
@@ -78,15 +79,15 @@ function adminRoute(
 /** A list's page size: `limit`, an integer from 1 to 1000, default 100. */
 function listLimit(req: express.Request): number {
    const raw = req.query.limit;
-   const limit = raw === undefined ? 100 : Number(raw);
-   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+   const parsed = parseLimitParam(raw);
+   if (!parsed.ok || (parsed.value ?? 100) > 1000) {
       throw new CatalogAdminError(
          400,
          "INVALID_REQUEST",
-         "'limit' must be an integer from 1 to 1000.",
+         `'limit' must be an integer from 1 to 1000, in base-10 digits; got ${JSON.stringify(raw)}.`,
       );
    }
-   return limit;
+   return parsed.value ?? 100;
 }
 
 /** A list's `after`: one cursor, or none. */
