@@ -78,6 +78,7 @@ import { ROLLUP_NOT_BUILT_CODE } from "../../annotation_reader";
 import type { PersistSource } from "@malloydata/malloy";
 import type { AnnotationsDef } from "../../annotations";
 import { plannedSources } from "./addressing";
+import { storedTablesRead } from "./over_stored_proof";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
 import {
@@ -596,8 +597,11 @@ async function compileOverStoredBases(args: {
          if (!overStored.rollups.has(source.sourceID)) continue;
          const base = baseOf.get(source.sourceID) as string;
          if (!overStored.stored.has(base)) continue;
-         const bases = copies.has(base) ? built.get(base) : undefined;
-         if (!bases?.length || bases.some((b) => !b.buildSource)) continue;
+         const declared = copies.has(base) ? built.get(base) : undefined;
+         if (!declared?.length || declared.some((b) => !b.buildSource)) {
+            continue;
+         }
+         const bases = basesRead(source, declared);
          const [first, ...rest] = bases;
          out.set(source.sourceID, {
             source,
@@ -606,6 +610,28 @@ async function compileOverStoredBases(args: {
          });
       }
    }
+}
+
+/**
+ * Of a rollup's declared stored bases, the ones its build SQL reads: each
+ * base whose table, alone in the manifest, the build renders a read of
+ * ({@link storedTablesRead}). A base the rollup's base only joins, with no
+ * field of the build reading it, is not recorded, so the rollup neither
+ * waits on its table nor is refused without it. A base read only by a `where:`
+ * or a gate the build keeps is read. When the render cannot tell, or reads
+ * none, the declared set is kept, and the plan's proof decides as before.
+ */
+function basesRead<T extends { buildSource?: PersistSource }>(
+   source: PersistSource,
+   declared: readonly T[],
+): readonly T[] {
+   const read = storedTablesRead(
+      source,
+      declared.map((b) => b.buildSource!),
+   );
+   if (read === undefined) return declared;
+   const kept = declared.filter((_, k) => read[k]);
+   return kept.length > 0 ? kept : declared;
 }
 
 /** Log that a model's rollups build from the warehouse, and why. */
