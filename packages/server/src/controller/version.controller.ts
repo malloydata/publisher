@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { requestedVersionId } from "../service/versions/version_service";
+import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
@@ -127,7 +129,32 @@ export class VersionController {
       const location = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
+      // Where the version's host keeps its input contract (docs/inputs.md,
+      // §2), read in place of a capture at the version's next load.
+      const contractLocation = request.legacyPatch
+         ? undefined
+         : requestContractLocation(
+              (body as Record<string, unknown> | null | undefined)
+                 ?.contractLocation,
+           );
+      // Read and recorded before anything is bound: a location holding no
+      // contract is refused and binds nothing, and the bind's load (a
+      // version not loaded yet) reads the new location, not the old.
       const { versions, environment } = await this.service(environmentName);
+      // A concrete version only: `latest` is refused by the bind below, and
+      // must not record anything first.
+      if (contractLocation && requestedVersionId(version) !== undefined) {
+         const resolved = await versions.resolve(packageName, version);
+         if (resolved) {
+            await environment.readContractLocationFor(contractLocation);
+            await environment.recordVersionContractLocation(
+               packageName,
+               resolved,
+               contractLocation,
+               true,
+            );
+         }
+      }
       const loaded: Package = await versions.setManifest(
          packageName,
          version,
@@ -228,13 +255,13 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation",
+      (key) => key !== "manifestLocation" && key !== "contractLocation",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation`.",
+            "only `manifestLocation` and `contractLocation`.",
       );
    }
    return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");

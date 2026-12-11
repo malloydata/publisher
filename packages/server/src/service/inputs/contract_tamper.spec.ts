@@ -1,0 +1,335 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A stored contract is checked before anything it carries is used
+// (docs/inputs.md, §2 and §8): its decoder refuses a contract whose parts do
+// not agree, and the load answers only the read the compile asks for, so a
+// path, SQL, connection, kind or expression the contract alone names never
+// reaches SQL or a connection.
+import { MalloyConfig } from "@malloydata/malloy";
+import * as fs from "fs";
+import * as path from "path";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { BadRequestError } from "../../errors";
+import { Package } from "../package";
+import {
+   usePackageLoadPool,
+   writeTempPackage,
+} from "../../test_helpers/temp_package";
+import { setInputCheckModeForTests } from "./binding_check";
+import {
+   ContractUnreadableError,
+   decodeContract,
+   type InputContract,
+   type PackageLoadInputs,
+   type VersionContract,
+} from "./contract";
+import { readContractLocation } from "./contract_location";
+import { ContractSchemas } from "./contract_schemas";
+
+usePackageLoadPool();
+
+const temp = writeTempPackage(
+   {
+      "data/orders.csv": "id,region\n1,x\n",
+      "orders.malloy": `source: orders is duckdb.table('data/orders.csv')
+source: via_sql is duckdb.sql("""SELECT 1 AS id""")
+`,
+   },
+   { name: "shop" },
+);
+const loaded: Package[] = [];
+let contract: VersionContract;
+
+async function load(inputs?: PackageLoadInputs): Promise<Package> {
+   const pkg = await Package.create(
+      "env",
+      "shop",
+      temp.dir,
+      new MalloyConfig({ connections: {} }),
+      false,
+      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+   );
+   loaded.push(pkg);
+   return pkg;
+}
+
+beforeAll(async () => {
+   contract = (await load()).getInputContract()!;
+});
+
+afterAll(async () => {
+   for (const p of loaded) await p.releaseConnections();
+   temp.cleanup();
+});
+
+/** `contract` with the input of `kind` changed by `change`. */
+function tampered(
+   kind: "table" | "sql",
+   change: (input: InputContract & { schema: Record<string, unknown> }) => void,
+): VersionContract {
+   const copy = structuredClone(contract);
+   change(
+      copy.inputs.find((i) => i.kind === kind)! as InputContract & {
+         schema: Record<string, unknown>;
+      },
+   );
+   return copy;
+}
+
+describe("a stored contract's decoder", () => {
+   it("reads the contract a load captured", () => {
+      expect(decodeContract(structuredClone(contract))).toEqual(contract);
+   });
+
+   const cases: [string, VersionContract | (() => VersionContract)][] = [
+      [
+         "an .sql() schema whose SQL is not its input's",
+         () => tampered("sql", (i) => (i.schema.selectStr = "SELECT 666")),
+      ],
+      [
+         "an .sql() input whose SQL is not its schema's",
+         () => tampered("sql", (i) => (i.selectStr = "SELECT 666")),
+      ],
+      [
+         "a schema on another connection",
+         () => tampered("table", (i) => (i.schema.connection = "other")),
+      ],
+      [
+         "a schema of another kind",
+         () => tampered("table", (i) => (i.schema.type = "sql_select")),
+      ],
+      [
+         "a table schema for another path",
+         () => tampered("table", (i) => (i.schema.tablePath = "other_table")),
+      ],
+      [
+         "a raw handle",
+         () =>
+            tampered("table", (i) => {
+               i.handle = "orders\nDROP TABLE x";
+               i.schema.tablePath = i.handle;
+            }),
+      ],
+      [
+         "a field carrying an expression",
+         () =>
+            tampered("table", (i) =>
+               (i.schema.fields as Record<string, unknown>[]).push({
+                  name: "x",
+                  type: "number",
+                  e: { node: "genericSQLExpr", kids: { args: [] }, src: ["1"] },
+               }),
+            ),
+      ],
+   ];
+   for (const [label, make] of cases) {
+      it(`refuses ${label}`, () => {
+         const value = typeof make === "function" ? make() : make;
+         expect(() => decodeContract(value)).toThrow(ContractUnreadableError);
+      });
+   }
+});
+
+describe("an unusable contract's 400", () => {
+   const MARKER = "MARKER_7f3a_from_the_file";
+   const cases: [string, () => unknown][] = [
+      [
+         "formatVersion",
+         () => ({ ...structuredClone(contract), formatVersion: MARKER }),
+      ],
+      [
+         "an input's kind",
+         () =>
+            tampered("table", (i) => {
+               (i as unknown as Record<string, unknown>).kind = MARKER;
+            }),
+      ],
+      [
+         "an input's origin",
+         () =>
+            tampered("table", (i) => {
+               (i as unknown as Record<string, unknown>).origin = MARKER;
+            }),
+      ],
+      [
+         "an unknown schema key",
+         () =>
+            tampered("table", (i) => {
+               i.schema[MARKER] = 1;
+            }),
+      ],
+      [
+         "an unknown field key",
+         () =>
+            tampered("table", (i) => {
+               (i.schema.fields as Record<string, unknown>[])[0][MARKER] = 1;
+            }),
+      ],
+   ];
+   for (const [label, make] of cases) {
+      it(`does not quote ${label} back from the file`, async () => {
+         const file = path.join(
+            temp.dir,
+            `bad-${label.replace(/\W+/g, "_")}.json`,
+         );
+         fs.writeFileSync(file, JSON.stringify({ schema: make() }));
+         const error = await readContractLocation(file).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect((error as Error).message).not.toContain(MARKER);
+      });
+   }
+});
+
+describe("a load answering from a stored contract", () => {
+   it("answers an .sql() read only for the SQL the compile asks for", () => {
+      const schemas = new ContractSchemas(
+         tampered("sql", (i) => (i.schema.selectStr = "SELECT 666")),
+      );
+      const sql = contract.inputs.find((i) => i.kind === "sql")!;
+      expect(
+         schemas.answerSql("duckdb", "duckdb", sql.selectStr!),
+      ).toHaveProperty("refused");
+   });
+
+   it("answers a table read only on its own connection and dialect", () => {
+      const table = contract.inputs.find((i) => i.kind === "table")!;
+      const wrongConnection = new ContractSchemas(
+         tampered("table", (i) => (i.schema.connection = "other")),
+      );
+      expect(
+         wrongConnection.answerTable("duckdb", "duckdb", table.handle),
+      ).toHaveProperty("refused");
+      expect(
+         new ContractSchemas(contract).answerTable(
+            "duckdb",
+            "postgres",
+            table.handle,
+         ),
+      ).toHaveProperty("refused");
+   });
+
+   it("never answers a field that carries an expression", () => {
+      const table = contract.inputs.find((i) => i.kind === "table")!;
+      const schemas = new ContractSchemas(
+         tampered("table", (i) =>
+            (i.schema.fields as Record<string, unknown>[]).push({
+               name: "x",
+               type: "number",
+               e: { node: "numberLiteral", literal: "1" },
+            }),
+         ),
+      );
+      expect(
+         schemas.answerTable("duckdb", "duckdb", table.handle),
+      ).toHaveProperty("refused");
+   });
+
+   it("refuses a load whose contract names another connection for a table", async () => {
+      setInputCheckModeForTests("enforce");
+      try {
+         await expect(
+            load({
+               contract: tampered(
+                  "table",
+                  (i) => (i.schema.connection = "other"),
+               ),
+            }),
+         ).rejects.toThrow(/names another connection; it is refused/);
+      } finally {
+         setInputCheckModeForTests(undefined);
+      }
+   });
+
+   it("never runs SQL the contract alone names: the compile asks for its own", async () => {
+      const pkg = await load({
+         contract: tampered("sql", (i) => {
+            i.selectStr = "SELECT 666 AS id";
+            i.schema.selectStr = i.selectStr;
+         }),
+      });
+      const def = pkg.getModel("orders.malloy")!.getModelDef()!;
+      expect(
+         (def.contents.via_sql as unknown as { selectStr: string }).selectStr,
+      ).toBe("SELECT 1 AS id");
+   });
+});
+
+describe("a stored schema carrying anything but columns", () => {
+   const injection = {
+      node: "genericSQLExpr",
+      kids: { args: [] },
+      src: ["1=1) OR (1=1"],
+   };
+   const cases: [string, (s: Record<string, unknown>) => void][] = [
+      [
+         "a filterList",
+         (s) =>
+            (s.filterList = [
+               { node: "filterCondition", code: "x", e: injection },
+            ]),
+      ],
+      [
+         "an expression inside an array of records' members",
+         (s) =>
+            (s.fields as unknown[]).push({
+               name: "recs",
+               type: "array",
+               join: "many",
+               elementTypeDef: { type: "record_element" },
+               fields: [{ name: "a", type: "number", e: injection }],
+            }),
+      ],
+      [
+         "a joined field",
+         (s) =>
+            (s.fields as unknown[]).push({
+               name: "j",
+               type: "sql_select",
+               join: "one",
+               selectStr: "SELECT 1",
+               connection: "duckdb",
+               dialect: "duckdb",
+               fields: [],
+               onExpression: injection,
+            }),
+      ],
+      ["an unknown top-level key", (s) => (s.queryTimezone = "UTC")],
+   ];
+   for (const [label, change] of cases) {
+      const bad = () => tampered("table", (i) => change(i.schema));
+      it(`is refused by the decoder: ${label}`, () => {
+         expect(() => decodeContract(bad())).toThrow(ContractUnreadableError);
+      });
+
+      it(`is never answered, under observe or enforce: ${label}`, async () => {
+         const table = contract.inputs.find((i) => i.kind === "table")!;
+         expect(
+            new ContractSchemas(bad()).answerTable(
+               "duckdb",
+               "duckdb",
+               table.handle,
+            ),
+         ).toHaveProperty("refused");
+         // Observe compiles live: the stored schema never reaches the SQL.
+         const observed = await load({ contract: bad() });
+         const sql = JSON.stringify(
+            observed.getModel("orders.malloy")!.getModelDef(),
+         );
+         expect(sql).not.toContain("1=1) OR (1=1");
+         expect(sql).not.toContain("queryTimezone");
+         // Enforce refuses it.
+         setInputCheckModeForTests("enforce");
+         try {
+            await expect(load({ contract: bad() })).rejects.toThrow(
+               /it is refused/,
+            );
+         } finally {
+            setInputCheckModeForTests(undefined);
+         }
+      });
+   }
+});

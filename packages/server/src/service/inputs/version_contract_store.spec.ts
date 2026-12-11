@@ -1,0 +1,484 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Where a published version's input contract lives (docs/inputs.md, §2):
+// standalone, in publisher.db, captured by the version's publish and read by
+// its later loads; behind a host, at the `contractLocation` a placement names,
+// read in place of a capture; and the host's one-time capture load.
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { BadRequestError } from "../../errors";
+import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import type {
+   ResourceRepository,
+   VersionContractStore,
+} from "../../storage/DatabaseInterface";
+import {
+   disposeTempStorage,
+   openTempStorage,
+} from "../../test_helpers/temp_storage";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { Environment } from "../environment";
+import { parsePackageName, VersionRef } from "../identity";
+import { withSettings } from "../../test_helpers/settings_env";
+import type { Package } from "../package";
+
+const ENV_ID = "env-1";
+const PKG = "sales";
+
+let root: string;
+let envPath: string;
+let db: DuckDBConnection;
+let repo: ResourceRepository;
+let store: VersionContractStore;
+const opened: Environment[] = [];
+
+function source(version: string): string {
+   const dir = path.join(root, "sources", version);
+   writePackageFiles(
+      dir,
+      {
+         "model.malloy": `source: numbers is duckdb.sql("SELECT 1 AS answer, 'x' AS label")\n`,
+      },
+      { manifest: { name: PKG, version } },
+   );
+   return dir;
+}
+
+async function newEnvironment(): Promise<Environment> {
+   const env = await Environment.create("testEnv", envPath, []);
+   env.bindVersions(repo, ENV_ID, {
+      downloaderFor: (_packageName, location) => async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      contracts: store,
+   });
+   opened.push(env);
+   return env;
+}
+
+async function publish(
+   env: Environment,
+   location: string,
+   contractLocation?: string,
+): Promise<Package> {
+   return (
+      await env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            ...(contractLocation ? { contractLocation } : {}),
+         },
+      )
+   ).loaded;
+}
+
+async function version(env: Environment, versionId: string): Promise<Package> {
+   return env.getPackage(parsePackageName(PKG), false, {
+      versionId: VersionRef.parse(versionId),
+   });
+}
+
+beforeEach(async () => {
+   ({ root, envPath, db, repo } = await openTempStorage("version-contracts-", {
+      id: ENV_ID,
+      name: "testEnv",
+   }));
+   store = repo as VersionContractStore;
+});
+
+afterEach(async () => {
+   opened.splice(0);
+   await disposeTempStorage({ db, root });
+});
+
+describe("a version's input contract, standalone", () => {
+   it("is captured by its publish, kept in publisher.db, and read by its next load", async () => {
+      const published = await publish(await newEnvironment(), source("1.0.0"));
+      const captured = published.getInputContract();
+      expect(captured?.inputs.map((i) => i.kind)).toEqual(["sql"]);
+      expect(published.inputsAnswer().contract?.contractsMalloy).toContain(
+         "answer :: number",
+      );
+
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      const versionRow = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.contentHash).toBe(versionRow!.contentHash);
+      expect(JSON.parse(row!.contract!)).toEqual(captured);
+      expect(row?.contractsMalloy).toContain("answer :: number");
+
+      // A restart: the version compiles from its registry row, with the
+      // contract it stored, and captures none.
+      const restarted = await version(await newEnvironment(), "1.0.0");
+      expect(restarted.getInputContract()).toEqual(captured);
+      expect(restarted.capturedInputContract()).toBe(false);
+      expect(restarted.inputsAnswer().contract).toBeUndefined();
+   });
+
+   it("is not read for content other than the one it was captured from", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const row = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      const marked = {
+         ...JSON.parse(row.contract!),
+         capturedAt: "2001-01-01T00:00:00.000Z",
+      };
+      await store.putCapturedVersionContract(ENV_ID, PKG, "1.0.0", {
+         contentHash: "other-content",
+         contract: JSON.stringify(marked),
+         contractsMalloy: "",
+         capturedAt: marked.capturedAt,
+      });
+      const restarted = await version(await newEnvironment(), "1.0.0");
+      expect(restarted.capturedInputContract()).toBe(true);
+      expect(restarted.getInputContract()?.capturedAt).not.toBe(
+         marked.capturedAt,
+      );
+   });
+
+   it("is not kept for a publish refused after its load", async () => {
+      const env = await newEnvironment();
+      const location = source("1.0.0");
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               validate: () => "refused by the publish checks",
+            },
+         ),
+      ).rejects.toThrow(/refused by the publish checks/);
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+   });
+
+   it("goes with its package, in the delete's own transaction", async () => {
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0"));
+      expect(
+         await store.getVersionContract(ENV_ID, PKG, "1.0.0"),
+      ).not.toBeNull();
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+   });
+
+   it("goes with its version", async () => {
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0"));
+      await publish(env, source("2.0.0"));
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+      expect(
+         await store.getVersionContract(ENV_ID, PKG, "2.0.0"),
+      ).not.toBeNull();
+   });
+});
+
+describe("a version's input contract, behind a host", () => {
+   it("is read from the contractLocation a placement names, in place of a capture", async () => {
+      // What a first publish returned, kept by the host with a marker.
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const forms = first.inputsAnswer().contract!;
+      const hosted = path.join(envPath, "hosted-contract.json");
+      fs.writeFileSync(
+         hosted,
+         JSON.stringify({
+            ...forms,
+            schema: {
+               ...forms.schema,
+               capturedAt: "2001-01-01T00:00:00.000Z",
+            },
+         }),
+      );
+      const placed = await publish(
+         await newEnvironment(),
+         source("1.1.0"),
+         hosted,
+      );
+      expect(placed.capturedInputContract()).toBe(false);
+      expect(placed.getInputContract()?.capturedAt).toBe(
+         "2001-01-01T00:00:00.000Z",
+      );
+      expect(placed.inputsAnswer().contract).toBeUndefined();
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.1.0"))
+            ?.contractLocation,
+      ).toBe(hosted);
+      // A restart reads the location again.
+      const restarted = await version(await newEnvironment(), "1.1.0");
+      expect(restarted.getInputContract()?.capturedAt).toBe(
+         "2001-01-01T00:00:00.000Z",
+      );
+   });
+
+   it("refuses, as the caller's, a contractLocation with nothing at it", async () => {
+      const env = await newEnvironment();
+      await expect(
+         publish(env, source("1.0.0"), path.join(envPath, "absent.json")),
+      ).rejects.toBeInstanceOf(BadRequestError);
+   });
+
+   it("refuses a contractLocation that holds no contract", async () => {
+      const bad = path.join(envPath, "not-a-contract.json");
+      fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
+      const env = await newEnvironment();
+      await expect(publish(env, source("1.0.0"), bad)).rejects.toBeInstanceOf(
+         BadRequestError,
+      );
+   });
+
+   it("loads a host's version with no contract live; its capture load returns the contract, stores none, and may run again until a location is named", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      // A version a host owns, with no contract: as one published before
+      // contracts existed.
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+
+      const env = await newEnvironment();
+      const served = await version(env, "1.0.0");
+      expect(served.getInputContract()).toBeUndefined();
+
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      expect(row.hostOwned).toBe(true);
+      const answer = await env.captureVersionContract(PKG, row, served);
+      expect(answer.contract?.contractsMalloy).toContain("answer :: number");
+      expect(answer.inferredContracts?.length).toBe(1);
+      // The host keeps it, not this server.
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+      // A lost answer is recoverable: it runs again.
+      expect(
+         (await env.captureVersionContract(PKG, row, served)).contract,
+      ).toBeDefined();
+      // Two at once: the package's lock runs them one after the other.
+      const both = await Promise.all([
+         env.captureVersionContract(PKG, row, served),
+         env.captureVersionContract(PKG, row, served),
+      ]);
+      expect(both.every((a) => a.contract !== undefined)).toBe(true);
+      // Once the host names where it keeps it, a capture load is refused.
+      const hosted = path.join(envPath, "kept.json");
+      fs.writeFileSync(hosted, JSON.stringify(answer.contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      await expect(
+         env.captureVersionContract(PKG, row, served),
+      ).rejects.toBeInstanceOf(BadRequestError);
+   });
+
+   it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const env = await newEnvironment();
+      // Loaded with no stored contract, it captures one at its load.
+      const served = await version(env, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const outcomes = await Promise.allSettled([
+         env.captureVersionContract(PKG, row, served),
+         env.captureVersionContract(PKG, row, served),
+      ]);
+      // The served version captured at its load, so both are refused here;
+      // what matters is that no two captures both store one.
+      expect(
+         outcomes.filter((o) => o.status === "fulfilled").length,
+      ).toBeLessThanOrEqual(1);
+   });
+});
+
+describe("where a contractLocation may point", () => {
+   it("refuses one outside the version's storage, an escape through .., and a symlink out", async () => {
+      const outside = path.join(root, "outside.json");
+      fs.writeFileSync(outside, "{}");
+      const env = await newEnvironment();
+      await expect(env.readContractLocationFor(outside)).rejects.toThrow(
+         /outside where this server keeps versions' files/,
+      );
+      await expect(
+         env.readContractLocationFor(`${envPath}/../outside.json`),
+      ).rejects.toThrow(/may not contain \. or \.\. segments/);
+      const link = path.join(envPath, "link.json");
+      fs.symlinkSync(outside, link);
+      await expect(env.readContractLocationFor(link)).rejects.toThrow(
+         /outside where this server keeps versions' files/,
+      );
+   });
+
+   it("is not widened by a manifestLocation the same request names", async () => {
+      const attacker = path.join(root, "attacker");
+      fs.mkdirSync(attacker, { recursive: true });
+      const forms = (
+         await publish(await newEnvironment(), source("1.0.0"))
+      ).inputsAnswer().contract!;
+      const planted = path.join(attacker, "contract.json");
+      fs.writeFileSync(planted, JSON.stringify(forms));
+      const env = await newEnvironment();
+      // A publish naming a manifest beside it is still refused.
+      const location = source("1.1.0");
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation: path.join(attacker, "manifest.json"),
+               contractLocation: planted,
+            },
+         ),
+      ).rejects.toBeInstanceOf(BadRequestError);
+      // As is the direct read a dry run or a bind makes.
+      await expect(env.readContractLocationFor(planted)).rejects.toThrow(
+         /outside where this server keeps versions' files/,
+      );
+   });
+
+   it("reads one under a configured root, which a request's manifestLocation still cannot widen", async () => {
+      const kept = path.join(root, "host-contracts");
+      const attacker = path.join(root, "attacker-2");
+      fs.mkdirSync(kept, { recursive: true });
+      fs.mkdirSync(attacker, { recursive: true });
+      const forms = (
+         await publish(await newEnvironment(), source("1.0.0"))
+      ).inputsAnswer().contract!;
+      const good = path.join(kept, "contract.json");
+      const planted = path.join(attacker, "contract.json");
+      fs.writeFileSync(good, JSON.stringify(forms));
+      fs.writeFileSync(planted, JSON.stringify(forms));
+      await withSettings(
+         { env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: kept } },
+         async () => {
+            const env = await newEnvironment();
+            await expect(
+               env.readContractLocationFor(good),
+            ).resolves.toBeDefined();
+            const location = source("1.2.0");
+            await expect(
+               env.getVersionService()!.publish(
+                  PKG,
+                  async (stagingPath) => {
+                     await fs.promises.cp(location, stagingPath, {
+                        recursive: true,
+                     });
+                  },
+                  {
+                     sourceLocation: location,
+                     promotion: "on-publish",
+                     manifestLocation: path.join(attacker, "manifest.json"),
+                     contractLocation: planted,
+                  },
+               ),
+            ).rejects.toBeInstanceOf(BadRequestError);
+         },
+      );
+   });
+
+   it("refuses an object-store location, which no configured root covers", async () => {
+      const env = await newEnvironment();
+      await expect(
+         env.readContractLocationFor("gs://host-bucket/c.json"),
+      ).rejects.toThrow(/no configured object-store root/);
+      await expect(
+         env.readContractLocationFor("s3://host-bucket/c.json"),
+      ).rejects.toThrow(/no configured object-store root/);
+   });
+
+   it("reads the path it checked", async () => {
+      const env = await newEnvironment();
+      const forms = (await publish(env, source("1.0.0"))).inputsAnswer()
+         .contract!;
+      const inside = path.join(envPath, "kept-contract.json");
+      fs.writeFileSync(inside, JSON.stringify(forms));
+      const link = path.join(envPath, "kept-link.json");
+      fs.symlinkSync(inside, link);
+      expect((await env.readContractLocationFor(link)).inputs.length).toBe(
+         forms.schema.inputs instanceof Array
+            ? (forms.schema.inputs as unknown[]).length
+            : 0,
+      );
+   });
+});
+
+describe("what a version's binding check reports", () => {
+   /** A package over a CSV in its own folder, so a test can change its data. */
+   function csvSource(version: string): string {
+      const dir = path.join(root, "sources", `csv-${version}`);
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label,extra\n1,a,x\n",
+            "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+         },
+         { manifest: { name: PKG, version } },
+      );
+      return dir;
+   }
+
+   it("lists a drifted version on /status without operator detail or model names", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      // The warehouse changes under the published version: a contract
+      // column goes.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      const loaded = await version(env, "1.0.0");
+      expect(loaded.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      const status = env.inputFindingsForStatus();
+      expect(status).toHaveLength(1);
+      expect(status[0].versionId).toBe("1.0.0");
+      for (const f of status[0].findings) {
+         expect(f.detail).toBeUndefined();
+         expect(f.location).toBeUndefined();
+         expect(JSON.stringify(f)).not.toContain("t.csv");
+         expect(f.message).not.toMatch(/Source t\b/);
+      }
+   });
+
+   it("warns load-contract-large on the publish answer, above the setting", async () => {
+      await withSettings(
+         { env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "2" } },
+         async () => {
+            const published = await publish(
+               await newEnvironment(),
+               csvSource("1.0.0"),
+            );
+            const warnings = published.getPackageMetadata().warnings ?? [];
+            expect(warnings.map((w) => w.code)).toContain(
+               "load-contract-large",
+            );
+         },
+      );
+   });
+});
+
+describe("a bounded location read", () => {
+   it("refuses a file past its cap while reading it", async () => {
+      const { readLocationBounded, LocationTooLargeError } = await import(
+         "../materialization"
+      );
+      const big = path.join(root, "big.json");
+      fs.writeFileSync(big, "x".repeat(200_000));
+      await expect(
+         readLocationBounded(big, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toBeInstanceOf(LocationTooLargeError);
+      expect(
+         (
+            await readLocationBounded(big, {
+               maxBytes: 300_000,
+               timeoutMs: 5_000,
+            })
+         ).byteLength,
+      ).toBe(200_000);
+   });
+});

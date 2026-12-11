@@ -60,6 +60,12 @@ export interface CheckedModel {
    sourceInfos: Malloy.SourceInfo[];
    /** Non-fatal gate findings: the model still serves, the caller reports them. */
    warnings: GateLoadWarning[];
+   /**
+    * Each gated entry point's gate field paths, from its row-level probe:
+    * the gate compiled as a synthetic `where:`, so the columns it reads are
+    * exact (docs/inputs.md, §2). Read by the version's inferred contract.
+    */
+   gateUsage: Map<string, string[][]>;
 }
 
 /**
@@ -160,6 +166,7 @@ export async function extractCheckedModel(
    assertNoSqlEmbedsOfGatedSources(modelDef);
 
    const warnings: CheckedModel["warnings"] = [];
+   const gateUsage: CheckedModel["gateUsage"] = new Map();
    // Probe-compiles every entry point's gate, so an unknown given or field
    // fails at load, not on first request. An inherited gate this entry point
    // cannot express only warns: every query against it is denied.
@@ -178,6 +185,10 @@ export async function extractCheckedModel(
       // an inheritor; `modelDef.contents[sourceName]` is the struct the probe
       // was grafted onto.
       onOwnRowLevelConditionCompiled: (sourceName, condition, route) => {
+         gateUsage.set(sourceName, [
+            ...(gateUsage.get(sourceName) ?? []),
+            ...gateFieldPaths(condition.refSummary),
+         ]);
          const struct = modelDef.contents[sourceName];
          if (!struct || !isSourceDef(struct)) return;
          validateSourceLineGateGivenUsage(
@@ -210,5 +221,21 @@ export async function extractCheckedModel(
       givens,
       sourceInfos: collectSourceInfos(modelDef),
       warnings,
+      gateUsage,
    };
+}
+
+/** The field paths a compiled gate condition's reference summary names. */
+function gateFieldPaths(refSummary: unknown): string[][] {
+   const usage = (refSummary as { fieldUsage?: unknown } | undefined)
+      ?.fieldUsage;
+   if (!Array.isArray(usage)) return [];
+   return usage
+      .map((u) => (u as { path?: unknown }).path)
+      .filter(
+         (p): p is string[] =>
+            Array.isArray(p) &&
+            p.length > 0 &&
+            p.every((s) => typeof s === "string"),
+      );
 }

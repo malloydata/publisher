@@ -172,6 +172,13 @@ const WORKER_SPAWN_TIMEOUT_MS = 30_000;
 // ──────────────────────────────────────────────────────────────────────
 
 interface JobContext {
+   /**
+    * The upstream tables' catalog readings this job made, by
+    * `upstreamTableKey`: a later ask for the same table answers from them.
+    */
+   upstreamReadings?: Map<string, UpstreamSchemaReading>;
+   /** The binding check's own fresh readings (`UpstreamSchemasRequest.fresh`). */
+   checkReadings?: Map<string, UpstreamSchemaReading>;
    jobId: string;
    pw: PoolWorker;
    connections: LookupConnection<InfoConnection>;
@@ -360,6 +367,8 @@ export interface LoadPackageJob {
    withEntities?: boolean;
    /** See {@link LoadPackageRequest.readWorkflows}. */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadPackageRequest.inputs}. */
+   inputs?: LoadPackageRequest["inputs"];
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -444,6 +453,8 @@ export interface LoadPackageOutcome {
    sourceContentSha?: string;
    /** See {@link LoadPackageResult.refused}. */
    refused?: LoadPackageResult["refused"];
+   /** See {@link LoadPackageResult.inputs}. */
+   inputs?: LoadPackageResult["inputs"];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -798,6 +809,7 @@ export class PackageLoadPool {
             ? { readWorkflows: qj.request.readWorkflows }
             : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
+         ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
@@ -1444,16 +1456,43 @@ export class PackageLoadPool {
                      { unread: "unparseable" } as UpstreamSchemaReading,
                   ]),
                ));
-         const readings = await read({
-            tables: msg.tables,
-            // The job's own connections, on this thread: real ones, which
-            // run SQL (the lookup's type is the compile's narrower view).
-            connection: async (name) =>
-               (await ctx.connections.lookupConnection(
-                  name,
-               )) as unknown as Connection,
-            refresh: ctx.refreshRequestedAt !== undefined,
-         });
+         // A table this job already read answers from that reading: the
+         // contract's capture and the plan share one read per table, fresh
+         // under a refreshing load (docs/inputs.md, §2).
+         // The binding check's reads are its own, fresh, and never stand in
+         // a last reading for a failed one.
+         const known = msg.fresh
+            ? (ctx.checkReadings ??= new Map())
+            : (ctx.upstreamReadings ??= new Map());
+         const unread = msg.tables.filter(
+            (t) => !known.has(upstreamTableKey(t)),
+         );
+         const fresh =
+            unread.length === 0
+               ? {}
+               : await read({
+                    tables: unread,
+                    // The job's own connections, on this thread: real ones,
+                    // which run SQL (the lookup's type is the compile's
+                    // narrower view).
+                    connection: async (name) =>
+                       (await ctx.connections.lookupConnection(
+                          name,
+                       )) as unknown as Connection,
+                    refresh:
+                       msg.fresh === true ||
+                       ctx.refreshRequestedAt !== undefined,
+                    ...(msg.fresh ? { keepLastOnFailure: false } : {}),
+                 });
+         for (const [key, reading] of Object.entries(fresh)) {
+            known.set(key, reading);
+         }
+         const readings = Object.fromEntries(
+            msg.tables
+               .map((t) => upstreamTableKey(t))
+               .filter((key) => known.has(key))
+               .map((key) => [key, known.get(key)!]),
+         );
          reply({
             type: "upstream-schemas-response",
             requestId: msg.requestId,
@@ -1537,11 +1576,12 @@ export class PackageLoadPool {
                     )
                   : conn.fetchSchemaForTables(tables, options),
          );
-         this.noteRefusal(
-            ctx,
-            msg.connectionName,
-            Object.values(result.errors),
-         );
+         if (!msg.diagnostic)
+            this.noteRefusal(
+               ctx,
+               msg.connectionName,
+               Object.values(result.errors),
+            );
          reply({
             type: "schema-for-tables-response",
             requestId: msg.requestId,
@@ -1550,7 +1590,8 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         this.noteRefusal(ctx, msg.connectionName, [error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1720,7 +1761,8 @@ export class PackageLoadPool {
             read.errors.sql !== undefined
                ? { error: read.errors.sql }
                : { structDef: read.schemas.sql };
-         this.noteRefusal(ctx, msg.connectionName, [result.error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -1737,7 +1779,8 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         this.noteRefusal(ctx, msg.connectionName, [error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -2001,6 +2044,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
          ? { sourceContentSha: result.sourceContentSha }
          : {}),
       ...(result.refused ? { refused: result.refused } : {}),
+      ...(result.inputs ? { inputs: result.inputs } : {}),
    };
 }
 

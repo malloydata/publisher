@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { VersionContractStore } from "../storage/DatabaseInterface";
 import { codesOfLines } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
@@ -1647,6 +1648,11 @@ export class EnvironmentStore
       );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
+         // A standalone server keeps its versions' input contracts in its
+         // own store (docs/inputs.md, §2).
+         ...(versionContractStoreOf(repository)
+            ? { contracts: versionContractStoreOf(repository) }
+            : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,
@@ -2607,6 +2613,17 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // The binding check's findings (docs/inputs.md, §4): reported only.
+      // Absent, not empty, when every checked version matches its contract.
+      const inputFindings = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .inputFindingsForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (inputFindings.length > 0) {
+         status.inputFindings = inputFindings;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -3456,4 +3473,17 @@ export class EnvironmentStore
          );
       }
    }
+}
+
+/** `repository`'s version contract store, when it keeps one. */
+function versionContractStoreOf(
+   repository: Partial<VersionContractStore>,
+): VersionContractStore | undefined {
+   return repository.getVersionContract &&
+      repository.putCapturedVersionContract &&
+      repository.setVersionContractLocation &&
+      repository.deleteVersionContract &&
+      repository.deletePackageContracts
+      ? (repository as VersionContractStore)
+      : undefined;
 }

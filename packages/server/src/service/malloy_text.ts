@@ -178,7 +178,7 @@ function escapeIdentifierText(name: string): string {
  * `parseString`). A tab is accepted raw, so it is left alone and text that
  * already compiled is unchanged.
  */
-function escapeControl(text: string): string {
+export function escapeControl(text: string): string {
    // eslint-disable-next-line no-control-regex
    return text.replace(/[\u0000-\u0008\u000a-\u001f\u007f]/g, (c) =>
       c === "\n"

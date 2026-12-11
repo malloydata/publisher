@@ -46,6 +46,12 @@ export type TargetContainerReading =
          * table created in it without one takes; absent when it sets none.
          */
         defaultCollation?: string;
+        /**
+         * BigQuery: the dataset's location (`US`, `europe-west1`), which the
+         * plan compares across the datasets one build reads
+         * (`cross_connection_location`); absent when the read names none.
+         */
+        location?: string;
      }
    | { unread: true }
    | {
@@ -115,5 +121,93 @@ export function missingContainerReason(
       `${where}${project}, which connection "${target.connectionName}" does ` +
       `not hold, and no build creates one; create the ${kind}, or change ` +
       `name= to one that exists`
+   );
+}
+
+/**
+ * The containers (BigQuery datasets) a database build reads on its own
+ * connection, from the tables it reads: each table's container, or none for
+ * a bare name. Only a dialect whose containers are datasets with a location
+ * is read; any other reads none.
+ */
+export function readContainersOf(
+   build: { connectionName: string; dialectName: string },
+   reads: readonly { connectionName: string; table: string }[],
+): TargetContainer[] {
+   if (capabilitiesOf(build.dialectName).containerCatalog !== "dataset") {
+      return [];
+   }
+   const out = new Map<string, TargetContainer>();
+   for (const read of reads) {
+      if (read.connectionName !== build.connectionName) continue;
+      // A path quoted whole (`` `proj.ds.t` ``) splits like an unquoted one.
+      const table = /^`[^`]*`$/.test(read.table)
+         ? read.table.slice(1, -1)
+         : read.table;
+      const container = containerOfTableName(table);
+      if (!container) continue;
+      const target = { connectionName: build.connectionName, container };
+      out.set(targetContainerKey(target), target);
+   }
+   return [...out.values()];
+}
+
+/** One location a build reads, with the containers read there. */
+export interface ReadLocation {
+   location: string;
+   containers: string[];
+}
+
+/**
+ * The distinct locations of `containers`, as `readings` found them, in the
+ * order first read; compared case-insensitively (`US`, `us`). A container
+ * not read, unread, not found, or read with no location adds none: an
+ * unknown location is not a mismatch.
+ */
+export function readLocationsOf(
+   containers: readonly TargetContainer[],
+   readings: TargetContainerReadings,
+): ReadLocation[] {
+   const out = new Map<string, ReadLocation>();
+   for (const target of containers) {
+      const reading = readings[targetContainerKey(target)];
+      const location =
+         reading === undefined
+            ? undefined
+            : "found" in reading
+              ? reading.location
+              : "otherLocation" in reading
+                ? reading.otherLocation.location
+                : undefined;
+      if (!location) continue;
+      const key = location.toLowerCase();
+      const at = out.get(key) ?? { location, containers: [] };
+      at.containers.push(target.container);
+      out.set(key, at);
+   }
+   return [...out.values()];
+}
+
+/**
+ * Why a build whose reads span `locations` (two or more) is refused, and
+ * what fixes it: the words of a `cross_connection_location` refusal.
+ * Publisher never moves a source on its own; the author declares the extract.
+ */
+export function spanningLocationsReason(
+   locations: readonly ReadLocation[],
+): string {
+   const each = locations
+      .map(
+         ({ location, containers }) =>
+            `location "${location}" (${containers
+               .map((c) => `dataset "${c}"`)
+               .join(", ")})`,
+      )
+      .join(" and ");
+   return (
+      `its build reads datasets in ${locations.length} locations, ${each}, ` +
+      `and no one query reads across locations, so the build would fail at ` +
+      `the warehouse; declare an #(extract) of each side into one database, ` +
+      `and build over the extracts`
    );
 }

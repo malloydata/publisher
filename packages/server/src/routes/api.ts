@@ -8,6 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -615,7 +616,12 @@ function registerPackageRoutes(
             parseEnvironmentName(req.params.environmentName),
             false,
          );
-         return environment.describePackage(added);
+         // A publish also answers what the version reads and the contract
+         // it captured (docs/inputs.md, §2).
+         return {
+            ...(await environment.describePackage(added)),
+            ...added.inputsAnswer(),
+         };
       }),
    );
    // A package's published versions, their lifecycle and its `latest`.
@@ -624,12 +630,26 @@ function registerPackageRoutes(
       pkg,
       apiRoute((req) => {
          const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.environmentName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
+         // A reload's input-contract requests (docs/inputs.md, §2), passed
+         // only when asked for.
+         const strict = booleanParam(req, "strict");
+         const contractLocation = requestContractLocation(
+            req.query.contractLocation,
          );
+         return strict || contractLocation
+            ? packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+                 { strict, contractLocation },
+              )
+            : packageController.getPackage(
+                 req.params.environmentName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+              );
       }),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.

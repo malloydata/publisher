@@ -35,6 +35,8 @@
  * fail-closed deny.
  */
 
+import type { CheckFile, VersionContract } from "../service/inputs/contract";
+import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type { PhysicalTableRead } from "../service/physical_table_reads";
@@ -123,8 +125,55 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * `LoadPackageResult.refused`.
  *
  * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: a version's input contracts: `LoadPackageRequest.inputs` and
+ * `LoadPackageResult.inputs` (docs/inputs.md).
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 17;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 18;
+
+/**
+ * What a load does about a published version's input contracts
+ * (docs/inputs.md, §2).
+ */
+export interface LoadInputsRequest {
+   /**
+    * Capture the version's inferred contract from what this compile reads
+    * (a publish, its dry run, or a version's first load with no contract),
+    * and return it (`LoadPackageResult.inputs.contract`).
+    */
+   capture?: boolean;
+   /**
+    * The version's stored contract, in the machine form (docs/inputs.md,
+    * §8). Under `enforce` the compile answers every input it holds from it;
+    * under `observe` the compile reads live, exactly as before contracts,
+    * and the binding check compares what it read with the contract.
+    */
+   contract?: VersionContract;
+   /** The check file of the contract's declared inputs, written on the main thread. */
+   checkFile?: CheckFile;
+   /**
+    * `INPUT_CHECK_MODE`: under `observe`, every input compiles live, as
+    * before contracts; under `enforce`, every input the contract holds
+    * compiles against it.
+    */
+   mode?: "observe" | "enforce";
+   /** The `contractLargeColumns` setting, read on the main thread. */
+   contractLargeColumns?: number;
+}
+
+/** What a load returns about a version's input contracts. */
+export interface LoadInputsResult {
+   /** The contract this load captured, in the machine form. */
+   contract?: VersionContract;
+   /** Why a capture that was asked for returned no contract; the load itself stands. */
+   captureError?: string;
+   /**
+    * The binding check's findings, for a load handed a contract
+    * (docs/inputs.md, §4); the main thread gives each its `id`. Reported
+    * only: nothing is refused.
+    */
+   findings?: FindingDraft[];
+}
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -273,6 +322,8 @@ export interface LoadPackageRequest {
     * skill of the same name against.
     */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadInputsRequest}; only for a published version. */
+   inputs?: LoadInputsRequest;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -491,6 +542,8 @@ export interface LoadPackageResult {
     * `models` empty: what the main thread fails the load with.
     */
    refused?: LoadRefusal;
+   /** See {@link LoadInputsResult}; present when the request asked about inputs. */
+   inputs?: LoadInputsResult;
 }
 
 /**
@@ -684,6 +737,11 @@ export interface SchemaForTablesRequest {
    jobId: string;
    connectionName: string;
    tables: Record<string, string>;
+   /**
+    * The binding check's read (docs/inputs.md, §4): a failure is reported as
+    * a finding, never taken as the load's refusal.
+    */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -703,6 +761,8 @@ export interface SchemaForSqlRequest {
    jobId: string;
    connectionName: string;
    sentence: unknown;
+   /** See {@link SchemaForTablesRequest.diagnostic}. */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -730,6 +790,11 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
+   /**
+    * The binding check's read: each table's catalog read again, and a read
+    * that fails is unknown, never the last reading (docs/inputs.md, §4).
+    */
+   fresh?: true;
 }
 
 export interface UpstreamSchemasResponse {

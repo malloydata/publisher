@@ -62,8 +62,9 @@ export interface VersionHost<P> {
       version: Pick<
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
-      >,
-      options?: { refreshSchemas?: boolean },
+      > &
+         Partial<Pick<Version, "contentHash">>,
+      options?: { refreshSchemas?: boolean; contractLocation?: string },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
@@ -156,6 +157,17 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
+   /** Record where a host keeps a version's contract, named on a placement of a version already published. */
+   /** Forget the contract a publish refused after its load recorded. */
+   discardVersionContract?(
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
+   recordContractLocation?(
+      packageName: string,
+      version: Version,
+      location: string,
+   ): Promise<void>;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -189,6 +201,11 @@ export interface VersionHost<P> {
 export interface PublishOptions<P> {
    /** The location the version is fetched from, recorded as given. */
    sourceLocation: string;
+   /**
+    * Where the version's host keeps its input contract (docs/inputs.md,
+    * §2): the load reads it from there in place of capturing its own.
+    */
+   contractLocation?: string;
    /** A build manifest to bind the version to; null or absent serves live. */
    manifestLocation?: string | null;
    /** The create request's description: the PACKAGE's, when sent. */
@@ -729,8 +746,18 @@ export class VersionService<P = unknown> {
                   manifestPath: options.manifestLocation || null,
                   sourceLocation: options.sourceLocation,
                   hostOwned: false,
+                  contentHash: staged.contentHash,
                },
-               options.refreshSchemas ? { refreshSchemas: true } : undefined,
+               options.refreshSchemas || options.contractLocation
+                  ? {
+                       ...(options.refreshSchemas
+                          ? { refreshSchemas: true }
+                          : {}),
+                       ...(options.contractLocation
+                          ? { contractLocation: options.contractLocation }
+                          : {}),
+                    }
+                  : undefined,
             );
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
@@ -776,6 +803,8 @@ export class VersionService<P = unknown> {
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }
+            // What its load recorded of its contract goes with it.
+            await host.discardVersionContract?.(packageName, versionId);
             await store.remove(packageName, dirName);
             if (held) {
                await store
@@ -833,6 +862,17 @@ export class VersionService<P = unknown> {
          throw new PackageVersionError(
             "VERSION_ARCHIVED",
             `Version ${versionId} of package ${packageName} is archived. Unarchive it instead of publishing it again.`,
+         );
+      }
+      // A placement of a version already published may name where its host
+      // keeps its contract, read at its next load (docs/inputs.md, §2):
+      // checked and recorded before anything else, so a location that is
+      // refused changes nothing.
+      if (options.contractLocation) {
+         await host.recordContractLocation?.(
+            packageName,
+            existing,
+            options.contractLocation,
          );
       }
       await this.withFilesLock(packageName, existing.dirName, async () => {

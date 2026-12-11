@@ -2051,6 +2051,36 @@ paths:
           required: false
           schema:
             type: boolean
+        - name: strict
+          in: query
+          description: |
+            With `reload=true` on a published version that has no input
+            contract yet: the one-time capture load (docs/inputs.md, §2). The
+            version is loaded once more from its own folder, its inferred
+            contract captured and returned on the response as `contract` (both
+            forms), with `inferredContracts` and `inputs`, for a host to keep
+            and name as `contractLocation` from then on. The version being
+            served is left as it is. Refused with 400 for a version that has a
+            contract, for a package with no published versions, and without
+            `reload=true`. `true` and `false` only, as `reload`.
+          required: false
+          schema:
+            type: boolean
+        - name: contractLocation
+          in: query
+          description: |
+            With `reload=true` on a published version: where its host keeps the
+            version's input contract, holding the `contract` a publish
+            returned: under this server's package storage or a root of the
+            `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
+            absolute path), matched by whole path segments. Anything else, a
+            `.` or `..` segment, percent-encoding, or a symlink leading out, is
+            refused with 400. It is read now, so one that holds no contract is refused with 400, and
+            read in place of a capture at the version's next load
+            (docs/inputs.md, §2).
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Package details and metadata
@@ -2460,7 +2490,7 @@ paths:
 
         An absent `manifestLocation` (an empty body, `{}`) clears the binding too, as null does:
         a PUT replaces the binding, and many generated clients drop a null field from the JSON
-        they send. `manifestLocation` is the body's only field, so any other field is refused
+        they send. `manifestLocation` is the body's only field besides `contractLocation`, so any other field is refused
         with 400 naming it, rather than read as a clear.
 
         A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
@@ -5366,6 +5396,17 @@ components:
             undefined) therefore clears the binding. An empty string or a
             relative path is refused with 400, and so is any other field in
             the body and a body not sent as application/json.
+        contractLocation:
+          type: string
+          minLength: 1
+          description: >-
+            Where the version's host keeps its input contract
+            (docs/inputs.md, §2), holding the `contract` a publish returned:
+            under this server's package storage or a root of the
+            `contractLocationRoots` setting (anything else is refused with
+            400). It is read before anything is bound, so one that holds no contract is refused
+            with 400 and binds nothing; the version's next load reads it in
+            place of capturing its own.
 
     PackageLatestVersion:
       type: object
@@ -5474,6 +5515,32 @@ components:
             before it answers at all. A package or
             environment that fails to load is reported under loadErrors
             instead. Fix the cause and restart.
+        inputFindings:
+          type: array
+          description: >-
+            The binding check's findings (docs/inputs.md, §4) for each loaded
+            published version whose inputs do not match their contract: a
+            table or column gone, a type changed or widened, a declared number
+            over a column wider than it reads exactly. Reported only, in this
+            release: nothing is refused and nothing changes what is served.
+            Each finding is the caller's form: no operator `detail`, no
+            `location`, and no model or table names in `message` or `why`
+            (the operator's detail is in the server log). Absent when every
+            checked version's inputs match.
+          items:
+            type: object
+            required: [environment, package, findings]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
+              versionId:
+                type: string
+              findings:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LoadFinding"
         loadErrors:
           type: array
           readOnly: true
@@ -6203,6 +6270,197 @@ components:
                 type: string
                 description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.
 
+    ContractForms:
+      type: object
+      description: >-
+        A version's input contract in both forms (docs/inputs.md, §2), as the
+        load that captured it returns it and a host keeps it.
+      required: [contractsMalloy, schema]
+      properties:
+        contractsMalloy:
+          type: string
+          description: >-
+            The generated `contracts.malloy`: one `type:` per handle, with a
+            comment where the type text loses a number kind or a native type.
+            For authors to read and copy; not part of the package.
+        schema:
+          type: object
+          additionalProperties: true
+          description: >-
+            The machine form Publisher compiles and checks against: a
+            `formatVersion` (1), `capturedAt`, and `inputs`, each with its
+            connection, handle, kind, origin, columns (Malloy type, number kind,
+            native type) and the serialized schema Malloy compiled against when
+            it was captured. Opaque to a host, which stores it as returned.
+    LoadFinding:
+      type: object
+      description: >-
+        One finding of a load (docs/inputs.md, §4), in the shared check
+        format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
+        `message` names sources as the model writes them; physical names are
+        only in the operator-only `detail`.
+      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      properties:
+        id:
+          type: string
+          description: >-
+            Stable across loads, restarts and replicas: the first 16 hex
+            characters of the SHA-256 of the JSON array `[environment,
+            package, versionId, scope, code, subject, location.file,
+            location.line, location.character, location.column, connection]`,
+            serialized with no whitespace and non-ASCII written as itself, an
+            absent value `null` in its position. For a contract finding the
+            subject is the source and the handle is not in it, so a rebind
+            to another broken table keeps the same `id`; `connection` is set
+            only for a finding about a connection.
+        scope:
+          type: string
+          enum: [package, model, source, extract, field]
+          description: What the finding is about. An open set.
+        cause:
+          type: string
+          enum: [model_text, origin, connection]
+          description: >-
+            `origin`: a table or column the version reads is gone or changed.
+            `connection`: a connection cannot be opened, or refuses to read
+            what the version reads. `model_text`: the package's own text.
+        code:
+          type: string
+          description: >-
+            Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
+            `load-type-field-widened`, `load-type-field-precision`,
+            `load-table-missing`, `load-table-unreadable`,
+            `load-connection-unavailable` or `load-contract-large`. An open set.
+        severity:
+          type: string
+          enum: [error, warn]
+          description: >-
+            `error` for a finding that would refuse what it breaks once
+            refusal ships; `warn` refuses nothing (`load-type-field-widened`,
+            `load-type-field-precision`, `load-contract-large`). In this
+            release no finding refuses anything.
+        message:
+          type: string
+          description: What is wrong, for a person, in model names only.
+        why:
+          type: string
+          description: >-
+            Why it matters and what fixes it; for a declared contract,
+            Malloy's message as written, never parsed for a field name.
+        location:
+          type: object
+          description: Where, in model names.
+          properties:
+            sourceName:
+              type: string
+        phase:
+          type: string
+          enum: [load, query]
+          description: Whether a load found it, or a query's check.
+        detectedAt:
+          type: string
+          format: date-time
+          description: When this server process found it. Not persisted.
+        detail:
+          type: object
+          additionalProperties: true
+          description: >-
+            Operator-only. On a finding about one input, `provider` (what
+            supplied it: `runtime-default` today), `virtualName` (its handle),
+            `contractOrigin` (`declared` or `inferred`), `connection`,
+            `table` and `tableColumns` (the contract columns concerned);
+            `compilerCode`, Malloy's code, for a declared contract. On
+            `load-contract-large`, `columns` and `tables`.
+    InferredContract:
+      type: object
+      description: >-
+        One input's inferred contract (docs/inputs.md, §2): the columns of one
+        table or `.sql()` source the version depends on, captured when it was
+        published.
+      required: [connectionName, handle, kind, columns]
+      properties:
+        connectionName:
+          type: string
+        handle:
+          type: string
+          description: >-
+            The handle the read is bound by: the table path as the model
+            writes it, or `sql:<name>` for an `.sql()` source.
+        kind:
+          type: string
+          enum: [table, virtual, sql]
+          description: How the input is read.
+        columns:
+          type: array
+          description: The columns, in the names, case and order the connection reports.
+          items:
+            $ref: "#/components/schemas/InputContractColumn"
+        wholeRelation:
+          type: boolean
+          description: >-
+            The whole relation is the contract: an `.sql()` source's output, or
+            a table a raw SQL expression or a `%{}` embed reads.
+    InputContractColumn:
+      type: object
+      description: One column of an input contract.
+      required: [name, type]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          description: The Malloy type (`number`, `string`, `timestamptz`, `record`, `sql native`, …).
+        numberKind:
+          type: string
+          enum: [integer, float, bigint]
+          description: For a `number`, its kind, which Malloy's `type:` text cannot say yet.
+        nativeType:
+          type: string
+          description: >-
+            The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when its
+            catalog was read.
+    PackageInput:
+      type: object
+      description: >-
+        One input a version reads, as the publish answer lists it
+        (docs/inputs.md, §3).
+      required: [connectionName, handle, kind, provider, reason, contractOrigin]
+      properties:
+        connectionName:
+          type: string
+        handle:
+          type: string
+        kind:
+          type: string
+          enum: [table, virtual, sql]
+        relation:
+          type: string
+          description: The table path the handle resolved to; absent for an `.sql()` source.
+        provider:
+          type: string
+          enum: [runtime-default]
+          description: >-
+            What supplies the relation. An open set; today every handle
+            resolves by the runtime default.
+        reason:
+          type: string
+          enum: [runtime-default]
+          description: Why the handle is bound as it is. An open set.
+        contractOrigin:
+          type: string
+          enum: [declared, inferred]
+          description: >-
+            `declared` for a `virtual()::T` handle, whose author wrote the
+            type; `inferred` for one Publisher inferred at publish.
+        findings:
+          type: array
+          description: >-
+            What the binding check found when this load held the input to its
+            contract (docs/inputs.md, §4); absent when the load checked
+            nothing (a load that captured the contract). Reported only, in this
+            release: nothing is refused.
+          items:
+            $ref: "#/components/schemas/LoadFinding"
     ServeVerdict:
       type: object
       description: >-
@@ -7268,6 +7526,59 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+        contractLocation:
+          type: string
+          writeOnly: true
+          description: >-
+            On a publish (`POST …/packages` with a `location`): where the
+            version's host keeps its input contract (docs/inputs.md, §2),
+            holding the `contract` an earlier publish of the version returned:
+            under this server's package storage or a root of the
+            `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
+            absolute path), matched by whole path segments. A location the
+            request names (a `manifestLocation` included) never widens where it
+            may be. The load
+            reads it in place of capturing its own, so every replica checks
+            against the same capture. Anything else is refused with 400.
+        contract:
+          readOnly: true
+          allOf:
+            - $ref: "#/components/schemas/ContractForms"
+          description: >-
+            Present only on the answer to a load that captured the version's
+            input contract (a publish or its dry run with no
+            `contractLocation`, and the capture load, `reload=true&strict=true`):
+            the contract in both forms, for a host to keep as a per-version
+            artifact and name as `contractLocation` on every later placement,
+            bind and reload. Publisher never writes it into the package.
+        inferredContracts:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish (`POST …/packages` with a
+            `location`), its dry run (`?dryRun=true`) and the capture load
+            (`GET …?reload=true&strict=true`): the contract
+            Publisher inferred for each table and `.sql()` source the version
+            reads (docs/inputs.md, §2), the columns it depends on with their
+            Malloy types, number kinds and native types. A column outside it
+            can change without effect. Never a finding. Absent when the load
+            captured no contract. A `virtual()` handle's contract is the type
+            its author declared, so it is listed only in `inputs`.
+          items:
+            $ref: "#/components/schemas/InferredContract"
+        inputs:
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish, its dry run and the capture
+            load: one row per
+            input the version reads, keyed by connection and handle (the table
+            path for a `table()`, the handle of a `virtual()`), with what it
+            resolved to and why, and its contract's origin (docs/inputs.md,
+            §3). Every handle resolves by the runtime default, the handle read
+            as a table path, until environment bindings exist.
+          items:
+            $ref: "#/components/schemas/PackageInput"
         serveVerdicts:
           type: array
           readOnly: true
@@ -13420,6 +13731,7 @@ components:
               upstream_unread,
               upstream_table_unusable,
               container_not_found,
+              cross_connection_location,
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
@@ -13550,6 +13862,14 @@ components:
             fails refuses nothing, and a build checks again before it writes
             anything. Planned again once a reload, or a plan refresh, finds
             the container).
+            `cross_connection_location` (a BigQuery build whose
+            reads span two dataset locations, which no one query can read:
+            each distinct dataset its build reads is read once per connection
+            when the package is planned, and `message` names the locations
+            and advises declaring an `#(extract)` of each side into one
+            database. Publisher never moves a source on its own. A dataset
+            whose location cannot be read refuses nothing; other dialects are
+            not checked).
 
 
             A persisted view or named query: `materialization_off` (retained,
