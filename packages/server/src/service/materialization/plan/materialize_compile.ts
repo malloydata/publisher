@@ -446,10 +446,17 @@ async function planWithProbes(
 ): Promise<ReturnType<typeof planModelMaterialize>> {
    // Not a local file (a host, another scheme): planned.
    const declaredHere = declaredInModel(modelFile, true);
+   // Kept to `only` (a dot-directory file's reached sources and the parents
+   // they build over) before probing: the file's other sources are never
+   // planned, so they are never probed either.
    const probed = args.probe
       ? await probeMaterializeDimensions(
            args.probe,
-           planModelMaterialize(args.contents, declaredHere, args.givens).plans,
+           selected(
+              planModelMaterialize(args.contents, declaredHere, args.givens),
+              args.only,
+              args.contents,
+           ).plans,
            args.contents,
         )
       : undefined;

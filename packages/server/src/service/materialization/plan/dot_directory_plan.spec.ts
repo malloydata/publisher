@@ -16,7 +16,7 @@ import {
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -30,6 +30,7 @@ import {
    type BuildPlanParts,
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
+import * as probeCompiler from "../../probe_compiler";
 import type { BoundTableContract } from "../domain/plan_input";
 import type { ColumnContract } from "../domain/column_contract";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -431,6 +432,35 @@ query: qe is e -> { aggregate: n is count() }
                s.freshness,
             ]),
          ).toEqual([["a", { window: "1h" }]]);
+      });
+   }
+});
+
+describe("a dot-directory file's companion, kept to the reached sources", () => {
+   for (const mode of MODES) {
+      it(`probes in its own compile only the sources it plans (${mode})`, async () => {
+         const spy = spyOn(probeCompiler, "probeSourceDependence");
+         try {
+            await planPackage(
+               {
+                  ".shared/base.malloy": SHARED,
+                  "m.malloy": importing(".shared", "a"),
+               },
+               ["m.malloy"],
+               mode,
+            );
+            // `a` twice: the scoped companion and the file's shared one (the
+            // cross-file base lookup compiles the file whole, once per
+            // package); the sources the model does not reach, only there.
+            expect(spy.mock.calls.map((call) => call[1]).sort()).toEqual([
+               "a",
+               "a",
+               "c",
+               "unrelated",
+            ]);
+         } finally {
+            spy.mockRestore();
+         }
       });
    }
 });
