@@ -364,7 +364,7 @@ it warns. The declaration rows ship with the first ingest release, as experiment
 
 | Rule | Detail |
 |---|---|
-| Root | `<connection>.virtual('<sync>.<stream>')::<T>`; another root, a root with no `::<T>`, a handle that is not exactly `<sync>.<stream>`, or a stream name outside `^[a-z_][a-z0-9_]{0,62}$` (the child's identifier rule) fails the load, `ingest-not-virtual` |
+| Root | `<connection>.virtual('<sync>.<stream>')::<T>`; another root, a root with no `::<T>`, a handle that is not exactly `<sync>.<stream>`, or a stream name outside `^[a-z_][a-z0-9_]{0,62}$` (the child's identifier rule) fails the load, `ingest-not-virtual`. A sync's name is checked when the sync is written (`^[a-z][a-z0-9_]{0,62}$`, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`); a root naming no sync of the connection is `ingest-sync-unknown` |
 | Notebook | `#(ingest)` in a `.malloynb` cell, where it is never read, fails the load, `ingest-in-notebook` |
 | Keys | `freshness.window=` only, resolved as an extract's ([the build plan](extracts.md#the-build-plan)). A window that is not a duration fails the load, `ingest-invalid`. Every other key fails it, `ingest-unknown-key`: `into`, `refresh`, `watermark`, `merge_key`, `lookback`, `mode`, `key`, `cursor`, `lag` and `floor` among them, and `freshness.max=` until inputs' I8 lands, the bound arriving with the refusal path. Trigger keys wait on [freshness](freshness.md#4-proposed-refresh-keys) |
 | The sync | a handle whose sync the root's connection lacks in the package's environment fails the load, `ingest-sync-unknown`; one naming a stream the source lacks fails at run time, `ingest-stream-unknown`. A package may use a sync when it may use the sync's connection |
@@ -457,7 +457,8 @@ A repair interval fetches a late row below the lag, and splits a range too large
 
 **The transports.** `sync.command`, unset by default, starts the child as a process, recommended `uv run
 skills/dlt-sync/scripts/dlt_sync.py sync`; `sync.socket` reaches a child container over a Unix socket, as in a build
-runner. One child runs at a time per Publisher process, across both transports. One protocol, versioned by `protocol`:
+runner. Setting both, either on Windows, or `sync.socket` off Linux refuses startup; a work directory Publisher cannot
+use makes every run `ingest-child-unavailable`. One child runs at a time per Publisher process, across both transports. One protocol, versioned by `protocol`:
 `RunInput` is one JSON line in, `RunEvent`s are NDJSON out, and EOF or a close means exit, which is also how a cancel
 reaches the child.
 
@@ -465,7 +466,7 @@ reaches the child.
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the contract's version |
 | `sources.dir`, `source`, `settings`, `secrets` | the host's per-run copy of the source's directory (no `.dlt/secrets.toml`, no symlinks), which `source` must resolve inside; `<file>:<source>`, or `builtin:<name>` resolved inside the `-dlt` image; its parameters; its secrets by name, never logged |
-| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full` and the checked prefix commits); both trees sit under `sync.workDir`, the child's sources read-only, their copy capped at 50 MiB (`ingest-sources-too-large`) |
+| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full` and the checked prefix commits). It counts the staged objects, the child's scratch and temp files under the staging directory, and a URL download as it is written; dlt's extract and normalize of one range can peak past it by one range's normalized files, so the disk needs that much more. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child, capped at 50 MiB, `ingest-sources-too-large`), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
 | `streams[].name`, `.type` | the stream; the type's top-level fields `{name, type}` in Malloy's names, which the child hints and stages |
 | `streams[].cursor`, `.key` | from the base snapshot's tag; null on a full generation from the source |
 | `streams[].boundary`, `.interval` | the base snapshot's boundary, or null; `{from, to}` for a repair, or null |
@@ -487,22 +488,23 @@ reaches the child.
 - A stream's ranges run in index order, and its first failure ends it. Every row in a range has `from <= cursor < to`,
   or a NULL cursor. For a `date` cursor, `from` is floored to its day after the lag is applied, so a row landing late on
   the boundary's day is pulled again and the keyed merge absorbs the overlap; an incremental's own `lag` on a `date`
-  cursor counts days, and with none the default hour applies before the floor.
+  cursor counts days, and with none the default hour applies before the floor. A `date` cursor on a stream with no key fails
+  `TYPE_MISMATCH` before any source call, since only the keyed merge absorbs the overlap.
 - Both sides ignore unknown fields and refuse an unknown `cursorType`; `stream_failed.code` is open; `source` is
   opaque to the host. The child sends uppercase codes only, and the host maps them to `ingest-*`.
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise
   fails the stream `TYPE_MISMATCH`. So it refuses, for example, an integer as a `boolean`, a datetime or an
   integer as a `date`, a number above 2^53 as a `number`, and a boolean as a `number`.
-- **Behind a host,** the child runs under its own UID, with an allowlisted environment, never Publisher's: no
-  cloud credentials, no other sync's variables, and the parent's credential files are mounted unreadable to that
-  UID (a common secret-volume default, 0644, is not). A same-UID child could read the parent's
+- **The child's environment is an allowlist in every role,** never Publisher's: no cloud credentials and no other
+  sync's variables; a secret reaches a source only through `RunInput.secrets`.
+- **Behind a host,** the child also runs under its own UID, and the parent's credential files are mounted unreadable
+  to that UID (a common secret-volume default, 0644, is not). A same-UID child could read the parent's
   `/proc/<pid>/environ`.
 - **Standalone,** `sync.command` runs the child as the operator's Publisher user. It is not a sandbox: the
   operator runs only sources they trust.
 - **No free text.** Each `message` is a fixed string per code, since a source's error text can carry signed URLs and
-  source rows. Behind a host the child's stderr goes to `/dev/null`; standalone, a bounded tail is opt-in, scrubbed of
-  the secret and settings values, kept in the host's debug log and never in a run record or a status row. The child's
-  exit code is ignored: only `done` or `failed` decides.
+  source rows. The child's stderr is discarded in every role. The child's exit code is ignored: only `done` or `failed`
+  decides.
 - **The socket guard.** Under `network: public` the child connects only to a public address: `is_global`, no
   multicast, and an IPv4-mapped IPv6 form judged by the address it carries. It resolves once, connects to the resolved
   address, and re-checks each redirect. In a build runner it is defense in depth behind the host's network boundary
@@ -529,7 +531,7 @@ reaches the child.
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `ingest-key-null` or `ingest-path-outside-staging`; the checked prefix commits; never a reseed |
 | Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; the serving generation keeps serving until a run with `maxDroppedRows` covers the drop |
 | Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | as an extract's: `extract-build-conflict`, or the next build is N+1, a full generation from the chain's copy ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |
-| A cancel | the run is cancelled | the host closes the child's stdin and stops reading; nothing commits |
+| A cancel | the run is cancelled | the host closes the child's stdin and kills it if it has not exited within 10 s; the build checks its own cancel before committing, so a cancelled run commits nothing |
 | Host restart, a lost build runner | a run was live | nothing past its last commit; the next build takes the next number |
 
 ## Appendix H. The worked example and its test
