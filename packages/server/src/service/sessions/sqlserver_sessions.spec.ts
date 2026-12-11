@@ -38,6 +38,11 @@ class FakeTds extends EventEmitter implements TdsConnection {
    hangBatches = false;
    hangResets = false;
    current?: TdsRequest;
+
+   /** tedious's own field: the request in flight. */
+   get request(): TdsRequest | undefined {
+      return this.current;
+   }
    timeouts: (number | undefined)[] = [];
 
    constructor() {
@@ -454,6 +459,48 @@ describe("a brokered SQL Server session", () => {
    });
 });
 
+describe("a SQL Server statement's lane timeout", () => {
+   it("is a wall-clock deadline: a statement still running at it fails ETIMEOUT, is cancelled, and its session destroyed", async () => {
+      const { member } = brokerWith(async () => new FakeTds());
+      const lease = await withSessionScope({ statementTimeoutMs: 50 }, () =>
+         member.acquire("query", "spec"),
+      );
+      const connection = lease.session.connection as FakeTds;
+      connection.hangBatches = true;
+      const { Request } = createRequire(import.meta.url)("tedious") as {
+         Request: new (sql: string, cb: (err?: Error) => void) => TdsRequest;
+      };
+      const started = Date.now();
+      const err = await new Promise<Error | undefined>((resolve) =>
+         connection.execSqlBatch(new Request("SELECT 1", resolve)),
+      );
+      // The fake answers a cancel with ECANCEL; the error set first is ETIMEOUT.
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(connection.cancels).toBe(1);
+      expect(lease.session.cancelled).toBe(true);
+      expect(err).toBeDefined();
+      lease.release(lease.session.cancelled);
+      await tick();
+      expect(connection.closed).toBe(true);
+      await member.close();
+   });
+
+   it("ends with the session's return: a reset session carries no deadline", async () => {
+      const { member } = brokerWith(async () => new FakeTds());
+      const lease = await withSessionScope({ statementTimeoutMs: 30 }, () =>
+         member.acquire("query", "spec"),
+      );
+      const session = lease.session;
+      expect(session.deadline).toBeDefined();
+      lease.release();
+      await tick();
+      expect(session.deadline).toBeUndefined();
+      await tick(60);
+      expect(session.cancelled).toBe(false);
+      await member.close();
+   });
+});
+
 describe("Malloy's SQL Server connection over the broker", () => {
    // The connector reaches the pool through a private field; this fails if
    // it stops reading it, which would leave SQL Server outside the broker.
@@ -706,6 +753,72 @@ describe.skipIf(!sqlserverUrl)(
             pool.release(lease);
             await tick(100);
             expect(lease.closed).toBe(true);
+         } finally {
+            await connection.close();
+         }
+      });
+      it("cuts a streaming statement at its lane's deadline, on the server, and closes the session", async () => {
+         const connection = realConnection("mssql_real_deadline_stream");
+         const watcher = realConnection("mssql_real_deadline_watch");
+         try {
+            const started = Date.now();
+            let rows = 0;
+            const err = await withSessionScope(
+               { statementTimeoutMs: 2_000 },
+               async () => {
+                  for await (const _ of connection.runSQLStream(
+                     "SELECT a.object_id FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c",
+                  )) {
+                     rows++;
+                  }
+               },
+            ).catch((e: Error) => e);
+            expect(err).toBeInstanceOf(Error);
+            expect(rows).toBeGreaterThan(0);
+            expect(Date.now() - started).toBeLessThan(8_000);
+            await tick(300);
+            const [left] = (
+               await watcher.runRawSQL(
+                  "SELECT COUNT(*) AS n FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id WHERE s.program_name = 'malloy-publisher' AND r.session_id <> @@SPID",
+               )
+            ).rows as { n: number }[];
+            expect(left.n).toBe(0);
+         } finally {
+            await connection.close();
+            await watcher.close();
+         }
+      });
+
+      it("cuts a paused stream at its lane's deadline and gives its session back", async () => {
+         const connection = realConnection("mssql_real_deadline_paused");
+         try {
+            const rest = await withSessionScope(
+               { statementTimeoutMs: 2_000 },
+               async () => {
+                  const iterator = connection.runSQLStream(
+                     "SELECT a.object_id FROM sys.all_objects a CROSS JOIN sys.all_objects b",
+                  );
+                  const first = await iterator.next();
+                  expect(first.done).toBe(false);
+                  // The reader stops; the deadline still ends the statement.
+                  await tick(3_500);
+                  const status = sessionBroker()
+                     .status()
+                     .find((d) =>
+                        d.connections.includes("mssql_real_deadline_paused"),
+                     );
+                  expect(status?.inUse ?? 0).toBe(0);
+                  try {
+                     for (;;) {
+                        const r = await iterator.next();
+                        if (r.done) return undefined;
+                     }
+                  } catch (e) {
+                     return e;
+                  }
+               },
+            );
+            expect(rest).toBeInstanceOf(Error);
          } finally {
             await connection.close();
          }

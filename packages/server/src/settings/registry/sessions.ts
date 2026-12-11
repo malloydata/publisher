@@ -104,7 +104,7 @@ export const sessions = [
          statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
          "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server, which has no server-side statement timeout, it is the session's request timeout, after which the batch is cancelled on the server; the connector's own request timeout (10 min) wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server, which has no server-side statement timeout, Publisher times the whole statement on the wall clock, from the session's lend to its return, whether its rows are still streaming or its reader has paused: at the deadline the statement fails with `ETIMEOUT`, an attention cancels it on the server, and its session is closed. The connector's own request timeout (10 min) wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
       defaultText: "{query.timeoutMs} less 30 s",
    }),
    setting({
@@ -122,7 +122,7 @@ export const sessions = [
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
          "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is the session's request timeout, as for a query. `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query. `0` sets none, leaving the connection's.",
       defaultText: "`30000` (30 s)",
    }),
 ];

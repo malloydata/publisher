@@ -27,9 +27,14 @@
  *   hands on; Malloy's connector instead sends its `SET` options and the
  *   connection's `setupSQL` ahead of every batch, which it still does.
  * - **The statement timeout** is the client's: SQL Server has no server-side
- *   one. A lent session's `requestTimeout` is its lane's (the lower of the
- *   lane's and the connection's own); when it passes, tedious sends an
- *   attention, which stops the batch on the server.
+ *   one, and tedious's own `requestTimeout` stops its timer at the first
+ *   packet of the answer, so it bounds only the wait for the first row. A
+ *   lent session's timeout is its lane's (the lower of the lane's and the
+ *   connection's own), timed by this driver on the wall clock from the lend
+ *   to the session's return: when it passes, the statement in flight fails
+ *   `ETIMEOUT` and an attention stops it on the server, however many rows it
+ *   has sent and whether or not its reader is paused, and the session is
+ *   destroyed.
  * - **Cancel** is the same attention (`Connection.cancel()`): the session is
  *   destroyed after any cancel, the broker's, Malloy's own (an abort, or a
  *   stream it stops reading at its row limit) or a timeout, as the design's
@@ -47,7 +52,7 @@
  */
 
 import mssql from "mssql";
-import { Request as TdsRequest } from "tedious";
+import { Request as TdsRequest, RequestError } from "tedious";
 // MALLOY-GAP(unfiled): db-sqlserver's index exports no driverConfig, the one
 // translation of its configuration into mssql's; read from its module so the
 // broker's logins are configured exactly as the connector's own pool was.
@@ -74,6 +79,12 @@ export interface TdsConnection {
    cancel(): boolean;
    close(): void;
    on(event: string, listener: (...args: unknown[]) => void): unknown;
+   removeListener(
+      event: string,
+      listener: (...args: unknown[]) => void,
+   ): unknown;
+   /** The request in flight, if any (tedious's own field). */
+   request?: TdsRequest;
    /** tedious's one path for every request it sends; wrapped to see each cancel. */
    makeRequest?: (request: TdsRequest, ...rest: unknown[]) => unknown;
 }
@@ -89,6 +100,11 @@ export interface SqlServerSession {
    inFlight?: Promise<void>;
    /** The connection's own request timeout, which a lane's wins over only when lower. */
    ownRequestTimeoutMs: number;
+   /** The wall-clock deadline of the statement it is lent for, while lent. */
+   deadline?: ReturnType<typeof setTimeout>;
+   /** That deadline as a time, read as rows arrive, and its length. */
+   deadlineAt?: number;
+   deadlineMs?: number;
 }
 
 /**
@@ -221,6 +237,50 @@ export function laneRequestTimeoutMs(
    return lowerTimeout(laneTimeout, ownRequestTimeoutMs);
 }
 
+/**
+ * The statement in flight on `session` ran past its lane's timeout: fail it
+ * as tedious fails its own timeout (`ETIMEOUT`), send the attention that
+ * stops it on the server, and mark the session for destruction. With no
+ * statement in flight the session is only marked.
+ */
+function expireStatement(session: SqlServerSession, ms: number): void {
+   clearDeadline(session);
+   session.cancelled = true;
+   const request = session.connection.request as
+      | (TdsRequest & { canceled?: boolean; error?: Error })
+      | undefined;
+   if (!request || request.canceled) return;
+   request.error = new RequestError(
+      `Timeout: Request failed to complete in ${ms}ms`,
+      "ETIMEOUT",
+   );
+   try {
+      session.connection.cancel();
+   } catch {
+      // The connection already ended: it is destroyed at its return.
+   }
+}
+
+function clearDeadline(session: SqlServerSession): void {
+   clearTimeout(session.deadline);
+   session.deadline = undefined;
+   session.deadlineAt = undefined;
+   session.deadlineMs = undefined;
+}
+
+/**
+ * The deadline, read as a row arrives. A result read as fast as it comes
+ * can keep the event loop in its microtasks, where no timer fires (measured:
+ * a cross join read in a loop held it for minutes), so the timer alone does
+ * not bound it; the rows themselves do.
+ */
+function checkDeadline(session: SqlServerSession): void {
+   const at = session.deadlineAt;
+   if (at !== undefined && Date.now() >= at) {
+      expireStatement(session, session.deadlineMs ?? 0);
+   }
+}
+
 /** Run `sql` as one batch on `connection`. */
 function runBatch(connection: TdsConnection, sql: string): Promise<void> {
    return new Promise((resolve, reject) => {
@@ -293,6 +353,7 @@ export function sqlserverSessionDriver(
                request.once("cancel", () => {
                   session.cancelled = true;
                });
+               request.on("row", () => checkDeadline(session));
                session.inFlight = new Promise<void>((resolve) => {
                   settleInFlight = resolve;
                   request.once("requestCompleted", () => resolve());
@@ -303,6 +364,7 @@ export function sqlserverSessionDriver(
          return session;
       },
       async reset(session) {
+         clearDeadline(session);
          // sp_reset_connection rides on tedious's login SET options, sent
          // now as their own batch with the RESETCONNECTION flag.
          await new Promise<void>((resolve, reject) => {
@@ -310,13 +372,25 @@ export function sqlserverSessionDriver(
          });
       },
       async lend(session, lane, path, options) {
-         session.connection.config.options.requestTimeout =
-            laneRequestTimeoutMs(
-               lane,
-               session.ownRequestTimeoutMs,
-               options?.statementTimeoutMs,
-            );
+         const timeout = laneRequestTimeoutMs(
+            lane,
+            session.ownRequestTimeoutMs,
+            options?.statementTimeoutMs,
+         );
+         // tedious's own timer, which ends at the first packet of the answer.
+         session.connection.config.options.requestTimeout = timeout;
          await runBatch(session.connection, laneSettingsBatch(lane, path));
+         // The whole statement's, from here to the session's return.
+         clearDeadline(session);
+         if (timeout > 0) {
+            session.deadlineAt = Date.now() + timeout;
+            session.deadlineMs = timeout;
+            session.deadline = setTimeout(
+               () => expireStatement(session, timeout),
+               timeout,
+            );
+            (session.deadline as { unref?: () => void }).unref?.();
+         }
       },
       async cancel(session) {
          const inFlight = session.inFlight;
@@ -339,6 +413,7 @@ export function sqlserverSessionDriver(
          clearTimeout(timer);
       },
       close(session) {
+         clearDeadline(session);
          if (session.closed) return;
          session.closed = true;
          try {
