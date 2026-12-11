@@ -193,3 +193,42 @@ describe("a stored source declared under a dot-directory", () => {
       });
    }
 });
+
+const CHAIN = `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+#(materialize) name="dd_m0"
+source: m0 is raw -> { group_by: a, b }
+source: mid is m0 extend { dimension: a2 is a + 1 }
+source: mid2 is mid extend { dimension: a3 is a2 + 1 }
+#(materialize) name="dd_me"
+source: me is mid extend { where: a > 0 }
+#(materialize) name="dd_me3"
+source: me3 is mid2 extend { where: a > 0 }
+`;
+
+// `m0` is stored; `mid` and `mid2` extend it with no table of their own;
+// `me` and `me3` are stored extensions one and two unplanned hops above it.
+// A model that reaches only the top of the chain still reaches `m0`.
+describe("a chain through unplanned extensions under a dot-directory", () => {
+   const CASES: [string, { planned: string[]; edges: string[] }][] = [
+      ["mid", { planned: ["m0"], edges: [] }],
+      ["mid2", { planned: ["m0"], edges: [] }],
+      ["me", { planned: ["m0", "me"], edges: ["me<-m0"] }],
+      ["me3", { planned: ["m0", "me3"], edges: ["me3<-m0"] }],
+   ];
+   for (const mode of MODES) {
+      for (const [name, expected] of CASES) {
+         it(`a model reaching ${name} plans m0 (${mode})`, async () => {
+            const parts = await planPackage(
+               {
+                  ".shared/base.malloy": CHAIN,
+                  "m.malloy": importing(".shared", name),
+               },
+               ["m.malloy"],
+               mode,
+            );
+            expect(outcome(parts)).toEqual(expected);
+         });
+      }
+   }
+});

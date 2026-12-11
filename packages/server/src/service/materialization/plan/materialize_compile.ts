@@ -81,6 +81,7 @@ import {
    exportListsBlanked,
    persistBlankedText,
 } from "../text/persist_blanking";
+import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
 import { storedColumnsOfOutput } from "../stored_column_types";
@@ -210,6 +211,7 @@ export async function tryCompileMaterializeCompanion(args: {
       const planned = selected(
          await planWithProbes(args, modelFile),
          args.only,
+         args.contents,
       );
       refused.push(...planned.refused);
       plannedIDs = planned.plans.map((p) => p.sourceID);
@@ -325,16 +327,34 @@ export async function tryCompileMaterializeCompanion(args: {
 
 type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
 
-/** `planned` kept to the sourceIDs `only` names; all of it without `only`. */
+/**
+ * `planned` kept to the sourceIDs `only` names and every source their
+ * chains refine in this file (read in the file's own compile, `contents`:
+ * the importing model's map may hold no node for a parent it reaches
+ * through an unplanned extension), with every parent a kept plan builds
+ * over, transitively; all of it without `only`.
+ */
 function selected(
    planned: ReturnType<typeof planModelMaterialize>,
    only: ReadonlySet<string> | undefined,
+   contents: Record<string, unknown>,
 ): ReturnType<typeof planModelMaterialize> {
    if (!only) return planned;
+   const map = SourceMap.of({ contents });
+   const byID = new Map(planned.plans.map((p) => [p.sourceID, p]));
+   const kept = new Set<string>();
+   const keep = (id: string) => {
+      if (kept.has(id)) return;
+      kept.add(id);
+      for (const up of map.refinementChain(id)) keep(up);
+      const over = byID.get(id)?.buildsOver;
+      if (over && !over.crossFile) keep(over.sourceID);
+   };
+   for (const id of only) keep(id);
    return {
-      plans: planned.plans.filter((p) => only.has(p.sourceID)),
+      plans: planned.plans.filter((p) => kept.has(p.sourceID)),
       refused: planned.refused.filter(
-         (r) => r.sourceID === undefined || only.has(r.sourceID),
+         (r) => r.sourceID === undefined || kept.has(r.sourceID),
       ),
    };
 }
