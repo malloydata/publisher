@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints } from './words.js'
+  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -1118,4 +1118,45 @@ test('a try measured in parts reads every part, and rows without run_ids read th
   assert.deepEqual(partRunIds({ run_id: 'r_a1', run_ids: 'r_a1,r_a2' }), ['r_a1', 'r_a2'])
   assert.deepEqual(partRunIds({ run_id: 'r_a1' }), ['r_a1'])
   assert.deepEqual(partRunIds({ run_id: 'r_a1', run_ids: '' }), ['r_a1'])
+})
+
+// How it works and the words it defines first.
+test('every word a page defines on first use has a plain meaning, and each jargon word is caught', () => {
+  for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
+  for (const w of HOW_WORDS) assert.ok(plainOf(w), `How it works lists "${w}", which GLOSSARY does not define`)
+  const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
+  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Key'], ['answer key', 'Key'],
+    ['a candidate', 'Candidate'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
+    ['a rollup', 'Stored table'], ['#@ persist', 'Persist'], ['#(materialize)', 'Materialize'], ['the baseline', 'Baseline'], ['voided', 'A voided run']]) assert.equal(caught(text), term, text)
+  // "After" only where it names the measurement, never a sentence that starts with it.
+  assert.equal(caught('After a build, the tables answer.'), null)
+  assert.equal(caught('Afterwards'), null)
+})
+test('How it works tells the story first, and every step of both loops opens a page', () => {
+  assert.match(STORY.join(' '), /right \(quality\) and fast \(latency\)/)
+  const pages = new Set([...DETAIL_PAGES.map((d) => d.id), 'quality', 'latency', 'life-of-a-question', 'life-of-a-stored-table'])
+  for (const s of [...QUALITY_LOOP, ...LATENCY_LOOP]) {
+    assert.ok(s.say && s.more, 'a step has its words')
+    assert.ok(pages.has(s.page[0]), `${s.say} opens ${s.page[0]}, which is no page`)
+  }
+  assert.equal(QUALITY_LOOP.length, 7)
+  assert.equal(LATENCY_LOOP.length, 5)
+})
+// The four answer groups' colours: text at least 4.5:1 on the page and the surface, in both modes (app.css).
+test('each answer group has its own colour, readable in light and dark', async () => {
+  const { readFileSync } = await import('node:fs')
+  const css = readFileSync(new URL('app.css', import.meta.url), 'utf8')
+  const lum = (hex) => { const c = hex.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+  const first = css.indexOf('--grp-found_right: #')
+  const [light, dark] = [first, css.indexOf('--grp-found_right: #', first + 1)].map((i) => css.slice(i, i + 300))
+  // The terminal theme's page and surface (kit/themes.css), light then dark.
+  for (const [block, grounds, on] of [[light, ['#fbfbfa', '#ffffff'], '#ffffff'], [dark, ['#0d0d0c', '#191918'], '#111110']]) {
+    const colours = SEARCH_GROUPS.map((g) => block.match(new RegExp(`--grp-${g.key}: (#[0-9a-f]{6})`, 'i'))?.[1])
+    assert.equal(new Set(colours).size, 4, 'one colour per group')
+    for (const c of colours) {
+      for (const g of grounds) assert.ok(ratio(c, g) >= 4.5, `${c} on ${g}: ${ratio(c, g).toFixed(2)}`)
+      assert.ok(ratio(c, on) >= 4.5, `a count in the bar, ${on} on ${c}: ${ratio(c, on).toFixed(2)}`)
+    }
+  }
 })

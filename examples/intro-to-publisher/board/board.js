@@ -5,12 +5,14 @@
 // public/ folder (board-steps.js describes the file). It shows:
 //   1. The tour's steps in a thin bar across the top: done steps as a checked dot, the current
 //      and next steps with their titles, later steps as their number.
-//   2. The Publisher page the agent is showing (`show.url`), in a same-origin frame, under a
-//      one-line caption that says why it matters (`show.why`).
-//   3. A one-line banner when the package's last save did not compile and is still failing
+//   2. Under it, what the agent just said: up to three short lines (`show.summary`, or
+//      `show.why` without one) and what the person does now (`show.do`).
+//   3. Tabs for the board's pages. The first is the Publisher page the agent is showing
+//      (`show.url`), in a same-origin frame. The others are the board's own pages
+//      (board-pages.js): how it works, a query as Malloy, SQL and answer, how an agent answered,
+//      and every step. The progress file's `page` picks the one in front.
+//   4. A one-line banner when the package's last save did not compile and is still failing
 //      a few seconds later.
-// The story is told in the chat; the board does not rebuild any Publisher page, it only frames
-// them.
 //
 // It does not load /sdk/publisher.js, which reloads the whole page on every save. Instead it
 // listens to the package's events route and re-reads the progress file on each `changed` event,
@@ -20,36 +22,10 @@
 // the agent showed. Every value from the server is set with textContent, never innerHTML.
 
 import { TOUR } from './board-steps.js'
-
-const fromPath = location.pathname.match(/\/environments\/([^/]+)\/packages\/([^/]+)\//)
-const ctx = {
-  environment: fromPath ? decodeURIComponent(fromPath[1]) : TOUR.environment,
-  package: fromPath ? decodeURIComponent(fromPath[2]) : TOUR.package,
-}
-const pkgApi = `/api/v0/environments/${encodeURIComponent(ctx.environment)}/packages/${encodeURIComponent(ctx.package)}`
-const $ = (id) => document.getElementById(id)
-
-function h(tag, props = {}, ...kids) {
-  const el = document.createElement(tag)
-  for (const [k, v] of Object.entries(props)) {
-    if (v === null || v === undefined || v === false) continue
-    if (k === 'text') el.textContent = v
-    else if (k === 'class') el.className = v
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
-    else el.setAttribute(k, v === true ? '' : v)
-  }
-  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false))
-  return el
-}
-
-async function getJson(url) {
-  try {
-    const res = await fetch(url, { credentials: 'include', cache: 'no-store' })
-    return res.ok ? await res.json() : null
-  } catch {
-    return null
-  }
-}
+import { $, ctx, getJson, h, pkgApi, str } from './board-util.js'
+import {
+  connectPages, forgetPackage, hasTrace, recordShown, renderHowItWorks, renderOverview, renderQuery, renderTrace,
+} from './board-pages.js'
 
 // ---- the step bar ----
 
@@ -114,17 +90,21 @@ function onThisServer(raw) {
 }
 
 const frame = $('frame')
-const shown = { key: null, url: null, why: '' } // what the agent asked for last
+const shown = { key: null, url: null } // what the agent asked for last
 // The frame's address once it settled on the shown page, taken at the person's first click
 // inside it. Until then the frame counts as on the step's page, whatever redirects it made.
 let home = null
+// The page the board last pointed the frame at: the step's page, or one reopened from a board
+// page (a box in "How it works", a link in "All steps").
+let framedUrl = null
 
 const frameHref = () => { try { return frame.contentWindow.location.href } catch { return null } }
 
 /** Point the frame at `url` without adding a history entry. */
 function frameTo(url, { reload = false } = {}) {
-  frame.hidden = false
   home = null
+  framedUrl = url
+  if (page === 'frame') frame.hidden = false
   if (reload && frameHref() === url) frame.contentWindow.location.reload()
   else frame.contentWindow.location.replace(url)
 }
@@ -136,60 +116,156 @@ frame.addEventListener('load', () => {
   syncControls()
 })
 
-/** "Back to this step's page" when the person has moved the frame off it; "Open in new tab"
- *  for whatever the frame shows. */
+/** "Back to this step's page" when the frame is off it; "Open in new tab" for whatever the
+ *  frame shows. Both only while the frame is in front. */
 function syncControls() {
+  if (!$('back-to-step')) return // inside another page's frame: the board shows one line only
+  const inFront = page === 'frame'
   const href = frameHref()
   // An address the board cannot read means the frame left this server: that is off the page too.
-  const away = !!(shown.url && home && href !== home)
-  $('back-to-step').hidden = !away
+  const away = !!(shown.url && ((framedUrl && framedUrl !== shown.url) || (home && href !== home)))
+  $('back-to-step').hidden = !(inFront && away)
   const open = $('open-tab')
   const target = href && href !== 'about:blank' ? href : shown.url
-  open.hidden = !target
+  open.hidden = !(inFront && target)
   if (target) open.href = target
 }
 setInterval(syncControls, 500)
 $('back-to-step').addEventListener('click', () => { if (shown.url) frameTo(shown.url) })
 
-function renderShow(progress) {
+/** The page a progress file asks for, as a URL this board may frame, or null. */
+function showUrl(progress) {
   const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
-  const raw = typeof show?.url === 'string' ? show.url : ''
+  const raw = str(show?.url)
   // The board never frames itself (its own address, or the Console's page for it): show the
   // package page instead.
   const own = (u) => { try { return new URL(u).pathname.endsWith('/board.html') } catch { return false } }
   let url = raw ? onThisServer(raw) : null
   if (url && own(url)) url = new URL(`/${encodeURIComponent(ctx.environment)}/${encodeURIComponent(ctx.package)}`, location.origin).href
-  const why = typeof show?.why === 'string' ? show.why : ''
+  return { show, raw, url }
+}
+
+function renderShow(progress) {
+  const { show, raw, url } = showUrl(progress)
   const offsite = $('offsite')
   offsite.hidden = !(raw && !url)
   if (raw && !url) {
     offsite.replaceChildren('This page is on another server, so it can only open in a new tab: ',
       h('a', { href: raw, target: '_blank', rel: 'noopener', text: raw }))
   }
-  if (why) $('why').textContent = why
   if (!url) return
+  const why = str(show?.why)
+  recordShown(str(progress?.current) || 'other', url, why)
   const key = `${url}\n${show.rev ?? ''}`
   if (key === shown.key) return
   const sameUrl = url === shown.url
-  Object.assign(shown, { key, url, why })
+  Object.assign(shown, { key, url })
   frameTo(url, { reload: sameUrl })
+}
+
+// ---- what the agent just said ----
+
+/** Up to three short lines (`show.summary`, else `show.why`), and the person's next move. */
+function renderBrief(progress) {
+  const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
+  const summary = (Array.isArray(show?.summary) ? show.summary : []).map(str).filter(Boolean).slice(0, 3)
+  const why = str(show?.why)
+  const list = $('summary')
+  list.replaceChildren(...summary.map((line) => h('li', { text: line })))
+  list.hidden = !summary.length
+  if (!summary.length && why) $('why').textContent = why
+  $('why').hidden = summary.length > 0
+  const doLine = str(show?.do).trim()
+  const doEl = $('do')
+  doEl.hidden = !doLine
+  if (doLine) {
+    const rest = doLine.replace(/^your turn\s*:\s*/i, '')
+    doEl.replaceChildren(h('strong', { text: 'Your turn: ' }), rest)
+  }
+}
+
+// ---- the board's pages ----
+
+const PAGES = ['frame', 'how-it-works', 'query', 'trace', 'overview']
+let page = 'frame'
+let progressNow = null
+
+function allDone(progress) {
+  const done = new Set(Array.isArray(progress?.done) ? progress.done : [])
+  return TOUR.tasks.every((t) => done.has(t.id))
+}
+
+/** Bring `next` to the front and fill it from the progress file. */
+function openPage(next) {
+  if (!PAGES.includes(next)) next = 'frame'
+  if (next === 'trace' && !hasTrace(progressNow)) next = 'frame'
+  page = next
+  frame.hidden = page !== 'frame' || !framedUrl
+  for (const p of PAGES.slice(1)) $(`page-${p}`).hidden = p !== page
+  for (const b of document.querySelectorAll('#tabs button')) {
+    b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false')
+  }
+  fillPage()
+  syncControls()
+}
+
+function fillPage() {
+  if (page === 'how-it-works') renderHowItWorks(progressNow)
+  else if (page === 'query') renderQuery(progressNow)
+  else if (page === 'trace') renderTrace(progressNow)
+  else if (page === 'overview') renderOverview(taskStates(progressNow))
+}
+
+for (const b of document.querySelectorAll('#tabs button')) {
+  b.addEventListener('click', () => {
+    if (b.dataset.page === 'frame' && page === 'frame' && shown.url && framedUrl !== shown.url) frameTo(shown.url)
+    openPage(b.dataset.page)
+  })
+}
+
+connectPages({
+  openPage,
+  openInFrame: (url) => {
+    openPage('frame')
+    frameTo(url)
+  },
+})
+
+// What the progress file last asked to be in front. The board moves only when this changes, so
+// a person who opened another tab stays there until the agent shows something new.
+let lastAsk = null
+
+function applyPages(progress) {
+  $('tabs').querySelector('[data-page="trace"]').hidden = !hasTrace(progress)
+  const asked = PAGES.includes(progress?.page) ? progress.page : (allDone(progress) ? 'overview' : 'frame')
+  const ask = JSON.stringify([asked, shown.key, progress?.query?.rev ?? null, progress?.trace?.rev ?? null])
+  if (ask !== lastAsk) {
+    lastAsk = ask
+    openPage(asked)
+  } else {
+    fillPage() // the page in front picks up a change it shows (a new query, a step done)
+  }
 }
 
 // ---- the progress file ----
 
 let lastText = null
-async function readProgress() {
+async function readProgress({ force = false } = {}) {
   let text = null
   try {
     const res = await fetch(`./${TOUR.progressFile}?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' })
     text = res.ok ? await res.text() : ''
   } catch { return }
-  if (text === lastText) return
+  if (text === lastText && !force) return
   lastText = text
   let progress = null
   try { progress = text ? JSON.parse(text) : null } catch { return } // a half-written file: wait for the next read
+  if (progress !== null && typeof progress !== 'object') progress = null
+  progressNow = progress
   renderSteps(progress)
+  renderBrief(progress)
   renderShow(progress)
+  applyPages(progress)
 }
 
 // A hidden page closes its stream and opens a new one when shown again. Each open
@@ -206,7 +282,12 @@ function listen() {
       es = new EventSource(`${pkgApi}/events`, { withCredentials: true })
       es.addEventListener('changed', () => {
         clearTimeout(pending)
-        pending = setTimeout(readProgress, 100)
+        pending = setTimeout(() => {
+          // A save may have changed the model: "How it works" reads it again.
+          forgetPackage()
+          if (page === 'how-it-works') renderHowItWorks(progressNow)
+          readProgress()
+        }, 100)
       })
     } catch { es = null } // the poll still runs
   }
@@ -243,6 +324,7 @@ async function pollStatus() {
   if (!mine) failingSince = null
   else if (failingSince === null) failingSince = now
   const banner = $('banner')
+  if (!banner) return // inside another page's frame: no banner
   if (!mine || now - failingSince < TOUR.statusFailureSeconds * 1000) {
     banner.hidden = true
     return
@@ -279,6 +361,7 @@ if (framed) {
 
 if (!framed) {
   renderSteps(null)
+  openPage('frame')
   readProgress()
   listen()
   setInterval(readProgress, TOUR.progressPollSeconds * 1000)

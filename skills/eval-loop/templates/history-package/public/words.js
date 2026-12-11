@@ -22,7 +22,67 @@ export const GLOSSARY = [
   { term: 'Build budget', plain: 'The most database time a day’s table builds may take. A set of tables over it is not chosen.' },
   { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the sources, fields and views its key names) the search tool returned to the agent.' },
+  { term: 'Holdout', match: ['held-out'], plain: 'Questions set aside: never read to choose a candidate, only scored, to catch a candidate that breaks other answers.' },
+  { term: 'Baseline', plain: 'The measurement of the model before a candidate, that the measurement with it is compared against.' },
+  { term: 'After', plain: 'The measurement taken with a candidate in place, compared against the one before it.' },
+  { term: 'A voided run', plain: 'Thrown out and not counted: the measurement could not be trusted, for example because answers were cut off.' },
+  { term: 'Materialize', match: ['materialized'], plain: 'Build a stored copy of a source ahead of time, so queries read the copy instead of the raw data.' },
+  { term: 'Persist', match: ['persisted'], plain: 'Store the result of a view or a named query as a table, so a later run of it reads the table.' },
 ]
+
+// ---- First use of a word a newcomer may not know ----
+/**
+ * Each word the app may show before saying what it means, and the GLOSSARY entry that says it. On every page, the
+ * first time one of these appears in the text it gets a dotted underline and its plain meaning on hover or focus
+ * (app.js defineTerms). Display only: no data field is renamed. `re` is matched against text, so "After" counts only
+ * where it names the measurement ("After:", "(After)", "After replay"), not where it starts a sentence.
+ */
+export const TERMS = [
+  { re: /\b(holdout|held-out)\b/i, term: 'Holdout' },
+  { re: /\bkeep rule\b/i, term: 'Keep rule' },
+  { re: /\b(answer keys?|golden|keys?)\b/i, term: 'Key' },
+  { re: /\bcandidates?\b/i, term: 'Candidate' },
+  { re: /\bAfter(?=:|\)| replay| check)/, term: 'After' },
+  { re: /\b(typical query|p50)\b/i, term: 'Typical query' },
+  { re: /\b(slowest 5%|p95)/i, term: 'Slowest 5%' },
+  { re: /\brollups?\b/i, term: 'Stored table' },
+  { re: /\bpersist(ed)?\b/i, term: 'Persist' },
+  { re: /\bmateriali[sz](e|ed|ation)\b/i, term: 'Materialize' },
+  { re: /\bbaseline\b/i, term: 'Baseline' },
+  { re: /\bvoid(ed)?\b/i, term: 'A voided run' },
+]
+/** The plain meaning of a GLOSSARY term, by its name. */
+export const plainOf = (term) => GLOSSARY.find((g) => g.term === term)?.plain ?? null
+
+// ---- How it works: the two loops ----
+/** What the app is, before any number: said first on the How it works page. */
+export const STORY = [
+  'In real use, people and agents ask your model questions and run queries. You need the answers to be right (quality) and fast (latency): how long each answer takes.',
+  'This is a recording of both, run on real FeederWatch questions and queries.',
+]
+/**
+ * The two loops, one step each. `say` is the step on the ring, `more` what the step does, and `page` the page of this
+ * app that shows it, as [page, id]. A step with `from` shows a page that depends on the record (the newest kept
+ * candidate, say): app.js fills it from the rows, and keeps `page` when the rows have none.
+ */
+export const QUALITY_LOOP = [
+  { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its key: the right answer, found by two different queries that agree.' },
+  { say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the keys answers each question, searching the model the way a person’s agent would.' },
+  { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer with its key: right or wrong. The model is measured twice, so one lucky answer does not count.' },
+  { say: 'Find why the misses missed', page: ['quality-failures'], more: 'For each wrong answer: did search find what the question needs? When it did not, the model’s descriptions are the likely fix.' },
+  { say: 'Try a change to the model', page: ['quality-candidates'], from: 'quality-candidate', more: 'The loop edits the model, usually a description, to close one gap. That edit is a candidate.' },
+  { say: 'Ask again', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with the candidate in place, twice over.' },
+  { say: 'Keep it only if more answers come out right, else undo', page: ['quality-candidates'], more: 'The candidate stays only when the questions it aimed at come out right more often and no question that always passed starts to fail (the keep rule). Otherwise it is undone.' },
+]
+export const LATENCY_LOOP = [
+  { say: 'The queries people really ran', page: ['latency-workload'], more: 'Publisher’s logs say which queries people and dashboards ran, and how often. That list is the workload.' },
+  { say: 'Pick results worth storing as tables', page: ['latency-options'], more: 'A simulator forecasts which results, stored ahead of time as tables, would save the most time, within a budget for building them.' },
+  { say: 'Build the tables', page: ['latency-tables'], more: 'Publisher builds each chosen table, from a line in the model that asks for it.' },
+  { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', more: 'The workload runs again, with and without the tables, on the same server, three times each.' },
+  { say: 'Keep only if faster and every answer is the same', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when queries got faster and every query returned the same rows as before. Otherwise they are removed.' },
+]
+/** The words How it works defines before the reader meets them, in the order the loops use them. */
+export const HOW_WORDS = ['Key', 'Candidate', 'Keep rule', 'Holdout', 'Baseline', 'After', 'A voided run', 'Typical query', 'Slowest 5%', 'Stored table', 'Materialize', 'Persist']
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const two = (n) => String(n).padStart(2, '0')
