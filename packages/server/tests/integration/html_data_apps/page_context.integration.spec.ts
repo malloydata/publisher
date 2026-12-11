@@ -637,17 +637,17 @@ describe("data-app page context and versioned static URLs", () => {
    });
 
    it("answers an archived version 410 through the version error mapping", async () => {
-      const lifecycle = (archiveStatus: string) =>
+      const lifecycle = (archived: boolean) =>
          fetch(
             `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${VER}/versions/0.5.0`,
             {
                method: "PATCH",
                headers: { "content-type": "application/json" },
-               body: JSON.stringify({ archiveStatus }),
+               body: JSON.stringify({ archived }),
             },
          );
       expect(await versionedStatus("0.5.0")).toBe(200);
-      expect((await lifecycle("archive")).status).toBe(200);
+      expect((await lifecycle(true)).status).toBe(200);
       try {
          const res = await fetch(versioned("0.5.0", "index.html"));
          expect(res.status).toBe(410);
@@ -662,21 +662,21 @@ describe("data-app page context and versioned static URLs", () => {
             "VERSION_ARCHIVED",
          );
       } finally {
-         expect((await lifecycle("unarchive")).status).toBe(200);
+         expect((await lifecycle(false)).status).toBe(200);
       }
    });
 
    it("refuses a path outside public/ with 400 even when ?versionId= names an archived version", async () => {
-      const lifecycle = (archiveStatus: string) =>
+      const lifecycle = (archived: boolean) =>
          fetch(
             `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${VER}/versions/0.5.0`,
             {
                method: "PATCH",
                headers: { "content-type": "application/json" },
-               body: JSON.stringify({ archiveStatus }),
+               body: JSON.stringify({ archived }),
             },
          );
-      expect((await lifecycle("archive")).status).toBe(200);
+      expect((await lifecycle(true)).status).toBe(200);
       try {
          const res = await noFollow(
             short("..%2f..%2fpublisher.html?versionId=0.5.0"),
@@ -684,7 +684,7 @@ describe("data-app page context and versioned static URLs", () => {
          expect(res.status).toBe(400);
          await res.text();
       } finally {
-         expect((await lifecycle("unarchive")).status).toBe(200);
+         expect((await lifecycle(false)).status).toBe(200);
       }
    });
 
