@@ -151,9 +151,9 @@ not take another; if it would need one, it gives back the first before it asks. 
 never each wait for a session the other has.
 
 
-**The escape hatch.** `sessionReuse=false` on a connection restores one session per statement. It
-exists for a transaction-mode pooler, where `DISCARD ALL` is refused or meaningless
-([§9](#9-external-poolers-and-sizing)).
+**The escape hatch.** A connection that declares a transaction-mode pooler gets one session per
+statement, as today ([§9](#9-external-poolers-and-sizing)). There, `DISCARD ALL` resets whichever
+server session the pooler lent, not the one the next statement gets.
 
 **Pool shape.** `min` 0: an idle server holds no sessions. An idle session closes after about 10 s.
 A session is closed after about 30 min of life, even if busy, at its next return, so a failover or
@@ -280,10 +280,11 @@ The cheapest session is the one never opened. Three changes cut statements:
 ## 9. External poolers and sizing
 
 **Decided.** A connection may sit behind a pooler (PgBouncer in transaction mode, a cloud proxy).
-Publisher either detects it (the server reports itself, or `DISCARD ALL` is refused) or the
-connection declares it. In pooler mode, session reuse is off, and so is every feature that relies
-on session state: held sessions, `SET` in setup that must outlive a statement, and session advisory
-locks. A DuckLake catalog behind a transaction-mode pooler is refused with a clear error, since its
+Detection is not reliable: PgBouncer passes `DISCARD ALL` through and does not identify itself. So
+the connection declares it, in one connection field (name pending) that both declares the pooler
+and turns off session reuse; there is no separate reuse flag. In pooler mode, session reuse is off,
+and so is every feature that relies on session state: held sessions, `SET` in setup that must
+outlive a statement, and session advisory locks. A DuckLake catalog behind a transaction-mode pooler is refused with a clear error, since its
 lock cannot hold.
 
 **Sizing.** Sizing is the host's job; Publisher takes no replica count and makes no
@@ -362,8 +363,8 @@ land with their own designs.
 Decided:
 
 1. One process-wide pool per database, with a cap per database and per server. Sessions are reused
-   (`ROLLBACK`, `DISCARD ALL`, setup again; destroyed on any error), with `sessionReuse=false` for
-   transaction-mode poolers. `min` 0, an idle timeout near 10 s, a life near 30 min. A DuckDB
+   (`ROLLBACK`, `DISCARD ALL`, setup again; destroyed on a connection error, a cancel or a failed
+   reset), with one session per statement on a connection that declares a transaction-mode pooler. `min` 0, an idle timeout near 10 s, a life near 30 min. A DuckDB
    Postgres attach, the DuckLake lock, connection tests and edits count against the cap.
 2. A token bucket on logins per database: 5 a second, burst 5.
 3. Admission by lane (`query`, `metadata`, `build`, each with a floor and ceiling), a separate cap
@@ -375,7 +376,8 @@ Decided:
 5. Fewer statements: batched catalog reads, contract-compiled versions, a shared catalog cache.
 6. Retries with jittered exponential backoff, a budget per database, waiting rather than logging
    in again, and no automatic retry of a statement that is not idempotent.
-7. Pooler mode, detected or declared, turns off reuse and session-state features; the sizing rule
+7. Pooler mode, declared by one connection field, turns off reuse and session-state features; the sizing rule
+
    in §9.
 8. Metrics per database and lane, and a `databases` block in status.
 9. The other drivers as §11 says.
