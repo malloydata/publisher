@@ -74,9 +74,8 @@ describe("an environment's SQL Server connection", () => {
       const lookup = config.malloyConfig.connections;
       const first = await lookup.lookupConnection("mssql_clear");
       await config.releaseConnections();
-      const again = await lookup
-         .lookupConnection("mssql_clear")
-         .catch(() => undefined);
+      const again = await lookup.lookupConnection("mssql_clear");
+      expect(again).toBeInstanceOf(EnvironmentSQLServerConnection);
       expect(again).not.toBe(first);
       await config.releaseConnections().catch(() => undefined);
    });
