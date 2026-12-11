@@ -3137,10 +3137,11 @@ const SESSION_CAP = new RegExp(
  * SQL Server's table read (`Error fetching schema for table <path>: 0: `)
  * in front of this server's own session-cap refusal, which carries no SQL
  * Server error number. Only that refusal: a numbered server error keeps its
- * number.
+ * number. The path may hold a colon (`dbo."orders:archive"`), so it is read
+ * up to the first `: 0: Connection '`, not the first colon.
  */
 export const SQLSERVER_UNNUMBERED_SCHEMA_READ =
-   /^Error fetching schema for table [^:]*: 0: (?=Connection ')/;
+   /^Error fetching schema for table .+?: 0: (?=Connection ')/;
 
 /**
  * What a schema read puts in front of the driver's message: Postgres's table

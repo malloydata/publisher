@@ -1221,6 +1221,22 @@ describe("databaseBusyMarker", () => {
             "Error fetching schema for table dbo.orders: 229: The SELECT permission was denied on the object 'orders'.",
          ),
       ).toBeUndefined();
+      // A quoted path may hold a colon.
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo."orders:archive": 0: ${cap}`,
+         ),
+      ).toBeDefined();
+      expect(
+         isTransientDatabaseMessage(
+            `Error fetching schema for table dbo."orders:archive": 0: ${cap}`,
+         ),
+      ).toBe(true);
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo."orders:archive": 229: The SELECT permission was denied.`,
+         ),
+      ).toBeUndefined();
    });
 
    it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
