@@ -3149,25 +3149,43 @@ function sameStoredColumn(
       return false;
    }
    if (!ours.computed) return true;
-   const definition = computedDefinition(defs.own, own);
-   return (
-      definition !== undefined &&
-      definition === computedDefinition(defs.parent, theirs)
-   );
+   return sameComputedDefinition(defs.own, defs.parent, own);
 }
 
 /**
- * The definition of `def`'s computed field `name`, as text two sources
- * compare to tell whether they compute it alike: its type and expression,
- * less where the source text wrote it, with each field it reads by a bare
- * name replaced by what that field is (another computed field's definition,
- * or the column a plain one reads), so a redefined input differs too.
- * Undefined when the field is not a computed field of `def`.
+ * Whether `a` and `b` each compute the field `name` alike: the same type
+ * and expression, less where the source text wrote it, and the same for
+ * every computed field it reads by a bare name, down to the columns they
+ * read, so a redefined input differs too. Each field is compared once, by
+ * its own expression with each field it reads named rather than unfolded,
+ * so a definition that reads one input many ways costs no more than its
+ * fields. False when either is not a computed field there.
  */
-export function computedDefinition(
-   def: unknown,
+export function sameComputedDefinition(
+   a: unknown,
+   b: unknown,
    name: string,
-): string | undefined {
+): boolean {
+   const left = computedFields(a);
+   const right = computedFields(b);
+   if (left === undefined || right === undefined) return false;
+   if (left.get(name)?.e === undefined) return false;
+   const compared = new Set<string>();
+   const pending = [name];
+   while (pending.length > 0) {
+      const field = pending.pop()!;
+      if (compared.has(field)) continue;
+      compared.add(field);
+      const ours = localDefinition(left, field);
+      const theirs = localDefinition(right, field);
+      if (ours.text !== theirs.text) return false;
+      pending.push(...ours.reads);
+   }
+   return true;
+}
+
+/** `def`'s fields by the name a query reads each by. */
+function computedFields(def: unknown): Map<string, FieldLike> | undefined {
    const fields = (def as SourceDefLike | undefined)?.fields;
    if (!Array.isArray(fields)) return undefined;
    const byName = new Map<string, FieldLike>();
@@ -3176,17 +3194,25 @@ export function computedDefinition(
       const as = typeof field.as === "string" ? field.as : field.name;
       if (typeof as === "string") byName.set(as, field);
    }
-   const resolving = new Set<string>();
-   const definitionOf = (field: string): unknown => {
-      const f = byName.get(field);
-      if (f === undefined) return { unknown: field };
-      if (f.e === undefined) return { column: f.name };
-      if (resolving.has(field)) return { cycle: field };
-      resolving.add(field);
-      const out = { type: f.type, e: canonical(f.e) };
-      resolving.delete(field);
-      return out;
-   };
+   return byName;
+}
+
+/**
+ * One field's definition as text, with each field it reads by a bare name
+ * left named, and the computed fields among those (`reads`): a plain field
+ * is the column it reads, a missing one is marked unknown.
+ */
+function localDefinition(
+   fields: ReadonlyMap<string, FieldLike>,
+   name: string,
+): { text: string; reads: string[] } {
+   const f = fields.get(name);
+   if (f === undefined)
+      return { text: JSON.stringify({ unknown: name }), reads: [] };
+   if (f.e === undefined) {
+      return { text: JSON.stringify({ column: f.name }), reads: [] };
+   }
+   const reads: string[] = [];
    const canonical = (node: unknown): unknown => {
       if (Array.isArray(node)) return node.map(canonical);
       if (node === null || typeof node !== "object") return node;
@@ -3197,7 +3223,18 @@ export function computedDefinition(
          n.path.length === 1 &&
          typeof n.path[0] === "string"
       ) {
-         return { field: definitionOf(n.path[0]) };
+         const read = n.path[0];
+         const target = fields.get(read);
+         if (target?.e !== undefined) {
+            reads.push(read);
+            return { field: read };
+         }
+         return {
+            field:
+               target === undefined
+                  ? { unknown: read }
+                  : { column: target.name },
+         };
       }
       const out: Record<string, unknown> = {};
       for (const key of Object.keys(n).sort()) {
@@ -3206,9 +3243,8 @@ export function computedDefinition(
       }
       return out;
    };
-   const field = byName.get(name);
-   if (field?.e === undefined) return undefined;
-   return JSON.stringify(definitionOf(name));
+   const text = JSON.stringify({ type: f.type, e: canonical(f.e) });
+   return { text, reads };
 }
 
 /**

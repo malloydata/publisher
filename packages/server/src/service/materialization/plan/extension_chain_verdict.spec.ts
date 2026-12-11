@@ -9,7 +9,11 @@ import {
    generatedPlans,
    PAIRED,
 } from "../../../test_helpers/materialize_spec_models";
-import { chainVerdict, storedParentOf } from "./materialize_plan";
+import {
+   chainVerdict,
+   sameComputedDefinition,
+   storedParentOf,
+} from "./materialize_plan";
 import type { MaterializePlan, StoredParent } from "../domain/table_plans";
 import { buildCopyText } from "./materialize_build_copy";
 
@@ -501,6 +505,45 @@ source: other_input is p extend {
       },
       { timeout: 60000 },
    );
+
+   it("compares each field once, however often a definition reads it", () => {
+      // Each field reads the one before twice: unfolded, the watermark's
+      // definition would be 2^40 leaves.
+      const ref = (name: string) => ({ node: "field", path: [name] });
+      const defOf = (input: string) => ({
+         fields: [
+            { name: "ingest_time", type: "timestamp" },
+            { name: "event_time", type: "timestamp" },
+            { name: "s0", type: "number", e: ref(input) },
+            ...Array.from({ length: 40 }, (_, i) => ({
+               name: `s${i + 1}`,
+               type: "number",
+               e: {
+                  node: "+",
+                  kids: { left: ref(`s${i}`), right: ref(`s${i}`) },
+               },
+            })),
+            { name: "loaded_at", type: "number", e: ref("s40") },
+         ],
+      });
+      const started = performance.now();
+      expect(
+         sameComputedDefinition(
+            defOf("ingest_time"),
+            defOf("ingest_time"),
+            "loaded_at",
+         ),
+      ).toBe(true);
+      // The input at the bottom of the diamond differs.
+      expect(
+         sameComputedDefinition(
+            defOf("ingest_time"),
+            defOf("event_time"),
+            "loaded_at",
+         ),
+      ).toBe(false);
+      expect(performance.now() - started).toBeLessThan(1000);
+   });
 
    it(
       "compares across files too",
