@@ -172,14 +172,16 @@
 .trend-key__swatch--soft { background: var(--text-soft); }
 .trend-key__swatch--hollow { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--accent); background: var(--surface); }
 .trend-key__swatch--dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.fx-ref-hit:hover, .fx-ref-hit:focus { outline: none; }
+/* A chart's reference link: no box on hover or a mouse click, but a keyboard focus shows, as an outlined strip. */
+.fx-ref-hit:hover, .fx-ref-hit:focus:not(:focus-visible) { outline: none; }
+.fx-ref-hit:focus-visible { outline: none; stroke: var(--accent); stroke-width: 2px; }
 /* An Overview section: what it is measured on, now, and what was kept, as three short lines. */
 .loop-facts { margin: 0 0 10px; }
 .misses td { vertical-align: top; }
 
 /* Latency: one before-and-after pair per candidate, oldest first. Each pair opens its candidate. */
 .lpairs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 14px; }
-.lpair { padding: 10px 14px; border-left: 3px solid var(--text-soft); background: var(--hover); border-radius: 4px; }
+.lpair { min-width: 0; padding: 10px 14px; border-left: 3px solid var(--text-soft); background: var(--hover); border-radius: 4px; }
 .lpair--kept { border-left-color: var(--accent); }
 .lpair__head { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .lpair__at { color: var(--text-muted); font-size: 13px; }
@@ -213,7 +215,7 @@
 .ba__bar--before { background: var(--muted); }
 .ba__bar--after { background: var(--accent); }
 .ba__value { font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.ba-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 40px; }
+.ba-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px 40px; }
 .needs { margin: 14px 0 0; font-size: 14px; color: var(--body); }
 
 /* More detail: everything past the lead, closed until a reader opens it. */
@@ -228,7 +230,7 @@
 .card:hover, .card:focus-visible { border-color: var(--accent); }
 .card__title { margin: 0; font-size: 15px; color: var(--ink); font-weight: 500; }
 .card__numbers { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; }
-.card__numbers dt { font-size: 12px; color: var(--faint); }
+.card__numbers dt { font-size: 12px; color: var(--muted); }
 .card__numbers dd { margin: 0; font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .card__say { margin: 0; font-size: 13.5px; line-height: 1.45; flex: 1; }
 .card__open { font-size: 13px; color: var(--accent); }
@@ -283,9 +285,85 @@
 /* The Overview's numbers, first → latest, each with its trend. */
 .sparks { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 4px 0 14px; }
 .sparks__item { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; font-size: 14px; white-space: nowrap; }
+/* A phone: a spark's value wraps under its name rather than pushing the page sideways. */
+@media (max-width: 480px) { .sparks__item { flex: 1 1 100%; flex-wrap: wrap; white-space: normal; } }
 .sparks__name { color: var(--muted); }
 .sparks__value { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
 .spark { display: inline-flex; }
 .spark__line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
 .spark__dot { fill: var(--accent); }
 .runs-list li { gap: 12px; }
+
+/* How it works: the story, then the two loops as rings. Each step sits on a circle (its angle from --i of --n); the lit
+   step is filled, and its words sit in the middle. On a narrow screen the ring becomes a numbered list. */
+.how__story { max-width: 72ch; font-size: 17px; line-height: 1.55; color: var(--ink); }
+.how__story p { margin: 0 0 10px; }
+.rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 28px; margin: 22px 0 8px; }
+.ring { border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px 10px; background: var(--surface); }
+.ring__name { margin: 0 0 6px; font-size: 17px; }
+.ring__circle { position: relative; width: 480px; max-width: 100%; height: 470px; margin: 0 auto; --r: 184px; }
+.ring__circle::before { content: ''; position: absolute; inset: calc(50% - var(--r)); border: 2px dashed var(--rule-strong); border-radius: 50%; }
+.ring__steps { list-style: none; margin: 0; padding: 0; }
+.ring__step { --a: calc(var(--i) / var(--n) * 360deg - 90deg); position: absolute; left: calc(50% + cos(var(--a)) * var(--r)); top: calc(50% + sin(var(--a)) * var(--r)); transform: translate(-50%, -50%); width: 128px; }
+.ring__link { display: flex; gap: 6px; align-items: flex-start; padding: 7px 9px; border: 1.5px solid var(--rule-strong); border-radius: 8px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 12.5px; line-height: 1.3; }
+.ring__link:hover .ring__say, .ring__link:focus-visible .ring__say { text-decoration: underline; }
+.ring__n { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--hover); color: var(--ink); font-size: 11px; font-weight: 600; display: grid; place-items: center; }
+.ring__step.is-on .ring__link { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.ring__step.is-on .ring__n { background: var(--accent); color: var(--surface); }
+.ring__middle { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 188px; text-align: center; font-size: 13px; line-height: 1.45; color: var(--body); }
+.ring__middle p { margin: 0 0 6px; }
+.ring__step-n { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.ring__controls { display: flex; justify-content: center; gap: 8px; margin: 6px 0 0; }
+.ring__btn { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.ring__btn:hover { background: var(--hover); }
+@media (prefers-reduced-motion: no-preference) { .ring__link, .ring__n { transition: background-color 0.35s, border-color 0.35s, box-shadow 0.35s; } }
+@media (max-width: 760px) {
+  .rings { grid-template-columns: 1fr; }
+  .ring__circle { width: auto; height: auto; }
+  .ring__circle::before { display: none; }
+  .ring__steps { display: grid; gap: 6px; }
+  .ring__step { position: static; transform: none; width: auto; }
+  .ring__middle { position: static; transform: none; width: auto; text-align: left; margin-top: 10px; }
+}
+.how__examples { margin: 14px 0 0; }
+.how__head { margin: 30px 0 0; font-size: 17px; }
+.glossary--how { margin-top: 8px; }
+.how__start { margin: 18px 0 0; font-size: 17px; font-weight: 600; }
+
+/* A word a newcomer may not know, the first time a page shows it: its plain meaning on hover or keyboard focus. */
+dfn.term { font-style: inherit; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; position: relative; }
+dfn.term:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: max-content; max-width: 34ch; padding: 6px 9px; border-radius: 6px; background: var(--ink); color: var(--surface); font-size: 12.5px; font-weight: 400; line-height: 1.4; text-transform: none; letter-spacing: 0; white-space: normal; }
+
+/* The four groups of scored answers: one colour each, the same everywhere, always beside the group's words. Each
+   colour is at least 4.5:1 against the surface and the page in both modes (words.test.mjs checks). */
+:root {
+  --grp-found_right: #2c6a28;
+  --grp-found_wrong: #8a4f00;
+  --grp-missed_right: #2457a8;
+  --grp-missed_wrong: #b02a1b;
+  --grp-on: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="terminal"]:not([data-mode="light"]) {
+    --grp-found_right: #8fc87f;
+    --grp-found_wrong: #e3b25a;
+    --grp-missed_right: #8fb6f2;
+    --grp-missed_wrong: #f2937f;
+    --grp-on: #111110;
+  }
+}
+.grp--found_right { --grp: var(--grp-found_right); }
+.grp--found_wrong { --grp: var(--grp-found_wrong); }
+.grp--missed_right { --grp: var(--grp-missed_right); }
+.grp--missed_wrong { --grp: var(--grp-missed_wrong); }
+.grp { color: var(--grp); font-weight: 500; white-space: normal; }
+.grp__mark { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--grp); margin-right: 6px; vertical-align: -1px; }
+.grp-legend { margin: 6px 0 10px; font-size: 13px; color: var(--muted); }
+.grp-bar { display: flex; gap: 2px; height: 26px; margin: 4px 0 2px; border-radius: 5px; overflow: hidden; max-width: 760px; }
+.grp-bar__part { background: var(--grp); color: var(--grp-on); font-size: 12.5px; font-weight: 600; display: grid; place-items: center; min-width: 24px; flex-basis: 0; }
+/* The answer filter's chips for a group carry its colour mark too. */
+.chip[data-key="found_wrong"]::before, .chip[data-key="missed_wrong"]::before, .chip[data-key="missed_right"]::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; background: var(--grp); }
+.chip[data-key="found_wrong"] { --grp: var(--grp-found_wrong); }
+.chip[data-key="missed_wrong"] { --grp: var(--grp-missed_wrong); }
+.chip[data-key="missed_right"] { --grp: var(--grp-missed_right); }

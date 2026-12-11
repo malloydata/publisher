@@ -970,18 +970,37 @@ export function scanIdentifiers(text: string): Set<string> {
 }
 
 /**
- * Every name the pre-compile lock should decide: the union of a scan of the
- * raw text and of the stripped text. Either view can hide a name the other
- * still shows (a string the stripper blanks, a span the raw scan reads as one
- * name), and a missed locked name is a schema oracle. Over-collection refuses
- * only a caller the lock already refuses on that name.
+ * Every name the pre-compile lock should decide: the names in the code of
+ * `text`, read with {@link stripMalloyCommentsAndLiterals}, so a name in a
+ * comment or a string literal is not one. A name the stripper blanked by
+ * mistake would let a compile error describe a locked source; it cannot
+ * change the rows a query reads, which the compiled gate decides.
  */
 export function collectIdentifierNames(text: string): Set<string> {
-   const names = scanIdentifiers(text);
-   for (const name of scanIdentifiers(stripMalloyCommentsAndLiterals(text))) {
-      names.add(name);
+   return scanIdentifiers(stripMalloyCommentsAndLiterals(text));
+}
+
+/**
+ * The names whose every use in the code of `text` is the head of a dotted
+ * path (`species.name`, `species.*`): never bare, never after a dot, never
+ * alone before one. Comments and string literals are not code, as in
+ * {@link collectIdentifierNames}.
+ */
+export function namesOnlyAsPathHeads(text: string): Set<string> {
+   const heads = new Set<string>();
+   const other = new Set<string>();
+   const tokens = tokenize(stripMalloyCommentsAndLiterals(text));
+   for (let i = 0; i < tokens.count; i++) {
+      if (!isName(tokens, i)) continue;
+      const name = textOf(tokens, i);
+      const head =
+         !textIs(tokens, i - 1, ".") &&
+         textIs(tokens, i + 1, ".") &&
+         (isName(tokens, i + 2) || isPunct(tokens, i + 2, "*"));
+      (head ? heads : other).add(name);
    }
-   return names;
+   for (const name of other) heads.delete(name);
+   return heads;
 }
 
 /**

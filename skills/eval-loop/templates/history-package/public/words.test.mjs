@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints } from './words.js'
+  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -394,6 +394,14 @@ test('a missed question says what went wrong, who owns the fix, and whether the 
   assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a candidate can target it.', 'The judge marked it wrong and gave no reason.'])
   assert.equal(missWords({ split: 'test', judge_reason: 'x.' }).act, 'No: test questions are never targeted, by design.')
 })
+// The source of app.js or words.js, less the RETIRED_WORDS list itself: that list names every retired word, and is the
+// only place one may appear. Taking out its text, not every string equal to an entry, leaves a retired word used
+// anywhere else to be found.
+const withoutRetiredList = (src) => {
+  const out = src.replace(/export const RETIRED_WORDS = \[[\s\S]*?\]\]\n/, '')
+  assert.ok(!/export const RETIRED_WORDS/.test(out), 'the RETIRED_WORDS list was not found whole')
+  return out
+}
 // One word per idea: every string the app shows says "candidate" and "run", never a retired synonym.
 test('no string the app shows uses a retired word', async () => {
   const { readFileSync } = await import('node:fs')
@@ -404,9 +412,8 @@ test('no string the app shows uses a retired word', async () => {
     for (const m of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) out.push(m[1] ?? m[2] ?? m[3])
     return out
   }
-  const own = new Set(RETIRED_WORDS.flat())
   for (const file of ['app.js', 'words.js']) {
-    const shown = strings(readFileSync(new URL(file, import.meta.url), 'utf8')).filter((t) => !own.has(t))
+    const shown = strings(withoutRetiredList(readFileSync(new URL(file, import.meta.url), 'utf8')))
     for (const [word, use] of RETIRED_WORDS) {
       const hit = shown.find((t) => t.toLowerCase().includes(word))
       assert.equal(hit, undefined, `${file} shows "${word}"; say "${use}" instead: ${hit}`)
@@ -418,9 +425,9 @@ test('no string the app shows uses a retired word', async () => {
 test('no string the app shows says confirm', async () => {
   const { readFileSync } = await import('node:fs')
   for (const file of ['app.js', 'words.js']) {
-    const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+    const code = withoutRetiredList(readFileSync(new URL(file, import.meta.url), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
     const shown = [...code.matchAll(/'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)].map((m) => (m[1] ?? m[2]).replace(/\$\{[^}]*\}/g, ''))
-    const hit = shown.find((t) => / /.test(t) && /confirm/i.test(t) && !RETIRED_WORDS.flat().includes(t))
+    const hit = shown.find((t) => / /.test(t) && /confirm/i.test(t))
     assert.equal(hit, undefined, `${file} shows "${hit}"; say After (the measurement) or "kept, built and checked" (the status)`)
   }
 })
@@ -1048,4 +1055,108 @@ test('a latency line says faster only of a measure that moved', async () => {
   assert.equal(movedBy(30, 240), 'slower')
   assert.equal(latencySentence({ kept: true, label: 'confirmed', before: { p50: 25, p95: 2020 }, after: { p50: 26, p95: 820 } }),
     'With the stored tables, the slowest 5% got faster, 2.02 s to 0.82 s; the typical query stayed about the same (25 ms to 26 ms).')
+})
+
+// ---- Fixes from review (issue 2450) ----
+test('a latency candidate that was slower, or not kept, is never said to be undecided', async () => {
+  const { latencySentence } = await import('./words.js')
+  const cand = (status) => ({ kind: 'latency', candidate_id: `c-${status}`, status, last_event_at: '2026-12-10T16:23:00Z', baseline_p50_ms: 1000, confirm_p50_ms: 2000 })
+  const said = (status) => latencySentence(latencyPairs([cand(status)]).list[0])
+  assert.equal(said('slower'), 'Not kept because a query was slower, though the typical query went from 1.00 s to 2.00 s.')
+  assert.equal(said('rejected'), 'Not kept, though the typical query went from 1.00 s to 2.00 s.')
+  assert.equal(said('undecided'), 'Not kept because it is not decided yet, though the typical query went from 1.00 s to 2.00 s.')
+})
+test('repairs with no run on the chart each go on the first point on or after their own day', () => {
+  const pts = [{ at: '2026-12-10T12:00:00Z' }, { at: '2026-12-12T12:00:00Z' }, { at: '2026-12-14T12:00:00Z' }]
+  // Newest first, the order set_events.by_day gives them.
+  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-20', n: 1 }, { what: 'key_revised', on_day: '2026-12-13', n: 1 }, { what: 'key_revised', on_day: '2026-12-11', n: 2 }])
+  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '1 key repaired'], [1, '2 keys repaired']])
+})
+test('two rollups: each built table is said from its own annotation', () => {
+  const diff = ['diff --git a/m.malloy b/m.malloy', '--- a/m.malloy', '+++ b/m.malloy', '@@ -1,6 +1,8 @@ source: observations is base extend {', '   measure:',
+    '+    #(rollup) grain=["season", "state_province"]', '     richness is count(species)',
+    '+    #(rollup) grain=["species.species_level_code"]', '     birds is sum(how_many)', ' }', ''].join('\n')
+  const notes = tableAnnotations(diff)
+  assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__species_species_level_code_1d789bf8' }, notes).what, 'Birds, rolled up by species level code')
+  assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__season_state_province_0a1b2c3d' }, notes).what, 'Richness, rolled up by season and state province')
+  assert.equal(builtTableWords({ kind: 'rollup', source: 'observations__rollup__month_0a1b2c3d' }, notes).what, 'A rolled-up table')
+})
+test('two rollups: a grain written out of order still matches its build, named from the sorted grain', () => {
+  const diff = ['diff --git a/m.malloy b/m.malloy', '--- a/m.malloy', '+++ b/m.malloy', '@@ -1,6 +1,8 @@ source: observations is base extend {', '   measure:',
+    '+    #(rollup) grain=["state_province", "season", " season"]', '     richness is count(species)',
+    '+    #(rollup) grain=["species.species_level_code"]', '     birds is sum(how_many)', ' }', ''].join('\n')
+  const b = builtTableWords({ kind: 'rollup', source: 'observations__rollup__season_state_province__0a1b2c3d' }, tableAnnotations(diff))
+  assert.equal(b.what, 'Richness, rolled up by state province and season')
+  assert.notEqual(b.annotation, 'not recorded')
+})
+test('a query a stored table answered before, and that ran live with the candidate, shows its real change', async () => {
+  const { lostWords, LOST_TABLE } = await import('./words.js')
+  const r = latencyResult([pair('dash-decade', 14, 3583), pair('heavy', 16234, 16039), pair('dash-a', 11477, 51)], new Set(['dash-a']), new Set(), new Set(['dash-decade', 'dash-a']))
+  assert.deepEqual([r.stored, r.live, r.lost].map((g) => g.map((p) => p.query_id)), [['dash-a'], ['heavy'], ['dash-decade']])
+  assert.equal(lostWords(r.lost[0]), `0.01 s → 3.58 s, ${LOST_TABLE}`)
+  assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '1'], ['Live now, from a table before', '1']])
+})
+test('a query that lost its stored table counts as slow, with its reason', async () => {
+  const { liveNow } = await import('./words.js')
+  const r = latencyResult([pair('dash-decade', 14, 3583), pair('dash-a', 11477, 51)], new Set(['dash-a']), new Set(), new Set(['dash-decade', 'dash-a']))
+  assert.deepEqual(liveNow(r).map((p) => p.query_id), ['dash-decade'])
+  const reasons = slowReasons(liveNow(r), new Map([['dash-decade', 'NOT_A_VIEW: written out']]))
+  assert.deepEqual(reasons.map((g) => [g.code, g.queries]), [['NOT_A_VIEW', ['dash-decade']]])
+  assert.deepEqual(slowCard(r, reasons).numbers, [['Still over 1 s', '1'], ['Reasons', '1']])
+  assert.notEqual(slowCard(r, reasons).say, 'Every slow query is answered from a stored table now.')
+})
+test('a try in parts pairs each miss with its own part\'s issues, never another part\'s', async () => {
+  const { missRows } = await import('./words.js')
+  const a1 = { qid: 'q1', split: 'dev', judge_reason: 'Wrong season.' }
+  const a2 = { qid: 'q1', split: 'dev', judge_reason: 'Wrong count.' }
+  const b = { qid: 'q2', split: 'dev', judge_reason: 'No.' }
+  const rows = missRows([[[a1], [{ qid: 'q1', owner: 'model' }]], [[a2, b], [{ qid: 'q2', owner: 'retrieval' }]]])
+  assert.deepEqual(rows.map((r) => [r.a.judge_reason, r.w.owner]), [['Wrong season.', 'The model’s docs'], ['Wrong count.', 'The agent’s judgement'], ['No.', 'Search']])
+})
+test('a try measured in parts reads every part, and rows without run_ids read the one run', async () => {
+  const { partRunIds } = await import('./words.js')
+  assert.deepEqual(partRunIds({ run_id: 'r_a1', run_ids: 'r_a1,r_a2' }), ['r_a1', 'r_a2'])
+  assert.deepEqual(partRunIds({ run_id: 'r_a1' }), ['r_a1'])
+  assert.deepEqual(partRunIds({ run_id: 'r_a1', run_ids: '' }), ['r_a1'])
+})
+
+// How it works and the words it defines first.
+test('every word a page defines on first use has a plain meaning, and each jargon word is caught', () => {
+  for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
+  for (const w of HOW_WORDS) assert.ok(plainOf(w), `How it works lists "${w}", which GLOSSARY does not define`)
+  const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
+  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Key'], ['answer key', 'Key'],
+    ['a candidate', 'Candidate'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
+    ['a rollup', 'Stored table'], ['#@ persist', 'Persist'], ['#(materialize)', 'Materialize'], ['the baseline', 'Baseline'], ['voided', 'A voided run']]) assert.equal(caught(text), term, text)
+  // "After" only where it names the measurement, never a sentence that starts with it.
+  assert.equal(caught('After a build, the tables answer.'), null)
+  assert.equal(caught('Afterwards'), null)
+})
+test('How it works tells the story first, and every step of both loops opens a page', () => {
+  assert.match(STORY.join(' '), /right \(quality\) and fast \(latency\)/)
+  const pages = new Set([...DETAIL_PAGES.map((d) => d.id), 'quality', 'latency', 'life-of-a-question', 'life-of-a-stored-table'])
+  for (const s of [...QUALITY_LOOP, ...LATENCY_LOOP]) {
+    assert.ok(s.say && s.more, 'a step has its words')
+    assert.ok(pages.has(s.page[0]), `${s.say} opens ${s.page[0]}, which is no page`)
+  }
+  assert.equal(QUALITY_LOOP.length, 7)
+  assert.equal(LATENCY_LOOP.length, 5)
+})
+// The four answer groups' colours: text at least 4.5:1 on the page and the surface, in both modes (app.css).
+test('each answer group has its own colour, readable in light and dark', async () => {
+  const { readFileSync } = await import('node:fs')
+  const css = readFileSync(new URL('app.css', import.meta.url), 'utf8')
+  const lum = (hex) => { const c = hex.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+  const first = css.indexOf('--grp-found_right: #')
+  const [light, dark] = [first, css.indexOf('--grp-found_right: #', first + 1)].map((i) => css.slice(i, i + 300))
+  // The terminal theme's page and surface (kit/themes.css), light then dark.
+  for (const [block, grounds, on] of [[light, ['#fbfbfa', '#ffffff'], '#ffffff'], [dark, ['#0d0d0c', '#191918'], '#111110']]) {
+    const colours = SEARCH_GROUPS.map((g) => block.match(new RegExp(`--grp-${g.key}: (#[0-9a-f]{6})`, 'i'))?.[1])
+    assert.equal(new Set(colours).size, 4, 'one colour per group')
+    for (const c of colours) {
+      for (const g of grounds) assert.ok(ratio(c, g) >= 4.5, `${c} on ${g}: ${ratio(c, g).toFixed(2)}`)
+      assert.ok(ratio(c, on) >= 4.5, `a count in the bar, ${on} on ${c}: ${ratio(c, on).toFixed(2)}`)
+    }
+  }
 })

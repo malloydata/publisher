@@ -41,7 +41,7 @@ source: timing_costs is timings extend {
   }
 }
 
-#(doc) Each simulated option, priced at its target's prices (`priced_with` says whether a price card or public list prices) when the warehouse bills by bytes: a day of the warehouse's reads with it, one refresh of its tables, and its stored tables a month at the warehouse's storage price (per 10^9 bytes). The simulator's own `usd_per_day` already prices every billing mode; these are the parts in bytes.
+#(doc) Each simulated option, priced at its target's prices (`priced_with` says whether a price card or public list prices) when the warehouse bills by bytes: a day of the warehouse's bytes with it (`reads_usd_per_day`: its queries' reads and the day's refreshes of its tables, together, so do not add `build_usd` to it), one refresh of its tables (`build_usd`), and its stored tables a month at the warehouse's storage price (per 10^9 bytes). The simulator's own `usd_per_day` already prices every billing mode; these are the parts in bytes.
 source: option_costs is options extend {
   // An option also stores `price_basis`, the basis the simulator priced it at. `priced_with` is the basis of the
   // prices these views use: a new name, because freeing a name and declaring it again is refused.

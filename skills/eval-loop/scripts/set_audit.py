@@ -153,22 +153,37 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
     key is never opened; the fields read are not keys."""
     f = set_dir / "cases.jsonl"
     out = []
-    for line in f.read_text().splitlines():
+    for n, line in enumerate(f.read_text().splitlines(), 1):
         if line.strip():
             c = json.loads(line)
+            if not isinstance(c, dict):
+                skipped(f, n, c)
+                continue
             g = c.get("golden") if isinstance(c.get("golden"), dict) else {}
             out.append({**{k: c.get(k) for k in ("qid", "split", "state", "patterns", "family", "question")},
                         "key_query": g.get("canonicalQuery")})
     return out
 
 
+def skipped(f: pathlib.Path, n: int, c) -> None:
+    """Say a line that is not a case was left out, so the audit's verdict is
+    not read as covering it."""
+    print(f"set_audit: {f} line {n} is not a case (a JSON {type(c).__name__}), so it is "
+          f"not audited. Fix: make it an object, or remove it (check_set.py names it too)",
+          file=sys.stderr)
+
+
 def read_tags(set_dir: pathlib.Path) -> list[dict]:
     """Each case's id, group, state, family and patterns, and nothing else:
     no question text, no key, no answer. What the after-run report reads."""
     out = []
-    for line in (set_dir / "cases.jsonl").read_text().splitlines():
+    f = set_dir / "cases.jsonl"
+    for n, line in enumerate(f.read_text().splitlines(), 1):
         if line.strip():
             c = json.loads(line)
+            if not isinstance(c, dict):
+                skipped(f, n, c)
+                continue
             out.append({k: c.get(k) for k in ("qid", "split", "state", "family", "patterns")})
     return out
 
@@ -293,7 +308,7 @@ def check_groups(counts: dict[str, int]) -> list[dict]:
 def pattern_counts(cases: list[dict]) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}
     for c in cases:
-        for p in c.get("patterns") or []:
+        for p in sorted(set(c.get("patterns") or [])):  # a name listed twice is one pattern
             t = out.setdefault(p, {g: 0 for g in GROUPS})
             if c.get("split") in GROUPS:
                 t[c["split"]] += 1
@@ -350,12 +365,32 @@ def check_one_group_coverage(pc: dict[str, dict[str, int]]) -> list[dict]:
     return out
 
 
+# A quoted literal in a query, in either quote: its spaces are part of the value.
+QUOTED = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+
+
+def same_query_text(q: str) -> str:
+    """A key query with its layout ignored: whitespace runs collapse, except
+    inside a quoted literal, where 'A  B' and 'A B' are different values."""
+    import re
+    parts = re.split(QUOTED, q)
+    return "".join(x if i % 2 else re.sub(r"\s+", " ", x) for i, x in enumerate(parts)).strip()
+
+
+def slot_change_only(ta: list[str], tb: list[str]) -> bool:
+    """True when two questions' words differ only in numbers (a year, a
+    count): one changed slot, a new instance, not a duplicate."""
+    import difflib
+    ops = [o for o in difflib.SequenceMatcher(None, ta, tb).get_opcodes() if o[0] != "equal"]
+    return bool(ops) and all(w.isdigit() for tag, i1, i2, j1, j2 in ops for w in ta[i1:i2] + tb[j1:j2])
+
+
 def check_duplicates(cases: list[dict]) -> list[dict]:
     import difflib
     out = []
     by_query: dict[str, list[str]] = {}
     for c in cases:
-        q = " ".join(str(c.get("key_query") or "").split())
+        q = same_query_text(str(c.get("key_query") or ""))
         if q:
             by_query.setdefault(q, []).append(c["qid"])
     for qids in by_query.values():
@@ -366,7 +401,8 @@ def check_duplicates(cases: list[dict]) -> list[dict]:
     texts = [(c["qid"], re.findall(r"[a-z0-9]+", str(c.get("question") or "").lower())) for c in cases]
     for i, (qa, ta) in enumerate(texts):
         for qb, tb in texts[i + 1:]:
-            if ta and tb and difflib.SequenceMatcher(None, ta, tb).ratio() >= NEAR_SAME_TEXT:
+            if ta and tb and difflib.SequenceMatcher(None, ta, tb).ratio() >= NEAR_SAME_TEXT \
+                    and not slot_change_only(ta, tb):
                 out.append(_gap("duplicates", f"{qa} and {qb} ask nearly the same question",
                                 f"keep one, or list the other as a paraphrase of it"))
     return out

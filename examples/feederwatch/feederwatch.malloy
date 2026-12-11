@@ -3,7 +3,7 @@
 
 // Project FeederWatch: winter bird counts at backyard feeders across the US and Canada.
 //
-// The workshop's reference model: the end of Lab 1, the model the recorded eval and optimize
+// The tour's reference model: the end of Lab 1, the model the recorded eval and optimize
 // runs were measured on. It reads the Parquet files scripts/fetch.sh writes into data/. The
 // data is Project FeederWatch's (Cornell Lab of Ornithology and Birds Canada) and its
 // participants'; see README.md.

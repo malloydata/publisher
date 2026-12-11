@@ -114,19 +114,26 @@ def runs_by_name(args: list[str]) -> list[str]:
     """A bare run name given to `--run` or `--compare-run` (the label `R check`
     prints) becomes `<workdir>/runs/<name>`, when that run exists and no path of
     that name does. improve-quality.md passes the base check's runs that way."""
+    def resolve(x: str) -> str:
+        if "/" not in x and not pathlib.Path(x).exists() and flag_value(args, "--set"):
+            try:
+                named = config.load(pathlib.Path(flag_value(args, "--set"))).workdir() / "runs" / x
+            except (OSError, SystemExit, ValueError):
+                named = None
+            if named is not None and named.is_dir():
+                return str(named)
+        return x
+
     out, flag = [], None
     for x in args:
         if flag:
-            if "/" not in x and not pathlib.Path(x).exists() and flag_value(args, "--set"):
-                try:
-                    named = config.load(pathlib.Path(flag_value(args, "--set"))).workdir() / "runs" / x
-                except (OSError, SystemExit, ValueError):
-                    named = None
-                if named is not None and named.is_dir():
-                    x = str(named)
+            x = resolve(x)
             flag = None
         elif x in ("--run", "--compare-run"):
             flag = x
+        elif x.startswith(("--run=", "--compare-run=")):
+            name, _, value = x.partition("=")
+            x = f"{name}={resolve(value)}"
         out.append(x)
     return out
 

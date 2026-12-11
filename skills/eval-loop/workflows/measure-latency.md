@@ -56,7 +56,10 @@ fewer.
 
 **A table's effect is measured only over the built table.** Each replayed
 query says what answered it (`servedFrom` and its path): label each number
-`live` or by the table that answered it. Say which connection timed it: a
+`live` or by the table that answered it, or `unknown` when the server sent
+no path report (older than 0.13), never `live` by default. A time whose `measuredOn` is
+`live` is the warehouse's, even when a table is named (under simulated
+materialization the table is planned, not built). Say which connection timed it: a
 direct one (laptop to warehouse, or local DuckDB), or a proxy to a host
 (`type: "publisher"`), whose time includes the hop through the host. On a
 direct connection a local server builds tables for real, so a candidate

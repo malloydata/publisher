@@ -6,7 +6,7 @@
 // loading, empty and error to itself, and draws again in place when the state changes. Every chart in one does
 // something when clicked: it filters the app, opens an entity's page, or zooms the period.
 
-import { h, prose, asText, query, reason, answered, modelDocs, servedTables, builtTables, host } from './core.js'
+import { h, prose, asText, query, reason, answeredFor, modelDocs, servedTables, builtTables, host, sameControl } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as F from './format.js'
@@ -30,13 +30,25 @@ export function nextEpoch() {
   epoch++
   io.disconnect()
 }
+/** Whether a failed query was refused by the model's access rules rather than broken. */
+const refused = (err) => err?.status === 403 || (err?.response?.problems || []).some((p) => p?.code === 'field-not-accessible')
+
+// Blocks load as they near the screen, unless every block is wanted now (?check=1 reads them all).
+let eager = false
 export function observe(root) {
-  root.querySelectorAll('.block').forEach((c) => c.__load && !c.__loaded && io.observe(c))
+  root.querySelectorAll('.block').forEach((c) => c.__load && !c.__loaded && (eager ? c.__load() : io.observe(c)))
 }
-/** body[data-ready="true"] once every block on the page has drawn or failed and nothing marked data-pending waits. */
+/** Load every block on the page now, and every block a later page draws, rather than as each scrolls into view. */
+export function loadAll(root) {
+  eager = true
+  io.disconnect()
+  observe(root)
+}
+/** body[data-ready="true"] once every block on the page has drawn, failed or been refused, and nothing marked
+ *  data-pending waits. */
 export function markReady() {
   const blocks = [...document.querySelectorAll('#main .block')]
-  const settled = blocks.every((c) => (c.dataset.loaded || c.querySelector('.state--error')) && !c.classList.contains('is-updating'))
+  const settled = blocks.every((c) => (c.dataset.loaded || c.querySelector('.state--error, .state--locked')) && !c.classList.contains('is-updating'))
   if (settled && !document.querySelector('#main [data-pending]')) document.body.dataset.ready = 'true'
 }
 
@@ -52,7 +64,9 @@ export function markReady() {
 export function block(spec) {
   const { span = 12 } = spec
   let current = spec
-  let results = []
+  // What the drawer describes: the spec, state, queries and rows of the last load that finished, kept together so the
+  // drawer never pairs the queries of an update still loading, or one that failed, with the rows of the one before.
+  let shown = null
   const kick = h('span', { class: 'kicker__of' })
   // An info mark opens the back; it says what it does to a screen reader and on hover.
   const how = h('button', { type: 'button', class: 'how', 'aria-expanded': 'false', 'aria-label': `How “${blockName(spec)}” is made`, title: 'How it’s made' }, icon('info'))
@@ -80,9 +94,12 @@ export function block(spec) {
   }
   how.onclick = () => open(true)
   back.addEventListener('keydown', (e) => e.key === 'Escape' && open(false))
-  const fillBack = () => back.replaceChildren(
-    h('div', { class: 'back__head' }, h('h3', { text: `How “${blockName(current)}” is made` }), h('button', { type: 'button', class: 'back__close', 'aria-label': 'Close', title: 'Close', onclick: () => open(false) }, icon('close'))),
-    ...howMade(current, current.queries(store.state), results, title.textContent))
+  const fillBack = () => {
+    const { spec: sp, st, qs, results } = shown || { spec: current, st: store.state, qs: current.queries(store.state), results: [] }
+    back.replaceChildren(
+      h('div', { class: 'back__head' }, h('h3', { text: `How “${blockName(sp)}” is made` }), h('button', { type: 'button', class: 'back__close', 'aria-label': 'Close', title: 'Close', onclick: () => open(false) }, icon('close'))),
+      ...howMade(sp, qs, results, title.textContent, st))
+  }
   el.__spec = spec
   const run = (updating) => {
     const mine = epoch
@@ -94,12 +111,13 @@ export function block(spec) {
     try {
       qs = s.queries(st)
     } catch (err) {
-      return Promise.resolve(fail(err))
+      return Promise.resolve(fail(err, []))
     }
     return Promise.all(qs.map(query))
       .then((rs) => {
         if (mine !== epoch) return
-        results = rs
+        const results = rs
+        shown = { spec: s, st, qs, results }
         const was = body.offsetHeight
         if (updating) {
           if (body.contains(document.activeElement)) document.activeElement.blur()
@@ -110,6 +128,7 @@ export function block(spec) {
         if (!s.allowEmpty && !results[0]?.length) {
           body.style.minHeight = ''
           setTitle(null)
+          kick.textContent = ''
           body.append(h('div', { class: 'state', text: S.entityOf(st) && st.id !== null ? `Nothing for ${S.entityOf(st).name ? S.entityOf(st).name(st.id) : st.id}${S.dated() ? ' in this period' : ''}.` : `Nothing matches these filters${S.dated() ? ' in this period' : ''}.` }))
           return
         }
@@ -129,11 +148,21 @@ export function block(spec) {
         if (el.classList.contains('is-open')) fillBack()
       })
       .finally(() => mine === epoch && el.classList.remove('is-updating'))
-      .catch((err) => mine === epoch && fail(err))
+      .catch((err) => mine === epoch && fail(err, qs))
       .then(() => mine === epoch && markReady())
-    function fail(err) {
+    function fail(err, failed) {
       body.style.minHeight = ''
       setTitle(null)
+      kick.textContent = ''
+      // The drawer then shows the queries that failed, with no rows, not the rows of an earlier load.
+      shown = { spec: s, st, qs: failed, results: [] }
+      if (el.classList.contains('is-open')) fillBack()
+      // A refusal by the model's access rules is not a failure: the viewer may not see this block (a 403 from a gate,
+      // or a field the source keeps private). Said calmly, in Publisher's words, and kept apart from a block that broke.
+      if (refused(err)) {
+        body.replaceChildren(h('div', { class: 'state state--locked', role: 'note' }, h('strong', { text: 'Not available to you' }), h('span', { text: reason(err) })))
+        return
+      }
       body.replaceChildren(h('div', { class: 'state state--error', text: `Could not load: ${reason(err)}` }))
       console.error(`[${s.kicker}]`, err)
     }
@@ -178,8 +207,7 @@ function icon(kind) {
 const part = (title, ...kids) => h('section', { class: 'back__part' }, h('h4', { text: title }), ...kids)
 const withCode = (t) => String(t).split(/`([^`]+)`/).map((p, i) => (i % 2 ? h('code', { text: p }) : p))
 
-function howMade(spec, qs, results, said = '') {
-  const s = store.state
+function howMade(spec, qs, results, said = '', s = store.state) {
   const ignore = spec.ignore || []
   const ignored = S.config.filters.filter((f) => ignore.includes(f.key) && (s.filters[f.key] || []).length).map((f) => f.label)
   const covers = [
@@ -201,7 +229,7 @@ function howMade(spec, qs, results, said = '') {
   })
   // Where the answer came from: the table Publisher says answered each query (its path report), described from the
   // package's build plan: a rollup with its grain and measures, a stored copy, or the raw data just now.
-  const seen = qs.map((q) => answered.get(q)).filter(Boolean)
+  const seen = qs.map((q) => answeredFor(q)).filter(Boolean)
   const where = h('p', { class: 'back__where' })
   const fresh = S.dated() ? `The data runs to ${P.longDate(S.known.span.last)}.` : ''
   const kinds = seen.map((a) => a.path?.servedBy?.kind || (a.servedFrom ? 'materialized' : 'live'))
@@ -241,7 +269,7 @@ function howMade(spec, qs, results, said = '') {
     deep.append(...qs.map((q, i) => {
       const rows = flatRows(results[i] || [])
       const cols = rows.length ? Object.keys(rows[0]) : []
-      const a = answered.get(q)
+      const a = answeredFor(q)
       const sb = a?.path?.servedBy
       const skipped = (a?.path?.considered || []).filter((c) => c.outcome !== 'used').map((c) => `${c.kind} skipped: ${c.reason}${c.detail ? ` (${c.detail})` : ''}`)
       return h('div', { class: 'back__query' },
@@ -265,7 +293,7 @@ function howMade(spec, qs, results, said = '') {
     srcs.length > 0 && part('Where the data comes from', sourceList(srcs)),
     part('Where the answer came from', where),
     deep,
-    host() && askButton(spec, qs, said, covers),
+    host() && askButton(spec, qs, said, covers, s),
   ].filter(Boolean)
 }
 
@@ -275,17 +303,17 @@ function blockName(spec) {
 }
 
 /** With a host registered (setHost): ask it about this block, with what it covers and the queries behind it attached. */
-function askButton(spec, qs, said, covers) {
+function askButton(spec, qs, said, covers, st = store.state) {
   const kicker = blockName(spec)
-  const e = S.entityOf(store.state)
-  const about = e ? ` for ${e.name ? e.name(store.state.id) : store.state.id}` : ''
+  const e = S.entityOf(st)
+  const about = e ? ` for ${e.name ? e.name(st.id) : st.id}` : ''
   const prompt = `${S.config.title}, "${kicker}"${about}: ${said ? `${asText(said)} ` : ''}What is behind this, and what should I look at next?`
   const context = {
     scope: { package: decodeURIComponent(location.pathname.match(/\/packages\/([^/]+)/)?.[1] || ''), model: S.config.model },
     view: { type: 'block', id: String(spec.key || kicker).slice(0, 200), title: String(kicker).slice(0, 200) },
     entities: [{ kind: 'source', name: S.config.source }],
     items: [{ label: 'what it covers', value: covers.join(' ').slice(0, 900) }, ...qs.slice(0, 3).map((q, i) => ({ label: `query ${i + 1}`, value: q.slice(0, 900) }))],
-    givens: Object.fromEntries(Object.entries(store.state.filters).filter(([, v]) => v.length)),
+    givens: Object.fromEntries(Object.entries(st.filters).filter(([, v]) => v.length)),
   }
   // A host caps what it takes, so the context stays under 7,800 characters: the queries go first, from the last, then
   // each filter's values are cut to 20, then the filters go, and last the text of what it covers is cut.
@@ -542,7 +570,7 @@ export function rank({ field, entity, metric: n, top = 10, kicker, headline, ext
   return block({
     compare: true, key: `rank|${fieldName}|${n}|${top}|${order || ''}|${kicker || ''}|${where || ''}|${extra.join(',')}`, kicker: kicker || `${F.metric(n).label} by ${(e?.label || filter?.label || col.replace(/_/g, ' ')).toLowerCase()}`, span, reserve: 30 + 35 * top + 30,
     metrics: [n, ...extra], ignore: filter ? [filter.key] : [],
-    what: what || `The ${top} ${plural} with the most ${lower(F.metric(n).label)} in the period. The pale bar behind each is its figure in the comparison period, so a bar that reaches past its pale one grew.`,
+    what: what || `The ${top} ${plural} with the most ${lower(F.metric(n).label)}${S.dated() ? ' in the period. The pale bar behind each is its figure in the comparison period, so a bar that reaches past its pale one grew.' : '.'}`,
     queries: (s) => [S.breakdownQuery(fieldName, [n], s, { top, order, extra, where }), S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where }), S.breakdownCompareQuery(fieldName, [n], s, { where })].filter(Boolean),
     of: ([rows, [c]]) => (c?.n > rows.length ? ` · top ${rows.length} of ${c.n.toLocaleString()}` : ''),
     draw: ([rows, , cmp], body) => rankList(body, S.withCompare(rows, cmp, fieldName), { col, n, field: fieldName, entity, name, extra }),
@@ -587,9 +615,10 @@ export function share({ field, entity, metric: n, top = 6, kicker, headline, spa
   return block({
     compare: true, key: `share|${fieldName}|${n}|${top}|${where || ''}`, kicker: kicker || `${F.metric(n).label} by ${(e?.label || filter?.label || col).toLowerCase()}`, span, reserve: 60 + 35 * top,
     metrics: [n], ignore: filter ? [filter.key] : [],
-    what: `How ${lower(F.metric(n).label)} splits across ${(e?.label || filter?.label || col).toLowerCase()}, as shares of the whole, with each part's change on the comparison period. Parts past the first ${top} are grouped as Other.`,
-    // The parts query sits before the optional comparison, so each result keeps its place when there is none.
-    queries: (s) => [S.breakdownQuery(fieldName, [n], s, { top: 50, where }), S.kpiQuery([n], s, { ignore: filter ? [filter.key] : [], where }), S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where }), S.breakdownCompareQuery(fieldName, [n], s, { where })].filter(Boolean),
+    what: what || `How ${lower(F.metric(n).label)} splits across ${(e?.label || filter?.label || col).toLowerCase()}, as shares of the whole${S.dated() ? ", with each part's change on the comparison period" : ''}. Parts past the first ${top} are grouped as Other.`,
+    // The parts query sits before the optional comparison, so each result keeps its place when there is none. The
+    // whole counts only records with a value, as the parts do: a record with none is in no part, so it is no share.
+    queries: (s) => [S.breakdownQuery(fieldName, [n], s, { top: 50, where }), S.kpiQuery([n], s, { ignore: filter ? [filter.key] : [], where: [where, `${fieldName} is not null`] }), S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where }), S.breakdownCompareQuery(fieldName, [n], s, { where })].filter(Boolean),
     draw: ([cur, [k], [c], cmp], body) => {
       const rows = S.withCompare(cur, cmp, fieldName)
       const total = k[`${n}__cur`]
@@ -797,6 +826,8 @@ export function dataTable(body, rows, { columns, open, sort = null, pageSize = 2
   const pager = h('div', { class: 'dt__pager' })
   body.append(bar, scroller, pager)
   function paint() {
+    // A sort or page button is drawn again with the table: give the focus to its new self (Previous when Next is gone).
+    const was = (scroller.contains(document.activeElement) || pager.contains(document.activeElement)) ? document.activeElement : null
     let list = rows
     if (term) list = list.filter((r) => cols.some((c) => !isNum(c) && text(c, r).toLowerCase().includes(term)))
     if (order) {
@@ -810,7 +841,7 @@ export function dataTable(body, rows, { columns, open, sort = null, pageSize = 2
     const th = (c) => {
       const on = order?.key === c.key
       return h('th', { class: isNum(c) ? 'num' : null, 'aria-sort': on ? (order.desc ? 'descending' : 'ascending') : 'none' },
-        h('button', { type: 'button', onclick: () => ((order = { key: c.key, desc: on ? !order.desc : isNum(c) }), paint()) }, c.label || (c.metric ? F.metric(c.metric).label : c.key.replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase())), h('span', { class: 'dt__sort', 'aria-hidden': 'true', text: on ? (order.desc ? '↓' : '↑') : '' })))
+        h('button', { type: 'button', 'data-focus': `sort:${c.key}`, onclick: () => ((order = { key: c.key, desc: on ? !order.desc : isNum(c) }), paint()) }, c.label || (c.metric ? F.metric(c.metric).label : c.key.replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase())), h('span', { class: 'dt__sort', 'aria-hidden': 'true', text: on ? (order.desc ? '↓' : '↑') : '' })))
     }
     const td = (c, r) => {
       const text = fmtCell(c, r[c.key])
@@ -826,7 +857,11 @@ export function dataTable(body, rows, { columns, open, sort = null, pageSize = 2
       }
       return tr
     }))))
-    pager.replaceChildren(...(pages > 1 ? [h('button', { type: 'button', class: 'ghost ghost--small', text: 'Previous', disabled: page === 0, onclick: () => (page--, paint()) }), h('span', { text: `Page ${page + 1} of ${pages}` }), h('button', { type: 'button', class: 'ghost ghost--small', text: 'Next', disabled: page >= pages - 1, onclick: () => (page++, paint()) })] : []))
+    pager.replaceChildren(...(pages > 1 ? [h('button', { type: 'button', class: 'ghost ghost--small', 'data-focus': 'previous', text: 'Previous', disabled: page === 0, onclick: () => (page--, paint()) }), h('span', { text: `Page ${page + 1} of ${pages}` }), h('button', { type: 'button', class: 'ghost ghost--small', 'data-focus': 'next', text: 'Next', disabled: page >= pages - 1, onclick: () => (page++, paint()) })] : []))
+    if (was && !was.isConnected) {
+      const other = { next: 'previous', previous: 'next' }[was.dataset.focus]
+      ;(sameControl(body, was) || (other && pager.querySelector(`[data-focus="${other}"]:not(:disabled)`)))?.focus({ preventScroll: true })
+    }
   }
   paint()
 }

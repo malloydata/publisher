@@ -99,6 +99,10 @@ It took two candidates (`reports/5-*` to `9-*`):
 | the dashboard's ten tiles, added up | 1.48 s | 1.50 s |
 | all 32 queries, added up | 47.2 s | 32.6 s |
 
+The history app's Overview shows this run, the newest: the slowest 5% from 2.02 s to 0.82 s, and
+the typical query about the same (25 ms to 26 ms), each weighted by how often the query runs. The
+first run's numbers, above, are on that run's page in the app.
+
 `calendar-2023-by-date` stays at about 2 s even by name: it groups by nothing, so it returns one
 row, and Publisher never serves such a query from a stored table (an empty result would come back
 as one row). The packages here are still the first run's; the second run's edit is in the history

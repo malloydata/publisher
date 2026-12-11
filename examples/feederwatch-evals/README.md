@@ -22,8 +22,12 @@ The two runs, as the app's Overview reports them:
     three field descriptions;
   - run `261210152943_6f55a8`: a person repaired two answer keys and named three gaps in the
     model, and one edit took answers right from 83–84 to 86–87 of 88.
-- **Latency**, run `261210054255_5b8717`: the typical query went from 0.71 s to 0.03 s, and the
-  slowest 5% from 11.5 s to 2.02 s. The dashboard's ten tiles went from 27.1 s to 1.51 s.
+- **Latency**, two improve steps:
+  - run `261210054255_5b8717`: the typical query went from 0.71 s to 0.03 s, and the slowest 5%
+    from 11.5 s to 2.02 s. The dashboard's ten tiles went from 27.1 s to 1.51 s;
+  - run `261210155008_1f735c`: six slow ad hoc queries were stored as named queries. The slowest
+    5% went from 2.02 s to 0.82 s, and the typical query stayed about the same (25 ms to 26 ms).
+    The Overview's before-and-after charts show this run, the newest.
 
 Earlier runs, including an older latency run on `examples/feederwatch`, are in git history.
 
@@ -55,7 +59,8 @@ after `#`.
 
 | What | Page |
 |---|---|
-| Both before-and-afters | `#/` |
+| How it works (opens first) | `#/` |
+| Both before-and-afters | `#/overview` |
 | Quality over time, both improve steps | `#/quality` |
 | The first quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
 | Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
