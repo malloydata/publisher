@@ -602,7 +602,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V),
         ("target_index", "integer", V), ("entity_id", "varchar", V), ("entity_kind", "varchar", V),
         ("source", "varchar", V), ("source_rank", "integer", V), ("entity_rank_in_target", "integer", V),
-        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V)]),
+        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V),
+        # Whether it was returned for a target: false for target 0, the
+        # entities that matched none. Null on a row written before it was.
+        ("matched", "boolean", V)]),
     # One row per need the key names (a group of alternatives is one):
     # delivered or not, and why not.
     "retrieval_need": (("run_id", "qid", "attempt", "need"), [
@@ -723,7 +726,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("round", "integer", V), ("qid", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
-        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V)]),
+        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V),
+        # The title of the earlier candidate `flip` names, as it was stored
+        # (candidate.title); empty when there is no flip or no stored title.
+        ("flip_title", "varchar", V)]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -5605,6 +5611,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
     sc = r.get("score") or {}
     explain = explain if explain is not None else (r.get("explain") or {})
     flips = flips or {}
+    titles = {c.get("candidate_id"): c.get("title") for c in stored_rows(a, "candidate")} if flips else {}
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
@@ -5624,7 +5631,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
         "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
         "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts"),
         "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-        "flip": flip_cid(flips.get(q["qid"]))}
+        "flip": flip_cid(flips.get(q["qid"])), "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None}
         for q in r.get("questions") or [] if q.get("qid")])
 
 

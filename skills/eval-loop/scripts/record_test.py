@@ -6041,6 +6041,24 @@ class SetIntegrityTest(Base):
         (c,) = map(json.loads, (self.set / "cases.jsonl").read_text().splitlines())
         self.assertEqual((c["caseRevision"], c["caseSha"]), (2, case["content_sha"]))
 
+    def test_a_flip_row_carries_the_earlier_candidates_title(self):
+        self.baseline()
+        for title in ("Send species totals to the species code", "Add a woodpecker field"):
+            self.R("candidate", "--targets", "q1" if title[0] == "S" else "q2", "--title", title)
+            self.R("measure"), self.R("measure"), self.R("check")
+            if title[0] == "S":
+                self.R("decide")   # kept: q1 gained
+        self.fake.accept_questions = [
+            {"qid": "q2", "split": "dev", "role": "target", "moved": "gained", "baseFailures": 2,
+             "baseAttempts": 2, "candidateFailures": 0, "candidateAttempts": 2},
+            {"qid": "q1", "split": "dev", "role": "other", "moved": "same", "baseFailures": 2,
+             "baseAttempts": 2, "candidateFailures": 2, "candidateAttempts": 2}]
+        self.R("decide", "--explain", "c1 answered q1 by a doc this edit replaced; restored in the same edit.")
+        wf = self.state()["workflow"]
+        got = {q["qid"]: (q["flip"], q["flip_title"]) for q in self.rows("opt_decision_question__")
+               if q["candidate_id"] == f"{wf}_c2"}
+        self.assertEqual(got, {"q1": (f"{wf}_c1", "Send species totals to the species code"), "q2": ("", "")})
+
 
 if __name__ == "__main__":
     unittest.main()
