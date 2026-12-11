@@ -125,16 +125,19 @@ entry point.
 *Proposed (by the ingest design's authors; see [ingest
 §11](ingest.md#11-open-questions-and-proposals)):* a Publisher server the host starts for one build
 with a new setting, `role` (`serve` | `runner` | `admin`, default `serve`; env `PUBLISHER_ROLE`),
-which replaces `servingApiEnabled`. The host drives it over today's API: it publishes the version
-from a location the host names and starts the run with `buildInstructions` in the run request body.
-With `role: runner`, an explicit allowlist keeps open every route a host drives a build through: the
-environment push, the package publish and read, the build plan a host reads before it builds, the
-run's start, read and cancel, a manifest bind, and the health, status and metrics reads. Every other
-route answers 403 `ROLE_NOT_SERVING`. This is closest to (b), except that the host ends the process
-rather than the process exiting when the run settles, which keeps Decision 2 on today's API. It
-departs from §1 in three places: the runner binds the main API listener (behind the role guard, with
-no MCP and no Console), it does not exit when its run settles, and it binds a manifest if the host
-sends one, while still serving no query. The role is a Publisher change.
+which replaces `servingApiEnabled`: a config that sets `servingApiEnabled: false` refuses startup,
+naming `role`, and `true` warns and is ignored. A runner also runs with `adminApiEnabled: false`,
+since the admin API's catalog credential reaches every catalog. The host drives it over today's API:
+it publishes the version from a location the host names and starts the run with `buildInstructions`
+in the run request body. With `role: runner`, an explicit allowlist keeps open every route a host
+drives a build through: the environment push, the package publish and read, the build plan a host
+reads before it builds, the run's start, read and cancel, a manifest bind, and the health, status
+and metrics reads. Every other route answers 403 `ROLE_NOT_SERVING`. This is closest to (b), except
+that the host ends the process rather than the process exiting when the run settles, which keeps
+Decision 2 on today's API. It departs from §1 in four places: it gets its version and instructions
+over the API rather than at start, the runner binds the main API listener (behind the role guard,
+with no MCP and no Console), it does not exit when its run settles, and it binds a manifest if the
+host sends one, while still serving no query. The role is a Publisher change.
 
 **Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
 location the host names on the instructions, and the process exit code; (b) to the host by a
