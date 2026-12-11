@@ -1421,6 +1421,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    private readonly sessionOptions: PostgresSessionOptions;
    private brokered?: BrokeredPgPool;
    private brokeredOpening?: Promise<BrokeredPgPool>;
+   private drained = false;
 
    constructor(
       options: PostgresConnectionOptions & {
@@ -1447,6 +1448,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
 
    /** This connection's member of its database's pool in the broker. */
    private async brokeredPool(): Promise<BrokeredPgPool> {
+      if (this.drained) {
+         throw new Error(
+            `Connection '${this.name}' was closed: its configuration was replaced or removed`,
+         );
+      }
       if (this.brokered) return this.brokered;
       this.brokeredOpening ??= (async () => {
          const clientConfig = this.buildClientConfig(await this.readConfig());
@@ -1537,7 +1543,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back (an SSH tunnel then closes behind none). */
    async drain(): Promise<void> {
-      const pool = this.brokered;
+      // Closed for good: a caller still holding this wrapper (a retired
+      // generation's) is refused rather than opening a new member with the
+      // retired configuration, which nothing would close.
+      this.drained = true;
+      const pool = this.brokered ?? (await this.brokeredOpening);
       this.brokered = undefined;
       this.brokeredOpening = undefined;
       await pool?.end();

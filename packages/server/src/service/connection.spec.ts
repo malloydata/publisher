@@ -5457,3 +5457,26 @@ describe("a connection test", () => {
       }
    });
 });
+
+describe("a closed Postgres connection", () => {
+   it("refuses a later statement rather than opening a member with its retired configuration", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_closed",
+         host: "127.0.0.1",
+         port: 1,
+         databaseName: "d",
+         username: "u",
+      });
+      await connection.getPool();
+      await connection.close();
+      const members = () =>
+         sessionBroker()
+            .status()
+            .filter((d) => d.connections.includes("pg_closed")).length;
+      expect(members()).toBe(0);
+      await expect(connection.getPool()).rejects.toThrow(
+         "Connection 'pg_closed' was closed",
+      );
+      expect(members()).toBe(0);
+   });
+});
