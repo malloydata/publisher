@@ -36,6 +36,11 @@ import type {
    FederationDeps,
    NamedConnection,
 } from "./types";
+import {
+   type AttachReservation,
+   holdAttachReservation,
+   reservePostgresAttach,
+} from "../sessions/duckdb_attach";
 
 export const POSTGRES: ConnectionDialect = Object.freeze({
    type: "postgres",
@@ -101,13 +106,28 @@ async function attachPostgres(
       applyConnectionOptions: true,
    });
 
-   const { path: attachPath, secret } = await createPgAttachSecret(
-      connection,
-      attachedDb.name,
-      attachString,
-   );
-   const attachCommand = `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(attachedDb.name, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`;
-   await connection.runSQL(attachCommand);
+   // A long-lived attach: one session of the database's query lane, held
+   // until the attach is detached or its connection closes.
+   const reservation = await reservePostgresAttach({
+      connectionName: attachedDb.name,
+      target: config,
+      kind: "long-lived",
+   });
+   try {
+      const { path: attachPath, secret } = await createPgAttachSecret(
+         connection,
+         attachedDb.name,
+         attachString,
+         undefined,
+         reservation.sessions,
+      );
+      const attachCommand = `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(attachedDb.name, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`;
+      await connection.runSQL(attachCommand);
+   } catch (err) {
+      reservation.release();
+      throw err;
+   }
+   holdAttachReservation(connection, attachedDb.name, reservation);
    logger.info(`Successfully attached PostgreSQL database: ${attachedDb.name}`);
 }
 
@@ -187,7 +207,15 @@ async function federatePostgres(
    // before the handle is returned closes it here; otherwise the listener is
    // stranded for the life of the process.
    let endpoint: ProxyEndpoint | undefined;
+   let reservation: AttachReservation | undefined;
    try {
+      // The sessions the attach opens count against the database's cap,
+      // from the build lane, for as long as the build holds it.
+      reservation = await reservePostgresAttach({
+         connectionName: config.name,
+         target: pg,
+         kind: "build",
+      });
       let attachString: string;
       if (config.proxy) {
          if (!pg.host || !pg.port) {
@@ -221,11 +249,13 @@ async function federatePostgres(
          alias,
          attachString,
          `Connection '${config.name}'`,
+         reservation.sessions,
       );
       await connection.runSQL(
          `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
       );
    } catch (e) {
+      reservation?.release();
       // The federation error propagates; a tunnel that fails to close outlives
       // the build, so it is logged rather than lost.
       await endpoint
@@ -241,7 +271,10 @@ async function federatePostgres(
       handle: alias,
       sourceType: "postgres",
       privateAlias: alias,
-      ...(endpoint ? { close: () => endpoint!.close() } : {}),
+      close: async () => {
+         reservation!.release();
+         await endpoint?.close();
+      },
    };
 }
 

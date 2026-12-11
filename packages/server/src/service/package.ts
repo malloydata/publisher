@@ -344,6 +344,7 @@ import {
    type LoadGatedPackage,
 } from "./package_load_gates";
 import { plansProxiesAsHost } from "./simulation";
+import { sessionCapFindingsOf } from "./sessions/cap_findings";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -2995,6 +2996,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
+         // A long-lived DuckDB attach on a database too small for one.
+         ...sessionCapFindingsOf(this.malloyConfig).map(
+            (f): ApiPackageWarning => ({
+               code: f.code,
+               subject: f.connection,
+               message: f.message,
+               severity: "warn",
+            }),
+         ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
