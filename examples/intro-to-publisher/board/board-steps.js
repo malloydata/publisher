@@ -50,7 +50,7 @@ export const TOUR = {
     { id: 'setup', title: 'Set up', goal: 'Your own package, served by Publisher on your laptop.', lab: 1 },
     { id: 'model', title: 'Model the data', goal: 'From raw bird counts to a model: dimensions, measures, joins and views.', lab: 1 },
     { id: 'report', title: 'Build a report', goal: 'A dashboard on the model, which you can edit and save.', lab: 1 },
-    { id: 'ask', title: 'Ask it things', goal: 'Answers in plain words, and the log of how the agent found them.', lab: 1 },
+    { id: 'ask', title: 'Ask questions', goal: 'Answers in plain words, and the log of how the agent found them.', lab: 1 },
     { id: 'app', title: 'Build a data app', goal: 'A web page of your own on the same views.', lab: 1 },
     { id: 'who-sees-what', title: 'Decide who sees what', goal: 'Each person sees only what they should.', lab: 1 },
     { id: 'optimization', title: 'Walk through a real optimization', goal: 'How an agent made answers more often right and queries faster.', lab: 2 },
