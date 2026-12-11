@@ -271,6 +271,14 @@ function abortError(signal: AbortSignal): Error {
    return error;
 }
 
+/** A login, reset or lane setting the database did not answer in time. */
+export class SessionRoundTripTimeout extends Error {
+   constructor(what: string, ms: number) {
+      super(`The database did not answer ${what} within ${ms / 1000} s`);
+      this.name = "SessionRoundTripTimeout";
+   }
+}
+
 /** A statement of a connection that closed while it waited. */
 function closedError(member: { connectionName: string }): Error {
    return new Error(`Connection '${member.connectionName}' is closed`);
@@ -278,6 +286,10 @@ function closedError(member: { connectionName: string }): Error {
 
 /** The broker's fixed timings, not settings; a spec shortens them. */
 export interface BrokerTimings {
+   /** The most a login (connect, authenticate, setup) may take. */
+   loginMs: number;
+   /** The most a session's reset or its lane settings may take. */
+   roundTripMs: number;
    /**
     * How long the breaker holds a lowered cap before it lets one more
     * session try: the cool-down of docs/database-sessions.md §5.
@@ -286,6 +298,9 @@ export interface BrokerTimings {
 }
 
 const DEFAULT_TIMINGS: BrokerTimings = {
+   // Past the driver's own connect timeout (30 s), for the setup after it.
+   loginMs: 35_000,
+   roundTripMs: 10_000,
    breakerCooldownMs: 5_000,
 };
 
@@ -824,7 +839,13 @@ export class SessionBroker {
       this.totalOpening++;
       let session: S;
       try {
-         session = await group.driver.open();
+         session = await this.bounded(
+            group.driver.open(),
+            this.timings.loginMs,
+            "a login",
+            // A login that answers after its deadline is closed at once.
+            (late) => group.driver.close(late),
+         );
       } catch (err) {
          db.opening--;
          this.totalOpening--;
@@ -853,13 +874,15 @@ export class SessionBroker {
       entry.idleTimer = undefined;
       if (entry.group.reuse) {
          try {
-            await entry.group.driver.lend(
-               entry.session,
-               waiter.lane,
-               waiter.path,
+            await this.bounded(
+               entry.group.driver.lend(entry.session, waiter.lane, waiter.path),
+               this.timings.roundTripMs,
+               "a session's lane settings",
             );
          } catch (err) {
-            const broke = entry.group.driver.broken(entry.session);
+            const broke =
+               err instanceof SessionRoundTripTimeout ||
+               entry.group.driver.broken(entry.session);
             if (broke) {
                // Its connection went under it: the waiter asks again.
                this.requeue(waiter, err);
@@ -967,6 +990,9 @@ export class SessionBroker {
          this.closeEntry(db, entry, "error");
       } else if (!group.reuse) {
          this.closeEntry(db, entry, "no_reuse");
+      } else if (group.members === 0) {
+         // Its connections are gone: nobody to reset it for.
+         this.closeEntry(db, entry, "drained");
       } else if (this.retires(entry)) {
          // Past its life, or closed as it comes back: never handed on.
          this.closeEntry(
@@ -976,7 +1002,11 @@ export class SessionBroker {
          );
       } else {
          group.resetting.push(entry);
-         driver.reset(entry.session).then(
+         this.bounded(
+            driver.reset(entry.session),
+            this.timings.roundTripMs,
+            "a session's reset",
+         ).then(
             () => this.resetDone(db, entry, true),
             () => this.resetDone(db, entry, false),
          );
@@ -984,6 +1014,35 @@ export class SessionBroker {
          return;
       }
       this.pumpAll();
+   }
+
+   /**
+    * `work`, or a {@link SessionRoundTripTimeout} after `ms`: a round trip
+    * the database never answers (a silent failover) gives its slot back
+    * rather than holding it. What `work` answers after the deadline goes to
+    * `late`.
+    */
+   private bounded<T>(
+      work: Promise<T>,
+      ms: number,
+      what: string,
+      late?: (value: T) => void,
+   ): Promise<T> {
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+         work.then((value) => {
+            if (timedOut) late?.(value);
+            return value;
+         }),
+         new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+               timedOut = true;
+               reject(new SessionRoundTripTimeout(what, ms));
+            }, ms);
+            (timer as { unref?: () => void }).unref?.();
+         }),
+      ]).finally(() => clearTimeout(timer));
    }
 
    /** A reset ended: the session goes to the waiter that claimed it, or is kept. */

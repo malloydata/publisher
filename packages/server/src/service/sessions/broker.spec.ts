@@ -7,6 +7,7 @@ import {
    type BrokerLimits,
    NestedSessionLeaseError,
    SessionBroker,
+   SessionRoundTripTimeout,
    type SessionDriver,
 } from "./broker";
 import { laneAdmits, laneLimits } from "./lanes";
@@ -623,5 +624,83 @@ describe("SessionBroker", () => {
       });
       for (const l of held) l.release();
       await m.close();
+   });
+
+   describe("a round trip the database never answers", () => {
+      const quick = { loginMs: 30, roundTripMs: 30 };
+      const never = () => new Promise<never>(() => undefined);
+
+      it("gives a hung login's slot back, and closes the session if it answers late", async () => {
+         const f = fakeDriver();
+         let late: (s: FakeSession) => void = () => undefined;
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            open: () => new Promise((resolve) => (late = resolve)),
+         };
+         const broker = new SessionBroker(
+            limits({ perDatabase: 1 }),
+            "throw",
+            undefined,
+            quick,
+         );
+         const m = member(broker, driver);
+         const err = await m.acquire("query", "q").catch((e) => e);
+         expect(err).toBeInstanceOf(SessionRoundTripTimeout);
+         expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
+         const answered: FakeSession = {
+            id: 99,
+            broken: false,
+            closed: false,
+            lanes: [],
+            resets: 0,
+         };
+         late(answered);
+         await tick();
+         expect(answered.closed).toBe(true);
+         await m.close();
+      });
+
+      it("destroys a session whose reset hangs, freeing its slot", async () => {
+         const f = fakeDriver();
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            reset: never,
+         };
+         const broker = new SessionBroker(
+            limits({ perDatabase: 1 }),
+            "throw",
+            undefined,
+            quick,
+         );
+         const m = member(broker, driver);
+         const first = await m.acquire("query", "q");
+         first.release();
+         await new Promise((r) => setTimeout(r, 60));
+         expect(first.session.closed).toBe(true);
+         expect(broker.status()[0]).toMatchObject({ open: 0 });
+         await m.close();
+      });
+
+      it("destroys a session whose lane settings hang, and serves the caller another", async () => {
+         const f = fakeDriver();
+         let hang = true;
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            lend: (s, lane, path) =>
+               hang ? ((hang = false), never()) : f.driver.lend(s, lane, path),
+         };
+         const broker = new SessionBroker(
+            limits({ perDatabase: 1, waitMs: 1_000 }),
+            "throw",
+            undefined,
+            quick,
+         );
+         const m = member(broker, driver);
+         const lease = await m.acquire("query", "q");
+         expect(f.opened[0].closed).toBe(true);
+         expect(lease.session.id).toBe(f.opened[1].id);
+         lease.release();
+         await m.close();
+      });
    });
 });
