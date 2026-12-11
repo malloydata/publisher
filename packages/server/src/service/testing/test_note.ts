@@ -434,7 +434,6 @@ export function readTestNote(
                      invalid(
                         `case \`${id}\` sets \`${group}.${key}=\`, which is not a key \`#(test)\` reads${near ? ` (did you mean \`${group}.${near}=\`?)` : ""}`,
                         `write one of ${[...allowed]
-                           // malloy-text: key names shown in a finding's message, never compiled
                            .map((k) => `\`${group}.${k}\``)
                            .join(", ")}`,
                      );

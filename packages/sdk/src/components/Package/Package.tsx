@@ -482,7 +482,12 @@ export default function Package({
 
          <PackageProblems warnings={pkgQuery.data?.data?.warnings} />
 
-         <PackageTests resourceUri={resourceUri} />
+         <PackageTests
+            resourceUri={resourceUri}
+            hasTestWarnings={(pkgQuery.data?.data?.warnings ?? []).some((w) =>
+               (w.code ?? "").startsWith("test-"),
+            )}
+         />
 
          {versionListing.isError && (
             <Box sx={{ mb: 4 }}>

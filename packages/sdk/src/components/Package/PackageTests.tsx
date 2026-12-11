@@ -25,13 +25,21 @@ import { MONO_FONT_FAMILY } from "../styles";
  * opening to what failed, what it means, where it is written and what it
  * affects. Shown only once a run has recorded results, and read again each
  * minute while the page is open, so a run that finishes meanwhile shows. The
- * package's test warnings are left to this section (PackageProblems), so a
- * results read that fails says so here instead of showing nothing.
+ * package's test warnings are left to this section (PackageProblems), so when
+ * it has some and the results read fails, this says so instead of showing
+ * nothing.
  */
 
 /** How often an open package page reads its tests' results again. */
 const RESULTS_REFRESH_MS = 60_000;
-export function PackageTests({ resourceUri }: { resourceUri: string }) {
+export function PackageTests({
+   resourceUri,
+   hasTestWarnings = false,
+}: {
+   resourceUri: string;
+   /** The package carries test warnings, which PackageProblems leaves to this section. */
+   hasTestWarnings?: boolean;
+}) {
    const { apiClients } = useServer();
    const { environmentName, packageName, versionId } =
       parseResourceUri(resourceUri);
@@ -53,7 +61,9 @@ export function PackageTests({ resourceUri }: { resourceUri: string }) {
 
    const results = resultsQuery.data?.data?.results ?? [];
    if (results.length === 0) {
-      if (!resultsQuery.isError) return null;
+      // A failed read hides something only when the package has test
+      // warnings: then say so, rather than drop them silently.
+      if (!resultsQuery.isError || !hasTestWarnings) return null;
       return (
          <PackageSection title="Tests">
             <Alert
