@@ -27,6 +27,7 @@ import {
    filterInnerType,
    isFilterType,
 } from "../given/filterValue";
+import { givenToParam, listElementType } from "../given/paramCodec";
 import type { DrillClause } from "./drillClauses";
 import { routeGroup } from "../../utils/annotationRoute";
 import type { RowsDimension, RowsTarget } from "./rowsTarget";
@@ -346,6 +347,18 @@ export function encodeDrillValue(
    rawValue: unknown,
    targetType: string | undefined,
 ): string | number | boolean | Date | undefined {
+   // A list-typed target holds one string in the escaped list form, which the
+   // request splits (`paramCodec`, the list rule). So the clicked value is
+   // encoded as its element type would take it, then written as a list of one:
+   // passed through raw, a clicked `Ben & Jerry, Inc` would be sent as two.
+   const element = listElementType(targetType);
+   if (element !== undefined) {
+      const one = encodeDrillValue(rawValue, element);
+      const text = one === undefined ? undefined : givenToParam(one, element);
+      if (text === undefined) return undefined;
+      const encoded = encodeFilterList([text]);
+      return encoded === "" ? undefined : encoded;
+   }
    if (targetType !== undefined && !isFilterType(targetType)) {
       // Returned in the given's OWN type, not stringified. `givensToRequest`
       // converts only `Date`, so a string sent for a `number` or `boolean` given

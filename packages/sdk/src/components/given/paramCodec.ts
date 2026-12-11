@@ -16,7 +16,68 @@
  */
 
 import type { GivenValue, HostGivenValue } from "../../hooks/givenValue";
-import { isFilterType } from "./filterValue";
+import { decodeFilterList, isFilterType } from "./filterValue";
+
+/**
+ * A list-typed given (`string[]`, `number[]`, `boolean[]`, `date[]`,
+ * `timestamp[]`, `timestamptz[]`, the spellings `malloyGivenToApi` renders) and
+ * the one rule its value follows on both wire forms.
+ *
+ * The rule: a control's value for a list-typed given is ONE string, in the
+ * page and in the address, written in the escaped list form
+ * `encodeFilterList` writes (`US-NY, US-VT`; a comma inside a value is
+ * `\,`). The request carries {@link listGivenToRequest} of that string: the
+ * decoded list, each element read by the element type. One value with no
+ * comma is a list of one, and a string that decodes to no values is unset.
+ *
+ * The address side never splits and the request side is the only place that
+ * does, so the two cannot disagree about a value. That disagreement is why
+ * arrays were taken out of `GivenValue`: the code before joined on `,` with no
+ * escaping, and the address and the request read one value two ways.
+ *
+ * The list form is the string-filter grammar, so typed text it does not read
+ * as a plain list goes as ONE value: unescaped, `_` and `%` are wildcards and
+ * a leading `-` is a negation, so `data_team, analysts` is one value and
+ * `data\_team, analysts` is two. Anything `encodeFilterList` wrote reads back.
+ *
+ * A record or nested list (`record_element[]`, `array[]`) is not covered and
+ * still goes out as text, for the server to refuse by name.
+ */
+const LIST_TYPE = /^(string|number|boolean|date|timestamp|timestamptz)\[\]$/;
+
+/** The element type of a list-typed given (`string[]` gives `string`), else undefined. */
+export function listElementType(type: string | undefined): string | undefined {
+   return LIST_TYPE.exec(type ?? "")?.[1];
+}
+
+/** True for a list-typed given; see {@link listElementType}. */
+export function isListType(type: string | undefined): boolean {
+   return listElementType(type) !== undefined;
+}
+
+/**
+ * A list-typed given's control value as the list a request carries: the
+ * escaped list form decoded, each element read as `elementType` the way the
+ * address reads a scalar given of that type. Empty when nothing is listed.
+ *
+ * An element that does not read as its type (`abc` for a `number[]`) is sent
+ * as typed, so the server names the given in its refusal rather than the
+ * Console quietly dropping it.
+ */
+export function listGivenToRequest(
+   value: string,
+   elementType: string,
+): (string | number | boolean)[] {
+   const out: (string | number | boolean)[] = [];
+   for (const element of decodeFilterList(value)) {
+      const typed = paramToGiven(elementType, element);
+      if (typed === null) continue;
+      out.push(
+         typed instanceof Date ? dateToRequest(typed, elementType) : typed,
+      );
+   }
+   return out;
+}
 
 /**
  * A given's value as a query-parameter string, or undefined when there is
@@ -296,7 +357,8 @@ function zoneOffsetMinutes(zone: string | undefined): number | undefined {
  * in step as new types arrive.
  */
 export function isEmptyStringMeaningful(type: string | undefined): boolean {
-   return !EMPTY_MEANS_UNSET.has(type ?? "");
+   // A list-typed given's `""` lists nothing, which the request leaves unset.
+   return !EMPTY_MEANS_UNSET.has(type ?? "") && !isListType(type);
 }
 
 /** Types with no empty value, so `?X=` on one of them means "unset". */
@@ -370,12 +432,11 @@ export function paramToGiven(
          return parseTemporal(text, type === "date") ?? text;
       }
       default:
-         // No `array<…>` case. `malloyGivenToApi` renders a non-filter given
-         // as the bare `type.type`, so `"array<…>"` is a spelling the server
-         // cannot produce, and Malloy emits only scalar parameter types for
-         // givens anyway. The branch that used to be here split on `,` with no
-         // escaping, so it was also the one place a value could be corrupted
-         // on the URL round trip.
+         // A list-typed given (`string[]`) lands here too and stays the one
+         // escaped string it was written as: only the request splits it
+         // (`listGivenToRequest`). The branch that used to be here split an
+         // `array<…>` on `,` with no escaping, so a value containing a comma
+         // came back as the wrong count.
          return raw;
    }
 }
@@ -430,8 +491,10 @@ function dateToRequest(value: Date, type: string | undefined): string {
  *
  * Unlike the URL form this keeps types: a `number` given goes over as a
  * number, because the server type-checks each value against its declaration.
- * Only `Date` needs converting, since JSON has no date, and converting it
- * needs the declared type (see {@link dateToRequest}).
+ * `Date` needs converting, since JSON has no date, and converting it needs the
+ * declared type (see {@link dateToRequest}). A list-typed given goes over as
+ * its decoded list (see {@link listGivenToRequest}), and as unset when that
+ * list is empty.
  *
  * `only` narrows the map to a named subset, which is how a composite tile is
  * run with just the givens it references instead of the whole control row.
@@ -453,17 +516,31 @@ export function givensToRequest(
       // invisible in the address bar: the two disagreed about the same value,
       // which is the drift this pair exists to avoid.
       if (Array.isArray(value)) continue;
+      const type = declaredTypes.get(name);
+      const element = listElementType(type);
+      if (element !== undefined) {
+         // The list rule at the top of this file. A non-string (a drill's
+         // number, a Date) is a list of one, read the way its address
+         // spelling `givenToParam` writes would be read back.
+         const list = listGivenToRequest(
+            typeof value === "string"
+               ? value
+               : (givenToParam(value, element) ?? ""),
+            element,
+         );
+         if (list.length > 0) request[name] = list;
+         continue;
+      }
       request[name] =
-         value instanceof Date
-            ? dateToRequest(value, declaredTypes.get(name))
-            : value;
+         value instanceof Date ? dateToRequest(value, type) : value;
    }
    return request;
 }
 
 /**
  * The host-set givens a request carries, added AFTER {@link givensToRequest}
- * because that drops arrays and a host's list-valued given must reach the server.
+ * because that drops arrays and a host's list-valued given must reach the server
+ * as the host wrote it, not through the escaped-string rule a control follows.
  * A name already in `request` is a control's and keeps its value; `only` narrows
  * to the names a query reads, as it does there.
  */

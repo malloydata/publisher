@@ -5,10 +5,12 @@ import { describe, expect, it } from "bun:test";
 import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 import type { GivenValue } from "../../hooks/givenValue";
+import { encodeFilterList } from "./filterValue";
 import {
    givenToParam,
    givensToParams,
    givensToRequest,
+   listElementType,
    paramToGiven,
    paramsToGivens,
    pickedDayToUtc,
@@ -853,5 +855,117 @@ describe("whitespace, which is not the same as empty", () => {
       expect(paramToGiven("timestamptz", "2024-03-01 12:30 05:30")).toEqual(
          new Date("2024-03-01T07:00:00.000Z"),
       );
+   });
+});
+
+describe("a list-typed given", () => {
+   // The rule in `paramCodec.ts`: the value is ONE escaped string in the page
+   // and in the address, and the request carries the decoded list, each
+   // element read by the element type. A control used to send `"US-NY"` for a
+   // `string[]` given, which the server refuses.
+   const types = new Map([
+      ["STATES", "string[]"],
+      ["COUNTS", "number[]"],
+      ["FLAGS", "boolean[]"],
+      ["DAYS", "date[]"],
+      ["NAME", "string"],
+   ]);
+   const request = (name: string, value: GivenValue) =>
+      givensToRequest(new Map([[name, value]]), types);
+   /** The address round trip `useGivensState` makes, through a real URL. */
+   const throughAddress = (name: string, value: GivenValue) => {
+      const query = new URLSearchParams(
+         givensToParams(new Map([[name, value]]), types),
+      ).toString();
+      return paramsToGivens(
+         Object.fromEntries(new URLSearchParams(query)),
+         types,
+      );
+   };
+
+   it("reads the element type from the declared spelling", () => {
+      expect(listElementType("string[]")).toBe("string");
+      expect(listElementType("number[]")).toBe("number");
+      expect(listElementType("boolean[]")).toBe("boolean");
+      expect(listElementType("timestamptz[]")).toBe("timestamptz");
+      expect(listElementType("string")).toBe(undefined);
+      expect(listElementType("filter<string>")).toBe(undefined);
+      expect(listElementType("record_element[]")).toBe(undefined);
+   });
+
+   it("sends one value with no comma as a list of one", () => {
+      expect(request("STATES", "US-NY")).toEqual({ STATES: ["US-NY"] });
+   });
+
+   it("sends values separated by commas as a list", () => {
+      expect(request("STATES", "US-NY, US-VT")).toEqual({
+         STATES: ["US-NY", "US-VT"],
+      });
+      expect(request("STATES", "US-NY,US-VT")).toEqual({
+         STATES: ["US-NY", "US-VT"],
+      });
+   });
+
+   it("round-trips a value containing a comma through the address and the request", () => {
+      const written = encodeFilterList(["Ben & Jerry, Inc", "Acme"]);
+      expect(written).toBe("Ben\\ &\\ Jerry\\,\\ Inc, Acme");
+      const back = throughAddress("STATES", written);
+      expect(back.get("STATES")).toBe(written);
+      expect(givensToRequest(back, types)).toEqual({
+         STATES: ["Ben & Jerry, Inc", "Acme"],
+      });
+   });
+
+   it("types each element by the element type", () => {
+      expect(request("COUNTS", "1, 2.5, 3")).toEqual({ COUNTS: [1, 2.5, 3] });
+      expect(request("COUNTS", "-3")).toEqual({ COUNTS: [-3] });
+      expect(request("FLAGS", "true, false")).toEqual({ FLAGS: [true, false] });
+      expect(request("DAYS", "2024-01-05, 2024-02-01")).toEqual({
+         DAYS: ["2024-01-05", "2024-02-01"],
+      });
+   });
+
+   it("sends an element that does not read as its type as typed, for the server to name", () => {
+      expect(request("COUNTS", "1, abc")).toEqual({ COUNTS: [1, "abc"] });
+   });
+
+   it("treats a non-string value as a list of one", () => {
+      // A drill or a host can hand a control a bare number.
+      expect(request("COUNTS", 7)).toEqual({ COUNTS: [7] });
+   });
+
+   it("is unset when empty, in the address and in the request", () => {
+      expect(request("STATES", "")).toEqual({});
+      expect(request("STATES", "  ")).toEqual({});
+      expect(paramToGiven("string[]", "")).toBeNull();
+      expect(paramToGiven("number[]", "")).toBeNull();
+   });
+
+   it("keeps the address form the one string the control shows", () => {
+      expect(givenToParam("US-NY, US-VT", "string[]")).toBe("US-NY, US-VT");
+      expect(paramToGiven("string[]", "US-NY, US-VT")).toBe("US-NY, US-VT");
+   });
+
+   it("sends typed text the list form cannot read as one value", () => {
+      // A known limit of reusing the string-filter grammar: unescaped, `_`
+      // and `%` are wildcards and a leading `-` is a negation, so typed text
+      // with one of them and a comma is not a plain list and goes as ONE
+      // value. Escaped, it splits. Pinned so a change to either side shows.
+      expect(request("STATES", "data_team, analysts")).toEqual({
+         STATES: ["data_team, analysts"],
+      });
+      expect(request("STATES", "data\\_team, analysts")).toEqual({
+         STATES: ["data_team", "analysts"],
+      });
+      expect(request("COUNTS", "1, -3")).toEqual({ COUNTS: ["1, -3"] });
+      expect(request("STATES", "data_team")).toEqual({
+         STATES: ["data_team"],
+      });
+   });
+
+   it("leaves a scalar string given with a comma as one string", () => {
+      expect(request("NAME", "Ben & Jerry, Inc")).toEqual({
+         NAME: "Ben & Jerry, Inc",
+      });
    });
 });

@@ -37,7 +37,7 @@ import {
    useState,
 } from "react";
 import { Given } from "../../client";
-import { paramToGiven, pickedDayToUtc } from "./paramCodec";
+import { isListType, paramToGiven, pickedDayToUtc } from "./paramCodec";
 import { readProseNote } from "../../utils/annotationRoute";
 import { GivenValue } from "../../hooks/givenValue";
 import { useSettledDraft } from "../../hooks/useSettledDraft";
@@ -943,11 +943,12 @@ export function GivenInput({
       );
    }
 
-   // No `array<…>` branch on purpose. `malloyGivenToApi` renders a non-filter
-   // given as the bare `type.type`, so the widest thing the server could ever
-   // send is `"array"`; `"array<…>"` is a spelling nothing produces. Malloy's
-   // grammar emits only scalar parameter types for givens today anyway
-   // (`service/given.ts`), so the case is doubly unreachable.
+   // A list-typed given (`string[]`, `number[]`, …) is the text box below too.
+   // Its value is one string in the escaped list form, which the request splits
+   // (`listGivenToRequest`), so the box says how to type several.
+   const listHint = isListType(type)
+      ? "Separate several values with commas."
+      : undefined;
 
    // Default: string, filter<...>, or unknown types — plain text input.
    // An empty field is a deliberate `""` override, NOT a revert: typing the
@@ -967,7 +968,17 @@ export function GivenInput({
                : (defaultDisplay ??
                  (type.startsWith("filter<") ? type : undefined))
          }
-         helperText={helperNode}
+         helperText={
+            listHint ? (
+               <>
+                  {listHint}
+                  {helperNode ? <br /> : null}
+                  {helperNode}
+               </>
+            ) : (
+               helperNode
+            )
+         }
          isOverridden={isOverridden}
          emptyOverrides
          onClear={() => onChange(null)}
