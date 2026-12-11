@@ -8,7 +8,8 @@
 //      their titles, later steps as their number. Each step's goal is its tooltip.
 //   2. Under it, the current step and its goal, what the agent just said (`show.summary`, up to
 //      two lines, or `show.why` without one), and "Your turn": the person's numbered actions
-//      (`show.do`, a list, or one string).
+//      (`show.do`, a list, or one string). While the agent works (`show.working`), a quiet
+//      Working line with the time since it began takes Your turn's place.
 //   3. Two tabs. This step is the Publisher page the agent is showing (`show.url`), in a
 //      same-origin frame under the bar. All steps is every step, its goal and the pages shown in
 //      it (board-pages.js); it is in front once every step is done.
@@ -208,10 +209,53 @@ function renderBrief(progress, show, states) {
   const list = $('summary')
   list.replaceChildren(...lines.map((s) => h('li', {}, marked(s))))
   list.hidden = !lines.length
-  const todo = actions(show?.do)
+  const work = working(show)
+  renderWorking(work)
+  const todo = work ? [] : actions(show?.do)
   $('do').replaceChildren(...todo.map((s) => h('li', {}, marked(s))))
   $('turn').hidden = !todo.length
   return (lines[0] || '').replace(/\*\*|[`*]/g, '')
+}
+
+// ---- while the agent works ----
+
+/** `show.working`, as { label, meanwhile, since }, or null without a label. `since` is a time in
+ *  milliseconds, or null when it is missing or does not parse. */
+function working(show) {
+  const w = show?.working && typeof show.working === 'object' ? show.working : null
+  const label = str(w?.label).trim()
+  if (!label) return null
+  const since = Date.parse(str(w.since))
+  return { label, meanwhile: str(w.meanwhile).trim(), since: Number.isFinite(since) ? since : null }
+}
+
+let workingSince = null
+
+/** m:ss since `since`; an hour or more reads h:mm:ss. A clock a little ahead reads 0:00. */
+function elapsed(since) {
+  const s = Math.max(0, Math.floor((Date.now() - since) / 1000))
+  const mm = Math.floor(s / 60) % 60
+  const ss = String(s % 60).padStart(2, '0')
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`
+}
+
+function tickWorking() {
+  const el = $('working-time')
+  if (workingSince === null) { el.hidden = true; return }
+  el.hidden = false
+  el.textContent = elapsed(workingSince)
+}
+
+/** The Working line in place of Your turn, or nothing when the agent is not working. */
+function renderWorking(work) {
+  $('working').hidden = !work
+  workingSince = work ? work.since : null
+  if (!work) return
+  $('working-label').replaceChildren(...marked(work.label))
+  const meanwhile = $('working-meanwhile')
+  meanwhile.replaceChildren(...marked(work.meanwhile))
+  meanwhile.hidden = !work.meanwhile
+  tickWorking()
 }
 
 // ---- the two tabs ----
@@ -372,6 +416,7 @@ if (framed) {
   readProgress()
   listen()
   setInterval(syncControls, 500)
+  setInterval(tickWorking, 1000)
   setInterval(readProgress, TOUR.progressPollSeconds * 1000)
   pollStatus()
   setInterval(pollStatus, TOUR.statusPollSeconds * 1000)

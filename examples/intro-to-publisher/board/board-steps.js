@@ -30,6 +30,11 @@ export const TOUR = {
   //       "why": "...",                         one line, shown only when there is no summary
   //       "do": ["...", "..."],                 up to 3 numbered actions, each one click or one
   //                                             thing to say; a single string also works
+  //       "working": {                          while the agent builds; replaces Your turn
+  //         "label": "Building the model, about 5 minutes",
+  //         "meanwhile": "...",                 optional, one line
+  //         "since": "2026-12-11T09:30:00Z"     when it began; the bar counts up from it
+  //       },
   //       "rev": 2                              bump to reload the same page after a save
   //     }
   //   }

@@ -93,6 +93,17 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .summary strong, .do strong { font-weight: 600; }
 .do li::marker { color: var(--accent); font-weight: 600; }
 
+/* While the agent works: one quiet line in Your turn's place. */
+.working { flex: 1 1 45%; min-width: 0; max-width: 620px; padding: 4px 10px 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
+.working p { margin: 0; }
+.working-line { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink); min-width: 0; }
+.working-time { color: var(--mute); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.working-meanwhile { color: var(--mute); font-size: 13px; padding-left: 16px; }
+.working code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 0 4px; border-radius: 4px; background: var(--tint); border: 1px solid var(--line); }
+.pulse { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; opacity: .6; } }
+
 /* The compile-error banner: one line, the message behind "Details". */
 .banner { flex: none; margin: 6px 14px 0; padding: 5px 12px; border: 1px solid var(--bad); border-radius: 6px; background: var(--bad-tint); }
 .banner-line { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 13px; }
@@ -132,7 +143,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 }
 @media (max-width: 860px) {
   .brief { flex-direction: column; gap: 6px; }
-  .turn { max-width: none; width: 100%; }
+  .turn, .working { max-width: none; width: 100%; }
   .lab-split .label, .banner-hint { display: none; }
   .banner-line strong { white-space: normal; flex: 1; }
 }
