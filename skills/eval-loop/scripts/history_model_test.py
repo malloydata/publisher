@@ -31,9 +31,11 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
 
 
 def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
+    """Each row as a batch of its own, named so a later call never replaces an earlier one."""
     with contextlib.redirect_stdout(io.StringIO()):
-        for i, row in enumerate(rows):
-            record.write(d, table, f"{table}_{i}", [{"target": "t", **row}])
+        for row in rows:
+            n = len(list(d.glob(f"{record.PREFIX}{table}__*.csv")))
+            record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
 
 
 def three_checks(d: pathlib.Path) -> None:
@@ -205,6 +207,51 @@ class LatencyBase(unittest.TestCase):
         self.assertEqual(out.splitlines(), [f"{wf}_c1,same_run,l-{wf}-1", f"{wf}_c2,same_run,l-{wf}-1"])
         out = run_sql(d, "query_pairs", "select distinct base_kind from {x}")
         self.assertEqual(out, "same_run")
+
+
+class BeforeAndAfter(unittest.TestCase):
+    """The first and latest full measurement of the model people use, for
+    quality and for query time, each saying which model it measured."""
+
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def test_quality_first_and_latest_average_the_tries_and_add_up(self):
+        three_checks(self.d)
+        # A rerun of chosen questions is not a full measurement: never first or latest.
+        write(self.d, "measurement", [{"run_id": "rerun", "workflow_run_id": "t_2612100000", "kind": "quality",
+                                       "role": "baseline", "rerun": 1, "selection": "rerun", "status": "complete",
+                                       "started_at": "2026-12-10T09:00:00+00:00"}])
+        write(self.d, "answer", [{"run_id": "rerun", "qid": "q1", "attempt": 0, "split": "dev", "outcome": "pass"}])
+        out = run_sql(self.d, "quality_history",
+                      "select check_n, in_use, is_first, is_latest, right_avg, right_tries, near_avg + wrong_avg"
+                      " + right_avg, working_right_avg, holdout_right_avg, state_label, open_run_id"
+                      " from {x} order by check_n")
+        self.assertEqual(out.splitlines(), [
+            "1,true,true,false,1.5,\"2, 1\",4.0,1.5,0.0,Before any change,q-t_2612100000-1a",
+            "2,true,false,true,3.5,\"4, 3\",4.0,3.0,0.5,After change 1,q-t_2612100000-2a",
+            "3,false,false,false,1.0,\"1, 1\",4.0,1.0,0.0,Not kept: Quality try 2,q-t_2612100000-3a"])
+        # Each try adds up to its answers.
+        out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + wrong_answers"
+                                               " + no_verdict_answers = answers from {x}")
+        self.assertEqual(out, "true")
+
+    def test_a_rejected_replay_is_never_on_the_models_line(self):
+        """audit N-7: the 242 ms replay of a change that was not kept was a point on the line, and could be
+        "the latest"."""
+        latency_run(self.d)
+        out = run_sql(self.d, "latency_history", "select run_id, in_use, is_first, is_latest, p50_ms, state_label"
+                                                  " from {x} order by started_at")
+        wf = "t_2612100000"
+        self.assertEqual(out.splitlines(), [
+            f"l-{wf}-1,true,true,false,709.0,Before any change",
+            f"l-{wf}-2,false,false,false,242.0,Not kept: Latency try 1",
+            f"l-{wf}-3,true,false,true,26.0,After change 1"])
+        out = run_sql(self.d, "kept_changes", "select change_n, candidate_id, measured_run_id from {x}")
+        self.assertEqual(out, f"1,{wf}_c2,l-{wf}-3")
 
 
 if __name__ == "__main__":
