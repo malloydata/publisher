@@ -140,6 +140,16 @@ function locatedIn(def: unknown, url: string): KeptRange | undefined {
       : undefined;
 }
 
+/** How an ancestor walk reads each hop. */
+export interface AncestorWalkOptions {
+   /**
+    * Read each ancestor's renames (default). A caller that keeps only the
+    * ancestors' `sourceID`s, and rewrites no text, passes `false`: each
+    * rename read scans the whole model.
+    */
+   aliases?: boolean;
+}
+
 /** A {@link KeptAncestor} declared in the file at `url`. */
 interface LocatedAncestor extends KeptAncestor {
    url: string;
@@ -161,6 +171,7 @@ export function keptAncestorChain(
    sourceID: string,
    url: string,
    elsewhere?: DeclarationLookup,
+   options: AncestorWalkOptions = {},
 ): LocatedAncestor[] {
    const out: LocatedAncestor[] = [];
    let node = nodeIn(map, sourceID, elsewhere);
@@ -172,7 +183,10 @@ export function keptAncestorChain(
       const parentURL = declaringURLOf(parent?.def);
       const range = parentURL ? locatedIn(parent?.def, parentURL) : undefined;
       if (!parent || !parentURL || !range) break;
-      const aliases = plainRenamesOf(map, parent.sourceID, childURL);
+      const aliases =
+         options.aliases === false
+            ? []
+            : plainRenamesOf(map, parent.sourceID, childURL);
       out.push({
          sourceID: parent.sourceID,
          url: parentURL,
@@ -217,12 +231,19 @@ export function keptAncestorChainOrDeclared(
    fileText: (url: string) => string | undefined,
    elsewhere?: DeclarationLookup,
    declaringModelOf?: DeclaringModelLookup,
+   options: AncestorWalkOptions = {},
 ): LocatedAncestor[] {
    const out: LocatedAncestor[] = [];
    const seen = new Set([sourceID]);
    let tail = { sourceID, url };
    for (let hops = 0; hops < MAX_HOPS; hops++) {
-      const chain = keptAncestorChain(map, tail.sourceID, tail.url, elsewhere);
+      const chain = keptAncestorChain(
+         map,
+         tail.sourceID,
+         tail.url,
+         elsewhere,
+         options,
+      );
       out.push(...chain);
       tail = chain.at(-1) ?? tail;
       const node = nodeIn(map, tail.sourceID, elsewhere);

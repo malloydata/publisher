@@ -102,6 +102,8 @@ export class RefinementChains {
                this.fileText,
                this.declarationOf,
                this.declaringModelOf,
+               // Only the ancestors' ids are kept: no renames to read.
+               { aliases: false },
             ).map((a) => a.sourceID),
          ];
          // The walk across files reads each hop the model's own chain
