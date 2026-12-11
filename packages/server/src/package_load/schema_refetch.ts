@@ -67,8 +67,37 @@ export class SchemaRefetches<A> {
       const signal = currentSessionScope()?.signal;
       const answers = new Map<string, Promise<A | undefined>>();
       const toRefetch: string[] = [];
-      /** `key` read again for this load alone, replacing a cancelled refetch. */
+      /** Whether `entry` was read for another load, since cancelled. */
+      const cancelledElsewhere = (entry: Refetch<A>) =>
+         entry.signal !== undefined &&
+         entry.signal !== signal &&
+         entry.signal.aborted;
+      /**
+       * `entry`'s answer for this load: if the load it was read for is
+       * cancelled (which cancels its statement), the key is read again,
+       * once for every load that shared it: the first to find it cancelled
+       * reads it, and the others join that read.
+       */
+      const share = (key: string, entry: Refetch<A>): Promise<A | undefined> =>
+         entry.answer.then(
+            (answer) => (cancelledElsewhere(entry) ? readAgain(key) : answer),
+            (error: unknown) => {
+               if (cancelledElsewhere(entry)) return readAgain(key);
+               throw error;
+            },
+         );
+      /** `key` read again for this load, or a read again another load began. */
       const readAgain = (key: string): Promise<A | undefined> => {
+         const current = recent.get(key);
+         if (
+            current &&
+            current.startedAt >= requestedAt &&
+            !cancelledElsewhere(current) &&
+            current.signal !== undefined &&
+            !current.signal.aborted
+         ) {
+            return share(key, current);
+         }
          dropCachedSchema(conn, key);
          const answer = refetch([key]).then((byKey) => byKey.get(key));
          answer.catch(() => undefined);
@@ -77,21 +106,12 @@ export class SchemaRefetches<A> {
       };
       for (const key of new Set(keys)) {
          const earlier = recent.get(key);
-         const cancelled = () =>
-            earlier?.signal !== undefined &&
-            earlier.signal !== signal &&
-            earlier.signal.aborted;
-         if (earlier && earlier.startedAt >= requestedAt && !cancelled()) {
-            answers.set(
-               key,
-               earlier.answer.then(
-                  (answer) => (cancelled() ? readAgain(key) : answer),
-                  (error: unknown) => {
-                     if (cancelled()) return readAgain(key);
-                     throw error;
-                  },
-               ),
-            );
+         if (
+            earlier &&
+            earlier.startedAt >= requestedAt &&
+            !cancelledElsewhere(earlier)
+         ) {
+            answers.set(key, share(key, earlier));
          } else {
             toRefetch.push(key);
             dropCachedSchema(conn, key);

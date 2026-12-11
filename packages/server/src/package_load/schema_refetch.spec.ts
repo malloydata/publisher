@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { withSessionScope } from "../service/sessions/scope";
 import { SchemaRefetches } from "./schema_refetch";
 
 /** A stand-in for a Malloy connection's protected schema cache. */
@@ -115,5 +116,45 @@ describe("SchemaRefetches", () => {
       // Requested before the old refetch, but it is past the window.
       await refetches.fetch(conn, ["t"], 950, refetch);
       expect(calls).toBe(2);
+   });
+
+   it("reads a key again, once, for the loads that shared a refetch another load's cancel stopped", async () => {
+      const conn = connection();
+      const time = clock();
+      const refetches = new SchemaRefetches<string>(60_000, time.now);
+      const owner = new AbortController();
+      let reads = 0;
+      // The owner's read answers only as a cancelled statement does, once
+      // its load is cancelled; every read after it answers fresh.
+      const read = (signal: AbortSignal | undefined) => async () => {
+         reads += 1;
+         if (reads === 1) {
+            await new Promise((r) =>
+               signal!.addEventListener("abort", () => r(undefined)),
+            );
+            return new Map([["t", "canceling statement due to user request"]]);
+         }
+         return new Map([["t", "fresh"]]);
+      };
+      const fetchUnder = (signal: AbortSignal) =>
+         withSessionScope({ signal }, () =>
+            refetches.fetch(conn, ["t"], 0, read(signal)),
+         );
+      const owning = fetchUnder(owner.signal);
+      // Two loads requested before the owner's refetch began share it.
+      const sharing = [
+         fetchUnder(new AbortController().signal),
+         fetchUnder(new AbortController().signal),
+      ];
+      expect(reads).toBe(1);
+      owner.abort(new Error("client disconnected"));
+      expect((await owning).get("t")).toBe(
+         "canceling statement due to user request",
+      );
+      for (const answers of await Promise.all(sharing)) {
+         expect(answers.get("t")).toBe("fresh");
+      }
+      // One read again, which the second sharer joined.
+      expect(reads).toBe(2);
    });
 });
