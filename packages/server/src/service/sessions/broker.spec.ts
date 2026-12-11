@@ -493,6 +493,65 @@ describe("SessionBroker", () => {
       m.close();
    });
 
+   it("keeps the whole query floor for direct queries while an attach holds a session and catalog reads are busy", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const attach = broker.register<FakeSession>({
+         databaseKey: "db1",
+         groupKey: "duckdb-attach",
+         connectionName: "duck",
+         reuse: false,
+         driver: f.driver,
+         longLivedAttach: true,
+      });
+      const direct = member(broker, f.driver, { name: "pg" });
+      const releaseAttach = await attach.reserve("query", 1, "attach");
+      // The one slot above the floors is the attach's: a second catalog
+      // read past metadata's floor would take a direct query's.
+      const meta = await direct.acquire("metadata", "m");
+      const secondMeta = await direct.acquire("metadata", "m").catch((e) => e);
+      expect(secondMeta).toBeInstanceOf(ConnectionPoolExhaustedError);
+      const queries = await Promise.all(
+         [1, 2, 3].map(() => direct.acquire("query", "q")),
+      );
+      expect(queries).toHaveLength(3);
+      for (const q of queries) q.release();
+      meta.release();
+      releaseAttach();
+      await direct.close();
+      await attach.close();
+   });
+
+   it("leaves the query floor to direct queries when an attach arrives with catalog reads at their ceiling", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const attach = broker.register<FakeSession>({
+         databaseKey: "db1",
+         groupKey: "duckdb-attach",
+         connectionName: "duck",
+         reuse: false,
+         driver: f.driver,
+         longLivedAttach: true,
+      });
+      const direct = member(broker, f.driver, { name: "pg" });
+      const metas = [
+         await direct.acquire("metadata", "m"),
+         await direct.acquire("metadata", "m"),
+      ];
+      // No slot above the floors is free: the attach waits, and fails.
+      const refused = await attach
+         .reserve("query", 1, "attach")
+         .catch((e) => e);
+      expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
+      const queries = await Promise.all(
+         [1, 2, 3].map(() => direct.acquire("query", "q")),
+      );
+      expect(queries).toHaveLength(3);
+      for (const l of [...queries, ...metas]) l.release();
+      await direct.close();
+      await attach.close();
+   });
+
    it("at cap 5 holds one long-lived attach beside direct queries, and refuses a second", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));

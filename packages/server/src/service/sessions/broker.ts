@@ -824,7 +824,16 @@ export class SessionBroker {
          // whatever its lane's ceiling; a real session, so still under the
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
-      } else if (!laneAdmits(lane, k, cap, db.inUse)) {
+      } else if (
+         !laneAdmits(
+            lane,
+            k,
+            cap,
+            db.inUse,
+            db.longLived,
+            waiter.reservation && waiter.member.spec.longLivedAttach === true,
+         )
+      ) {
          if (
             !waiter.reservation &&
             this.loginsHeld(db) &&
