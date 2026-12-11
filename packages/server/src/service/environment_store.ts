@@ -114,6 +114,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { sessionBroker } from "./sessions/instance";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -2606,6 +2607,11 @@ export class EnvironmentStore
       const unrecoverable = this.getUnrecoverable();
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
+      }
+      // Absent, not empty, while no brokered database is held.
+      const databases = sessionBroker().status();
+      if (databases.length > 0) {
+         status.databases = databases;
       }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
