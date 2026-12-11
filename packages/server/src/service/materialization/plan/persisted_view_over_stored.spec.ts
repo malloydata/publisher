@@ -306,6 +306,102 @@ source: s is a__b extend {
    });
 });
 
+describe("a downstream over a join of two stored sources of one build", () => {
+   // `a` and `b` are built by the same SQL, so they share the key Malloy
+   // reads a table by (and, at their default names, their address). The
+   // proof wrote both into one manifest under that key, the second
+   // overwrote the first, and it refused each downstream as
+   // `generated_build_failed`, "a Publisher bug worth reporting". At one
+   // address they are one table, which each downstream reads. Placed apart
+   // by `name=`, a build could read only one of the two tables in both
+   // places: each downstream is refused, naming them.
+   for (const [label, keys, apart] of [
+      ["at one address", { a: "", b: "" }, false],
+      ["placed apart by name=", { a: ` name="sb_a"`, b: ` name="sb_b"` }, true],
+   ] as const) {
+      it(`${apart ? "refuses" : "builds"} a view, a query and a rollup over both tables, ${label}`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${RAW}
+#(materialize)${keys.a}
+source: a is raw -> { select: cat, amt }
+#(materialize)${keys.b}
+source: b is raw -> { select: cat, amt }
+
+source: j is a extend {
+  join_one: b on b.cat = cat
+  #@ persist
+  view: by_cat is { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
+}
+
+#@ persist
+query: q is j -> { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
+
+source: r is a extend {
+  join_one: b on b.cat = cat
+  #(rollup) grain=["cat"]
+  measure: t2 is b.amt.sum()
+}
+
+#(materialize)
+source: jm is a extend { join_one: b on b.cat = cat }
+`,
+         });
+         const name = (id: string) =>
+            c.tables[id]?.source.name ?? id.split("@")[0];
+         const over = (pattern: RegExp) =>
+            (
+               Object.values(c.tables).find((t) =>
+                  pattern.test(t.source.name),
+               ) as
+                  | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+                  | undefined
+            )?.overStoredBase;
+         for (const pattern of [
+            /^j__by_cat__view$/,
+            /^q__query$/,
+            /^r__rollup__/,
+         ]) {
+            expect([
+               String(pattern),
+               (over(pattern)?.upstreamSourceIDs ?? []).map(name).sort(),
+            ]).toEqual([String(pattern), apart ? [] : ["a", "b"]]);
+         }
+         expect(
+            Object.values(c.tables).some((t) => t.source.name === "jm"),
+         ).toBe(true);
+         expect(
+            (c.annotationFindings ?? []).map((f) => ({
+               subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),
+               reason: f.refused?.reason,
+               names: /'a', 'b', built by the same SQL but stored as separate tables/.test(
+                  f.message,
+               ),
+            })),
+         ).toEqual(
+            apart
+               ? [
+                    {
+                       subject: "j -> by_cat",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                    {
+                       subject: "q",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                    {
+                       subject: "r__rollup__cat",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                 ]
+               : [],
+         );
+      });
+   }
+});
+
 describe("a persisted view over two stored sources that share one table", () => {
    // `a` and `b` have one build SQL and no `name=`: one physical table.
    it("is proven over that table once, never refused", async () => {
