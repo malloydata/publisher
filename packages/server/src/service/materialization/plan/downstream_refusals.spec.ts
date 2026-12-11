@@ -170,6 +170,16 @@ source: rolled is a extend {
       );
       expect(kinds).toContain("rollup");
       expect(refused.filter((r) => /^rolled__/.test(r.name))).toEqual([]);
+      // Over `a`'s stored table, not rebuilt from the warehouse definition.
+      const { c } = await packages.plan(files(`#(rollup) grain=["cat"]`));
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
    });
 
    it("refuses a persisted view that reads that table in another time zone, naming the base", async () => {
