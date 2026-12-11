@@ -15,10 +15,10 @@ step by offering the next one. Say "yes" to go on, or say the next line yourself
 
 The tour has two labs.
 
-- **Lab 1, steps 1 to 5: your own model, built live.** The agent builds a data app on the data.
-  Then you see how it was built, ask it questions and decide who sees what. There is no single
-  right model to match. The model follows your choices.
-- **Lab 2, step 6: a walkthrough.** You look at a finished app and model, and at a recording of
+- **Lab 1, steps 1 to 6: your own model, built live.** The agent models the data, builds a
+  report on it, answers your questions, builds a data app, and sets who sees what. There is no
+  single right model to match. The model follows your choices.
+- **Lab 2, step 7: a walkthrough.** You look at a finished app and model, and at a recording of
   how we improved them. An agent answered test questions against the model, and one change made
   more of its answers right. Then Publisher saved the results of slow queries as tables, which
   made the slowest dashboard fast. Nothing reruns live.
@@ -29,19 +29,21 @@ it. It never changes your own work.
 ## Words you will see
 
 - **Publisher:** a server that answers questions about data, for apps and for agents like
-  Claude Code. In this tour it runs on your laptop.
+  Claude Code. In this tour it runs on your laptop, and its pages open in your browser at
+  http://localhost:4000.
 - **Malloy:** the language the agent writes to describe the data. You never write it.
 - **Model:** the Malloy files that describe the data: what each column means and how to compute
   totals from it.
 - **Source:** one table as the model describes it, such as a table with one row per checklist.
-- **Field:** a column of a source. A **measure** is a field computed over many rows, such as a
-  total or a count. A **view** is a saved query on a source.
-- **Package:** a folder Publisher serves: a model, its data and any apps.
+- **Field:** a column of a source. A **dimension** is a field you slice by, such as state. A
+  **measure** is a field computed over many rows, such as a total or a count. A **join** says
+  how two tables connect. A **view** is a saved query on a source.
+- **Package:** a folder Publisher serves: the data, a model that describes it, and any apps.
 - **Environment:** a named group of packages. Yours is `default`.
-- **Console:** Publisher's own web pages, at http://localhost:4000.
+- **Report:** a page of charts on the model, which you can rearrange in Publisher.
 - **Data app:** a web page in your package that shows charts and tables from the model.
-- **Board:** a page in your browser where the agent shows you the Publisher page that matters
-  for each step, with a short summary and what to do now.
+- **Tour bar:** the bar along the top of Publisher in your browser. It says which step you're on
+  and what to do next.
 - **Skill:** a written guide the agent follows for one kind of task. Each step lists the ones it
   uses.
 - **MCP:** how Claude Code connects to Publisher. Through it the agent gets its Malloy tools.
@@ -82,8 +84,11 @@ across the US and Canada. Four words come up all the time:
 
 ## Step 1: "Run the intro to Publisher."
 
-**Goal:** the data is downloaded, you have your own package, and Publisher is running. The
-Console and the board are open in your browser. Nothing ready-made is loaded.
+**Goal:** the data is downloaded, you have your own package, and Publisher is running and open in
+your browser. Nothing ready-made is loaded.
+
+A **package** is a folder Publisher serves: the data, a model that describes it, and any apps.
+The agent creates a starter package for you, named `feederwatch`, with the bird data in it.
 
 The agent does all of this, and shows each command before it runs it:
 
@@ -92,56 +97,56 @@ The agent does all of this, and shows each command before it runs it:
 - Downloads FeederWatch's May 2024 files from Cornell with `examples/feederwatch/scripts/fetch.sh`
   (about a minute). It also downloads the recording Lab 2 shows, with
   `examples/feederwatch-evals/scripts/fetch-recording.sh` (1.5 MB, a few seconds).
-- Creates your package's starting files with Publisher's package generator, in
-  `examples/intro-to-publisher/work/`, which is never committed. Then it copies the data and the
-  board into it:
+- Creates your starter package with Publisher's package generator, in
+  `examples/intro-to-publisher/work/`, which is never committed. Then it copies in the other two
+  data files and the tour bar:
   ```bash
   mkdir -p examples/intro-to-publisher/work && cd examples/intro-to-publisher/work
   npm create @malloy-publisher/malloy-package@latest feederwatch -- --data ../../feederwatch/data/observations.parquet
   cp ../../feederwatch/data/sites.parquet ../../feederwatch/data/species.parquet feederwatch/data/
   mkdir -p feederwatch/public && cp ../board/* feederwatch/public/
   ```
-  It then adds `"modelPage": "viewer"` to `work/publisher.config.json`. With it, the Console
-  shows each source as a page that lists its fields, their descriptions and its access rules.
-  Without it, the Console shows a query builder.
+- Changes two settings before the first start. It adds `"modelPage": "viewer"` to
+  `work/publisher.config.json`, so Publisher shows each source as a page that lists its fields,
+  their descriptions and its access rules. And it turns on Publisher's log of the agent's tool
+  calls, which you open in step 4, by adding `--logs-enabled` to the `start` and `reset` scripts
+  in `work/package.json`, keeping the server version the generator wrote:
+  ```bash
+  node -e 'const f="package.json",p=JSON.parse(require("fs").readFileSync(f));for(const k of["start","reset"])if(!p.scripts[k].includes("--logs-enabled"))p.scripts[k]+=" --logs-enabled";require("fs").writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
+  ```
   The generator also writes files for an agent into `work/` and prints advice about them. Ignore
   it: Claude Code already has the skills and the Malloy connection from the clone's root.
 - Starts Publisher in the background (`npm start` in `work/`, on Node 24). It runs in watch mode:
   each time the agent saves the model, Publisher reads it again, so the change shows within
   seconds. A save with an error is skipped. The agent reads the server's output itself.
-- Opens the board at
+- Opens Publisher in your browser, with the tour bar along the top, at
   http://localhost:4000/environments/default/packages/feederwatch/board.html. Keep it beside
   Claude Code.
 
-**You** do one thing: in Claude Code, run `/mcp`, select `malloy`, and choose **Reconnect**.
-Claude Code tried to connect before Publisher was running, so it has to connect again. Ignore
-"Authenticate", which the panel lists first.
+**You** do one thing:
+
+1. In Claude Code, run `/mcp`.
+2. Select `malloy`.
+3. Choose **Reconnect**. Ignore "Authenticate", which the panel lists first.
+
+Claude Code tried to connect before Publisher was running, so it has to connect again.
 
 Skills: malloy-getting-started.
 
-### The board
+### The tour bar
 
-Across the top of the board is a bar of the tour's steps. Under it, the agent writes up to three
-short lines on what it just told you in the chat, and one line on what to do now. Below that is
-the page it is showing you. The full explanation is in the chat.
+The bar along the top of Publisher says which step you're on and what to do next. Under the
+steps, the agent writes a line or two on what it just told you in the chat, and under **Your
+turn**, a numbered list of what to do now: one click, or one thing to say, per line. Below the
+bar is the Publisher page the agent is showing you. You can click around in it.
 
-Most of the time the page is one of Publisher's own. The board also has four pages of its own,
-which the agent opens when a step uses them, and which you can open from the board yourself:
+The bar has two tabs. **This step** is the page the agent is showing. **All steps** lists every
+step, its goal and the pages shown in it, so you can click back through them at the end. "Open in
+new tab" opens what you are looking at in its own tab. The agent also gives every page's address
+in the chat.
 
-- **How it works:** the layers behind your app: the raw tables, the model, a query, and the app
-  and reports on top.
-- **Query:** one query in Malloy, the SQL Publisher turned it into, and the answer. You can
-  change the Malloy and press Run.
-- **How an agent answers:** one question, followed from what the agent searched for, to what it
-  found in your model, to the query and the answer.
-- **Overview:** every step on one page, to click back through at the end.
-
-You can click around inside the page. "Back to this step's page" returns to the page the agent
-showed. "Open in new tab" opens what you are looking at in its own tab. The agent also gives
-every page's address in the chat.
-
-If a save of the model has an error that is still there a few seconds later, the board shows a
-red banner.
+If a save of the model has an error that is still there a few seconds later, the bar shows a red
+banner.
 
 ## If you're behind
 
@@ -155,80 +160,97 @@ curl -s -X POST localhost:4000/api/v0/environments/default/packages \
   -d "{\"name\":\"feederwatch-reference\",\"location\":\"$PWD/examples/feederwatch\"}"
 ```
 
-Open it in the Console under the `feederwatch-reference` package. It is one finished example,
+Open it in Publisher under the `feederwatch-reference` package. It is one finished example,
 not the right answer. Your definitions may differ, and that is fine. The agent can also do any
 part of a step for you on your own model, and tell you what it did.
 
-## Step 2: "Build me a data app on the FeederWatch bird data."
+## Step 2: "Model the data."
 
-**Goal:** you click through your own app: a summary page, then one state, then one species.
-Building a real model and a real app takes the agent 10 to 15 minutes. It tells you when the
-model is done and when the app is. The app's first load reads 11 million rows and can take a
-minute. Later loads are faster.
+**Goal:** you see the raw data become a model, and you see what a model is made of. The agent
+builds it in several minutes, and tells you when it is done.
 
-- The agent looks through the data and builds a first model without stopping to ask. The data
-  raises choices, such as whether to keep counts FeederWatch's reviewers have not yet checked.
-  For each choice, the agent takes the default its skills recommend. It writes the choice into
-  the description of the field it affects.
-- Then it builds a data app on the model and opens it. You click a row to see more detail. For
-  ideas, it can look at the finished app in `examples/feederwatch/public/`.
+1. **The raw data.** While the agent builds, you look at the data as it arrived: on the package
+   page, under **Data**, click `data/observations.parquet` to see its columns. They are codes,
+   such as `SUBNATIONAL1_CODE` for the state and `HOW_MANY` for the count.
+2. **The starter model.** The agent shows the starter's model file: one source, and one count of
+   rows. That is all it knows.
+3. **The model.** The agent builds the model without stopping to ask. The data raises choices,
+   such as whether to keep counts FeederWatch's reviewers have not yet checked. For each, the
+   agent takes the default its skills recommend, and writes the choice into the description of
+   the field it affects. Then it says what the model is made of:
+   - **Dimensions** are what you slice by: state, season, species. Some are computed, such as
+     the housing density around a site, in words.
+   - **Measures** are totals and counts, such as birds counted, or birds per checklist.
+   - **Joins** are how the tables connect: each count to its species and its site.
+   - **Views** are saved queries. One is nested: the top states, each with its top three
+     species.
 
-Skills: malloy-modeling and the skills it routes to, malloy-html-data-apps. Look at: your app, at
-http://localhost:4000/environments/default/packages/feederwatch/, and your model in the Console
-(the agent shows it on the board).
+   Every field has a description. Publisher shows it on the model page, and it is what an
+   agent's search reads to find the right field when you ask a question in plain words (step 4).
+4. **Look at it.** On the model page you run the nested view, and see its Malloy, about 7 lines,
+   beside the SQL Publisher wrote for it, about 50. (The **Malloy** and **SQL** buttons on a
+   view are in Publisher 0.23.2 and later. On 0.23.1, the agent shows both in the chat.)
 
-If you're behind: load the reference package and open its app,
-http://localhost:4000/environments/default/packages/feederwatch-reference/.
+Skills: malloy-modeling and the skills it routes to, malloy-queries, malloy-charts. Look at: the
+package page, http://localhost:4000/default/feederwatch, and the model page,
+http://localhost:4000/default/feederwatch/index.malloy?source=observations.
 
-## Step 3: "How was this built?"
+If you're behind: load the reference package and open its model page,
+http://localhost:4000/default/feederwatch-reference/index.malloy?source=observations.
 
-**Goal:** you see what is behind the app, from the raw data to the charts.
+## Step 3: "Build a report."
 
-The agent walks you through four stops, each on the board. Say "next" to go on.
+**Goal:** a dashboard on your model, which you change yourself.
 
-1. **How it works.** The board's How it works page. The agent walks the layers on your own
-   files: the raw tables, the model that describes them, a query on the model, and the app and
-   reports that run those queries. It starts from the data and goes up, unless you choose to
-   start from the app and go down.
-2. **Malloy beside SQL.** The agent picks one chart or table of your app and opens its query on
-   the board's Query page: the Malloy, the SQL Publisher turned it into, and the answer. It
-   points out the SQL lines the query did not write, because the model supplied them: the joins,
-   the rule about which rows count, the fields computed from other columns. You can change the
-   Malloy and press Run.
-3. **One definition, used everywhere.** The agent shows the measure or dimension behind that
-   chart, and where its assumptions are written down: in each field's description, and under
-   "Open decisions" in `modeling-notes.md`. Every chart, report and agent answer that uses it
-   gets the same definition. The agent offers to change it live, for example to let in counts
-   FeederWatch's reviewers have not checked yet. Say yes, and you watch the number move on every
-   page. The agent changes it back afterwards, unless you ask to keep it.
-4. **Built on top (optional).** The agent adds a few views and a small report to your package
-   and opens it in the Console. Then you can open the report builder, drag or resize a chart and
-   save, and the agent shows you the lines of the file that changed.
+The agent writes a report: a page of charts on the model's views, laid out as a grid. It opens it
+in Publisher. Then you:
 
-Each definition is a choice. Ask the agent to change any you disagree with, at any point.
+1. Click **Edit**, top right.
+2. Drag a chart's edge to resize it, or click **+ Add** for a new one. Each change saves itself.
+3. Click **Done**, then **View code** to see the file.
 
-Skills: malloy-modeling, malloy-queries, malloy-reports. Look at: the board's How it works and
-Query pages, the Console's model page, your report.
+The agent shows you the lines of the file that changed, and what each does.
+
+Skills: malloy-reports. Look at: your report in Publisher.
 
 ## Step 4: "Ask it things."
 
-**Goal:** plain-language answers from your model.
+**Goal:** a plain-language answer from your model, and how the agent found it.
 
-- For ideas, see `examples/feederwatch/QUESTIONS.md`, or ask your own.
-- For your first question, the agent shows how it found the answer, in the chat and on the
-  board's How an agent answers page: what it searched your model for, what it found (with the
-  field's description, or the value it matched), the query it ran, the SQL, and the answer.
-- The agent answers and states its assumptions. It also says which source and measures the
-  query used, and whether Publisher ran it on the raw data or read a table it saved earlier.
+- The agent suggests a question, such as "How many Dark-eyed Juncos were counted at urban sites
+  last winter?", and answers it. For more ideas, see `examples/feederwatch/QUESTIONS.md`, or ask
+  your own.
+- Then it stops and shows how it searched your model: one search target for each thing the
+  question needs (birds counted, the species, the housing density, the season), with the values
+  you named, and what each one matched: a field and its description, or a value such as
+  "Urban".
 - It answers from your model, never from the raw tables under it, because the raw tables skip
-  the model's rules, such as which counts are kept.
+  the model's rules, such as which counts are kept. It says which source and measures it used.
+- Then you open Publisher's logs, where every tool call the agent made is recorded, and find
+  both of its calls: the search, with its targets, and the query, with its Malloy.
 - When a question needs a measure or a view your model does not have yet, the agent adds it to
-  the model and tells you. You see it on the board.
+  the model and tells you.
 
 Skills: malloy-analysis, malloy-phrase-detection, and malloy-model when a question needs a new
 measure or view. This step needs the Malloy tools: if they are missing, reconnect `/mcp` first.
 
-## Step 5: "Decide who sees what."
+## Step 5: "Build a data app."
+
+**Goal:** you click through your own web page on the same views: a summary page, then one
+state, then one species.
+
+The agent names the app first, then builds it on the model's views and opens it. Building it
+takes several minutes. Its first load reads 11 million rows and can take a minute; later loads
+are faster. The **ⓘ** in a chart's corner shows how that chart is made, with its Malloy and its
+SQL. For ideas, the agent can look at the finished app in `examples/feederwatch/public/`.
+
+Skills: malloy-html-data-apps. Look at: your app, at
+http://localhost:4000/environments/default/packages/feederwatch/.
+
+If you're behind: load the reference package and open its app,
+http://localhost:4000/environments/default/packages/feederwatch-reference/.
+
+## Step 6: "Decide who sees what."
 
 **Goal:** each person sees only what they should. Picture two kinds of people: analysts, who
 each work on one state, and coordinators, who run the project.
@@ -246,7 +268,7 @@ The steps:
   set each part yourself.
 - The agent writes the rules and shows you each line with one sentence on what it does.
 - It tests a rule: it asks for something hidden, and tells you that Publisher refused. The
-  Console's package page lists only what the model offers.
+  package page lists only what the model offers.
 - Then you open your app as different people. A "Viewing as" menu in the app picks who you are.
   The app is the same for everyone. The rows differ because the rules are in the model, not in
   the app. The agent shows a small table: who saw everything, who saw only some rows, and who
@@ -259,9 +281,9 @@ In a real deployment, the login system in front of Publisher fills them in from 
 account, and the person cannot change them.
 
 Skills: malloy-model, its access-control section; malloy-html-data-apps for the app's "Viewing
-as" menu. Look at: the Console's package page, your app, the board.
+as" menu. Look at: the package page, your app.
 
-## Step 6 (Lab 2): "Walk through a real optimization."
+## Step 7 (Lab 2): "Walk through a real optimization."
 
 **Goal:** see, on a real run, how an agent working with Publisher made a model's answers more
 often right and its queries faster.
@@ -286,7 +308,7 @@ curl -s -X POST localhost:4000/api/v0/environments/recordings/packages \
   -d "{\"name\":\"feederwatch-optimization\",\"location\":\"$PWD/examples/feederwatch-evals/recorded-run/feederwatch-optimization\"}"
 ```
 
-Then it walks you through three stops, on the board:
+Then it walks you through three stops, in Publisher:
 
 1. **Quality.** An agent answered 88 test questions whose right answers were already known, and
    each answer was scored. Then a change to the model was kept only if more answers came out
@@ -311,8 +333,8 @@ Skills: eval-report, malloy-materialization. Look at: the optimization app.
 
 ## Wrap up
 
-Say "Review it and wrap up." The agent reviews your model, opens the board's Overview page,
-where you can click back through every step, and lists what you built, with the page to open for
+Say "Review it and wrap up." The agent reviews your model, then the tour bar opens its **All
+steps** page, where you can click back through every step. The agent and lists what you built, with the page to open for
 each. It leaves the server running so the links work, and tells you how to stop
 it and how to start it again (`npm start` in `examples/intro-to-publisher/work/`). Your package
 stays in `work/` for next time. If you want a copy that can no longer change, ask "Publish
