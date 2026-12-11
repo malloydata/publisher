@@ -83,7 +83,10 @@ source: q is a -> { group_by: k }
       ]);
       for (const [, , message] of refused) {
          expect(message).toContain("is served live");
-         expect(message).toContain("Cannot redefine 'hidden'");
+         expect(message).toContain(
+            "the model's export list hides 'hidden', which an importing model redefines; select the names you import, or rename one",
+         );
+         expect(message).not.toContain("Publisher bug");
       }
    });
 });

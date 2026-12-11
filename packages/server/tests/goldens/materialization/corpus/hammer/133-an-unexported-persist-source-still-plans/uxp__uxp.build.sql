@@ -40,6 +40,7 @@ source: q is orders -> { group_by: region }
 source: r is orders -> { group_by: order_date }
 
 export { r }
+// exported for Publisher's generated build only
 export { q }
 
 -- ==== <hammer>/uxp/uxp.malloy.materialize.malloy

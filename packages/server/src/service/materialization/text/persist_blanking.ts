@@ -217,5 +217,26 @@ export function exportListsWith(
    const missing = [...new Set(planned)].filter((name) => !listed.has(name));
    if (missing.length === 0) return text;
    const names = missing.map(identifier);
-   return `${text}${text.endsWith("\n") ? "" : "\n"}export { ${names.join(", ")} }\n`;
+   return `${text}${text.endsWith("\n") ? "" : "\n"}${EXPORTS_ADDED}\nexport { ${names.join(", ")} }\n`;
+}
+
+/** The comment that marks the `export` statement {@link exportListsWith} adds. */
+const EXPORTS_ADDED = "// exported for Publisher's generated build only";
+
+/**
+ * The names {@link exportListsWith} added to `text`'s exports: the stored
+ * sources its export lists hide, which only a generated build imports.
+ */
+export function exportsAddedTo(text: string): string[] {
+   const at = text.lastIndexOf(`${EXPORTS_ADDED}\nexport {`);
+   if (at < 0) return [];
+   const tokens = lexAll(text.slice(at + EXPORTS_ADDED.length));
+   if (!tokens) return [];
+   return tokens.flatMap((t) =>
+      t.kind === "word" && t.text !== "export"
+         ? [t.text]
+         : t.text.startsWith("`")
+           ? [t.text.slice(1, -1)]
+           : [],
+   );
 }
