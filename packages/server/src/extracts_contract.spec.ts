@@ -995,7 +995,7 @@ describe("the extracts contract", () => {
          "A declaration the rewrite cannot convert for what its text says **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. Findings from the text alone always fail the load.",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding. Its next build fails while the finding holds: under a host's run, whose manifest keeps naming that generation, it fails without changing what serves; in a standalone run the run's manifest has no entry for the extract, so once the run commits it has no generation bound and is refused (409 `EXTRACT_REFUSED`) until a build succeeds. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
@@ -1032,7 +1032,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy",
          "DuckLake is an origin only for a chained extract",
-         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
+         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
          "| `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |",
          "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
@@ -1254,7 +1254,7 @@ describe("the extracts contract", () => {
          "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract_finding` with this message as `reason`; v1 `reason` `EXTRACT_FINDING` with it as `message`), with the finding as `extractFinding`.",
       );
       expect(row("| `extract-precision-lost`")).toContain(
-         "with none bound the extract stays `awaiting_build`",
+         "once the run commits the extract stops serving its previous generation and awaits a build (`409 EXTRACT_AWAITING_BUILD`)",
       );
       for (const schemas of [v0, v1]) {
          expect(

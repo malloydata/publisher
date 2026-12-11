@@ -1040,6 +1040,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.workflows.watched;
    }
 
+   /**
+    * The package-relative data files whose content this load's extract
+    * addresses hash: an edit to one is a package reload, which hashes it
+    * again and derives the build plan with it.
+    */
+   public extractHashedFiles(): readonly string[] {
+      return extractBinderOf(this.malloyConfig)?.hashedFiles() ?? [];
+   }
+
+   /**
+    * Whether `relative`, package-relative, is a data file this load's
+    * extracts read by content (hashed, or matched by a pattern they read):
+    * a save of one is a package reload in watch mode.
+    */
+   public extractReadsFile(relative: string): boolean {
+      return extractBinderOf(this.malloyConfig)?.readsFile(relative) ?? false;
+   }
+
    private servedSource(definitionSha?: string): ApiServedSource {
       const versionId = this.getVersionId();
       return {
@@ -2457,6 +2475,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
       const refusal = plan.find((p) => p.address === address)?.refusal;
       return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
+   }
+
+   /** See {@link MaterializationPackage.extractPackageFilesChanged}. */
+   public async extractPackageFilesChanged(
+      planned: PlannedExtract,
+   ): Promise<string | undefined> {
+      if (!planned.packageFiles?.length) return undefined;
+      return extractBinderOf(this.malloyConfig)?.packageFilesChanged(
+         planned.packageFiles,
+      );
    }
 
    /** An extract origin's columns as it describes them now: a staged build's types. */

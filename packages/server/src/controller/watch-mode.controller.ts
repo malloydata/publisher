@@ -98,7 +98,8 @@ export function watchedPackageOf(
  * Whether the watcher skips a path: anything at the environment root whose
  * name starts with `.`, so nothing under the server's own folders is watched
  * (see watchedPackageOf), and any file that is neither a model, an asset nor
- * one `servesFile` says a skill set serves.
+ * one `servesFile` says the package reads (a skill set's file, or a data
+ * file an extract's address hashes).
  */
 export function ignoredByWatch(
    watchPath: string,
@@ -239,6 +240,27 @@ export class WatchModeController {
                  relative: within.join("/"),
               };
       };
+      // An extract's address hashes the data files it reads inside the
+      // package, read once per load, so a save of one (an edit, or a file
+      // added under a pattern it reads) is a reload: the build plan and
+      // serving then move to its new address together.
+      const extractHashes = (filePath: string): boolean => {
+         const [pkgName, ...within] = path
+            .relative(watchPath, filePath)
+            .split(path.sep);
+         if (!pkgName || within.length === 0) return false;
+         return (
+            environment
+               .getLoadedPackages()
+               .find((p) => p.getPackageName() === pkgName)
+               ?.extractReadsFile(within.join("/")) === true
+         );
+      };
+      const extractHashedOf = (pkgName: string): readonly string[] =>
+         environment
+            .getLoadedPackages()
+            .find((p) => p.getPackageName() === pkgName)
+            ?.extractHashedFiles() ?? [];
       const servesWorkflowFile = (filePath: string): boolean => {
          const at = workflowFileAt(filePath);
          return (
@@ -280,7 +302,12 @@ export class WatchModeController {
       };
       this.watcher = chokidar.watch(this.watchingPath, {
          ignored: (filePath, stats) =>
-            ignoredByWatch(watchPath, filePath, stats, servesWorkflowFile),
+            ignoredByWatch(
+               watchPath,
+               filePath,
+               stats,
+               (f) => servesWorkflowFile(f) || extractHashes(f),
+            ),
          ignoreInitial: true,
       });
       // Recompile just the changed file's package. An env-level reload would
@@ -294,11 +321,23 @@ export class WatchModeController {
                false,
             );
             const declaredBefore = new Set(workflowPathsOf(pkgName));
+            const hashedBefore = new Set(extractHashedOf(pkgName));
             await environment.getPackage(parsePackageName(pkgName), true);
             watchDeclared(
                pkgName,
                workflowPathsOf(pkgName).filter((p) => !declaredBefore.has(p)),
             );
+            // A data file an extract newly reads was filtered out of the walk.
+            const hashedNow = extractHashedOf(pkgName).filter(
+               (p) => !hashedBefore.has(p),
+            );
+            if (hashedNow.length > 0) {
+               this.watcher?.add(
+                  hashedNow.map((rel) =>
+                     path.join(watchPath, pkgName, ...rel.split("/")),
+                  ),
+               );
+            }
             recordPackageReload("watch", "success");
             logger.info(
                `Watch: recompiled package "${pkgName}" in environment "${watchName}"`,
@@ -327,6 +366,7 @@ export class WatchModeController {
             const ext = path.extname(filePath).toLowerCase();
             const recompile =
                MODEL_EXTS.has(ext) ||
+               extractHashes(filePath) ||
                (await servesWorkflowFileExactly(filePath));
             // The per-file filter does not read `.skillignore`, so a file it rules out can get here.
             if (!recompile && !ASSET_EXTS.has(ext)) return;
