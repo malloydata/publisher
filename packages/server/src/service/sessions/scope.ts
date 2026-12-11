@@ -45,6 +45,12 @@ export interface SessionScope {
     * waits behind its own attach (docs/database-sessions.md §5).
     */
    reservations?: Map<string, ReservationGrant>;
+   /**
+    * The query lane's `statement_timeout` for this scope's statements, in
+    * place of `sessions.queryStatementTimeoutMs`: a request that asked for
+    * its own timeout.
+    */
+   statementTimeoutMs?: number;
    /** Set by the broker while a statement of this scope waits for a session. */
    observer?: { waitingForSession: boolean };
 }

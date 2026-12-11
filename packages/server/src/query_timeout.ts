@@ -15,8 +15,15 @@ import { withSessionScope } from "./service/sessions/scope";
 function inQueryScope<T>(
    signal: AbortSignal,
    fn: (signal: AbortSignal) => Promise<T>,
+   statementTimeoutMs: number | undefined,
 ): Promise<T> {
-   return withSessionScope({ signal }, () => fn(signal));
+   return withSessionScope(
+      {
+         signal,
+         ...(statementTimeoutMs !== undefined ? { statementTimeoutMs } : {}),
+      },
+      () => fn(signal),
+   );
 }
 
 const queryTimeoutCounter = lazyCounter(
@@ -75,6 +82,8 @@ export async function runWithQueryTimeout<T>(
     * after its concurrency slot is released on `close`.
     */
    clientSignal?: AbortSignal,
+   /** The statements' own timeout, for a request that asked for its own. */
+   statementTimeoutMs?: number,
 ): Promise<T> {
    // On every call so the timeout gauge exists before the first 504.
    queryTimeoutGauge();
@@ -88,7 +97,7 @@ export async function runWithQueryTimeout<T>(
 
    if (timeoutMs <= 0) {
       try {
-         return await inQueryScope(ac.signal, fn);
+         return await inQueryScope(ac.signal, fn, statementTimeoutMs);
       } finally {
          detach();
       }
@@ -104,7 +113,7 @@ export async function runWithQueryTimeout<T>(
    timer.unref?.();
 
    try {
-      return await inQueryScope(ac.signal, fn);
+      return await inQueryScope(ac.signal, fn, statementTimeoutMs);
    } catch (error) {
       if (timedOut) {
          // Tick before throwing: the MCP tool turns errors into content

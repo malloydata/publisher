@@ -146,6 +146,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxResponseBytes": () => getMaxResponseBytes(),
    "query.defaultRowLimit": () => getDefaultQueryRowLimit(),
    "query.timeoutMs": () => getQueryTimeoutMs(),
+   "query.maxTimeoutMs": () => settings.get("query.maxTimeoutMs"),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
    "sessions.perDatabase": () => getSessionsPerDatabase(),

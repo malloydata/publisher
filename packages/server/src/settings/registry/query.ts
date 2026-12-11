@@ -57,6 +57,15 @@ export const query = [
       aliases: { env: ["PUBLISHER_QUERY_TIMEOUT_MS"] },
    }),
    setting({
+      key: "query.maxTimeoutMs",
+      type: integer({ min: 0 }),
+      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      description:
+         "Longest timeout a query request may ask for, in ms; 0 sets no cap.",
+      notes: "The most a query request's own `timeoutMs` may ask for (the REST query route and MCP `execute_query`); a request over it is refused with HTTP 400 naming the cap. Defaults to {query.timeoutMs}, so nothing changes until an operator raises it, for long scans a caller asks for by name. `0` sets no cap.",
+      defaultText: "{query.timeoutMs}",
+   }),
+   setting({
       key: "query.maxConcurrent",
       type: integer({ min: 0 }),
       default: DEFAULT_MAX_CONCURRENT_QUERIES,

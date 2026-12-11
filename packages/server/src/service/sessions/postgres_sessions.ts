@@ -100,10 +100,14 @@ export function laneSettingsSQL(
    lane: Lane,
    path: string,
    connectionStatementTimeoutMs: number | undefined,
+   /** The query lane's timeout for this statement, from its request. */
+   requestStatementTimeoutMs?: number,
 ): string {
    const parts: string[] = [];
    const timeout = lowerTimeout(
-      laneStatementTimeoutMs(lane),
+      lane === "query" && requestStatementTimeoutMs !== undefined
+         ? requestStatementTimeoutMs
+         : laneStatementTimeoutMs(lane),
       connectionStatementTimeoutMs,
    );
    if (timeout > 0) parts.push(`SET statement_timeout = ${timeout}`);
@@ -237,8 +241,13 @@ export function postgresSessionDriver(
          await spec.setup(session.client);
          session.laneSettings = undefined;
       },
-      async lend(session, lane, path) {
-         const sql = laneSettingsSQL(lane, path, spec.statementTimeoutMs);
+      async lend(session, lane, path, options) {
+         const sql = laneSettingsSQL(
+            lane,
+            path,
+            spec.statementTimeoutMs,
+            options?.statementTimeoutMs,
+         );
          await session.client.query(sql);
          session.laneSettings = sql;
       },

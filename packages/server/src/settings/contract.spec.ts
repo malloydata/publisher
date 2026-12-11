@@ -1341,6 +1341,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_TIMEOUT_MS"),
       },
    ],
+   "query.maxTimeoutMs": [
+      { name: "unset: query.timeoutMs", expect: value(300_000) },
+      {
+         name: "follows query.timeoutMs",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "60000" },
+         expect: value(60_000),
+      },
+      {
+         name: "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
+         env: { PUBLISHER_QUERY_MAX_TIMEOUT_MS: "1200000" },
+         expect: value(1_200_000),
+      },
+   ],
    "query.maxConcurrent": [
       { name: "unset", expect: value(32) },
       {

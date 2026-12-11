@@ -60,8 +60,17 @@ export interface SessionDriver<S> {
     * ALL`, then the setup again, each its own round trip). A throw destroys it.
     */
    reset(session: S): Promise<void>;
-   /** Apply `lane`'s settings as the session is lent, for `path`. */
-   lend(session: S, lane: Lane, path: string): Promise<void>;
+   /**
+    * Apply `lane`'s settings as the session is lent, for `path`;
+    * `statementTimeoutMs` replaces the query lane's statement timeout (a
+    * request that asked for its own).
+    */
+   lend(
+      session: S,
+      lane: Lane,
+      path: string,
+      options?: { statementTimeoutMs?: number },
+   ): Promise<void>;
    /** Ask the database to cancel what `session` runs now. Never throws. */
    cancel(session: S): Promise<void>;
    /** Close the session. Never throws, never waits. */
@@ -212,6 +221,8 @@ interface Waiter<S> {
    reservation: boolean;
    /** The reservation of this database the caller's build holds, if any. */
    grant?: ReservationGrant;
+   /** Its scope's own statement timeout (a request's), if any. */
+   statementTimeoutMs?: number;
    enqueuedAt: number;
    blockedOn: ExhaustionCause;
    /** Whether the caller was answered already. */
@@ -690,6 +701,9 @@ export class SessionBroker {
             blockedOn: "cap",
             serving: false,
             done: () => settled,
+            ...(scope?.statementTimeoutMs !== undefined
+               ? { statementTimeoutMs: scope.statementTimeoutMs }
+               : {}),
             ...(!reservation && scope?.reservations?.has(db.key)
                ? { grant: scope.reservations.get(db.key)! }
                : {}),
@@ -1041,7 +1055,14 @@ export class SessionBroker {
       if (entry.group.reuse) {
          try {
             await this.bounded(
-               entry.group.driver.lend(entry.session, waiter.lane, waiter.path),
+               entry.group.driver.lend(
+                  entry.session,
+                  waiter.lane,
+                  waiter.path,
+                  waiter.statementTimeoutMs !== undefined
+                     ? { statementTimeoutMs: waiter.statementTimeoutMs }
+                     : undefined,
+               ),
                this.timings.roundTripMs,
                "a session's lane settings",
             );

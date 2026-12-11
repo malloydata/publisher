@@ -1883,6 +1883,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--query-max-response-bytes",
    "--query-default-row-limit",
    "--query-timeout-ms",
+   "--query-max-timeout-ms",
    "--query-max-concurrent",
    "--postgres-pool-max",
    "--sessions-per-database",

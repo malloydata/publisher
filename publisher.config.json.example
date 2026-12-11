@@ -42,6 +42,7 @@
     "maxResponseBytes": 50000000,
     "defaultRowLimit": 1000,
     "timeoutMs": null,
+    "maxTimeoutMs": null,
     "maxConcurrent": 32,
     "metadataEnabled": false
   },

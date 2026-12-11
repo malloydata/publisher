@@ -28,6 +28,7 @@ import {
    tryParseModelPath,
    type VersionRef,
 } from "./identity";
+import { statementTimeoutFor } from "./sessions/timeouts";
 
 /**
  * The environment a query names, admitted for query traffic: shed load (503)
@@ -133,6 +134,11 @@ export async function runModelQuery(
          ),
       request.timeoutMs ?? getQueryTimeoutMs(),
       request.clientSignal,
+      // A request with its own timeout gets statements 30 s shorter, as
+      // query.timeoutMs gives sessions.queryStatementTimeoutMs.
+      request.timeoutMs !== undefined
+         ? statementTimeoutFor(request.timeoutMs)
+         : undefined,
    );
    // Render-tag validation reads the FULL Malloy result: the tags live in its
    // schema annotations, which the flat rows do not carry.
