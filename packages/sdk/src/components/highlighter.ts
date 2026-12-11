@@ -167,6 +167,15 @@ const malloyTMGrammar = {
       },
       tags: {
          patterns: [
+            // A block annotation, `#| … |#` or `##| … |##`: everything up to its
+            // closer is the annotation's text, so no word inside it is a
+            // keyword. Before the line rules below, which would otherwise end
+            // it at the first newline and leave the rest to be read as Malloy.
+            {
+               begin: "(##?)\\|",
+               end: "\\|\\1",
+               name: "string.quoted",
+            },
             {
                match: "##\\n",
                name: "string.quoted",
