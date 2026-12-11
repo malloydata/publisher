@@ -89,7 +89,8 @@ function isEachOfValue(e: unknown): boolean {
 function elementRefusal(t: unknown, depth: number): string | undefined {
    if (depth > 32 || !isRecord(t)) return "an element type is not one";
    for (const key of Object.keys(t)) {
-      if (!ELEMENT_KEYS.has(key)) return `an element type carries ${key}`;
+      if (!ELEMENT_KEYS.has(key))
+         return "an element type carries a key that is not allowed";
    }
    if (t.type === "record_element") return undefined;
    if (t.type === "array") return elementRefusal(t.elementTypeDef, depth + 1);
@@ -113,7 +114,8 @@ function fieldRefusal(
 ): string | undefined {
    if (depth > 32 || !isRecord(field)) return "a field is not one";
    for (const key of Object.keys(field)) {
-      if (!FIELD_KEYS.has(key)) return `a field carries ${key}`;
+      if (!FIELD_KEYS.has(key))
+         return "a field carries a key that is not allowed";
    }
    if (typeof field.name !== "string") return "a field has no name";
    if (field.e !== undefined) {
@@ -177,7 +179,7 @@ export function schemaRefusal(
    if (!isRecord(schema)) return "it is not a schema";
    const allowed = DEF_KEYS[kind];
    for (const key of Object.keys(schema)) {
-      if (!allowed.has(key)) return `it carries ${key}`;
+      if (!allowed.has(key)) return "it carries a key that is not allowed";
    }
    if (schema.type !== kind) return `it is not a ${kind} schema`;
    for (const key of ["name", "dialect", "connection"]) {

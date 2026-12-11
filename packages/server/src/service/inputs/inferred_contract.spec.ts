@@ -162,6 +162,33 @@ describe("a published version's inferred contract", () => {
       expect(model.problems.filter((p) => p.severity === "error")).toEqual([]);
    });
 
+   it("keeps a line break in a column's name or native type inside its comment", () => {
+      const contract: VersionContract = {
+         formatVersion: 1,
+         capturedAt: "2026-12-11T00:00:00.000Z",
+         inputs: [
+            {
+               connectionName: "lake",
+               handle: "t",
+               kind: "table",
+               origin: "inferred",
+               columns: [
+                  {
+                     name: "n",
+                     type: "number",
+                     nativeType: "INT\nsource: x is lake.table('y')",
+                  },
+                  { name: "a\nb", type: "sql native" },
+               ],
+            },
+         ],
+      } as VersionContract;
+      const text = contractsMalloyText(contract);
+      expect(text).toContain("// INT\\nsource: x is lake.table('y')");
+      expect(text).toContain("// a\\nb: sql native has no type: text");
+      expect(text.split("\n").some((l) => l.startsWith("source:"))).toBe(false);
+   });
+
    it("covers every column a build stores, in a source the package does not export", async () => {
       const curated = writeTempPackage(
          {

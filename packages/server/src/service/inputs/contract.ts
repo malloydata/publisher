@@ -21,7 +21,7 @@
  * crosses the package-load worker.
  */
 
-import { identifier, stringLiteral } from "../malloy_text";
+import { escapeControl, identifier, stringLiteral } from "../malloy_text";
 import {
    columnShape,
    declaredFieldsRefusal,
@@ -269,7 +269,8 @@ export function typeText(field: SchemaField): string | undefined {
 /** The comment a column's type text needs, where the text loses information. */
 function lossComment(column: ContractColumn): string | undefined {
    if (column.type === "number") {
-      return column.nativeType ?? column.numberKind;
+      const said = column.nativeType ?? column.numberKind;
+      return said === undefined ? undefined : escapeControl(said);
    }
    return undefined;
 }
@@ -326,7 +327,7 @@ export function contractsMalloyText(contract: VersionContract): string {
          const text = typeText(field);
          if (text === undefined) {
             return {
-               comment: `${column.name}: ${column.nativeType ?? column.type} has no type: text`,
+               comment: `${escapeControl(column.name)}: ${escapeControl(column.nativeType ?? column.type)} has no type: text`,
             };
          }
          return {
@@ -411,9 +412,7 @@ export function decodeContract(raw: unknown): VersionContract {
    if (!isRecord(raw)) fail("it is not an object");
    const r = raw as Record<string, unknown>;
    if (r.formatVersion !== CONTRACT_FORMAT_VERSION) {
-      fail(
-         `formatVersion ${JSON.stringify(r.formatVersion)} is not ${CONTRACT_FORMAT_VERSION}`,
-      );
+      fail("formatVersion is not a supported version");
    }
    if (typeof r.capturedAt !== "string") fail("capturedAt is not a string");
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
@@ -427,10 +426,10 @@ export function decodeContract(raw: unknown): VersionContract {
          fail(`inputs[${i}] names no connection and handle`);
       }
       if (x.kind !== "table" && x.kind !== "virtual" && x.kind !== "sql") {
-         fail(`inputs[${i}].kind ${JSON.stringify(x.kind)} is not known`);
+         fail(`inputs[${i}].kind is not a known kind`);
       }
       if (x.origin !== "declared" && x.origin !== "inferred") {
-         fail(`inputs[${i}].origin ${JSON.stringify(x.origin)} is not known`);
+         fail(`inputs[${i}].origin is not a known origin`);
       }
       if (
          !Array.isArray(x.columns) ||
