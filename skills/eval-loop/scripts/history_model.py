@@ -509,7 +509,7 @@ CANDIDATE_STATUS = """with ro as (
       coalesce(candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 > {token_rise}, false)
         as token_rise_large,
       case when undecided then 'stopped before it was decided'
-           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its After replay settled nothing')
+           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its replay with the change settled nothing')
            else {status_label} end as status_label,
       undecided, case when undecided then {stop_reason_label} end as stop_reason_label,
       {kind_label} as kind_label, n, full_title as title,
@@ -937,7 +937,7 @@ QUALITY_POINTS = """select workflow_run_id, target, check_n, split, workflow_run
 # change by its confirm replay. `kept_at` is when it was first marked kept;
 # `measured_run_id` is the measurement that shows it (the page a marker on a
 # chart opens). `title` is the candidate's own title, `candidate_name` the
-# name the app uses for it elsewhere ("Quality try 1: ...").
+# name the app uses for it elsewhere ("Quality change 1: ...").
 KEPT_CHANGES = """with k as (
       select candidate_id, min("at") as kept_at from ({candidate_event})
       where event in ({kept}) group by candidate_id),
@@ -963,7 +963,7 @@ KEPT_CHANGES = """with k as (
 # change kept before it started, or, for a kept candidate's own check or
 # replay, that change. `{alias}` is the measurement; `in_use` its column
 # saying it measured the model people use. In words (STATE_LABEL, joined to
-# that change as `x`): "Before any change", "After Quality try 2" (the
+# that change as `x`): "Before any change", "With Quality change 2" (the
 # change's name as the app gives it, CANDIDATE_TITLE), or "Not kept: ...".
 STATE_N = """(case when {alias}.in_use and {alias}.candidate_id in (select candidate_id from ({kept_changes}))
             then (select max(change_n) from ({kept_changes}) x where x.candidate_id = {alias}.candidate_id)
@@ -973,7 +973,7 @@ STATE_N = """(case when {alias}.in_use and {alias}.candidate_id in (select candi
 STATE_LABEL = """(case when not {alias}.in_use
             then 'Not kept: ' || coalesce(regexp_extract({alias}.candidate_name, '^[^:]*'), 'a change')
            when {alias}.state_n is null then 'Before any change'
-           else 'After ' || coalesce(nullif(regexp_extract(x.candidate_name, '^[^:]*'), ''),
+           else 'With ' || coalesce(nullif(regexp_extract(x.candidate_name, '^[^:]*'), ''),
                                      'change ' || {alias}.state_n) end)"""
 
 # One row per try of a full quality measurement: every question of the set,
@@ -1011,7 +1011,7 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
 # `is_first` and `is_latest`: the target's first and latest such
 # measurement: "before" and "after". `measured_again`: the same model as the
 # point before it, measured again (a new run's baseline). `state_n` and `state_label` say which
-# model it measured ("Before any change", "After Quality try 1"); `open_run_id` is
+# model it measured ("Before any change", "With Quality change 1"); `open_run_id` is
 # the page a click on it opens (its first try).
 QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
     c as (select t.check_key, max(t.target) as target, max(t.workflow_run_id) as workflow_run_id,
@@ -1607,8 +1607,8 @@ SET_MEASURED = """select k.workflow_run_id, max(k.target) as target, min(k."at")
 # Several candidates can choose one option (a try that was not kept, then
 # another that was): the option is still one row. `candidate_id` and its
 # status are the kept one's, else the newest's; `candidates` counts them and
-# `candidates_words` names each with its status, oldest first ("Latency try 2:
-# tried, not kept; Latency try 3: kept").
+# `candidates_words` names each with its status, oldest first ("Latency change 2:
+# tried, not kept; Latency change 3: kept").
 OPTION_CHOSEN = """with ch as (
       select c.target, c.option_id, c.simulation_id,
         arg_max(c.candidate_id, (case when s.status in ({kept}) then '1' else '0' end) || c.candidate_id) as candidate_id,

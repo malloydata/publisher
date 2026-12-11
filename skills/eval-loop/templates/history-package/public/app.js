@@ -1871,7 +1871,7 @@ function candidateWhy(c, st) {
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
   if (c.status === 'slower') return 'Not kept: with the new tables, some queries were faster but at least one was slower than before. A latency edit is kept only when none is slower.'
-  if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest After replay settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
+  if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest replay with the change settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
   // Any other end (void, say) is said in the model's words, never as kept.
   return c.status_label ? `${cap(c.status_label)}.` : ''

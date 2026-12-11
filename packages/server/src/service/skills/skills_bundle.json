@@ -480,8 +480,8 @@
                "size": 5892
             },
             "scripts/history_model.py": {
-               "digest": "sha256:a0cea6e942c9ec8ca9eff45a3fcdb0609fc7f0643310849b37e1b4a7eebdb105",
-               "size": 209003
+               "digest": "sha256:636cd4320557fc7b9261e99d1afb00c09c747a0b298034e24ded56dbd3124fa8",
+               "size": 209025
             },
             "scripts/host_build_rows.py": {
                "digest": "sha256:1d6a80b39dc623a82ef52c495e0a2e348381f4e30ae80561b5caa48ddc3b144a",
@@ -660,16 +660,16 @@
                "size": 28211
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:9a3ea990e044f3ca0d1ac8aa1d93bc172a9b19310f3951343ad193ede8052cb0",
-               "size": 290508
+               "digest": "sha256:0792626bfe96570c1acc4b7b9f15043d0e0cf143061b8f803cc93e9171beb28e",
+               "size": 290518
             },
             "templates/history-package/public/index.html": {
                "digest": "sha256:e7a262ea469419f00e2afcade3b9411f5d74c635025409584c2c6f8276db87bc",
                "size": 1111
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:cceab81805df7bf3e6f9472b55576eed4efa98fe891c4c96660985ee9225db9e",
-               "size": 139843
+               "digest": "sha256:92876d369fb3e7173f052ab201be141459a99cbdfed68966f1dc6dde8422b7a4",
+               "size": 139853
             },
             "templates/history-package/public/words.test.mjs": {
                "digest": "sha256:c3a6331857bfa48f08a64020811b1cb3e4ecc2bd1563afdca02598e9c6ae9fa3",

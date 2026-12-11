@@ -589,7 +589,7 @@ function candidateCounts(cands) {
     say(mine.filter((c) => c.status === 'rejected').length, 'not kept')
     say(mine.filter((c) => c.status === 'answers_changed').length, 'not kept: it changed an answer')
     say(mine.filter((c) => c.status === 'slower').length, 'not kept: it made a query slower')
-    say(mine.filter((c) => c.status === 'undecided').length, 'undecided: its After replay settled nothing')
+    say(mine.filter((c) => c.status === 'undecided').length, 'undecided: its replay with the change settled nothing')
     say(mine.filter((c) => c.status === 'inconclusive').length, 'inconclusive')
     say(mine.filter((c) => c.undecided).length, 'left undecided')
     say(mine.filter((c) => c.status === 'open' && !c.undecided).length, 'still being measured')
