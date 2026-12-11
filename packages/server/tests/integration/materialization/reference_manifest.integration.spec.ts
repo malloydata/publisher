@@ -25,12 +25,13 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  *    pointing at the already-materialized `orders_base` table -> the build
  *    SUCCEEDS, which is only possible if the upstream reference resolved to
  *    the physical table (a strict miss would throw).
+ *  - Build `orders_rollup` ALONE with NO `referenceManifest` -> the build
+ *    FAILS loudly (runtime-manifest-strict-miss) instead of silently
+ *    recomputing the upstream live.
  *
  * `#@ persist` on a source is `#(materialize)`'s synonym since 0.24.0, and a
- * query-shaped `#(materialize)` source over another builds from the
- * warehouse, so `orders_rollup` reads no upstream table and a build of it
- * alone with no `referenceManifest` succeeds: the strict-miss case it pinned
- * belongs to an extension table now.
+ * query over a query-shaped `#@ persist` source still builds over that
+ * source's table, so both cases hold.
  */
 describe("Materialization reference manifest, always strict (E2E)", () => {
    let env: (RestE2EEnv & { stop(): Promise<void> }) | null = null;
@@ -193,6 +194,42 @@ describe("Materialization reference manifest, always strict (E2E)", () => {
          // Cleanup the record; the environment teardown removes the project
          // and the tables with it.
          await deleteRun(rollupRun.id as string);
+      },
+      { timeout: 120_000 },
+   );
+
+   it(
+      "fails loudly when a strict upstream is neither built nor referenced",
+      async () => {
+         const sources = await planSourcesByName();
+         const rollup = sources["orders_rollup"];
+         expect(rollup).toBeDefined();
+
+         // Build `orders_rollup` ALONE with NO
+         // referenceManifest for its upstream -> the compile throws
+         // runtime-manifest-strict-miss and the run FAILS.
+         const run = await buildOneAlone({
+            buildInstructions: {
+               sources: [
+                  {
+                     sourceEntityId: rollup.sourceEntityId,
+                     sourceID: rollup.sourceID,
+                     materializedTableId: "mt-rollup-strict",
+                     physicalTableName: "orders_rollup_strict",
+                     realization: "COPY",
+                  },
+               ],
+            },
+         });
+
+         expect(run.status).toBe("FAILED");
+         // Loud, and in the author's terms: it names the upstream the build
+         // could not read, never Malloy's internal "not found in manifest".
+         const error = String(run.error ?? "");
+         expect(error).toContain("its persisted upstream 'orders_base'");
+         expect(error).not.toContain("not found in manifest");
+
+         await deleteRun(run.id as string);
       },
       { timeout: 120_000 },
    );
