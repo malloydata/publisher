@@ -24,6 +24,13 @@ export function isGCSURL(location: string): boolean {
 }
 
 /** Every object under a GCS prefix, or one archive extracted. */
+/** Waits for every one of `tasks` to settle, then throws the first failure, if any. */
+async function settledOrThrow(tasks: Promise<unknown>[]): Promise<void> {
+   const settled = await Promise.allSettled(tasks);
+   const failed = settled.find((s) => s.status === "rejected");
+   if (failed) throw (failed as PromiseRejectedResult).reason;
+}
+
 export class GcsPackageSource implements PackageSource {
    /** `client` builds the GCS client on first use, so construction does no I/O. */
    constructor(private readonly client: () => Storage) {}
@@ -57,7 +64,7 @@ export class GcsPackageSource implements PackageSource {
             await fs.promises.mkdir(path.dirname(archivePath), {
                recursive: true,
             });
-            await Promise.all(
+            await settledOrThrow(
                files
                   .filter((file) => !file.name.endsWith("/"))
                   .map(async (file) => {
@@ -81,7 +88,10 @@ export class GcsPackageSource implements PackageSource {
          force: true,
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
-      await Promise.all(
+      // Every file's task settles before a failure is answered: a cancel
+      // rejects one at once, and its caller removes the staging tree, which a
+      // directory another task was still making would otherwise outlive.
+      await settledOrThrow(
          files.map(async (file) => {
             // Strip a leading `/` (prefix without trailing slash), which
             // `safeJoinUnderRoot` would reject as absolute.

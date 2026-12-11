@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as os from "os";
@@ -74,6 +74,62 @@ describe("GcsPackageSource cancellation", () => {
          ).rejects.toThrow("the load's deadline passed");
          expect(downloads).toBe(1);
       } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("answers a cancel only once every file's directory work has settled", async () => {
+      const controller = new AbortController();
+      const file = (name: string, aborts: boolean) => ({
+         name,
+         download: async () => {
+            if (aborts) controller.abort(new Error("client disconnected"));
+            return [Buffer.from("x")];
+         },
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [
+                     file("pkg/a.malloy", true),
+                     file("pkg/slow/b.malloy", false),
+                  ],
+               ],
+            }),
+         }) as unknown as Storage;
+      // The second file's directory is slow to make.
+      const realMkdir = fs.promises.mkdir;
+      let slowMade = false;
+      const mkdir = spyOn(fs.promises, "mkdir").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         if (String(target).endsWith(`${path.sep}slow`)) {
+            await new Promise((r) => setTimeout(r, 200));
+            const made = await realMkdir(target, options);
+            slowMade = true;
+            return made;
+         }
+         return realMkdir(target, options);
+      }) as typeof fs.promises.mkdir);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         await expect(
+            new GcsPackageSource(storage).fetch(
+               "gs://bucket/pkg",
+               path.join(dir, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toThrow("client disconnected");
+         // The caller removes the staging tree now: nothing still writes it.
+         expect(slowMade).toBe(true);
+      } finally {
+         mkdir.mockRestore();
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });
