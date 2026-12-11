@@ -55,6 +55,7 @@ import {
    isLoadRefusal,
    type LoadRefusal,
    PackageLoadTimeoutError,
+   type PackageLoadTimeoutSetting,
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
@@ -126,7 +127,7 @@ import { inMetadataLane, withSessionScope } from "../service/sessions/scope";
 import {
    loadDispatchHandle,
    loadPhaseSetter,
-   MAX_TIMER_MS,
+   scheduleAt,
    outsideAnyLoad,
    packageLoadSignal,
 } from "../service/package_load_deadline";
@@ -219,7 +220,8 @@ interface JobContext {
     * database.
     */
    busyConnections?: Map<string, string>;
-   timeout: ReturnType<typeof setTimeout>;
+   /** Stops the job's limit timer. */
+   clearTimer: () => void;
    /**
     * When a refreshing load was requested, on `performance.now()`: a refetch
     * begun since answers it (see SchemaRefetches).
@@ -500,6 +502,23 @@ function resolveWorkerScript(): URL {
    return pathToFileURL(tsCandidate);
 }
 
+/**
+ * When a job started at `now` is stopped, and which setting that is: twice
+ * the compile budget (`jobLimitMs`), or its load's deadline (`deadlineAt`)
+ * when that comes first. Absolute times on `performance.now()`, so a budget
+ * longer than a timer takes is still compared as it is.
+ */
+export function jobCutoffOf(
+   now: number,
+   jobLimitMs: number,
+   deadlineAt: number | undefined,
+): { at: number; setting: PackageLoadTimeoutSetting } {
+   const jobCutoff = now + jobLimitMs;
+   return deadlineAt !== undefined && deadlineAt < jobCutoff
+      ? { at: deadlineAt, setting: "packageLoad.timeoutMs" }
+      : { at: jobCutoff, setting: "packageLoad.jobTimeoutMs" };
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // The pool
 // ──────────────────────────────────────────────────────────────────────
@@ -777,20 +796,21 @@ export class PackageLoadPool {
       const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
 
       // A load's job runs for twice the compile budget, or until its load's
-      // deadline when that comes first.
-      // Never past what a timer takes, or it would fire at once.
-      const limitMs = Math.min(
-         MAX_TIMER_MS,
-         deadlineAt !== undefined
-            ? Math.min(
-                 this.jobLimitMs,
-                 Math.max(0, deadlineAt - performance.now()),
-              )
-            : this.jobLimitMs,
+      // deadline when that comes first: the earlier cutoff, and the setting
+      // it belongs to, are chosen here, then waited for in steps a timer
+      // takes (scheduleAt), however long either budget is.
+      const cutoff = jobCutoffOf(
+         performance.now(),
+         this.jobLimitMs,
+         deadlineAt,
       );
-      const timeout = setTimeout(() => {
-         this.handleJobTimeout(pw, jobId, qj, limitMs);
-      }, limitMs);
+      let timeout!: ReturnType<typeof setTimeout>;
+      scheduleAt(
+         cutoff.at,
+         () => this.handleJobTimeout(pw, jobId, qj, cutoff.setting),
+         (handle) => (timeout = handle),
+      );
+      const clearJobTimer = () => clearTimeout(timeout);
       // Stopped with its worker: the statements its reads sent are
       // cancelled on the database, whichever bound stopped it.
       const cancel = new AbortController();
@@ -808,15 +828,15 @@ export class PackageLoadPool {
             connections: qj.request.malloyConfig.connections,
             urlReader: defaultUrlReader,
             resolve: (result) => {
-               clearTimeout(timeout);
+               clearJobTimer();
                qj.resolve(checkCompileServedCopyResult(result));
             },
             reject: (err) => {
-               clearTimeout(timeout);
+               clearJobTimer();
                qj.reject(err);
             },
             kind: "served-copy",
-            timeout,
+            clearTimer: clearJobTimer,
          });
          const message: CompileServedCopyRequest = {
             type: "compile-served-copy",
@@ -858,18 +878,18 @@ export class PackageLoadPool {
             ? { targetContainers: qj.request.targetContainers }
             : {}),
          resolve: (result) => {
-            clearTimeout(timeout);
+            clearJobTimer();
             const checked = checkLoadPackageResult(result);
             this.forgetElsewhere(pw, checked.refreshedSchemaKeys);
             qj.resolve(adaptResult(checked));
          },
          reject: (err) => {
-            clearTimeout(timeout);
+            clearJobTimer();
             qj.reject(err);
          },
          kind: "load",
          packageName: qj.request.packageName,
-         timeout,
+         clearTimer: clearJobTimer,
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
             : {}),
@@ -940,13 +960,13 @@ export class PackageLoadPool {
       pw: PoolWorker,
       jobId: string,
       qj: QueuedJob,
-      limitMs: number,
+      setting: PackageLoadTimeoutSetting,
    ): void {
       const packagePath = qj.request.packagePath;
       logger.error(
-         `PackageLoadPool: job ${jobId} (${packagePath}) timed out after ${limitMs}ms; terminating worker #${pw.id}`,
+         `PackageLoadPool: job ${jobId} (${packagePath}) reached its limit (${setting}); terminating worker #${pw.id}`,
       );
-      this.terminateJob(pw, jobId, packagePath, this.timeoutError(qj, limitMs));
+      this.terminateJob(pw, jobId, packagePath, this.timeoutError(qj, setting));
    }
 
    /**
@@ -955,16 +975,19 @@ export class PackageLoadPool {
     * signal says so too), else twice the compile budget. A served copy's
     * pass is compiled again inline, so its failure stays a plain error.
     */
-   private timeoutError(qj: QueuedJob, limitMs: number): Error {
+   private timeoutError(
+      qj: QueuedJob,
+      setting: PackageLoadTimeoutSetting,
+   ): Error {
       if (qj.kind !== "load") {
          return new Error(
-            `Package-load worker timed out after ${limitMs}ms (package=${qj.request.packagePath})`,
+            `Package-load worker timed out after ${this.jobLimitMs}ms (package=${qj.request.packagePath})`,
          );
       }
       if (qj.signal?.aborted && qj.signal.reason instanceof Error) {
          return qj.signal.reason;
       }
-      return limitMs < this.jobLimitMs
+      return setting === "packageLoad.timeoutMs"
          ? new PackageLoadTimeoutError(
               qj.request.packageName,
               "compiling",

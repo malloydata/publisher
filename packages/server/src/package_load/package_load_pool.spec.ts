@@ -39,6 +39,7 @@ import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
    handleWorkerLog,
+   jobCutoffOf,
 } from "./package_load_pool";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
@@ -1858,11 +1859,16 @@ source: orders is duckdb.table('shared_t') extend {
       });
       const realFetch = duckdb.fetchSchemaForTables;
       let busyAnswered = false;
-      // One read never answers; the other is refused as busy.
+      let hangAsked!: () => void;
+      const hanging = new Promise<void>((r) => (hangAsked = r));
+      // One read never answers; the other is refused as busy, only once the
+      // first is out (a refusal answers every later read of the job at once).
       duckdb.fetchSchemaForTables = async (tables) => {
          if (Object.values(tables).includes("hang_t")) {
+            hangAsked();
             return new Promise(() => {});
          }
+         await hanging;
          busyAnswered = true;
          return {
             schemas: {},
@@ -2446,5 +2452,23 @@ describe("PackageLoadPool spawning inside withoutMetrics", () => {
          expect(metricsAreSuppressed()).toBe(true);
       });
       expect(seen).toEqual([false]);
+   });
+});
+
+describe("a job's cutoff", () => {
+   it("is the earlier of twice the compile budget and the load's deadline, however long both are", () => {
+      // Both past what one timer takes (2^31 - 1 ms): the job's comes first.
+      expect(jobCutoffOf(0, 2_400_000_000, 3_000_000_000)).toEqual({
+         at: 2_400_000_000,
+         setting: "packageLoad.jobTimeoutMs",
+      });
+      expect(jobCutoffOf(0, 3_000_000_000, 2_400_000_000)).toEqual({
+         at: 2_400_000_000,
+         setting: "packageLoad.timeoutMs",
+      });
+      expect(jobCutoffOf(1000, 240_000, undefined)).toEqual({
+         at: 241_000,
+         setting: "packageLoad.jobTimeoutMs",
+      });
    });
 });
