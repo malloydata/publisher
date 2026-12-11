@@ -153,7 +153,7 @@ export const tableOwnedElsewhere = (
       extra.length === 0 &&
       isSafePackageName(environment) &&
       isSafePackageName(pkg)
-         ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{physicalTableName})`
+         ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{tableName})`
          : "";
    const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
    return new CatalogAdminError(

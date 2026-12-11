@@ -1506,7 +1506,7 @@ describe("the admin API's documented reasons", () => {
       ]);
       expect(plain.message).toContain("'env/pkg'");
       expect(plain.message).toContain(
-         "DELETE /api/v0/environments/env/packages/pkg/connections/{connectionName}/materializedTables/{physicalTableName}",
+         "DELETE /api/v0/environments/env/packages/pkg/connections/{connectionName}/materializedTables/{tableName}",
       );
       expect(plain.message).toContain("admin API's table DELETE does not");
       for (const owner of [
