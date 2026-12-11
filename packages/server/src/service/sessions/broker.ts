@@ -418,6 +418,14 @@ export class SessionBroker {
                member.closed = true;
                database.members.delete(member);
                owning.members--;
+               // The database's name in /status and metrics: a connection
+               // that still reaches it, once the one it was named for left.
+               const names = [...database.members]
+                  .map((m) => m.connectionName)
+                  .sort();
+               if (names.length > 0 && !names.includes(database.label)) {
+                  database.label = names[0];
+               }
                // Its waiting statements have no connection to run on.
                for (const lane of LANES) {
                   for (const waiter of [...database.queues[lane]]) {

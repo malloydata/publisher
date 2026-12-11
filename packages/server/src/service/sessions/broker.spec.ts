@@ -769,4 +769,18 @@ describe("SessionBroker", () => {
       await closing;
       expect(retired).toBe(1);
    });
+
+   it("renames a database for a connection still reaching it once the first one leaves", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits());
+      const first = member(broker, f.driver, { name: "first" });
+      const second = member(broker, f.driver, { name: "second", group: "g2" });
+      expect(broker.status()[0].name).toBe("first");
+      await first.close();
+      expect(broker.status()[0]).toMatchObject({
+         name: "second",
+         connections: ["second"],
+      });
+      await second.close();
+   });
 });
