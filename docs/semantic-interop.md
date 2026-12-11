@@ -225,13 +225,12 @@ finding arises only for a dbt import, the one front end with a `virtual()` step,
 to the dbt-named family, as decision 11 keeps dbt-only checks (`dbt-*`, name pending: Kyle). It
 carries no `fix`: no edit kind defined today expresses a file copy, so the advice goes in `why`, as
 the [check format](check-format.md#a-problem) says for a problem with no edit to offer. The importer
-switches the generated file to the virtual form only once that finding is clear: in every fixture
-set and test, the effective rows under the new key (the fixture file or inline `fixture_rows`, with
-`fixture-set.json` defaults applied) equal those under the old key. The old keys may stay. A tested source the switch still leaves partly bound (it reads another table no
-fixture covers under its key) is caught by the test run's own all-or-nothing rule, a test-setup
-error naming the missing fixtures ([inputs §3](inputs.md#the-resolution-order)); this check adds
-nothing to that rule. For a Snowflake, Databricks or Ossie import there is no such step: `conn.table('<path>')::T` is final, because inputs has no `virtual()`
-spelling for a plain table read ([inputs §2](inputs.md#2-contracts)).
+switches the generated file to the virtual form only once that finding is clear, so that no fixture
+test reads the new handle before the author has moved its data. Exactly what counts as moved
+(fixture presence, empty fixtures, `fixture-set.json` defaults, effective rows) is left to the dbt
+importer's own design, with testing T3, and is not settled here. For a Snowflake, Databricks or
+Ossie import there is no such step: `conn.table('<path>')::T` is final, because inputs has no
+`virtual()` spelling for a plain table read ([inputs §2](inputs.md#2-contracts)).
 
 **Declared from the first import** ([decision 10](#12-decided-and-open)). P2's import writes `conn.table()::T`,
 so every generated file and every contracts file carries `##! experimental.virtual_source`. The flag
