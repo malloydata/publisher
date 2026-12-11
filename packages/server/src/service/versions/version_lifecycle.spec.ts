@@ -21,6 +21,7 @@ import {
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
 import { restoredSpies } from "../../test_helpers/restored_spies";
+import { withPackageLoadDeadline } from "../package_load_deadline";
 
 const spied = restoredSpies();
 
@@ -48,6 +49,8 @@ let heldLoads: Map<string, Promise<void>>;
 /** Called when a load of that version starts, before any hold (see loadStarts). */
 let loadStarted: Map<string, () => void>;
 let failBind: boolean;
+/** Runs inside each bind, before it records what it bound. */
+let duringBind: (() => Promise<void>) | undefined;
 let throwOnArchive: boolean;
 /** Each deleted version's row, read when its cleanup started. */
 let rowsAtCleanup: Promise<unknown>[];
@@ -69,6 +72,7 @@ function host(): VersionHost<Loaded> {
       },
       releaseVersion: (_pkg, versionId) => log.push(`release ${versionId}`),
       bindVersionManifest: async (loaded, manifestPath) => {
+         await duringBind?.();
          if (failBind) throw new Error("bind failed");
          loaded.manifest = manifestPath;
          log.push(`bind ${loaded.versionId} ${manifestPath}`);
@@ -156,6 +160,7 @@ beforeEach(async () => {
    heldLoads = new Map();
    loadStarted = new Map();
    failBind = false;
+   duringBind = undefined;
    throwOnArchive = false;
    rowsAtCleanup = [];
 });
@@ -1181,5 +1186,41 @@ describe("versions being published", () => {
          "served 1.0.0",
          `end ${PKG}`,
       ]);
+   });
+});
+
+describe("a same-version publish that binds a new manifest", () => {
+   it("finishes the bind once its row is written, though its client goes away", async () => {
+      const svc = service();
+      await publish(svc, "1.0.0");
+      const dir = path.join(root, "src", "1.0.0");
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      // The client goes while the bind recompiles, after the row is written.
+      duringBind = async () => {
+         disconnect.abort(gone);
+         await new Promise((r) => setTimeout(r, 100));
+      };
+      const result = await withPackageLoadDeadline(
+         PKG,
+         () =>
+            svc.publish(
+               PKG,
+               async (staging) => {
+                  await fs.promises.cp(dir, staging, { recursive: true });
+               },
+               {
+                  sourceLocation: dir,
+                  promotion: "on-publish",
+                  manifestLocation: "gs://bucket/build-2/manifest.json",
+               },
+            ),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      expect(result.created).toBe(false);
+      // The row and what serves agree.
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.manifestPath).toBe("gs://bucket/build-2/manifest.json");
+      expect(result.loaded.manifest).toBe("gs://bucket/build-2/manifest.json");
    });
 });

@@ -867,6 +867,10 @@ export class VersionService<P = unknown> {
       // reports no bound manifest, so the second would read it again.
       const loaded = await this.sharingManifestFetches(async () => {
          if (newManifest) {
+            // The publish commits as it writes the row: a cancel past here
+            // waits for the bind below, so the row never names a binding the
+            // served copy did not adopt.
+            commitLoad();
             version = await this.registry.setVersionManifestPath(
                this.environmentId,
                packageName,
@@ -893,6 +897,8 @@ export class VersionService<P = unknown> {
          }
          return loaded;
       });
+      // A publish that bound nothing commits here, before its first write.
+      commitLoad();
       if (options.description !== undefined) {
          // Never creates the row, as after a commit.
          await this.registry.setPackageDescription(
