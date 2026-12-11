@@ -2927,6 +2927,37 @@ class McpCallToolErrors(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(said, rb.retrieval_error_message("provider-error"))
 
+    def test_a_server_with_no_embedding_provider_is_ready(self):
+        # It answers `retrieval: "lexical"` with no reason. The gate used to
+        # call that an unrecognised value and refuse the run and the replay.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        for payload in ({"sources": [], "retrieval": "lexical"},
+                        {"sources": []}):
+            result = {"isError": False, "content": [
+                {"type": "text", "text": json.dumps(payload)}]}
+            with self.reply(result), \
+                    mock.patch.object(rb.time, "sleep", lambda s: None):
+                ready, said = rb.wait_retrieval_ready(a)
+            self.assertTrue(ready, payload)
+            self.assertEqual(said, "no embedding provider configured, so "
+                                   "every call is lexical; the run is "
+                                   "consistent")
+
+    def test_a_lexical_answer_with_a_reason_is_still_refused(self):
+        # A withheld key is not "no provider": waiting does not supply one.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        payload = {"sources": [], "retrieval": "lexical",
+                   "retrieval_reason": "credential-withheld"}
+        result = {"isError": False, "content": [
+            {"type": "text", "text": json.dumps(payload)}]}
+        with self.reply(result), \
+                mock.patch.object(rb.time, "sleep", lambda s: None):
+            ready, said = rb.wait_retrieval_ready(a)
+        self.assertFalse(ready)
+        self.assertEqual(said, rb.withheld_key_message("credential-withheld"))
+
     def test_an_error_reply_without_a_retrieval_error_still_raises(self):
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")

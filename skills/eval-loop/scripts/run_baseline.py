@@ -1068,11 +1068,11 @@ def probe_arguments(a: argparse.Namespace) -> dict[str, Any]:
 def retrieval_probe(a: argparse.Namespace) -> tuple[str | None, str | None]:
     """One cheap `get_context`, reduced to (mode, detail).
 
-    `retrieval` ABSENT means no embedding provider is configured, which the
-    tool pins deliberately: absent, never defaulted, so a caller cannot read a
-    value invented for it. That is a permanent lexical server, not a warming
-    one, and it is reported as mode None so the gate below stops rather than
-    waiting for something that cannot arrive.
+    A server with no embedding provider answers `retrieval: "lexical"` with
+    no `retrieval_reason` (an older one left the field out, which reads as
+    mode None). Either way that is a permanent lexical server, not a warming
+    one: every other lexical answer carries a reason. The gate below takes
+    both as ready rather than waiting for something that cannot arrive.
     """
     try:
         # `mcp_headers` is set by retrieval_replay.py, whose requests carry
@@ -1098,9 +1098,10 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     """(mode, detail) out of a `get_context` payload, however it was fetched.
 
     Mode is `retrieval` as the server sent it: "semantic", "indexing",
-    "error", or None when the field is absent (no embedding provider).
+    "error", "lexical", or None when an older server leaves the field out.
     Detail depends on the mode: for "indexing" the progress as
-    "embedded/total"; for "error" the `retrieval_reason`; otherwise None.
+    "embedded/total"; for "error" and "lexical" the `retrieval_reason`
+    (None on a lexical answer means no embedding provider); otherwise None.
     A "lexical" answer whose reason is "vectors-rebuilding" (a key arrived
     and the vectors are being built behind the index that answered) reads as
     "indexing", so the gate waits for it.
@@ -1197,7 +1198,7 @@ def wait_retrieval_ready(a: argparse.Namespace,
             seen = 0
             last = f"probe failed: {exc}"
         else:
-            if mode is None:
+            if mode is None or (mode == "lexical" and not detail):
                 return True, ("no embedding provider configured, so every call "
                               "is lexical; the run is consistent")
             if mode == "semantic":
