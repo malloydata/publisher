@@ -1,32 +1,32 @@
 {
-  "PackageVersionError MANIFEST_VERSION_MISSING": {
+  "PackageVersionError PACKAGE_VERSION_MISSING": {
     "class": "PackageVersionError",
     "http": {
       "status": 400,
       "json": {
         "code": 400,
-        "message": "version refused: MANIFEST_VERSION_MISSING",
-        "reason": "MANIFEST_VERSION_MISSING"
+        "message": "version refused: PACKAGE_VERSION_MISSING",
+        "reason": "PACKAGE_VERSION_MISSING"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "version refused: MANIFEST_VERSION_MISSING",
+      "message": "version refused: PACKAGE_VERSION_MISSING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_MISSING",
+      "reason": "PACKAGE_VERSION_MISSING",
       "logs": []
     },
     "mcpSetup": {
-      "message": "version refused: MANIFEST_VERSION_MISSING",
+      "message": "version refused: PACKAGE_VERSION_MISSING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_MISSING",
+      "reason": "PACKAGE_VERSION_MISSING",
       "logs": [
         [
           "warn",
@@ -35,34 +35,34 @@
       ]
     }
   },
-  "PackageVersionError MANIFEST_VERSION_INVALID": {
+  "PackageVersionError PACKAGE_VERSION_INVALID": {
     "class": "PackageVersionError",
     "http": {
       "status": 400,
       "json": {
         "code": 400,
-        "message": "version refused: MANIFEST_VERSION_INVALID",
-        "reason": "MANIFEST_VERSION_INVALID"
+        "message": "version refused: PACKAGE_VERSION_INVALID",
+        "reason": "PACKAGE_VERSION_INVALID"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "version refused: MANIFEST_VERSION_INVALID",
+      "message": "version refused: PACKAGE_VERSION_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_INVALID",
+      "reason": "PACKAGE_VERSION_INVALID",
       "logs": []
     },
     "mcpSetup": {
-      "message": "version refused: MANIFEST_VERSION_INVALID",
+      "message": "version refused: PACKAGE_VERSION_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
         "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
       ],
-      "reason": "MANIFEST_VERSION_INVALID",
+      "reason": "PACKAGE_VERSION_INVALID",
       "logs": [
         [
           "warn",
@@ -362,9 +362,9 @@
   "PackageVersionError VERSION_NOT_LATEST": {
     "class": "PackageVersionError",
     "http": {
-      "status": 400,
+      "status": 409,
       "json": {
-        "code": 400,
+        "code": 409,
         "message": "version refused: VERSION_NOT_LATEST",
         "reason": "VERSION_NOT_LATEST"
       },
@@ -540,10 +540,11 @@
   "VersionRegistryUnboundError": {
     "class": "VersionRegistryUnboundError",
     "http": {
-      "status": 503,
+      "status": 409,
       "json": {
-        "code": 503,
-        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
+        "code": 409,
+        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+        "reason": "VERSION_REGISTRY_UNBOUND"
       },
       "logged": false,
       "logs": []
@@ -553,6 +554,7 @@
       "suggestions": [
         "Retry once the environment is added; if it persists, the server log says why its database row was not written."
       ],
+      "reason": "VERSION_REGISTRY_UNBOUND",
       "logs": []
     },
     "mcpSetup": {
@@ -560,43 +562,11 @@
       "suggestions": [
         "Retry once the environment is added; if it persists, the server log says why its database row was not written."
       ],
+      "reason": "VERSION_REGISTRY_UNBOUND",
       "logs": [
         [
           "warn",
           "[MCP Tool executeQuery] model setup refused"
-        ]
-      ]
-    }
-  },
-  "NotImplementedError": {
-    "class": "NotImplementedError",
-    "http": {
-      "status": 501,
-      "json": {
-        "code": 501,
-        "message": "versionId is not supported"
-      },
-      "logged": false,
-      "logs": []
-    },
-    "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: versionId is not supported",
-      "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
-      ],
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: versionId is not supported",
-      "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
-      ],
-      "logs": [
-        [
-          "error",
-          "[MCP Server Error] Error accessing package/model for query"
         ]
       ]
     }
@@ -724,7 +694,7 @@
       "message": "Error during executeQuery for resource 'env/pkg/m.malloy': Query 'top_ten' not found",
       "suggestions": [
         "Suggestion: Named query 'top_ten' was not found. Verify its definition (e.g., `query: top_ten is source_name -> { ... }`) within the model 'env/pkg/m.malloy'.",
-        "Suggestion: Check the spelling of 'top_ten'. Ensure it's a named query (defined with `query:`), not a view. List them with get_context: pass search_targets [{\"target_type\": \"view\"}], which covers named queries too.",
+        "Suggestion: Check the spelling of 'top_ten'. Ensure it's a named query (defined with `query:`), not a view. List them with get_context: pass search_targets [{\"target_type\": \"query\"}].",
         "Verify the structure and syntax within the Malloy file: env/pkg/m.malloy. Check for typos in source, query, or view names (e.g., 'source: my_source is ...', 'query: my_query is ...', 'view: my_view is { ... }'). See Model Structure: https://docs.malloydata.dev/documentation/language/statement",
         "Ensure all referenced sources, queries, or views are correctly defined within the model or imported files using expected keywords (e.g., 'source:', 'query:', 'view:'). See Sources: https://docs.malloydata.dev/documentation/language/source",
         "Check the database connection configuration used by the model, if applicable.",
@@ -906,8 +876,7 @@
     "mcp": {
       "message": "Error during executeQuery for resource 'env/pkg/m.malloy': Invalid query request. Query OR queryName must be defined",
       "suggestions": [
-        "Suggestion: This error can occur when specifying a view using 'sourceName' and 'queryName'. Try providing the full query string directly in the 'query' parameter instead (e.g., 'query': 'run: your_source_name->your_view_name').",
-        "Suggestion: Also verify you are providing either the 'query' parameter OR the correct combination of 'queryName' (and optionally 'sourceName' for views).",
+        "Suggestion: Send either 'query' alone (e.g., 'query': 'run: your_source_name -> your_view_name'), or 'queryName' with 'sourceName' for a view (or alone for a model-level named query), and no 'query'.",
         "Verify the structure and syntax within the Malloy file: env/pkg/m.malloy. Check for typos in source, query, or view names (e.g., 'source: my_source is ...', 'query: my_query is ...', 'view: my_view is { ... }'). See Model Structure: https://docs.malloydata.dev/documentation/language/statement",
         "Ensure all referenced sources, queries, or views are correctly defined within the model or imported files using expected keywords (e.g., 'source:', 'query:', 'view:'). See Sources: https://docs.malloydata.dev/documentation/language/source",
         "Check the database connection configuration used by the model, if applicable.",
@@ -1279,23 +1248,28 @@
       ]
     },
     "mcp": {
-      "message": "Resource not found: env/pkg/m.malloy",
+      "message": "An unexpected internal error occurred during executeQuery.: The server cannot access a path it needs (EACCES: permission denied, open '/srv/publisher_data/env/pkg'). Give the user the server runs as access to it.",
       "suggestions": [
-        "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
-        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
-      ],
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "Resource not found: package 'pkg' in environment 'env'",
-      "suggestions": [
-        "Verify the identifier (package 'pkg' in environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
-        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
       ],
       "logs": [
         [
           "warn",
-          "[MCP Tool executeQuery] model setup refused"
+          "Filesystem access refused during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The server cannot access a path it needs (EACCES: permission denied, open '/srv/publisher_data/env/pkg'). Give the user the server runs as access to it.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
         ]
       ]
     }
@@ -1333,8 +1307,8 @@
       ]
     }
   },
-  "DashboardNotFoundError": {
-    "class": "DashboardNotFoundError",
+  "ReportNotFoundError": {
+    "class": "ReportNotFoundError",
     "http": {
       "status": 404,
       "json": {
@@ -1745,10 +1719,6 @@
         [
           "error",
           "[MCP Server Error] Error accessing package/model for query"
-        ],
-        [
-          "warn",
-          "Upstream connection error during executeQuery (Setup)"
         ]
       ]
     }
@@ -1818,7 +1788,7 @@
       ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Upstream connection error.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The database connection is down: the database could not be reached, so the query did not run.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -1827,10 +1797,6 @@
         [
           "error",
           "[MCP Server Error] Error accessing package/model for query"
-        ],
-        [
-          "warn",
-          "Upstream connection error during executeQuery (Setup)"
         ]
       ]
     }
@@ -1873,10 +1839,14 @@
   "ConnectionPoolExhaustedError": {
     "class": "ConnectionPoolExhaustedError",
     "http": {
-      "status": 502,
+      "status": 503,
       "json": {
-        "code": 502,
-        "message": "The connection pool is full."
+        "code": 503,
+        "message": "The connection pool is full.",
+        "reason": "CONNECTION_POOL_EXHAUSTED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -1887,6 +1857,7 @@
         "Retry shortly; this clears as other queries on the connection finish.",
         "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX."
       ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
     },
     "mcpSetup": {
@@ -2018,6 +1989,46 @@
       ]
     }
   },
+  "QueryResourcesExhaustedError": {
+    "class": "QueryResourcesExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Query execution failed: this query needed more memory than the server allows.",
+        "reason": "QUERY_RESOURCES_EXHAUSTED"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Query exceeded the database engine's memory"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Query execution failed: this query needed more memory than the server allows.",
+      "suggestions": [
+        "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+        "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
+      ],
+      "reason": "QUERY_RESOURCES_EXHAUSTED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this query needed more memory than the server allows.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ResultShapeError": {
     "class": "ResultShapeError",
     "http": {
@@ -2042,7 +2053,12 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "RESULT_SHAPE_MISMATCH",
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Database result does not fit its schema during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The database returned a row that does not fit the result's schema, so the result could not be built.",
@@ -2222,7 +2238,7 @@
       ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: password authentication failed for user \"analytics\"",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The database rejected the connection's credentials. Check the connection's user, password, key or token.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2266,7 +2282,7 @@
       ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: HTTP Error: HTTP GET error on '<storage path>' (HTTP 403 Forbidden)",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The storage at a path source \"trips\" reads refused access (HTTP 403).",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2468,7 +2484,7 @@
         "code": 422,
         "message": "source reads a given",
         "reason": "MATERIALIZATION_REFUSED",
-        "refusalReason": "given"
+        "refusalReason": "reads_given"
       },
       "logged": false,
       "logs": []
@@ -2480,6 +2496,9 @@
         "If the problem persists, check server logs or contact support."
       ],
       "reason": "MATERIALIZATION_REFUSED",
+      "details": {
+        "refusalReason": "reads_given"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -2513,15 +2532,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: upstream orders missing",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: upstream orders missing",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2551,15 +2575,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: shape not carried",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: shape not carried",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2589,15 +2618,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: The column contract of the table lake.orders_t could not be read back (its collations did not read), so the build is not recorded: a table with no contract is never served from. The previous table, if any, is left as it was; a retry reads it again.",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The column contract of the table lake.orders_t could not be read back (its collations did not read), so the build is not recorded: a table with no contract is never served from. The previous table, if any, is left as it was; a retry reads it again.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2627,15 +2661,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: 'c_mat' is not built: its definition changed underneath it at its origin (what it reads changed since the plan was read), so it no longer compiles to the address c_mat__ead66b000000 it was dispatched for (it compiles to c_mat__8cc09a000000 now). Read the build plan again and build the address it names",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: 'c_mat' is not built: its definition changed underneath it at its origin (what it reads changed since the plan was read), so it no longer compiles to the address c_mat__ead66b000000 it was dispatched for (it compiles to c_mat__8cc09a000000 now). Read the build plan again and build the address it names",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2665,15 +2704,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: 'v' was not built over its upstream 'a''s table a_t in 'lake'",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: 'v' was not built over its upstream 'a''s table a_t in 'lake'",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2703,15 +2747,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: Failed to materialize source 'daily': 'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it. A build never reads a stored upstream it cannot prove was built on its own connection; set connectionName on every manifest entry and build reference.",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Failed to materialize source 'daily': 'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it. A build never reads a stored upstream it cannot prove was built on its own connection; set connectionName on every manifest entry and build reference.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2741,15 +2790,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: Could not read publisher.config.json: Unexpected token } in JSON. Fix the file, or move it aside to fall back to the bundled default.",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Could not read publisher.config.json: Unexpected token } in JSON. Fix the file, or move it aside to fall back to the bundled default.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2784,7 +2838,12 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "warn",
+          "Server configuration error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: credentials path is a directory",
@@ -2821,6 +2880,39 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: Publisher config can't be updated when publisher.config.json has { \"frozenConfig\": true }",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "BuiltinEnvironmentError": {
+    "class": "BuiltinEnvironmentError",
+    "http": {
+      "status": 403,
+      "json": {
+        "code": 403,
+        "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
+      "suggestions": [
+        "This is not transient: the logs environment is built into Publisher and is never written or queried with raw SQL, so retrying fails the same way.",
+        "Read it through the `logs` package (for example execute_query on its `queries` source), and make the change in another environment."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The 'logs' environment is built into Publisher and cannot be changed: deleting it is refused. Its store is written only by the server; read it through the 'logs' package.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -3047,6 +3139,40 @@
       ]
     }
   },
+  "ExtractDeclarationsUnreadableError": {
+    "class": "ExtractDeclarationsUnreadableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+        "reason": "EXTRACT_DECLARATIONS_UNREADABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDeclarationsRefusedError": {
     "class": "ExtractDeclarationsRefusedError",
     "http": {
@@ -3075,6 +3201,17 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "details": {
+        "extractFindings": [
+          {
+            "code": "extract-destination-unconfigured",
+            "modelPath": "m.malloy",
+            "line": 2,
+            "message": "lake.orders: lake is not a connection this environment configures",
+            "connection": "lake"
+          }
+        ]
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3165,9 +3302,9 @@
   "TableOwnershipError owned elsewhere": {
     "class": "TableOwnershipError",
     "http": {
-      "status": 400,
+      "status": 409,
       "json": {
-        "code": 400,
+        "code": 409,
         "message": "another package holds analytics.orders",
         "reason": "TABLE_OWNED_ELSEWHERE"
       },
@@ -3200,9 +3337,9 @@
   "TableOwnershipError unverified": {
     "class": "TableOwnershipError",
     "http": {
-      "status": 400,
+      "status": 409,
       "json": {
-        "code": 400,
+        "code": 409,
         "message": "who holds analytics.orders could not be read",
         "reason": "TABLE_OWNERSHIP_UNVERIFIED"
       },
@@ -3304,6 +3441,27 @@
         "Check the database connection configuration used by the model, if applicable.",
         "Consult the Malloy language documentation for syntax rules: https://docs.malloydata.dev/documentation/"
       ],
+      "details": {
+        "problems": [
+          {
+            "message": "'revenu' is not defined",
+            "severity": "error",
+            "code": "field-not-found",
+            "at": {
+              "range": {
+                "start": {
+                  "line": 0,
+                  "character": 6
+                },
+                "end": {
+                  "line": 0,
+                  "character": 12
+                }
+              }
+            }
+          }
+        ]
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3372,6 +3530,44 @@
       "suggestions": [
         "Suggestion: This query ran in restricted mode: ad-hoc query text may not use raw SQL (duckdb.sql(...) / connection.sql(...)), direct SQL function calls (name!type(...)), the sql_* function family (sql_number, sql_string, sql_date, sql_timestamp, sql_boolean), import statements, ##! flags, or new sources from connection.table(...). These constructs ARE allowed in the package's model files (.malloy): add the definition to a model file, validate it with compile_model, save, call reload_package, then query the new source or view by name. Any other diagnostics this compile produced are fallout from the refused construct, not separate problems."
       ],
+      "details": {
+        "problems": [
+          {
+            "message": "import statements cannot be used in a restricted query",
+            "severity": "error",
+            "code": "restricted-construct-forbidden",
+            "at": {
+              "range": {
+                "start": {
+                  "line": 0,
+                  "character": 6
+                },
+                "end": {
+                  "line": 0,
+                  "character": 12
+                }
+              }
+            }
+          },
+          {
+            "message": "'x' is not defined",
+            "severity": "error",
+            "code": "field-not-found",
+            "at": {
+              "range": {
+                "start": {
+                  "line": 0,
+                  "character": 6
+                },
+                "end": {
+                  "line": 0,
+                  "character": 12
+                }
+              }
+            }
+          }
+        ]
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3400,10 +3596,10 @@
       "logs": []
     },
     "mcp": {
-      "message": "Resource not found: env/pkg/m.malloy",
+      "message": "No queryable source named orders",
       "suggestions": [
-        "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
-        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
+        "This is not transient: the same query is refused the same way.",
+        "Call get_context for this package and use the source names and model_path it returns, verbatim."
       ],
       "logs": []
     },
@@ -3530,7 +3726,7 @@
         "code": 409,
         "message": "Source \"orders\" declares a stored table, and index queries on it are answered only from that table, which is not ready: it has not been built yet, or is not bound to this version. The query was not run against the warehouse. Retry once the table is built.",
         "reason": "INDEX_SOURCE_UNBUILT",
-        "unbuiltReason": "unbuilt"
+        "unbuiltReason": "awaiting_build"
       },
       "logged": false,
       "logs": []
@@ -3542,6 +3738,9 @@
         "Retry once the source's table is built."
       ],
       "reason": "INDEX_SOURCE_UNBUILT",
+      "details": {
+        "unbuiltReason": "awaiting_build"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3578,6 +3777,9 @@
         "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
       ],
       "reason": "INDEX_SOURCE_UNBUILT",
+      "details": {
+        "unbuiltReason": "refused"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3618,6 +3820,13 @@
         "Retry once the extract is built."
       ],
       "reason": "EXTRACT_AWAITING_BUILD",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3627,6 +3836,13 @@
         "Retry once the extract is built."
       ],
       "reason": "EXTRACT_AWAITING_BUILD",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3660,6 +3876,14 @@
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
       "reason": "EXTRACT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "findingCode": "extract-type-unmapped"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3669,6 +3893,14 @@
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
       "reason": "EXTRACT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "findingCode": "extract-type-unmapped"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3701,6 +3933,14 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.by_name",
+          "sourceName": "orders",
+          "viewName": "by_name",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3709,6 +3949,14 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.by_name",
+          "sourceName": "orders",
+          "viewName": "by_name",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3740,6 +3988,13 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders_q",
+          "queryName": "orders_q",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3748,6 +4003,13 @@
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.orders_q",
+          "queryName": "orders_q",
+          "modelPath": "sales.malloy"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3814,6 +4076,14 @@
         "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
       ],
       "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.daily",
+          "sourceName": "daily",
+          "modelPath": "sales.malloy",
+          "field": "day"
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3822,6 +4092,14 @@
         "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
       ],
       "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "details": {
+        "extract": {
+          "target": "credible.daily",
+          "sourceName": "daily",
+          "modelPath": "sales.malloy",
+          "field": "day"
+        }
+      },
       "logs": [
         [
           "warn",
@@ -3891,6 +4169,16 @@
         "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
       ],
       "reason": "EXTRACT_EXPIRED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "generation": 3,
+          "dataAsOf": "2026-12-02T00:00:00.000Z",
+          "freshnessMaxSeconds": 3600
+        }
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -3900,6 +4188,16 @@
         "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
       ],
       "reason": "EXTRACT_EXPIRED",
+      "details": {
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy",
+          "generation": 3,
+          "dataAsOf": "2026-12-02T00:00:00.000Z",
+          "freshnessMaxSeconds": 3600
+        }
+      },
       "logs": [
         [
           "warn",
@@ -4156,7 +4454,7 @@
       "json": {
         "code": 500,
         "message": "The build manifest <storage path> could not be bound (fetch failed), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_BIND_FAILED"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
@@ -4167,7 +4465,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_BIND_FAILED",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4191,7 +4489,7 @@
       "json": {
         "code": 400,
         "message": "The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_NOT_FOUND"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
@@ -4202,7 +4500,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_NOT_FOUND",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4226,7 +4524,7 @@
       "json": {
         "code": 503,
         "message": "The build manifest <storage path> could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_BIND_FAILED"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "headers": {
         "Retry-After": "5"
@@ -4240,7 +4538,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_BIND_FAILED",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4264,7 +4562,7 @@
       "json": {
         "code": 422,
         "message": "The build manifest <storage path> could not be bound (not a JSON object), so it was not applied: the package serves what it served before.",
-        "reason": "MANIFEST_INVALID"
+        "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
@@ -4275,7 +4573,7 @@
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "reason": "MANIFEST_INVALID",
+      "reason": "MANIFEST_UNAVAILABLE",
       "logs": []
     },
     "mcpSetup": {
@@ -4375,15 +4673,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: written text differs",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: written text differs",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -4435,7 +4738,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "memory limit reached"
+        "message": "memory limit reached",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4446,6 +4753,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4454,6 +4762,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",
@@ -4468,7 +4777,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "package load refused"
+        "message": "package load refused",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4479,6 +4792,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4487,6 +4801,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",
@@ -4501,7 +4816,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection."
+        "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4512,6 +4831,7 @@
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
         "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
     },
     "mcpSetup": {
@@ -4520,6 +4840,7 @@
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
         "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": [
         [
           "warn",
@@ -4561,6 +4882,44 @@
         [
           "warn",
           "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "DuckDBStreamStalledError": {
+    "class": "DuckDBStreamStalledError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
+        "reason": "DUCKDB_STREAM_STALLED"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
+      "suggestions": [
+        "Retry the same query: DuckDB stopped returning rows mid-stream, so the statement was interrupted and its connection serves the next one.",
+        "If it repeats, a slow read (a selective scan of a large remote table) is outlasting duckdb.streamStallTimeoutMs: ask the operator to raise PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS, or set it to 0 to turn the watchdog off."
+      ],
+      "reason": "DUCKDB_STREAM_STALLED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: A DuckDB stream returned no rows for 600 s, so its statement was interrupted. Retry it; if this repeats, a slow read is outlasting duckdb.streamStallTimeoutMs, which the operator can raise or turn off.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
         ]
       ]
     }
@@ -4608,7 +4967,11 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "dry-run capacity reached"
+        "message": "dry-run capacity reached",
+        "reason": "ADMISSION_REFUSED"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
@@ -4619,6 +4982,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": []
     },
     "mcpSetup": {
@@ -4627,6 +4991,7 @@
         "Retry once the publisher is below its configured memory or concurrency limit.",
         "If this persists, raise the limit or scale up the pod."
       ],
+      "reason": "ADMISSION_REFUSED",
       "logs": [
         [
           "warn",
@@ -4641,7 +5006,8 @@
       "status": 413,
       "json": {
         "code": 413,
-        "message": "result exceeds the byte cap"
+        "message": "result exceeds the byte cap",
+        "capType": "bytes"
       },
       "logged": false,
       "logs": []
@@ -4652,10 +5018,46 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "If it is already minimal, raise the configured cap named in the message."
       ],
+      "details": {
+        "capType": "bytes"
+      },
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: result exceeds the byte cap",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "PayloadTooLargeError request body": {
+    "class": "PayloadTooLargeError",
+    "http": {
+      "status": 413,
+      "json": {
+        "code": 413,
+        "message": "`files` holds 501 files"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "`files` holds 501 files",
+      "suggestions": [
+        "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
+        "If it is already minimal, raise the configured cap named in the message."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: `files` holds 501 files",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -4674,7 +5076,8 @@
       "status": 413,
       "json": {
         "code": 413,
-        "message": "result cannot be serialized"
+        "message": "result cannot be serialized",
+        "capType": "unserializable"
       },
       "logged": false,
       "logs": []
@@ -4685,6 +5088,9 @@
         "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
         "Raising the byte cap will not help, because the response cannot be serialized at any cap. Shrink it instead: project fewer columns, add a LIMIT, or filter out the wide values."
       ],
+      "details": {
+        "capType": "unserializable"
+      },
       "logs": []
     },
     "mcpSetup": {
@@ -4823,15 +5229,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: something broke at /srv/secret/path",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: something broke at /srv/secret/path",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -4861,15 +5272,20 @@
       ]
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: EACCES: refused, mkdir '/srv/publisher_data/env'",
+      "message": "An unexpected internal error occurred during executeQuery.: The server cannot access a path it needs (EACCES: permission denied, mkdir '/srv/publisher_data/env'). Give the user the server runs as access to it.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "warn",
+          "Filesystem access refused during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: EACCES: refused, mkdir '/srv/publisher_data/env'",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The server cannot access a path it needs (EACCES: permission denied, mkdir '/srv/publisher_data/env'). Give the user the server runs as access to it.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -4919,15 +5335,20 @@
     "class": null,
     "http": null,
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: a thrown string",
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
       ],
-      "logs": []
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: a thrown string",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

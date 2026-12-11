@@ -48,9 +48,6 @@ export type ReportDiscoveryDuring = "load" | "reload" | "compile";
  */
 export type ReportFileStatus = "served" | "tileless" | "invalid" | "dropped";
 
-/** The `code` a finding with none of its own is counted and logged under. */
-export const UNCODED_REPORT_FINDING = "dashboard-lint";
-
 /** What one discovery found: the info log line and the counters both read it. */
 export interface ReportDiscoverySummary {
    /** Served reports, by layout. */
@@ -64,7 +61,7 @@ export interface ReportDiscoverySummary {
 /** Count `files` by status and layout, and `findings` by code and severity. */
 export function summarizeReportDiscovery(
    files: Iterable<{ status: ReportFileStatus; layout?: ReportLayout }>,
-   findings: Iterable<{ code?: string; severity?: string }>,
+   findings: Iterable<{ code: string; severity?: string }>,
 ): ReportDiscoverySummary {
    const summary: ReportDiscoverySummary = {
       reports: { grid: 0, linear: 0 },
@@ -75,10 +72,7 @@ export function summarizeReportDiscovery(
       summary.files[status] += 1;
       if (status === "served" && layout) summary.reports[layout] += 1;
    }
-   for (const {
-      code = UNCODED_REPORT_FINDING,
-      severity = "warn",
-   } of findings) {
+   for (const { code, severity = "warn" } of findings) {
       const bySeverity = (summary.findings[code] ??= {});
       bySeverity[severity] = (bySeverity[severity] ?? 0) + 1;
    }
@@ -204,6 +198,8 @@ export type ReportWriteOutcome =
  * - `not_found` — the environment or package does not exist.
  * - `reload_failed` — it was written and the package would not serve it
  *   (`rolled_back` and `rollback_failed`).
+ * - `versioned` — the package's files cannot change in place: it has
+ *   published versions, or a reload fetches it again from its location.
  * - `bad_request` — any other 400.
  * - `other` — anything else, a server fault included.
  */
@@ -219,12 +215,12 @@ export type ReportWriteReason =
    | "not_found"
    | "reload_failed"
    | "bad_request"
-   | "installed_from_location"
+   | "versioned"
    | "other";
 
 const writeCounter = lazyCounter(
    "publisher_report_writes_total",
-   "Report write attempts. Labels: outcome ('created'|'replaced'|'conflict'|'compile_failed'|'refused'|'rolled_back'|'rollback_failed'), layout ('grid'|'linear'), reason ('none'|'frozen_config'|'invalid_path'|'missing_source'|'untagged'|'not_a_report'|'conflict'|'compile_failed'|'not_found'|'reload_failed'|'bad_request'|'installed_from_location'|'other').",
+   "Report write attempts. Labels: outcome ('created'|'replaced'|'conflict'|'compile_failed'|'refused'|'rolled_back'|'rollback_failed'), layout ('grid'|'linear'), reason ('none'|'frozen_config'|'invalid_path'|'missing_source'|'untagged'|'not_a_report'|'conflict'|'compile_failed'|'not_found'|'reload_failed'|'bad_request'|'versioned'|'other').",
 );
 
 const writeDuration = lazyHistogram(

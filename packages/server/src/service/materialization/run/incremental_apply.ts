@@ -32,7 +32,11 @@ import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface"
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
-import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
+import {
+   quoteIdentifier,
+   TablePath,
+   UnquotableIdentifierError,
+} from "../../quoting";
 import {
    deltaColumnTypesSql,
    inOneTransaction,
@@ -457,22 +461,24 @@ export type SqlRunner = (
 ) => Promise<{ rows: unknown[] }>;
 
 /**
- * The raw identifier segments of a physical table path, as its catalog stores
+ * The raw identifier segments of the target table, as its catalog stores
  * them, or undefined when the path cannot be decoded for this dialect (one
- * without `decodedTablePath`, which leads to a SEED, not a throw). The
- * physical name arrives as SQL (bare or quoted segments) while
- * `information_schema` compares RAW identifier text,
- * so it is decoded by the one parser of a table name
- * ({@link foldedTablePathParts}): a bare segment folded as the engine folds
- * it (Postgres to lower case, Snowflake to UPPER, ASCII only; BigQuery and
- * DuckDB not at all), a quoted one kept.
+ * without `decodedTablePath`, which leads to a SEED, not a throw).
+ * `information_schema` compares RAW identifier text, and the target is a
+ * name this server wrote, so it is read by {@link TablePath.manifestParts}:
+ * a plain dotted name case-exact, as the build created it.
  */
 export function decodeTablePathSegments(
    dialect: string,
    tablePath: string,
 ): string[] | undefined {
    if (!capabilitiesOf(dialect).decodedTablePath) return undefined;
-   return foldedTablePathParts(tablePath, dialect);
+   try {
+      return TablePath.manifestParts(tablePath, dialect);
+   } catch (error) {
+      if (error instanceof UnquotableIdentifierError) return undefined;
+      throw error;
+   }
 }
 
 /** A probe's rows as plain objects (see {@link probeSelect}). */
@@ -789,14 +795,18 @@ export function lineageMatchColumns(lineage: {
    return [...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])])];
 }
 
-/** The text a merge's key guard fails with; {@link isMergeKeyGuardFailure} reads it. */
-export const MERGE_KEY_GUARD_MESSAGE = "incremental-merge-key-not-unique";
+/**
+ * The text a merge's key guard fails with; {@link isMergeKeyGuardFailure}
+ * reads it. Never a code: the warning a repeated key raises is
+ * `incremental-merge-key-not-unique`.
+ */
+export const MERGE_KEY_GUARD_MESSAGE = "__merge_key_guard";
 
 /**
- * The text a merge's key guard fails with for a NULL merge key, and the
- * code of the build failure it becomes ({@link MergeKeyNullError}).
+ * The text a merge's key guard fails with for a NULL merge key, which
+ * becomes a {@link MergeKeyNullError}. Never a code.
  */
-export const MERGE_KEY_NULL_MESSAGE = "incremental-merge-key-null";
+export const MERGE_KEY_NULL_MESSAGE = "__merge_key_null";
 
 /** Whether an error is a merge's key guard failing on a NULL merge key. */
 export function isMergeKeyNullFailure(err: unknown): boolean {
@@ -806,13 +816,13 @@ export function isMergeKeyNullFailure(err: unknown): boolean {
 /**
  * A merge's delta holds a NULL merge key: a NULL key has no identity, so no
  * merge can say which stored row it replaces. The delta rolled back and the
- * build fails, as an extract's does (`extract-merge-key-invalid`); it is
+ * build fails, as an extract's does; it is
  * never rebuilt in full, which would copy the NULL keys a next delta cannot
  * merge.
  */
 export class MergeKeyNullError extends Error {
    /** The SourceFailure `code`. */
-   readonly code = MERGE_KEY_NULL_MESSAGE;
+   readonly code = "incremental_merge_key_null";
 
    constructor(sourceName: string, mergeKeys: readonly string[]) {
       super(

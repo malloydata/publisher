@@ -28,6 +28,7 @@ import type {
    AsOfBuildSource,
    DatabaseSourceEligibility,
    PackagePlan,
+   PersistedQueryName,
    PersistedViewName,
    RefusalNotices,
    RefusedRollup,
@@ -103,6 +104,7 @@ interface PlanRecord {
    incrementalPolicySources: IncrementalPolicySource[];
    incrementalDeclarations: Record<string, IncrementalDeclaration>;
    persistedViews: Record<string, PersistedViewName>;
+   persistedQueries: Record<string, PersistedQueryName>;
    /**
     * Every connection a persist source builds on, the skipped and refused
     * sources' included.
@@ -149,6 +151,7 @@ const EMPTY_RECORD: PlanRecord = {
    incrementalPolicySources: [],
    incrementalDeclarations: {},
    persistedViews: {},
+   persistedQueries: {},
    buildConnectionNames: new Set(),
    asOfBuild: {},
    upstreamSchemas: {},
@@ -204,6 +207,8 @@ export class PlanLifecycle {
     * or crash), which a retry can clear, rather than in the plan compute.
     */
    private refreshFailedTransiently = false;
+   /** Why the last derivation failed; undefined after one that succeeded. */
+   private lastFailure: string | undefined;
    /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
    private heldWithdrawn: ReadonlySet<string> = new Set();
    /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
@@ -294,10 +299,29 @@ export class PlanLifecycle {
       return this.extracts.refresh(plan);
    }
 
-   /** `persist`, the persist plan as served, with the package's extracts joined. */
+   /**
+    * `persist`, the persist plan as served, with the package's extracts
+    * joined: the same object while neither changes, so what is rendered
+    * against it is kept with it.
+    */
    servedBuildPlan(persist: BuildPlan): BuildPlan {
-      return withExtractPlan(persist, this.extractPlan);
+      const extracts = this.extractPlan;
+      const memo = this.servedMemo;
+      if (memo?.persist === persist && memo.extracts === extracts) {
+         return memo.served;
+      }
+      const served = withExtractPlan(persist, extracts);
+      this.servedMemo = { persist, extracts, served };
+      return served;
    }
+
+   private servedMemo:
+      | {
+           persist: BuildPlan;
+           extracts: readonly PlannedExtract[];
+           served: BuildPlan;
+        }
+      | undefined;
 
    /**
     * The persist build plan, computed once at load from the unbound models, so
@@ -370,6 +394,9 @@ export class PlanLifecycle {
    }
    get persistedViews(): Record<string, PersistedViewName> {
       return this.serving().persistedViews;
+   }
+   get persistedQueries(): Record<string, PersistedQueryName> {
+      return this.serving().persistedQueries;
    }
    /**
     * The readings of the tables the plan's sources read, as its load read
@@ -561,6 +588,7 @@ export class PlanLifecycle {
          reportDerivedPlan(derived, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
          const record = this.recordOf(derived.packagePlan);
+         this.lastFailure = undefined;
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
             workerPlan ? "worker" : "main_thread",
@@ -570,6 +598,7 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
+         this.lastFailure = errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -602,6 +631,7 @@ export class PlanLifecycle {
          ),
          incrementalDeclarations: outcome.incrementalDeclarations,
          persistedViews: outcome.persistedViews,
+         persistedQueries: outcome.persistedQueries ?? {},
          buildConnectionNames: new Set(outcome.buildConnectionNames),
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},
@@ -651,6 +681,14 @@ export class PlanLifecycle {
          const promise = new Promise<void>((r) => (resolve = r));
          this.stale = { promise, resolve };
       }
+   }
+
+   /**
+    * Why the last derivation failed, as its error said it (unredacted);
+    * undefined when it succeeded.
+    */
+   lastDerivationError(): string | undefined {
+      return this.lastFailure;
    }
 
    lastRefreshFailedTransiently(): boolean {
@@ -798,15 +836,23 @@ export class PlanLifecycle {
 
    /**
     * Whether the plan in force was derived and holds no stored source of
-    * any kind (`planStoresNothing`), so no index can reach a table.
+    * any kind, extracts included (`planStoresNothing`), so no index can
+    * reach a table. An extract plan still being made may hold one.
     */
    storesNothing(): boolean {
       const current = this.state.current;
+      let holdsExtract: boolean;
+      try {
+         holdsExtract = this.extractPlan.length > 0;
+      } catch {
+         holdsExtract = true;
+      }
       return planStoresNothing(
          current !== null && !this.state.failed,
          current?.plan ?? null,
          current?.buildConnectionNames ?? [],
          current?.rollupBases ?? {},
+         holdsExtract,
       );
    }
 

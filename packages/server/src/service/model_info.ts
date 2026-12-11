@@ -1,9 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { modelDefToModelInfo, type ModelDef } from "@malloydata/malloy";
+import {
+   modelDefToModelInfo,
+   sourceDefToSourceInfo,
+   type ModelDef,
+   type SourceDef,
+} from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { ModelCompilationError } from "../errors";
+import { isUnboundGivenError } from "./governance/givens";
 
 type Givens = NonNullable<ModelDef["givens"]>;
 
@@ -27,7 +33,7 @@ export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
       if (undescribable) {
          throw new ModelCompilationError({ message: undescribable.message });
       }
-      if (!isUnboundGiven(err) || !modelDef.givens) throw err;
+      if (!isUnboundGivenError(err) || !modelDef.givens) throw err;
       try {
          return modelDefToModelInfo({
             ...modelDef,
@@ -39,8 +45,27 @@ export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
    }
 }
 
-function isUnboundGiven(err: unknown): boolean {
-   return (err as { code?: unknown })?.code === "compiler-given-no-value";
+/**
+ * The description of the source `modelDef.contents[name]`. A parameter
+ * default Malloy cannot describe is a compile error naming the parameter,
+ * as in {@link modelInfoOf}, not a bare error that would answer 500.
+ */
+export function sourceInfoOf(
+   modelDef: ModelDef,
+   name: string,
+): Malloy.SourceInfo {
+   try {
+      return sourceDefToSourceInfo(modelDef.contents[name] as SourceDef);
+   } catch (err) {
+      const [undescribable] = undescribableParameterDefaults({
+         ...modelDef,
+         exports: [name],
+      });
+      if (undescribable) {
+         throw new ModelCompilationError({ message: undescribable.message });
+      }
+      throw err;
+   }
 }
 
 function withPlaceholderDefaults(givens: Givens): Givens {

@@ -14,6 +14,7 @@
  * committer does.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { errorCodeOf } from "../../../error_code";
@@ -83,10 +84,7 @@ import { recordKeyCheck, recordManifestBindDegraded } from "./run_telemetry";
 import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
-import {
-   quoteManifestTablePath,
-   UnquotableIdentifierError,
-} from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
 import {
    edgesBySourceID,
@@ -98,6 +96,7 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   type SourceFailureCode,
    entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
@@ -152,7 +151,6 @@ import {
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
-import { splitSourceID } from "../domain/table_plans";
 
 /** The tier a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
@@ -350,7 +348,7 @@ export class InstructedBuild {
 
    /**
     * Quote a seeded upstream's physical path for the in-memory build Manifest,
-    * mirroring the CREATE side ({@link quoteManifestTablePath}) so a downstream
+    * mirroring the CREATE side ({@link TablePath.renderManifest}) so a downstream
     * resolves it on a case-folding engine. Quoted for its own connection's
     * dialect; with no connection named, for the one dialect every connection
     * of this build shares. Undefined, never the name as given, when no dialect
@@ -367,7 +365,7 @@ export class InstructedBuild {
       if (connectionName) {
          const connection = connections.get(connectionName);
          if (connection) {
-            return quoteManifestTablePath(
+            return TablePath.renderManifest(
                physicalTableName,
                connection.dialectName,
             );
@@ -386,7 +384,7 @@ export class InstructedBuild {
          [...connections.values()].map((c) => c.dialectName),
       );
       if (dialects.size === 1) {
-         return quoteManifestTablePath(physicalTableName, [...dialects][0]);
+         return TablePath.renderManifest(physicalTableName, [...dialects][0]);
       }
       logger.warn(
          "Seeded upstream names no connection, and this build's connections " +
@@ -1361,7 +1359,8 @@ function settleRefusals(run: InstructedRun): {
 }
 
 /** `SourceFailure.code` of an instruction no planned source resolves to. */
-export const INSTRUCTION_UNRESOLVED_CODE = "instruction_unresolved";
+export const INSTRUCTION_UNRESOLVED_CODE: SourceFailureCode =
+   "instruction_unresolved";
 
 /**
  * Fail every instruction no source in the run's plan resolved to, so each
@@ -1475,7 +1474,7 @@ function recordUnresolvedInstructions(
             sourceEntityId: key,
             sourceName:
                (instruction.sourceID !== undefined
-                  ? (splitSourceID(instruction.sourceID)?.name ??
+                  ? (parseSourceID(instruction.sourceID)?.name ??
                     instruction.sourceID)
                   : undefined) ?? key,
             method: "full",
@@ -1525,7 +1524,7 @@ function unquotableTargetName(
    instruction: BuildInstruction,
 ): string | undefined {
    try {
-      quoteManifestTablePath(
+      TablePath.renderManifest(
          instruction.physicalTableName,
          persistSource.dialectName,
       );

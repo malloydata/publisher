@@ -43,6 +43,7 @@
  * only with gated sources on, which they are not until a security review.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { runTargetName } from "./run_target";
@@ -76,7 +77,6 @@ import {
 } from "../text/read_text";
 import {
    isPersistedQuerySourceID,
-   splitSourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
@@ -308,7 +308,7 @@ export class PersistedViewServe {
                contents: this.host.modelDef()?.contents as
                   | Record<string, unknown>
                   | undefined,
-               declaringURL: splitSourceID(plan.sourceID)?.url,
+               declaringURL: parseSourceID(plan.sourceID)?.url,
             },
          );
       if (refined) throw refined;
@@ -493,7 +493,7 @@ export class PersistedViewServe {
       const packageConfig = this.packageConfig;
       const modelDef = this.host.modelDef();
       const author = this.host.modelMaterializer();
-      const declared = splitSourceID(plan.sourceID);
+      const declared = parseSourceID(plan.sourceID);
       if (!packagePath || !packageConfig || !modelDef || !author || !declared) {
          return { error: "no context" };
       }
@@ -1244,7 +1244,7 @@ export function callerTextDecline(
       }
       const declaredIn =
          (typeof entry?.sourceID === "string"
-            ? splitSourceID(entry.sourceID)?.url
+            ? parseSourceID(entry.sourceID)?.url
             : undefined) ??
          (typeof entry?.location?.url === "string"
             ? entry.location.url

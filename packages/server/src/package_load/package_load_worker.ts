@@ -47,7 +47,6 @@ import {
    NOTEBOOK_FILE_SUFFIX,
    installRecordPath,
    normalizeModelPath,
-   PACKAGE_MANIFEST_NAME,
 } from "../constants";
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
@@ -85,6 +84,7 @@ import {
    assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
+   readPackageManifest,
    resolvePackageScope,
 } from "../service/package_manifest";
 import {
@@ -125,6 +125,7 @@ import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
 import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { authorSqlInventory } from "../service/author_sql_inventory";
+import { physicalTableReads } from "../service/physical_table_reads";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -894,23 +895,11 @@ async function readPackageMetadata(
    /** What the walk read that the source content sha covers; the sha itself waits for the compile. */
    walked?: Walked;
 }> {
-   const manifestPath = path.join(packagePath, PACKAGE_MANIFEST_NAME);
-   // Inside the package only, and one answer for any manifest that cannot be
-   // read (a link out of the package, a directory, no permission), naming
-   // nothing it holds or where it leads.
-   let contents: string;
-   try {
-      contents = await readPackageURL(packagePath, pathToFileURL(manifestPath));
-   } catch (error) {
-      // The package's own file it may not read keeps its errno for the
-      // operator; a refusal (a link out, to anything or nothing) says nothing.
-      if (!(error instanceof ImportOutsidePackageError)) throw error;
-      throw new PackageManifestError(
-         `${PACKAGE_MANIFEST_NAME} could not be read. It must be a readable ` +
-            `file inside the package.`,
-      );
-   }
-   let parsed: {
+   // A manifest that is not a readable JSON object is a PackageManifestError
+   // (424), not a bare SyntaxError the pool would report as a worker outage.
+   const read = await readPackageManifest(packagePath);
+   if (!("manifest" in read)) throw new PackageManifestError(read.message);
+   const parsed = read.manifest as {
       name?: string;
       description?: string;
       location?: unknown;
@@ -925,25 +914,6 @@ async function readPackageMetadata(
       skillSets?: unknown;
       workflows?: unknown;
    };
-   try {
-      parsed = JSON.parse(contents);
-   } catch {
-      // A PackageManifestError (424), not a bare SyntaxError the pool would
-      // report as a worker outage. The parser's message quotes the text, so
-      // it is not repeated.
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: it is not valid JSON. ` +
-            `The package is not served until the file parses. Fix: make it ` +
-            `valid JSON; a trailing comma or an unquoted key is the usual cause.`,
-      );
-   }
-   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: expected a JSON object, got ` +
-            `${Array.isArray(parsed) ? "an array" : parsed === null ? "null" : `a ${typeof parsed}`}. ` +
-            `Fix: { "name": "my-package" }.`,
-      );
-   }
    // Read before the compile, which answers the main thread's schema fetches
    // between awaits that a synchronous walk would stall.
    let workflowsRead: WorkflowsRead | undefined;
@@ -1305,6 +1275,7 @@ async function compileMalloyModel(
       governsAccess: governsAccess(modelDef),
       annotationFindings: [...modelAnnotationFindings(modelDef)],
       authorSql: authorSqlInventory(modelDef),
+      physicalTableReads: physicalTableReads(modelDef),
    };
 }
 
@@ -1589,6 +1560,7 @@ async function compileNotebookModel(
          ? [...modelAnnotationFindings(modelDef, { notebook: true })]
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
 }
 
@@ -1790,7 +1762,13 @@ async function loadPackage(
          refused,
       };
    }
-   const indexReach = workerIndexReach(job.packagePath, models, buildPlan);
+   const indexReach = workerIndexReach(
+      job.packagePath,
+      models,
+      buildPlan,
+      // A file the load bound an extract in: the package declares one.
+      (job.extractBound?.length ?? 0) > 0,
+   );
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
@@ -1802,6 +1780,7 @@ async function loadPackage(
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
       fileDigests,
+      notebookDigests: Object.fromEntries(files.notebookShas),
       ...(walked
          ? {
               sourceContentSha: servedContentSha(
@@ -1824,7 +1803,8 @@ async function loadPackage(
  * The reach of each source an `#(index)` dimension of this load's entities
  * plans is on, walked here so the main thread only matches and renders it
  * (`LoadPackageResult.indexReach`), against the plan this load derived
- * (none: no digest, and not known to store nothing). Undefined when no
+ * (none: no digest, and not known to store nothing), the extracts the
+ * package declares (`holdsExtract`) counted. Undefined when no
  * model planned an indexed dimension. Never throws: a reach that could not
  * be read is unknown, and a failure here leaves the walk to the main thread.
  */
@@ -1832,6 +1812,7 @@ function workerIndexReach(
    packagePath: string,
    models: readonly SerializedModel[],
    buildPlan: WorkerBuildPlan | undefined,
+   holdsExtract: boolean,
 ): WorkerIndexReach | undefined {
    try {
       const indexed: { modelPath: string; sourceName: string }[] = [];
@@ -1863,6 +1844,7 @@ function workerIndexReach(
                     .filter(([, table]) => "rollup" in table && table.rollup)
                     .map(([sourceID]) => [sourceID, null]),
               ),
+              holdsExtract,
            )
          : false;
       return {

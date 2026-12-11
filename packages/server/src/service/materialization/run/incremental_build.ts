@@ -880,7 +880,7 @@ function notePassedMergeKey(
  * The manifest entry's `mergeKeyNotUnique` field: present when this run's
  * newest check of the source's `merge_key=` found a key repeated in its
  * rows (its delta rolled back, or its rebuilt table holding a key twice),
- * the finding the `persist-incremental-merge-key-not-unique` warning names.
+ * the finding the `incremental-merge-key-not-unique` warning names.
  */
 export function mergeKeyNotUniqueFields(
    context: IncrementalRunContext | undefined,

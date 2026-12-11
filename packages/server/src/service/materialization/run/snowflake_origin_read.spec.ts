@@ -539,7 +539,8 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          ),
       );
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "events_extract.big holds 9223372036854775808 on sf, a NUMBER(38,0) past the signed 64-bit range; the extract stores it as a BIGINT",
@@ -607,7 +608,8 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             context(() => delivered(rows), []),
          );
          expect(failed.failure).toMatchObject({
-            code: "extract-precision-lost",
+            code: "extract_finding",
+            extractFinding: { code: "extract-precision-lost" },
             retryable: false,
             reason,
          });

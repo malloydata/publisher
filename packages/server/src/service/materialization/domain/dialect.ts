@@ -102,7 +102,8 @@ export interface Capabilities {
    renamesCaseFoldedColumn: boolean;
    /**
     * A stored table can hold nested (array and record) columns that Malloy
-    * reads back as it built them.
+    * reads back as it built them. Not Malloy's `supportsNesting`, which says
+    * whether a query can nest (`dialect_malloy_limits.spec.ts`).
     */
    nestedColumns: boolean;
    /**
@@ -186,7 +187,9 @@ export interface Capabilities {
     * readability. 50 for Postgres (and Redshift, which connects as
     * `postgres`), MySQL, Trino and Presto (whose limit is the catalog's behind
     * it, 63 or 64 over Postgres or MySQL), and for a dialect this table does
-    * not name; 128 less 13 for SQL Server; 120 for the rest.
+    * not name; 128 less 13 for SQL Server; 120 for the rest. Not Malloy's
+    * `maxIdentifierLength`, which is Malloy's own limit, not the warehouse's
+    * (`dialect_malloy_limits.spec.ts`).
     */
    leafBudget: number;
    /**

@@ -21,6 +21,7 @@
 
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { mkSourceID } from "../service/source_identity";
 
 /**
  * The absolute path `segments` name under the filesystem root (the current
@@ -49,7 +50,7 @@ export function testFileURL(...segments: string[]): string {
  * Windows, so code that reads the declaring file back as a path finds it.
  */
 export function testSourceID(name: string, ...segments: string[]): string {
-   return `${name}@${testFileURL(...segments)}`;
+   return mkSourceID(name, testFileURL(...segments));
 }
 
 /**

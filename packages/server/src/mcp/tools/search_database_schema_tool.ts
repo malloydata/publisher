@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { getDialect } from "@malloydata/malloy";
 import { z } from "zod/v3";
 import type { ConnectionController } from "../../controller/connection.controller";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
@@ -125,48 +126,132 @@ export function malloySourceSnippet(
    return `source: ${alias} is ${connection}.table(${stringLiteral(resource)}) extend { }`;
 }
 
-/**
- * DuckDB's file-path grammar for a table path, copied from its dialect in
- * @malloydata/malloy (a space, apostrophe or parenthesis is outside it).
- */
-const DUCKDB_FILE_PATH = /^[A-Za-z0-9._~:/?#@!$&*+,=%-]+$/;
-
-/**
- * The strictest bare-identifier rule across the dialects we serve, which is
- * Malloy's base `tablePathBareIdentRegex`. Individual dialects widen it (MySQL
- * allows a leading digit, BigQuery allows a hyphen), so requiring the base is
- * conservative everywhere and wrong nowhere.
- */
-const STRICT_BARE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * Whether a table path can be pasted into `table('...')` as-is.
- *
- * Conservative by construction: Malloy validates per dialect and does not
- * export `getDialect`, so this accepts only what every dialect accepts (a
- * dotted path of strict bare identifiers, or a DuckDB file/URL path) and the
- * caller omits `malloySource` with a warning otherwise. A false negative costs
- * a convenience field; a false positive costs a line that does not run.
- */
-export function isPastableTablePath(resource: string): boolean {
-   if (!resource) return false;
-   if (resource.includes("/")) return DUCKDB_FILE_PATH.test(resource);
-   // A bare data-file name (`orders.parquet`, from describeRemoteFile) would
-   // pass the dotted check, but DuckDB reads it as schema `orders`, table
-   // `parquet`, so it cannot be written as a bare path.
-   if (DATA_FILE_EXTENSION.test(resource)) return false;
-   return resource.split(".").every((seg) => STRICT_BARE_IDENT.test(seg));
+/** How a connection's listing writes a table's path ({@link ConnectionController.listedTablePathShape}). */
+export interface TablePathShape {
+   dialectName: string;
+   /** Identifiers in a listed path; undefined when the listing is not known. */
+   depth: number | undefined;
 }
 
 /**
- * Whether this table gets a `malloySource`. Shared by the field and the
- * warning explaining its absence, so the two cannot disagree.
+ * A listed table's identifiers. When the path has as many dot-separated
+ * parts as the listing writes identifiers, each part is one. When it has
+ * more, a name holds a dot, and the table is everything after the schema,
+ * read only when `schemaName` starts at exactly one segment boundary with as
+ * many parts before it as the listing puts there. Undefined otherwise, and
+ * for a schema name of more than two parts: then the boundaries are not
+ * known.
  */
-export function canPasteSource(entity: {
-   tableName: string;
-   resource: string;
-}): boolean {
-   return Boolean(entity.tableName) && isPastableTablePath(entity.resource);
+function identifierSegments(
+   resource: string,
+   schemaName: string,
+   depth: number | undefined,
+): string[] | undefined {
+   // A listing names a schema as at most `<catalog>.<schema>`, so a schema
+   // name of more parts holds a dot in a name (DuckDB `memory.my.schema`),
+   // and where it splits is not known.
+   if (schemaName.split(".").length > 2) return undefined;
+   const parts = resource.split(".");
+   if (depth !== undefined && parts.length === depth) return parts;
+   if (depth !== undefined && parts.length < depth) return undefined;
+   if (!schemaName) return undefined;
+   const marker = `${schemaName}.`;
+   const starts: number[] = [];
+   for (let at = 0; at < resource.length; at++) {
+      if (
+         (at === 0 || resource[at - 1] === ".") &&
+         resource.startsWith(marker, at)
+      ) {
+         starts.push(at);
+      }
+   }
+   if (starts.length !== 1) return undefined;
+   const [at] = starts;
+   const table = resource.slice(at + marker.length);
+   if (!table) return undefined;
+   const catalog = at > 0 ? resource.slice(0, at - 1).split(".") : [];
+   const schema = schemaName.split(".");
+   if (depth !== undefined && catalog.length + schema.length + 1 !== depth) {
+      return undefined;
+   }
+   return [...catalog, ...schema, table];
+}
+
+/**
+ * The table path to paste into `table('...')` on a connection whose listing
+ * has `shape`, or undefined when there is none. A file path (it holds a
+ * `/`) is taken as written when the dialect accepts it, or not at all. A
+ * path of identifiers is written as it was listed when every segment is a
+ * bare identifier of the dialect, and otherwise with each segment quoted:
+ * DuckDB also accepts a file path without a `/` (`main.my-table`), which it
+ * then cannot read as a table. Either form needs the segments' boundaries
+ * (a table name may hold a dot), so a path whose boundaries are not known
+ * gets none. A bare data-file name (`orders.parquet`) gets none, since
+ * DuckDB reads it as schema `orders`, table `parquet`.
+ */
+export function pasteableTablePath(
+   resource: string,
+   schemaName: string,
+   shape: TablePathShape,
+): string | undefined {
+   if (!resource) return undefined;
+   try {
+      const dialect = getDialect(shape.dialectName);
+      if (resource.includes("/")) {
+         return dialect.sqlValidateTableName(resource).ok
+            ? resource
+            : undefined;
+      }
+      if (DATA_FILE_EXTENSION.test(resource)) return undefined;
+      const bare = (segment: string, index: number) =>
+         dialect.tablePathBareIdentRegex.exec(segment)?.[0] === segment &&
+         // MySQL takes a digit-led name bare, but not as a path's first
+         // segment, where `2024e10` reads as a number.
+         (index > 0 || !/^[0-9]/.test(segment)) &&
+         // BigQuery takes a dash bare only in a path's first segment (a
+         // project); `proj.ds.my-table` must quote the table.
+         (index === 0 || !segment.includes("-"));
+      const segments = identifierSegments(resource, schemaName, shape.depth);
+      if (!segments) return undefined;
+      if (segments.every(bare)) {
+         return dialect.sqlValidateTableName(resource).ok
+            ? resource
+            : undefined;
+      }
+      // Snowflake reads an unquoted name as upper case, and its listing
+      // reads the database it was given unquoted (`mydb` is `MYDB`). Quoted,
+      // a bare segment that is not upper case may name another object.
+      if (
+         shape.dialectName === "snowflake" &&
+         segments.some(
+            (segment, index) =>
+               bare(segment, index) && segment !== segment.toUpperCase(),
+         )
+      ) {
+         return undefined;
+      }
+      const path = segments
+         .map((segment) => dialect.sqlQuoteIdentifier(segment))
+         .join(".");
+      return dialect.sqlValidateTableName(path).ok ? path : undefined;
+   } catch {
+      // An unknown dialect, or a segment the dialect cannot quote.
+      return undefined;
+   }
+}
+
+/**
+ * The path this table's `malloySource` reads, or undefined when it gets
+ * none. Shared by the field and the warning explaining its absence, so the
+ * two cannot disagree.
+ */
+export function sourcePathOf(
+   entity: { tableName: string; schemaName: string; resource: string },
+   shape: TablePathShape,
+): string | undefined {
+   return entity.tableName
+      ? pasteableTablePath(entity.resource, entity.schemaName, shape)
+      : undefined;
 }
 
 /** Data-file suffixes DuckDB addresses directly, as whole file paths. */
@@ -256,18 +341,20 @@ interface ResponseTable {
 
 function toResponseTable(
    entity: SchemaTableEntity,
+   shape: TablePathShape,
    options: { maxColumns: number; score?: number },
 ): ResponseTable {
+   const sourcePath = sourcePathOf(entity, shape);
    return {
       connectionName: entity.connectionName,
       schemaName: entity.schemaName,
       tableName: entity.tableName,
       tablePath: entity.resource,
-      ...(canPasteSource(entity)
+      ...(sourcePath !== undefined
          ? {
               malloySource: malloySourceSnippet(
                  entity.connectionName,
-                 entity.resource,
+                 sourcePath,
                  entity.tableName,
               ),
            }
@@ -293,7 +380,7 @@ Supply what you know, omit the rest. No arguments lists the environments and the
 - Read warnings: they name anything omitted or ignored.
 
 ## Response
-JSON: tables (connectionName, schemaName, tableName, tablePath, malloySource, columns (a record's members follow it as delivery.city), columnCount, and score on a search), plus totalAvailable and returned. A search adds matched and ranking; a listing adds nextOffset when more remain, to pass back as offset.
+JSON: tables (connectionName, schemaName, tableName, tablePath, malloySource, columns (a record's members follow it as delivery.city), columnCount, and score on a search), plus totalAvailable and returned. A search adds matched and retrieval; a listing adds nextOffset when more remain, to pass back as offset.
 
 ## Worked example
 Start with no arguments and follow what it names. For connection "warehouse", schema "sales":
@@ -585,13 +672,16 @@ async function assertCanAdmit(
  * The warning for tables with no `malloySource`, or [] if all have one. Shared
  * by both table tiers so neither omits the field unexplained.
  */
-function unpastableWarning(entities: SchemaTableEntity[]): string[] {
-   // canPasteSource, not isPastableTablePath: it covers both reasons the field
-   // is withheld.
-   const n = entities.filter((e) => !canPasteSource(e)).length;
+function unpastableWarning(
+   entities: SchemaTableEntity[],
+   shape: TablePathShape,
+): string[] {
+   const n = entities.filter(
+      (e) => sourcePathOf(e, shape) === undefined,
+   ).length;
    if (n === 0) return [];
    return [
-      `${n} table(s) have a path this server will not vouch for across every dialect it serves, so malloySource is omitted for them rather than risk a line that does not compile. Build it from tablePath: on your own dialect the path may work as-is, or may need the offending segment quoted. Double quotes on DuckDB, Postgres, Snowflake, Trino and SQL Server; backticks on MySQL, BigQuery and Databricks.`,
+      `${n} table(s) have no name, or a path this connection's dialect does not accept even with each segment quoted, so malloySource is omitted for them rather than risk a line that does not compile. Build it from tablePath if you can address the table another way.`,
    ];
 }
 
@@ -715,6 +805,14 @@ async function describeTableTier(
    const { environmentStore, connectionController } = deps;
    const { environmentName, connectionName, schemaName, tableName } = tier;
    await assertCanAdmit(environmentStore, environmentName);
+   // Resolved before the listing, so a connection that cannot be resolved
+   // fails the call as the listing would, never after it succeeded.
+   const shape = await connectionController.listedTablePathShape(
+      environmentName,
+      connectionName,
+      schemaName,
+      packageName,
+   );
    const tables = await connectionController.listTables(
       environmentName,
       connectionName,
@@ -764,7 +862,9 @@ async function describeTableTier(
             deps,
             tier,
             // No column cap: asking for one table is how you get all its columns.
-            toResponseTable(e, { maxColumns: Number.MAX_SAFE_INTEGER }),
+            toResponseTable(e, shape, {
+               maxColumns: Number.MAX_SAFE_INTEGER,
+            }),
             packageName,
             metadataWarnings,
          ),
@@ -780,7 +880,7 @@ async function describeTableTier(
       ...withWarnings([
          ...warnings,
          ...unreadMembersWarning(matching),
-         ...unpastableWarning(entities),
+         ...unpastableWarning(entities, shape),
          ...metadataWarnings,
       ]),
    });
@@ -918,6 +1018,14 @@ async function listTablesTier(
    const max = limit ?? DEFAULT_LIMIT;
    const skip = offset ?? 0;
    await assertCanAdmit(environmentStore, environmentName);
+   // Resolved before the listing, so a connection that cannot be resolved
+   // fails the call as the listing would, never after it succeeded.
+   const shape = await connectionController.listedTablePathShape(
+      environmentName,
+      connectionName,
+      schemaName,
+      packageName,
+   );
    const allTables = await connectionController.listTables(
       environmentName,
       connectionName,
@@ -1006,7 +1114,12 @@ async function listTablesTier(
       }
    }
 
-   warnings.push(...unpastableWarning(page.map(({ entity }) => entity)));
+   warnings.push(
+      ...unpastableWarning(
+         page.map(({ entity }) => entity),
+         shape,
+      ),
+   );
 
    const capped = page.filter(
       ({ entity }) => entity.columns.length > MAX_COLUMNS_PER_TABLE,
@@ -1022,7 +1135,7 @@ async function listTablesTier(
       connectionName,
       schemaName,
       tables: page.map(({ entity, score }) =>
-         toResponseTable(entity, {
+         toResponseTable(entity, shape, {
             maxColumns: MAX_COLUMNS_PER_TABLE,
             score,
          }),
@@ -1031,7 +1144,7 @@ async function listTablesTier(
       returned: page.length,
       ...(matched !== undefined ? { matched } : {}),
       ...(nextOffset !== undefined ? { nextOffset } : {}),
-      ...(ranking ? { ranking } : {}),
+      ...(ranking ? { retrieval: ranking } : {}),
       ...withWarnings(warnings),
    });
 }

@@ -138,6 +138,21 @@ After that, `bun run typecheck` works on its own as long as the SDK build artifa
 - After editing `api-doc.yaml` → re-run `bun run generate-api-types && bun run build:sdk`.
 - After editing SDK source → re-run `bun run build:sdk`.
 
+## Upgrading Malloy
+
+`bun run upgrade-malloy [VERSION]` moves every `@malloydata/*` dependency to one Malloy release. At
+the end it lists the `MALLOY-GAP` markers; `bun run malloy-gaps` (`node scripts/malloy-gaps.mjs`)
+lists them at any time, each with its file, line and Malloy issue (`unfiled` while none is filed).
+Each marker is a place where Publisher keeps its own copy of something the compiler knows, because
+Malloy has no public API for it yet. When the new release adds the API a marker names, replace the
+site with it and delete the marker. `--summary` gives the counts; `--json` gives one object per
+marker.
+
+Two ratchet specs keep the copies from growing: `malloy_internals_ratchet.spec.ts` counts reads of
+Malloy internals, and `malloy_lexer_ratchet.spec.ts` counts the files that load Publisher's own
+Malloy text readers or declare a tokenizer. Both only shrink: a new site fails, and a removed one
+lowers its count in the same change.
+
 ## Contributing
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for committers, the Developer Certificate of Origin

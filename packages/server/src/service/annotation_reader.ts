@@ -19,6 +19,7 @@ import {
    FRESHNESS_KEYS,
    freshnessValueProblem,
 } from "./materialization/domain/freshness";
+import { RENAMED_TABLE_RECLAIM } from "./materialization/domain/table_name";
 import {
    payloadOf,
    routeOf,
@@ -26,7 +27,7 @@ import {
    type DocumentLocation,
    type LogMessage,
 } from "@malloydata/malloy";
-import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
+import { parseAnnotation, quoteString, Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
 
 export { routeGroup, writesPath };
@@ -138,6 +139,18 @@ export function routeDeletesKey(
    return tag !== undefined && messages.length === 0 && !tag.has(key);
 }
 
+/** Whether a note only deletes keys (`#(rollup) -storage`), declaring nothing of its own. */
+export function noteOnlyDeletes(text: string): boolean {
+   const payload = withoutBlockCloser(payloadOfNote(text.trimStart()));
+   const { tag, messages } = parseBounded([`# ${payload}`]);
+   return (
+      tag !== undefined &&
+      messages.length === 0 &&
+      [...tag.entries()].length > 0 &&
+      [...tag.entries()].every(([key]) => !tag.has(key))
+   );
+}
+
 /**
  * `notes` on one route of one object, split into the declarations the route
  * reads: one, the route merged as the compiler merges it, except on a route
@@ -156,13 +169,7 @@ export function routeDeclarations<T extends { text: string }>(
    const out: T[][] = [];
    let leading: T[] = [];
    for (const note of notes) {
-      const payload = withoutBlockCloser(payloadOfNote(note.text.trimStart()));
-      const { tag, messages } = parseBounded([`# ${payload}`]);
-      const deletesOnly =
-         tag !== undefined &&
-         messages.length === 0 &&
-         [...tag.entries()].length > 0 &&
-         [...tag.entries()].every(([key]) => !tag.has(key));
+      const deletesOnly = noteOnlyDeletes(note.text);
       if (deletesOnly && out.length > 0) out[out.length - 1].push(note);
       else if (deletesOnly) leading.push(note);
       else {
@@ -1002,7 +1009,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
  * destination, or a `name=` whose container places it in the source's own
  * warehouse), and its `freshness` group, as on `#@ persist`. A closed set:
  * any other key is malformed, and the retired `namespace=` is
- * `rollup-invalid`, with the `name=` to write.
+ * `rollup-retired-key`, with the `name=` to write.
  */
 export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
    "grain",
@@ -1211,7 +1218,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          persist: ["source", "query", "view"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.",
+         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
       keys: PERSIST_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1243,14 +1250,20 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["measure"],
       grammar:
-         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
+      // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
+      // the exact `name=` for the rollup's grain.
+      retiredKeys: {
+         namespace: `write name="<namespace>.by_<grain>" in its place; ${RENAMED_TABLE_RECLAIM}`,
+      },
       declarationPerNote: true,
    },
-   // `#(rollup)`'s retired spelling, registered so every note on it fails
-   // the load (service/retired_preaggregate.ts) with the rewrite to
-   // `#(rollup)`.
+   // `#(rollup)`'s retired spelling, registered so every note on it, and
+   // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
+   // (service/retired_preaggregate.ts) with the exact `#(rollup)` line to
+   // write.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -1259,6 +1272,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       aliasOf: "rollup",
       retired: true,
       groups: FRESHNESS_GROUP,
+      replacedBy: "write `#(rollup)` with the same keys",
+      deprecation: "fail",
    },
    // An extract anywhere else is refused by the extract scan itself
    // (`extract-invalid`).
@@ -1303,13 +1318,17 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       enforcement: "warn",
    },
    // Deprecated, still read (service/filter.ts): every source declaring one
-   // warns `deprecated-filter-annotation` with the rewrite to `given:`.
+   // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
+   // `given:`.
    filter: {
       payload: "tag",
       attachesTo: ["source"],
       grammar:
          'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter\'s name (the dimension\'s, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
       keys: new Set(["name", "dimension", "type", "implicit", "required"]),
+      replacedBy:
+         "declare a `given:` for each filter and read it in the source (docs/givens.md)",
+      deprecation: "warn",
       enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.
@@ -1405,6 +1424,8 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
 export const PERSIST_INVALID_CODE = "persist-invalid";
 export const ROLLUP_INVALID_CODE = "rollup-invalid";
+/** The retired `namespace=` on `#(rollup)`, in any case. */
+export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
 export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
 export const PERSIST_QUERY_INVALID_CODE = "persist-query-invalid";
 export const PERSIST_VIEW_UNPARSEABLE_CODE = "persist-view-unparseable";
@@ -1667,12 +1688,15 @@ const PERSIST_PUBLISHER_KEYS: ReadonlySet<string> = new Set(
    [...PERSIST_KEYS].filter((k) => k !== "persist" && k !== "storage"),
 );
 
-/** One MOTLY value as an author writes it: a quoted string, a bare number, `@true`. */
+/**
+ * One MOTLY value as an author writes it, reading back as the same type: a
+ * quoted string, a bare number, `@true`, a date as `@<ISO instant>`.
+ */
 function motlyScalar(value: unknown): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "boolean") return value ? "@true" : "@false";
-   if (value instanceof Date) return JSON.stringify(value.toISOString());
-   return JSON.stringify(String(value));
+   if (value instanceof Date) return `@${value.toISOString()}`;
+   return quoteString(String(value));
 }
 
 /**

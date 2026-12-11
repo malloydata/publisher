@@ -17,7 +17,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { plannedSources } from "../../materialization/plan/addressing";
-import { sourceReads } from "./source_reads";
+import { readPreparedQuery, resolveStructRefSource } from "./prepared_query";
+import { queryTableReads, sourceReads } from "./source_reads";
 
 const ROOT = "file:///reads/";
 let connections: FixedConnectionMap;
@@ -188,4 +189,110 @@ source: rounded is orders -> { group_by: r2 is round(amount / 3, 1) }`,
          }),
       ).toBeUndefined();
    });
+});
+
+// Differential: the tables `sourceReads`/`queryTableReads` report against the
+// tables Malloy's own generated SQL names. `source_reads` re-derives which
+// joins a stage activates, so a compiler change to join activation shows
+// here. The shape is a `drill:` on a view grouped by a joined field, which
+// activates the join (Malloy #3158).
+describe("reads agree with the generated SQL", () => {
+   const TABLES = ["orders", "customers", "regions"];
+   const DRILL_BASE = `${BASE}source: shop is orders extend {
+   view: by_customer is { group_by: c.name; aggregate: total is amount.sum() }
+}
+`;
+
+   /** The fixture's known tables that `sql` names, sorted. */
+   const tablesIn = (sql: string) =>
+      TABLES.filter((t) => new RegExp(`\\b${t}\\b`).test(sql)).sort();
+   const names = (reads: { table: string }[] | undefined) =>
+      reads?.map((r) => r.table).sort();
+
+   async function load(model: string) {
+      const urlReader = new InMemoryURLReader(
+         new Map([[`${ROOT}m.malloy`, model]]),
+      );
+      const runtime = new Runtime({ urlReader, connections });
+      const materializer = runtime.loadModel(new URL(`${ROOT}m.malloy`), {
+         importBaseURL: new URL(ROOT),
+      });
+      return { runtime, materializer, model: await materializer.getModel() };
+   }
+
+   it("for a persist source that drills into a view grouped by a joined field", async () => {
+      const { runtime, model } = await load(
+         `${DRILL_BASE}#@ persist name="drilled"
+source: drilled is shop -> { drill: by_customer.name = 'a'; select: id }`,
+      );
+      const targets = await runtime.getBuildTargets(model);
+      const target = targets.connections
+         .flatMap((c) => c.targets)
+         .find((t) => t.sources.some((s) => s.name === "drilled"));
+      expect(target).toBeDefined();
+      const source = plannedSources(targets).find((s) => s.name === "drilled");
+      // The drill reaches `c`, so the build joins customers.
+      expect(tablesIn(target!.sql)).toEqual(["customers", "orders"]);
+      expect(names(sourceReads(source!))).toEqual(tablesIn(target!.sql));
+   });
+
+   it("for a query that drills into a view grouped by a joined field", async () => {
+      const { materializer } = await load(DRILL_BASE);
+      const query = materializer.loadQuery(
+         "run: shop -> { drill: by_customer.name = 'a'; aggregate: n is count() }",
+      );
+      const sql = (await query.getPreparedResult()).sql;
+      const prepared = await readPreparedQuery(query);
+      const reads = queryTableReads(
+         prepared.compositeResolvedSourceDef ??
+            resolveStructRefSource(prepared.structRef, prepared.modelDef),
+         prepared.pipeline,
+      );
+      expect(tablesIn(sql)).toEqual(["customers", "orders"]);
+      expect(names(reads)).toEqual(tablesIn(sql));
+   });
+
+   // A differential corpus: for each query, the tables `queryTableReads`
+   // reports are exactly the tables Malloy's generated SQL names. A join the
+   // query never reaches must be absent from both.
+   const CORPUS: [string, string][] = [
+      ["a plain aggregate", "run: shop -> { aggregate: n is count() }"],
+      ["a group_by through a join", "run: shop -> { group_by: c.name }"],
+      [
+         "a where: through a join",
+         "run: shop -> { where: r.label = 'w'; aggregate: n is count() }",
+      ],
+      [
+         "a measure through a join",
+         "run: shop -> { aggregate: names is c.count() }",
+      ],
+      ["two joins", "run: shop -> { group_by: c.name, r.label }"],
+      ["a named view", "run: shop -> by_customer"],
+      [
+         "a second stage",
+         "run: shop -> { group_by: c.name; aggregate: t is amount.sum() } -> { select: name }",
+      ],
+      [
+         "a nest through a join",
+         "run: shop -> { group_by: r.label; nest: by_c is { group_by: c.name } }",
+      ],
+      [
+         "a filter reaching a join in an extended source",
+         "run: shop extend { where: c.name = 'a' } -> { aggregate: n is count() }",
+      ],
+   ];
+   for (const [label, text] of CORPUS) {
+      it(`for ${label}`, async () => {
+         const { materializer } = await load(DRILL_BASE);
+         const query = materializer.loadQuery(text);
+         const sql = (await query.getPreparedResult()).sql;
+         const prepared = await readPreparedQuery(query);
+         const reads = queryTableReads(
+            prepared.compositeResolvedSourceDef ??
+               resolveStructRefSource(prepared.structRef, prepared.modelDef),
+            prepared.pipeline,
+         );
+         expect(names(reads)).toEqual(tablesIn(sql));
+      });
+   }
 });

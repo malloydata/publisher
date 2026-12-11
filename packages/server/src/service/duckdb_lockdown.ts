@@ -88,6 +88,7 @@ import {
    DUCKDB_STATEMENT_SEPARATOR,
    serializeSQL,
 } from "./single_select";
+import { sqlString } from "./quoting";
 
 /**
  * DuckDB options every Publisher instance opens with (applied in
@@ -462,8 +463,9 @@ export function allowedForLockdown(connection: object): string[] {
    return [...(allowedByConnection.get(connection) ?? [])];
 }
 
-function sqlString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
+/** A DuckDB string literal. */
+function duckdbLiteral(value: string): string {
+   return sqlString(value, "duckdb");
 }
 
 function rowsOf(result: unknown): Record<string, unknown>[] {
@@ -479,7 +481,7 @@ async function setting(
    const rows = rowsOf(
       await runInternalSQL(
          connection,
-         `SELECT current_setting(${sqlString(name)}) AS v`,
+         `SELECT current_setting(${duckdbLiteral(name)}) AS v`,
       ),
    );
    return rows[0]?.v;
@@ -839,11 +841,11 @@ async function lockDownOnce(
    );
    await step("allowlist", async () => {
       await connection.runSQL(
-         `SET allowed_directories=[${[...entries].map(sqlString).join(",")}]`,
+         `SET allowed_directories=[${[...entries].map(duckdbLiteral).join(",")}]`,
       );
       if (paths.length > 0) {
          await connection.runSQL(
-            `SET allowed_paths=[${paths.map(sqlString).join(",")}]`,
+            `SET allowed_paths=[${paths.map(duckdbLiteral).join(",")}]`,
          );
       }
    });
@@ -904,7 +906,7 @@ async function pinSessionDefaultsGlobally(
    const searchPath = await setting(connection, "file_search_path");
    if (typeof searchPath === "string" && searchPath !== "") {
       await connection.runSQL(
-         `SET GLOBAL file_search_path=${sqlString(searchPath)}`,
+         `SET GLOBAL file_search_path=${duckdbLiteral(searchPath)}`,
       );
    }
 }

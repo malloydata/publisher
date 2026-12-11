@@ -9,6 +9,7 @@
  */
 
 import { withSpan } from "../telemetry";
+import { isRuntimeGivenError } from "./governance/givens";
 import {
    EMPTY_BUILD_MANIFEST,
    MalloyError,
@@ -28,9 +29,12 @@ import {
    ServiceUnavailableError,
    storageAccessFailure,
    StoredDataMissingError,
+   QueryResourcesExhaustedError,
 } from "../errors";
-import { isMissingFile } from "../driver_errors";
+import { isDuckDBOutOfMemory, isMissingFile } from "../driver_errors";
+import { isDuckDBSpillRefusal } from "./duckdb_spill";
 import { redactSecrets } from "../redaction";
+import { settings } from "../settings";
 import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
@@ -323,6 +327,50 @@ function throwingFrameOf(err: Error): string {
    return (err.stack ?? "").split("\n").find((l) => /^\s*at /.test(l)) ?? "";
 }
 
+/**
+ * What to raise, in the advice of a query that ran out of memory: a stored
+ * table's reads run on its storage destination's instance, which
+ * `duckdb.destinationMemoryLimit` sizes when it is set.
+ */
+function memoryLimitToRaise(readsStoredData: boolean | undefined): string {
+   return readsStoredData &&
+      settings.get("duckdb.destinationMemoryLimit") !== undefined
+      ? "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"
+      : "PUBLISHER_DUCKDB_MEMORY_LIMIT";
+}
+
+/**
+ * The 503 for a query the database engine could not finish in the memory it
+ * may use, or undefined when `err` is some other failure. The query is well
+ * formed, so this is never the caller's 400.
+ */
+export function resourcesExhaustedOf(
+   err: unknown,
+   prefix: string,
+   readsStoredData?: boolean,
+): QueryResourcesExhaustedError | undefined {
+   const message = err instanceof Error ? err.message : String(err);
+   if (isDuckDBSpillRefusal(err)) {
+      // Only a package sandbox encrypts its temp files, and the general
+      // limit sizes it.
+      return new QueryResourcesExhaustedError(
+         `${prefix}: this query needed more memory than the server allows, and the database ` +
+            "engine could not spill to disk: a package's sandboxed DuckDB cannot write the " +
+            "encrypted temp file a spill needs. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow " +
+            "the query.",
+         { spillRefused: true, cause: err },
+      );
+   }
+   if (isDuckDBOutOfMemory(message)) {
+      return new QueryResourcesExhaustedError(
+         `${prefix}: this query needed more memory than the server allows. Raise ` +
+            `${memoryLimitToRaise(readsStoredData)}, or narrow the query.`,
+         { cause: err },
+      );
+   }
+   return undefined;
+}
+
 type ErrorClass = abstract new (...args: never[]) => Error;
 
 interface RunErrorContext {
@@ -357,15 +405,10 @@ interface RunErrorContext {
  * is a 502/424; anything else is a 400.
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
-   // Duck-type on `.code`: MalloyCompileError is not a MalloyError and is not
-   // root-exported. `runtime-given-` is pinned to Malloy's error codes
-   // (given_binding.ts / runtime.ts); keep it in step with environment.ts, or
-   // these degrade to the generic 400 and /compile silently omits `sql`.
-   const givenCode = (err as { code?: string })?.code;
-   if (
-      typeof givenCode === "string" &&
-      givenCode.startsWith("runtime-given-")
-   ) {
+   // `runtime-given-` is pinned to Malloy's error codes (given_binding.ts /
+   // runtime.ts); keep it in step with environment.ts, or these degrade to
+   // the generic 400 and /compile silently omits `sql`.
+   if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
          environmentName: ctx.packageName,
          modelPath: ctx.modelPath,
@@ -424,29 +467,29 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
       throw new StoredDataMissingError(ctx.subject, { cause: err });
    }
 
+   const exhausted = resourcesExhaustedOf(
+      err,
+      ctx.failurePrefix,
+      ctx.readsStoredData,
+   );
+   if (exhausted) {
+      // DuckDB's first line only: its own words and sizes, which quote no
+      // value. A spill refusal's text is fixed, so it adds nothing.
+      logger.warn("A query exceeded the database engine's memory", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         spillRefused: exhausted.spillRefused,
+         ...(exhausted.spillRefused
+            ? {}
+            : { duckdbError: errorMessage.split("\n")[0] }),
+      });
+      throw exhausted;
+   }
+
    ctx.logFailure(errorMessage, err);
    // Driver text in a 4xx body names no storage path.
    throw new BadRequestError(
       redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
-   );
-}
-
-/**
- * Whether `err` is Malloy refusing to BIND a given: the runtime form carries
- * a `runtime-given-*` code on the error itself, while a prepare-time failure
- * arrives as a `MalloyError` whose `problems` carry a `compiler-given-*` one.
- * Duck-typed on `.code` for the same reason every other check here is —
- * neither error class is root-exported.
- */
-export function isGivenBindingFailure(err: unknown): boolean {
-   const isGivenCode = (code: unknown): boolean =>
-      typeof code === "string" &&
-      (code.startsWith("runtime-given-") || code.startsWith("compiler-given-"));
-   if (isGivenCode((err as { code?: unknown })?.code)) return true;
-   const problems = (err as { problems?: unknown })?.problems;
-   return (
-      Array.isArray(problems) &&
-      problems.some((p) => isGivenCode((p as { code?: unknown })?.code))
    );
 }
 

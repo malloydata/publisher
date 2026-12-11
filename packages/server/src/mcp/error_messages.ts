@@ -3,9 +3,9 @@
 
 import {
    AccessDeniedError,
-   ConnectionError,
    InvalidQueryRequestError,
-   logInternalFailure,
+   internalFailureText,
+   type ErrorDetailFields,
 } from "../errors";
 import { redactSecrets } from "../redaction";
 import {
@@ -19,6 +19,12 @@ export interface ErrorDetails {
    suggestions: string[];
    /** The `reason` the same error's REST body carries, for a client that branches on it. */
    reason?: string;
+   /**
+    * The fields the same error's REST body carries beside `reason`, under
+    * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,
+    * `extractFindings`, `problems`). Absent when it carries none.
+    */
+   details?: ErrorDetailFields;
 }
 
 /**
@@ -60,49 +66,28 @@ export function getEnvironmentNotFoundError(lookup: {
 }
 
 /**
- * Error details for an unexpected internal failure.
- *
- * A non-`callerSafe` `ConnectionError` is withheld (and logged), as on the HTTP
- * side: its driver text can name an internal host, echo the caller's SQL, or
- * distinguish refused from auth-failed, and withholding it on one transport only
- * would leave it retrievable over the other.
- *
- * Every other error keeps its message, because it is the only sentence telling
- * an agent what to do next. That is narrower than the HTTP mapper, which also
- * generalizes unrecognized errors (they can carry a filesystem path); it is
- * justified by this endpoint being local, and must generalize too if it ever
- * fronts a remote caller.
+ * Error details for an unexpected internal failure, worded as the HTTP side
+ * answers it (errors.ts ERROR_TABLE): an error the table generalizes there,
+ * such as driver text or an unrecognized error that can carry a filesystem
+ * path, is generalized here too and logged instead, unless the caller
+ * `logged` it already.
  */
 export function getInternalError(
    operation: string,
    error?: unknown,
+   { logged = false }: { logged?: boolean } = {},
 ): ErrorDetails {
    const baseMessage = `An unexpected internal error occurred during ${operation}.`;
    const suggestions = [
       "Try the request again later.",
       "If the problem persists, check server logs or contact support.",
    ];
-   if (error instanceof ConnectionError && !error.callerSafe) {
-      // warn, not error: a caller can drive this in a loop, so it must not
-      // fill the error log or move an error-rate dashboard.
-      logInternalFailure(
-         `Upstream connection error during ${operation}`,
-         error,
-         "warn",
-      );
-      return {
-         message: `${baseMessage}: Upstream connection error.`,
-         suggestions,
-      };
-   }
+   if (error === undefined) return { message: baseMessage, suggestions };
    // Driver text can quote a storage URL: never in an answer.
-   const errorMessage = redactSecrets(
-      error instanceof Error ? error.message : String(error),
+   const text = redactSecrets(
+      internalFailureText(error, operation, { log: !logged }),
    );
-   return {
-      message: error ? `${baseMessage}: ${errorMessage}` : baseMessage,
-      suggestions,
-   };
+   return { message: `${baseMessage}: ${text}`, suggestions };
 }
 
 /**
@@ -195,8 +180,7 @@ export function getMalloyErrorDetails(
       } else if (error instanceof InvalidQueryRequestError) {
          refined = true;
          suggestions.unshift(
-            "Suggestion: This error can occur when specifying a view using 'sourceName' and 'queryName'. Try providing the full query string directly in the 'query' parameter instead (e.g., 'query': 'run: your_source_name->your_view_name').",
-            "Suggestion: Also verify you are providing either the 'query' parameter OR the correct combination of 'queryName' (and optionally 'sourceName' for views).",
+            "Suggestion: Send either 'query' alone (e.g., 'query': 'run: your_source_name -> your_view_name'), or 'queryName' with 'sourceName' for a view (or alone for a model-level named query), and no 'query'.",
          );
       } else {
          const matched = matchMalloyErrorText(error.message);
@@ -250,7 +234,7 @@ function refineForMalloyText(
          const { query } = matched;
          return [
             `Suggestion: Named query '${query}' was not found. Verify its definition (e.g., \`query: ${query} is source_name -> { ... }\`) within the model '${modelIdentifier}'.`,
-            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "view"}], which covers named queries too.`,
+            `Suggestion: Check the spelling of '${query}'. Ensure it's a named query (defined with \`query:\`), not a view. List them with get_context: pass search_targets [{"target_type": "query"}].`,
             ...generic,
          ];
       }

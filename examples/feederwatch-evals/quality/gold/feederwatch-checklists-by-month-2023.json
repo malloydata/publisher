@@ -1,0 +1,63 @@
+{
+ "qid": "feederwatch-checklists-by-month-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: name is concat(cast(`Year` as string), pick '-0' when `Month` < 10 else '-', cast(`Month` as string)); aggregate: value is count(SUB_ID); order_by: value desc }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date } -> { group_by: m is d.month; aggregate: value is count(); order_by: value desc }",
+ "truthRows": [
+  {
+   "name": "2024-01",
+   "value": 43911
+  },
+  {
+   "name": "2023-12",
+   "value": 43292
+  },
+  {
+   "name": "2023-11",
+   "value": 41773
+  },
+  {
+   "name": "2024-02",
+   "value": 38521
+  },
+  {
+   "name": "2024-03",
+   "value": 37658
+  },
+  {
+   "name": "2024-04",
+   "value": 28595
+  }
+ ],
+ "verifyRows": [
+  {
+   "m": "2024-01-01T00:00:00.000Z",
+   "value": 43911
+  },
+  {
+   "m": "2023-12-01T00:00:00.000Z",
+   "value": 43292
+  },
+  {
+   "m": "2023-11-01T00:00:00.000Z",
+   "value": 41773
+  },
+  {
+   "m": "2024-02-01T00:00:00.000Z",
+   "value": 38521
+  },
+  {
+   "m": "2024-03-01T00:00:00.000Z",
+   "value": 37658
+  },
+  {
+   "m": "2024-04-01T00:00:00.000Z",
+   "value": 28595
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

@@ -41,6 +41,7 @@ import { fieldPathsIn } from "./gate_paths";
 import type { ColumnOrigin, GateReads } from "./gate_reads_types";
 import {
    type IdMembership,
+   queryKey,
    querySourceIDs,
    storedUpstreamResolver,
 } from "./stored_upstream";
@@ -71,6 +72,9 @@ function gatePaths(exprs: readonly string[]): {
    paths: string[][];
    unresolved: boolean;
 } {
+   // MALLOY-GAP(unfiled): Explore.compileCondition (the condition's field
+   // usage). Kept here, not on the gate record (governance/gate.ts), since
+   // this layer imports no governance module but governance/ir.
    const paths: string[][] = [];
    let unresolved = false;
    for (const expr of exprs) {
@@ -730,7 +734,7 @@ class GateReadWalk {
          return true;
       }
       if (s?.query === undefined) return false;
-      const query = JSON.stringify(s.query);
+      const query = queryKey(s.query);
       if (
          (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
             this.stored.has(id),

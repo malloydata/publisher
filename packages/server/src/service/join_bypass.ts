@@ -34,10 +34,10 @@
  * are read: a hidden source is not a place a caller can enter.
  */
 
+import { parseSourceID } from "./source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
 import type { AnnotationsDef } from "./annotations";
-import { splitSourceId } from "./source_id";
 import {
    parseAuthorizeGrammarBody,
    type AuthorizeGrammarParsedTerm,
@@ -84,7 +84,7 @@ interface IrJoin {
 /** A join's path, with the source it joins when that differs from the join's own name. */
 function joinedLabel(field: IrJoin, path: string): string {
    // A join to `src extend { … }` has no sourceID of its own; `extends` names src.
-   const source = splitSourceId(field.sourceID ?? field.extends)?.source;
+   const source = parseSourceID(field.sourceID ?? field.extends)?.name;
    const name = field.as ?? field.name;
    return source && source !== name ? `${path} (source ${source})` : path;
 }
@@ -139,12 +139,9 @@ function readGatesOn(
 }
 
 function givensOf(exprs: readonly string[]): Set<string> {
-   const out = new Set<string>();
-   for (const expr of exprs) {
-      if (isDenyAll(expr) || isAdmitAll(expr)) continue;
-      for (const name of referencedGivenNames(expr)) out.add(name);
-   }
-   return out;
+   return new Set(
+      gateGivens(exprs.filter((e) => !isDenyAll(e) && !isAdmitAll(e))),
+   );
 }
 
 /** One `#(authorize)` term: what a caller must hold. */

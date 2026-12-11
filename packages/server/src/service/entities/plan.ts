@@ -19,6 +19,7 @@
  * resolves the plan, once per file it serves.
  */
 
+import { pathToFileURL } from "node:url";
 import {
    type InfoConnection,
    type LookupConnection,
@@ -32,6 +33,7 @@ import {
    collectDimIndexCandidates,
    DimIndexRejectionError,
    type DimIndexCandidate,
+   type DimIndexRejectionReason,
    type Refuse,
    givenTypeMap,
    makeDimIndexLookupKey,
@@ -196,7 +198,7 @@ async function plan(
    const compiledModel = file.model;
    const explores = compiledModel.explores;
    const source = file.text;
-   const modelUrl = new URL("file://" + file.absolutePath);
+   const modelUrl = pathToFileURL(file.absolutePath);
    const boundary = new BoundaryDescents(options.provisional);
 
    // Every annotation the index refuses, so the load names them all.
@@ -265,9 +267,7 @@ async function plan(
       provisional: boundary.provisional,
       untaken: boundary.untaken,
       givens: modelGivens,
-      sourceInfos: explores.map((explore) =>
-         serializeExploreToSourceInfo(explore, source),
-      ),
+      sourceInfos: explores.map(serializeExploreToSourceInfo),
       metadata,
       entities,
       findings,
@@ -277,8 +277,19 @@ async function plan(
    };
 }
 
+/**
+ * Why an index cannot honor an annotation: the reason a finding's
+ * `entities-…` code is made from. `unknown` is an index finding of a kind
+ * this server does not classify.
+ */
+export type EntitiesFindingReason =
+   | DimIndexRejectionReason
+   | "required_filter_missing_dimension"
+   | "required_filter_non_public_dimension"
+   | "unknown";
+
 /** The reason code of an annotation an index cannot honor. */
-function findingReason(error: Error): string {
+function findingReason(error: Error): EntitiesFindingReason {
    if (error instanceof DimIndexRejectionError) return error.reason;
    if (error instanceof RequiredFilterMissingDimensionError)
       return "required_filter_missing_dimension";

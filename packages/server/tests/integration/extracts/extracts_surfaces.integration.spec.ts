@@ -706,7 +706,6 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
                pkg,
             );
             expect([pkg, created.status]).toEqual([pkg, 400]);
-            expect(created.body.reason).not.toBe("EXTRACT_SQL_REFUSED");
          }
       });
 

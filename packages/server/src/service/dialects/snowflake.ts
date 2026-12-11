@@ -14,9 +14,10 @@ import {
    sanitizeSecretName,
 } from "../duckdb_session_setup";
 import { quoteIdentifier } from "../quoting";
+import { snowflakeSettingName } from "../extracts/snowflake_table_path";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    assertSafeSqlIdentifier,
    groupColumnRowsIntoTables,
@@ -49,6 +50,9 @@ export const SNOWFLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForSnowflake,
       tables: listTablesForSnowflake,
+      // A schema without its database is listed under the connection's.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    attached: Object.freeze({
       attach: attachSnowflake,
@@ -426,6 +430,17 @@ interface SnowflakeSchemaRow {
 }
 
 /**
+ * A configured database or schema name as Snowflake's catalog stores it, for
+ * a comparison in a string literal: an unquoted name folds to upper case, as
+ * it does in identifier position. A value that is not one identifier is kept
+ * as written.
+ */
+function catalogStoredName(value: string): string {
+   const name = snowflakeSettingName(value);
+   return typeof name === "string" ? name : value;
+}
+
+/**
  * Schemas within one configured database, via that database's
  * INFORMATION_SCHEMA. Column names come back upper-case.
  */
@@ -438,10 +453,12 @@ async function listSnowflakeSchemasInDatabase(
    schema: string | null | undefined,
 ): Promise<SnowflakeSchemaRow[]> {
    const filters = [
-      `CATALOG_NAME = '${sqlLiteral(database, connection.type)}'`,
+      `CATALOG_NAME = ${sqlLiteralForType(catalogStoredName(database), connection.type)}`,
    ];
    if (schema) {
-      filters.push(`SCHEMA_NAME = '${sqlLiteral(schema, connection.type)}'`);
+      filters.push(
+         `SCHEMA_NAME = ${sqlLiteralForType(catalogStoredName(schema), connection.type)}`,
+      );
    }
    // Identifier position, so validated rather than escaped. The name is
    // operator config, so this is consistency with the catalog handling rather
@@ -577,7 +594,9 @@ async function getSchemasForSnowflake(
             // Only within a configured database: account-wide, a same-named
             // schema in every database would be a default.
             isDefault:
-               Boolean(database) && Boolean(schema) && schemaName === schema,
+               Boolean(database) &&
+               Boolean(schema) &&
+               schemaName === catalogStoredName(schema ?? ""),
          }));
       },
       "before-log",
@@ -620,7 +639,7 @@ async function listTablesForSnowflake(
          const qualifiedSchema = `${databaseName}.${schemaOnly}`;
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM ${databaseName}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '${sqlLiteral(schemaOnly, connection.type)}' ${sqlInFilter("TABLE_NAME", tableNames, connection.type)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+            `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM ${databaseName}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ${sqlLiteralForType(schemaOnly, connection.type)} ${sqlInFilter("TABLE_NAME", tableNames, connection.type)} ORDER BY TABLE_NAME, ORDINAL_POSITION`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(

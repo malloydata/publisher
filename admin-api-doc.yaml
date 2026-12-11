@@ -1110,7 +1110,8 @@ components:
       name: limit
       in: query
       required: false
-      description: How many, from 1 to 1000.
+      description: How many, from 1 to 1000, in base-10 digits. Any other value (`0`, `0x10`, `1e2`, `abc`)
+        is a 400 `INVALID_REQUEST` quoting it, and so is an empty value.
       schema:
         type: integer
         minimum: 1
@@ -1418,6 +1419,8 @@ components:
         format:
           type: string
           enum: [csv, parquet, xlsx, json]
+          description: The object's format. `json` reads a JSON or newline-delimited JSON file; the serving API's
+            `DataFile.format` uses the same words.
         options:
           type: object
           description: An allowlist of typed reader options

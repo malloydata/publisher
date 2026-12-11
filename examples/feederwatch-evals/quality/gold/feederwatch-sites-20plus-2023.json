@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-sites-20plus-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: LOC_ID; aggregate: n is count(SUB_ID) } -> { where: n >= 20; aggregate: value is count() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: LOC_ID, SUB_ID } -> { group_by: LOC_ID; aggregate: n is count() } -> { aggregate: value is count() { where: n >= 20 } }",
+ "truthRows": [
+  {
+   "value": 5884
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 5884
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

@@ -130,7 +130,7 @@ describe("materializationSummary", () => {
          tier: "database",
          destination: "warehouse",
          mode: "local",
-         state: "built",
+         state: "bound",
          serves: "serves",
          message: "m",
          facts: [
@@ -139,7 +139,7 @@ describe("materializationSummary", () => {
          ],
       });
       expect(summary?.counts).toEqual({
-         built: 1,
+         bound: 1,
          awaiting_build: 0,
          not_buildable: 0,
          refused: 0,
@@ -172,7 +172,7 @@ describe("materializationSummary", () => {
       expect(summary?.items[0]).toMatchObject({
          tier: "database",
          destination: "warehouse",
-         state: "built",
+         state: "bound",
          serves: "live",
          reason: "unreachable",
          fixes: ["Publish a source that reaches it."],
@@ -184,7 +184,7 @@ describe("materializationSummary", () => {
             sourceID: orders.sourceID,
             modelPath: "m.malloy",
             tier: "database",
-            state: "built",
+            state: "bound",
             serves: "live",
             reason: "unreachable",
          },

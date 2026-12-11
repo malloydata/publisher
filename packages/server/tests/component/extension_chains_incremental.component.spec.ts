@@ -1466,7 +1466,7 @@ source: ext_amt is ev extend { dimension: big is amt > 5 }
             ]);
             const warnings = (await f.pkg.getPackageMetadata()).warnings ?? [];
             const keyWarnings = warnings.filter(
-               (w) => w.code === "persist-incremental-merge-key-not-unique",
+               (w) => w.code === "incremental-merge-key-not-unique",
             );
             expect(keyWarnings.map((w) => w.subject)).toEqual(["ext_amt"]);
          });

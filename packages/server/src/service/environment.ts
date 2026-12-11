@@ -53,9 +53,11 @@ import {
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
+   withFilesystemPath,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
+import { emitEvent, jsonAttribute } from "./logs/events";
 import { errorCodeOf } from "../error_code";
 import {
    withoutAbsolutePaths,
@@ -87,7 +89,6 @@ import {
    confinedPackagePath,
    errMessage,
    ImportOutsidePackageError,
-   readPackageURL,
 } from "../utils";
 import { isDeepStrictEqual } from "util";
 import { pathToFileURL } from "url";
@@ -130,6 +131,7 @@ import {
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { resolvePatchedSettings } from "./package_patch";
@@ -805,7 +807,9 @@ export class Environment {
          );
       } catch (err) {
          logger.error(`Failed to write README.md`, { error: err });
-         throw new Error(`Failed to update environment README`, { cause: err });
+         throw new Error(`Failed to update environment README`, {
+            cause: withFilesystemPath(err, readmePath),
+         });
       }
    }
 
@@ -1935,7 +1939,7 @@ export class Environment {
             resource,
             versionId: row.versionId,
             loaded: loaded !== undefined,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -2224,7 +2228,7 @@ export class Environment {
          await fs.promises.rename(temporary, target);
       } catch (error) {
          await fs.promises.rm(temporary, { force: true });
-         throw error;
+         throw withFilesystemPath(error, target);
       }
    }
 
@@ -2648,9 +2652,14 @@ export class Environment {
     * {@link bindManifestIfConfigured}) would overwrite it with a possibly
     * staler local generation. Skipped too for a version a host owns with no
     * manifest bound ({@link isHostOwned}): the host cleared it to serve live.
+    *
+    * An unversioned package that does not restore from the store, reloaded
+    * over `replaces`, binds what `replaces` bound instead
+    * ({@link rebindFromReplaced}).
     */
    private async rebindServeBindingsFromLocalStore(
       pkg: Package,
+      replaces?: Package,
    ): Promise<void> {
       if (this.keptTablesResolver) {
          await this.keptTablesResolver(
@@ -2677,6 +2686,7 @@ export class Environment {
          pkg.getVersionId() === undefined &&
          !this.restoreUnversionedFromLocalStore
       ) {
+         if (replaces) await this.rebindFromReplaced(pkg, replaces);
          return;
       }
       if (this.isHostOwned(pkg)) return;
@@ -2713,6 +2723,52 @@ export class Environment {
                error: err instanceof Error ? err.message : String(err),
             },
          );
+      }
+   }
+
+   /**
+    * Bind a reloaded unversioned package to what the copy it replaces bound:
+    * its stored tables and its extracts' generations. Without it a reload
+    * (watch mode's, or `?reload=true`) takes every extract offline and sends
+    * every stored source live until the next build. Each entry is judged
+    * again against the new load: a stored table against its plan, an
+    * extract generation against the address it computes now, so an edit
+    * that moved either leaves that one unbound. Skipped for a package bound
+    * to a host manifest (bindManifestIfConfigured bound it). Best-effort: a
+    * failure leaves the package serving as its load left it.
+    */
+   private async rebindFromReplaced(
+      pkg: Package,
+      replaces: Package,
+   ): Promise<void> {
+      if (pkg.getManifestLocation()) return;
+      const bound = replaces.materialization().boundTables();
+      const database = bound.boundDatabaseEntries();
+      const extracts = bound.boundExtractEntries();
+      try {
+         if (database && Object.keys(database).length > 0) {
+            await pkg.materialization().bindCompiled({
+               database,
+               observed: await pkg
+                  .materialization()
+                  .readDatabaseColumns(database),
+            });
+         }
+         if (extracts.length > 0) {
+            await pkg.materialization().bindCompiled({
+               extracts: Object.fromEntries(
+                  extracts.map((e) => [
+                     e.sourceEntityId ?? e.physicalTableName,
+                     e,
+                  ]),
+               ),
+            });
+         }
+      } catch (err) {
+         logger.warn("Failed to rebind a reloaded package's serve bindings", {
+            packageName: pkg.getPackageName(),
+            error: errMessage(err),
+         });
       }
    }
 
@@ -3015,7 +3071,7 @@ export class Environment {
     * and unloaded ones included, so a reconcile that reads it never mistakes
     * a version that is not in memory for one that is missing. A loaded
     * version carries its full metadata (manifest binding included); one that
-    * is not carries its name, version, `latestVersion`, `archiveStatus` and
+    * is not carries its name, version, `latestVersion`, `archived` and
     * status. Empty when no package here has versions.
     *
     * With `includeLoading`, a version being published that has no row yet (a
@@ -3057,7 +3113,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3326,7 +3382,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3362,7 +3418,7 @@ export class Environment {
                versionId,
                latestVersion: list[0]?.latestVersion ?? null,
                // An archived version is unloaded, so a loaded one is in service.
-               archiveStatus: "unarchive",
+               archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
             });
@@ -3605,7 +3661,7 @@ export class Environment {
          const stored =
             manifest || version.hostOwned
                ? undefined
-               : this.versionOwnership(versionPath).then((scope) =>
+               : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
                        versionId: version.versionId,
                        ...(scope === "version"
@@ -4559,7 +4615,7 @@ export class Environment {
       const { replaces } = options;
       if (options.bindServeState) {
          await this.bindManifestIfConfigured(pkg);
-         await this.rebindServeBindingsFromLocalStore(pkg);
+         await this.rebindServeBindingsFromLocalStore(pkg, replaces);
       }
       if (replaces) {
          this.retireConnectionGeneration(`package ${packageName}`, () =>
@@ -4582,8 +4638,16 @@ export class Environment {
 
    public async addPackage(
       packageName: string,
-      /** `refreshSchemas`: a publish refetches the schemas the package reads. */
-      options: { allowAdmission?: boolean; refreshSchemas?: boolean } = {},
+      /**
+       * `refreshSchemas`: a publish refetches the schemas the package reads.
+       * `validate`: the publish checks, run before the package is served; a
+       * message refuses it (400) and nothing is committed.
+       */
+      options: {
+         allowAdmission?: boolean;
+         refreshSchemas?: boolean;
+         validate?: (pkg: Package) => string | undefined;
+      } = {},
    ) {
       assertSafePackageName(packageName);
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
@@ -4611,17 +4675,26 @@ export class Environment {
       );
 
       return this.withPackageLock(packageName, () =>
-         this._addPackageLocked(packageName, options.refreshSchemas === true),
+         this._addPackageLocked(
+            packageName,
+            options.refreshSchemas === true,
+            options.validate,
+         ),
       );
    }
 
    private async _addPackageLocked(
       packageName: string,
       refreshSchemas: boolean,
+      validate: ((pkg: Package) => string | undefined) | undefined,
    ): Promise<Package | undefined> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const existingPackage = this.packages.get(packageName);
       if (existingPackage !== undefined) {
+         // Already served: the checks answer the request, and the served
+         // copy stays.
+         const refusal = validate?.(existingPackage);
+         if (refusal) throw new BadRequestError(refusal);
          return existingPackage;
       }
       await this.assertNotVersionedLocked(packageName, existingPackage);
@@ -4641,6 +4714,14 @@ export class Environment {
                },
             );
             this.attachDeploymentFacts(addedPackage);
+            const refusal = validate?.(addedPackage);
+            if (refusal) {
+               await Environment.releasePackageConnections(
+                  addedPackage,
+                  `refused load of ${packageName}`,
+               );
+               throw new BadRequestError(refusal);
+            }
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
@@ -5610,7 +5691,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.transientRetries.succeeded(retryKey);
          this.bindRetryAttempts.delete(retryKey);
-         recordManifestBind("success");
+         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
@@ -5659,7 +5740,7 @@ export class Environment {
             );
             this.transientRetries.succeeded(retryKey);
             this.bindRetryAttempts.delete(retryKey);
-            recordManifestBind("failure");
+            recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5672,7 +5753,7 @@ export class Environment {
             );
             return;
          }
-         recordManifestBind(timedOut ? "timeout" : "failure");
+         recordManifestBind(timedOut ? "timeout" : "failed");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
@@ -5934,16 +6015,9 @@ export class Environment {
       if (simulationActive()) return [];
       let location: unknown;
       try {
-         location = (
-            JSON.parse(
-               await readPackageURL(
-                  packagePath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(packagePath, "publisher.json"),
-                  ),
-               ),
-            ) as { manifestLocation?: unknown }
-         ).manifestLocation;
+         const read = await readPackageManifest(packagePath);
+         if (!("manifest" in read)) return [];
+         location = read.manifest.manifestLocation;
       } catch {
          return [];
       }
@@ -5983,27 +6057,6 @@ export class Environment {
       }
    }
 
-   /** The materialization `scope` a version's publisher.json declares, if any. */
-   private async versionOwnership(
-      versionPath: string,
-   ): Promise<string | undefined> {
-      try {
-         const scope = (
-            JSON.parse(
-               await readPackageURL(
-                  versionPath,
-                  pathToFileURL(
-                     safeJoinUnderRoot(versionPath, "publisher.json"),
-                  ),
-               ),
-            ) as { scope?: unknown }
-         ).scope;
-         return typeof scope === "string" ? scope : undefined;
-      } catch {
-         return undefined;
-      }
-   }
-
    private async writePackageManifest(
       packageName: string,
       metadata: PackageManifestUpdate,
@@ -6028,10 +6081,13 @@ export class Environment {
          let existingManifest: Record<string, unknown> = {};
          let existingRead = false;
          try {
-            existingManifest = JSON.parse(
-               await readPackageURL(packagePath, pathToFileURL(manifestPath)),
-            );
-            existingRead = true;
+            const read = await readPackageManifest(packagePath);
+            if ("manifest" in read) {
+               existingManifest = read.manifest;
+               existingRead = true;
+            } else {
+               logger.warn(`Could not read manifest for ${packageName}`);
+            }
          } catch (_err) {
             logger.warn(`Could not read manifest for ${packageName}`);
          }
@@ -7374,6 +7430,20 @@ function reportSimulationFinished(args: SimulationReport): void {
       unread: failed + budgetSpent,
       timedOut,
       durationMs: args.durationMs,
+   });
+   emitEvent("publisher.build_run", {
+      "publisher.build_run.environment": args.environmentName,
+      "publisher.build_run.package": args.packageName,
+      "publisher.build_run.event": "simulated",
+      "publisher.build_run.mode": "simulated",
+      "publisher.build_run.source_count": args.tables,
+      "publisher.build_run.duration_ms": args.durationMs,
+      "publisher.build_run.counts": jsonAttribute({
+         tables: args.tables,
+         read,
+         unread: failed + budgetSpent,
+         timedOut,
+      }),
    });
 }
 

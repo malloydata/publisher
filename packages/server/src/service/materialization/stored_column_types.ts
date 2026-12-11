@@ -35,12 +35,6 @@ import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
 import type { StoredColumn } from "./domain/table_plans";
 
-/**
- * The `code` of the package warning, and of the build and serve log lines, for
- * a stored column whose type does not serve as its declared type.
- */
-export const STORED_COLUMN_TYPE_MISMATCH_CODE = "storage-column-type-mismatch";
-
 /** A column as Malloy declares it: its name and Malloy basic type. */
 export interface DeclaredColumn {
    name: string;
@@ -205,6 +199,9 @@ export function persistSourceDeclaredColumns(persistSource: {
                fieldTypeDef?: { name?: unknown };
             };
             if (!field.isAtomicField?.()) return [];
+            // MALLOY-GAP(unfiled): a public output name on AtomicField. A
+            // renamed column's public `name` is the new name, not the one
+            // the build's SELECT outputs.
             const def = field.fieldTypeDef;
             const output =
                typeof def?.name === "string" ? def.name : field.name;
@@ -600,7 +597,7 @@ function spelledAngleNested(
       const name = m[1] ?? m[2];
       const spelled = spelledAngleNested(m[3], dialect, depth + 1);
       if (spelled === undefined) return undefined;
-      parts.push(`"${name.replace(/"/g, '""')}" ${spelled}`);
+      parts.push(`${quoteIdentifier(name, STORAGE_DIALECT)} ${spelled}`);
    }
    return `STRUCT(${parts.join(", ")})`;
 }
@@ -727,7 +724,7 @@ function structOf(
       if (typeof name !== "string") return undefined;
       const type = storedTypeOfField(f, true, depth + 1, bigint, timestamptz);
       if (type === undefined) return undefined;
-      parts.push(`"${name.replace(/"/g, '""')}" ${type}`);
+      parts.push(`${quoteIdentifier(name, STORAGE_DIALECT)} ${type}`);
    }
    return parts.length === 0 ? undefined : `STRUCT(${parts.join(", ")})`;
 }

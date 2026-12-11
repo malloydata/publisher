@@ -82,7 +82,7 @@ function splitLiterals(
          continue;
       }
       // MySQL writes a value holding `\\` as CONCAT('…', CHAR(92 USING
-      // utf8mb4), '…') (warehouse_sql.ts mysqlString): one value, read back
+      // utf8mb4), '…') (quoting.ts mysqlString): one value, read back
       // whole, whose pieces hold no backslash.
       if (dialect === "mysql" && sql.startsWith(MYSQL_CONCAT, i)) {
          const pieces: string[] = [];
@@ -192,4 +192,11 @@ describe("the catalog reads escape a name part's literal for each dialect", () =
          });
       }
    }
+});
+
+describe("a quoted table path", () => {
+   it("reads the table the build wrote, not its quote characters", () => {
+      const read = nativeTypeCatalogRead('"Sales"."orders"', "duckdb");
+      expect(read?.sql).toBe('DESCRIBE "Sales"."orders"');
+   });
 });

@@ -286,6 +286,19 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
 
 
 class ServerCmd(unittest.TestCase):
+    def test_simulate_adds_the_flag_and_only_then(self):
+        on = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False,
+                              simulate=True)
+        off = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False)
+        self.assertIn("--materialize-simulate", on)
+        self.assertNotIn("--materialize-simulate", off)
+
+    def test_simulate_without_watch_env_is_refused_before_anything_starts(self):
+        with self.assertRaises(SystemExit) as e:
+            serve.main(["--publisher-dir", "/nowhere", "--server-root", "/tmp/x",
+                        "--materialize-simulate"])
+        self.assertIn("needs --watch-env", str(e.exception))
+
     def test_a_model_query_is_not_cut_at_the_default_1000_rows(self):
         # The flag is query.defaultRowLimit's derived name, and the value is
         # query.maxRows's default, past which the server refuses the query.
@@ -644,6 +657,17 @@ class OldNode(unittest.TestCase):
 
     def test_any_other_exit_is_not_blamed_on_node(self):
         self.assertIsNone(serve.old_node("Error: listen EADDRINUSE :::4851\n"))
+
+
+class ServerEnv(unittest.TestCase):
+    def test_the_logs_store_is_off_on_every_harness_server(self):
+        # Even when the caller's shell turned it on.
+        for derived in (True, False):
+            env = serve.server_env({"PUBLISHER_LOGS_ENABLED": "true"},
+                                   pathlib.Path("/r"), derived)
+            self.assertEqual(env["PUBLISHER_LOGS_ENABLED"], "false")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), True)["PUBLISHER_ROOT"], "/r")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), False)["SERVER_ROOT"], "/r")
 
 
 if __name__ == "__main__":

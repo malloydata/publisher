@@ -14,6 +14,7 @@
  * guess.
  */
 
+import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
@@ -26,6 +27,7 @@ import {
    ContainerNotFoundError,
    DefinitionChangedError,
    DestinationNotFoundError,
+   DuckDBStreamStalledError,
    MaterializationEligibilityError,
    ModelCompilationError,
    UnconfiguredConnectionError,
@@ -35,11 +37,12 @@ import {
 } from "../../../errors";
 import {
    causeChain,
+   classifyDriverError,
    hasDeterministicMarker,
-   isConnectionFailure,
-   isCredentialRejection,
+   snowflakeStateInMessage,
 } from "../../../driver_errors";
 import { errMessage } from "../../../utils";
+import { isDuckDBSpillRefusal } from "../../duckdb_spill";
 import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
@@ -65,7 +68,7 @@ import type { RefusedSource, SourceFailure } from "../domain/types";
  * Kept conservative on purpose: a signature is listed only when it is
  * unambiguous. A warehouse's own code for a statement wrong in itself is one
  * (a Postgres or Snowflake SQLSTATE in class 22 or 42, a BigQuery
- * `invalidQuery`; {@link isDeterministicWarehouseError}). A missing table or column (a binder error, an unrecognized
+ * `invalidQuery`; `isDeterministicWarehouseError` in driver_errors.ts). A missing table or column (a binder error, an unrecognized
  * name) is left unclassified, because a referenced upstream reclaimed
  * mid-build reads the same as a model defect. So is a persisted upstream
  * missing from the manifest on its own: it may be materialized in another
@@ -81,6 +84,7 @@ export type BuildRetryable = boolean | undefined;
 // the code decides, so a transient one whose message echoes SQL mentioning
 // these is not settled.
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 // Lower-cased substrings of a message that mark a failure as transient.
 const TRANSIENT_MARKERS: readonly string[] = [
    // The build session's DuckDB memory bound. Retryable: a worker's builds
@@ -89,6 +93,10 @@ const TRANSIENT_MARKERS: readonly string[] = [
    "out of memory error",
    "could not allocate block",
    "failed to pin block",
+   // DuckDB's read-only crypto refusal is deliberately absent: a sandbox's
+   // spill and an encrypted write a connection's setupSQL makes read the
+   // same, and the second fails every attempt. A spill is read from the
+   // connection's own mark instead (isDuckDBSpillRefusal).
    "build cancelled",
    "operation was aborted",
    // Phrases, not bare words, so an identifier such as `timeout_ms` quoted in
@@ -110,6 +118,7 @@ const TRANSIENT_MARKERS: readonly string[] = [
    "temporarily unavailable",
 ];
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 // System codes a driver folds into its message ("connect ECONNREFUSED
 // 10.0.0.1:5432") without setting `code`, which isConnectionFailure reads.
 const TRANSIENT_CODES_IN_MESSAGES: readonly string[] = [
@@ -122,113 +131,6 @@ const TRANSIENT_CODES_IN_MESSAGES: readonly string[] = [
    "enetunreach",
    "ehostunreach",
 ];
-
-/**
- * SQLSTATE classes of a statement that is wrong in itself, which fails the
- * same way on every attempt: 22, data exception (a cast of a value that does
- * not parse, a division by zero, an overflow), and 42, syntax error or access
- * rule violation. Read from Postgres's `code` and from Snowflake's `sqlState`,
- * both the standard SQLSTATE.
- */
-const DETERMINISTIC_SQLSTATE = /^(22|42)[0-9A-Z]{3}$/;
-
-/**
- * The SQLSTATEs in those classes not read as a statement wrong in itself: a
- * missing table or column (Postgres 42P01, 42703; Snowflake 42S02, 42S22),
- * left unclassified, since an upstream reclaimed mid-build reads the same as
- * a model defect; and a privilege the connection lacks (42501). A Postgres
- * 42501 is deterministic all the same ({@link isPostgresPrivilegeRefusal}):
- * no retry acquires the grant, and once it is granted a rebuild succeeds,
- * as a BigQuery read refused for want of a permission is settled until a
- * grant and a rebuild. A Snowflake 42501 stays unclassified.
- */
-const UNCLASSIFIED_SQLSTATES: ReadonlySet<string> = new Set([
-   "42P01",
-   "42703",
-   "42S02",
-   "42S22",
-   "42501",
-]);
-
-/**
- * BigQuery's job error reasons for a query that is wrong in itself: a
- * syntax, type or value error (`invalidQuery`), a cast or value the query
- * cannot read (`invalid`). Not `notFound` (a table, as above), and none of
- * the transient ones (`backendError`, `internalError`, `rateLimitExceeded`,
- * `quotaExceeded`, `jobBackendError`, `jobInternalError`).
- */
-const BIGQUERY_DETERMINISTIC_REASONS: ReadonlySet<string> = new Set([
-   "invalidQuery",
-   "invalid",
-]);
-
-/**
- * A BigQuery message for a missing table or column, which `invalidQuery` also
- * carries: left unclassified, as a Postgres or Snowflake one is. A missing
- * dataset for the table a build writes never reaches here: the build checks
- * its container first (`ContainerNotFoundError`, deterministic).
- */
-const BIGQUERY_MISSING_NAME = /unrecognized name|not found:/i;
-
-/**
- * Whether the warehouse says the statement itself is wrong: a Postgres or
- * Snowflake SQLSTATE in class 22 or 42 (less the missing-object and privilege
- * codes), or a BigQuery `invalidQuery` / `invalid` job error that names no
- * missing table or column. Read off the driver's fields on the error and its
- * cause chain; a transient error (40001, 40P01, class 08, 53, 57, a BigQuery
- * backend or quota reason) never matches.
- */
-function isDeterministicWarehouseError(err: unknown): boolean {
-   for (const e of causeChain(err)) {
-      const fields = e as Error & {
-         code?: unknown;
-         sqlState?: unknown;
-         reason?: unknown;
-         errors?: unknown;
-      };
-      for (const value of [
-         fields.code,
-         fields.sqlState,
-         snowflakeStateInMessage(e.message),
-      ]) {
-         if (typeof value !== "string") continue;
-         if (
-            DETERMINISTIC_SQLSTATE.test(value) &&
-            !UNCLASSIFIED_SQLSTATES.has(value)
-         ) {
-            return true;
-         }
-      }
-      const reasons = [
-         fields.reason,
-         ...(Array.isArray(fields.errors)
-            ? fields.errors.map((x) => (x as { reason?: unknown })?.reason)
-            : []),
-      ];
-      if (
-         reasons.some(
-            (r) =>
-               typeof r === "string" && BIGQUERY_DETERMINISTIC_REASONS.has(r),
-         ) &&
-         !BIGQUERY_MISSING_NAME.test(e.message)
-      ) {
-         return true;
-      }
-   }
-   return false;
-}
-
-/**
- * The SQLSTATE of a Snowflake error as its text carries it when it arrives
- * through DuckDB's `snowflake` passthrough, which keeps only the message:
- * `100038 (22018): Numeric value 'TZM' is not recognized`, its six-digit
- * error code and its SQLSTATE in parentheses, at the start of a line.
- */
-function snowflakeStateInMessage(
-   message: string | undefined,
-): string | undefined {
-   return /(?:^|\n|: )\d{6} \(([0-9A-Z]{5})\):/.exec(message ?? "")?.[1];
-}
 
 /** A Postgres SQLSTATE: five characters, digits and capitals, with a digit. */
 const SQLSTATE_SHAPE = /^(?=[0-9A-Z]*[0-9])[0-9A-Z]{5}$/;
@@ -256,14 +158,6 @@ function sqlStateOf(err: unknown): string | undefined {
       }
    }
    return undefined;
-}
-
-/** Whether `err` is Postgres refusing a privilege (SQLSTATE 42501 in `code`). */
-function isPostgresPrivilegeRefusal(err: unknown): boolean {
-   for (const e of causeChain(err)) {
-      if ((e as Error & { code?: unknown }).code === "42501") return true;
-   }
-   return false;
 }
 
 /**
@@ -296,6 +190,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof DefinitionChangedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
+   // DuckDB stopped returning a stream's rows and the statement was interrupted.
+   if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
    // or the plan refuses.
    if (err instanceof SchemaIncompatibleError) return true;
@@ -322,15 +218,20 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof ConnectionError) return true;
    // The drivers' own reading, shared with the query path: a rejected
    // credential stays rejected, an unreachable database may come back.
-   if (isCredentialRejection(err)) return false;
-   if (isConnectionFailure(err)) return true;
+   const kind = classifyDriverError(err);
+   if (kind === "auth") return false;
+   if (kind === "unreachable") return true;
    for (const e of causeChain(err)) {
       if (e.name === "AbortError") return true;
    }
    // The warehouse's own code for a statement wrong in itself, or for a
    // privilege the connection lacks.
-   if (isDeterministicWarehouseError(err)) return false;
-   if (isPostgresPrivilegeRefusal(err)) return false;
+   if (kind === "deterministic") return false;
+
+   // A sandbox that had to spill and could not: the same memory bound as an
+   // out-of-memory error, so retryable on the same terms. Its connection
+   // marks it; the words alone also match a deterministic encrypted write.
+   if (isDuckDBSpillRefusal(err)) return true;
 
    const message = errMessage(err).toLowerCase();
    // A SQLSTATE the warehouse sent decides over the message's wording.
@@ -384,18 +285,26 @@ export function classifySourceFailure(
  * file URL inside `packagePath` reads relative to it; a relative id as it
  * is; any other URL by its last path segment.
  */
+/** A sourceID's name; a package-relative id (`name@m.malloy`) has no URL scheme. */
+function sourceNameOf(sourceID: string): string {
+   const parsed = parseSourceID(sourceID);
+   if (parsed) return parsed.name;
+   return parseRelativeSourceID(sourceID)?.name ?? sourceID;
+}
+
 function modelLabelOf(
    sourceID: string,
    packagePath: string | undefined,
 ): string | undefined {
-   const at = sourceID.indexOf("@");
-   if (at < 0) return undefined;
-   const model = sourceID.slice(at + 1);
-   if (!model) return undefined;
-   if (!model.includes("://")) return model;
+   const parsed = parseSourceID(sourceID);
+   if (!parsed) {
+      // A package-relative id (`name@m.malloy`): its file as it is.
+      return parseRelativeSourceID(sourceID)?.file || undefined;
+   }
+   const model = parsed.url;
    if (packagePath !== undefined) {
       const relative = packageRelativeSourceID(packagePath, sourceID);
-      const file = relative.slice(relative.indexOf("@") + 1);
+      const file = relative.slice(parsed.name.length + 1);
       if (
          relative !== sourceID &&
          file &&
@@ -467,7 +376,7 @@ export function strictMissReason(
       );
    }
    const upstream = miss.sourceID
-      ? named(miss.sourceID.split("@")[0])
+      ? named(sourceNameOf(miss.sourceID))
       : "a persisted upstream it reads";
    const why = perValue
       ? `${upstream} has no table this build can read.${tail}`

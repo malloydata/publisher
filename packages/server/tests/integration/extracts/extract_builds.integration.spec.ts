@@ -585,7 +585,8 @@ describe.skipIf(!url)("extract builds", () => {
          expect([won.length, lost.length]).toEqual([1, 1]);
          // The loser lost a race: coded, and safe to try again.
          expect(lost[0].failure).toMatchObject({
-            code: "extract-build-conflict",
+            code: "extract_finding",
+            extractFinding: { code: "extract-build-conflict" },
             retryable: true,
          });
          // One snapshot landed: the winner's.
@@ -672,7 +673,8 @@ describe.skipIf(!url)("extract builds", () => {
       const lost = [a, b].filter((r) => r.failure !== undefined);
       expect([won.length, lost.length]).toEqual([1, 1]);
       expect(lost[0].failure).toMatchObject({
-         code: "extract-build-conflict",
+         code: "extract_finding",
+         extractFinding: { code: "extract-build-conflict" },
          retryable: true,
       });
    });
@@ -688,7 +690,8 @@ describe.skipIf(!url)("extract builds", () => {
       const failed = await build(plain, 1);
       expect(failed.entry).toBeUndefined();
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "nan_plain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
@@ -718,7 +721,8 @@ describe.skipIf(!url)("extract builds", () => {
       await origin.runSQL("INSERT INTO public.nan_wm VALUES (3, 'NaN')");
       const g2 = await build(wm, 2, g1);
       expect(g2.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
       });
       expect(await idsAt(`${wm.address}__g1`)).toEqual([1, 2]);
@@ -750,7 +754,8 @@ describe.skipIf(!url)("extract builds", () => {
       await origin.runSQL(`UPDATE public.longnames SET "${y}" = 'NaN'`);
       const nan = await build(p, 2);
       expect(nan.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason: `longnames_extract.${y} holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
       });
@@ -773,7 +778,8 @@ describe.skipIf(!url)("extract builds", () => {
       });
       const failed = await build(p, 1);
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "nan_array_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
@@ -798,7 +804,8 @@ describe.skipIf(!url)("extract builds", () => {
       expect((await build(p, 1)).failure).toBeUndefined();
       await origin.runSQL("UPDATE public.nan_domain SET amount = 'NaN'");
       expect((await build(p, 2)).failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
          reason:
             "nan_domain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
@@ -807,7 +814,8 @@ describe.skipIf(!url)("extract builds", () => {
          "UPDATE public.nan_domain SET amount = 1.10, amounts = ARRAY[2.20, 'NaN']::money2[]",
       );
       expect((await build(p, 3)).failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          reason:
             "nan_domain_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
       });
@@ -846,7 +854,8 @@ describe.skipIf(!url)("extract builds", () => {
          ],
       });
       expect((await build(p, 1)).failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          retryable: false,
       });
    });
@@ -915,7 +924,8 @@ describe.skipIf(!url)("extract builds", () => {
          const lost = [a, b].filter((r) => r.failure !== undefined);
          expect([a, b].filter((r) => r.entry !== undefined)).toHaveLength(1);
          expect(lost[0].failure).toMatchObject({
-            code: "extract-build-conflict",
+            code: "extract_finding",
+            extractFinding: { code: "extract-build-conflict" },
             retryable: true,
          });
       } finally {
@@ -1176,7 +1186,7 @@ describe.skipIf(!url)("extract builds", () => {
       const g2 = await withReads(2, g1.entry);
       expect(g2.entry).toBeUndefined();
       expect(g2.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
          reason: finding("id 3").message,
          retryable: false,
          extractFinding: finding("id 3"),
@@ -1185,7 +1195,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
       // A full build that meets it writes no table.
       const g3 = await withReads(3);
-      expect(g3.failure?.code).toBe("extract-precision-lost");
+      expect(g3.failure?.extractFinding?.code).toBe("extract-precision-lost");
       expect(
          await lake([
             `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g3'`,
@@ -1327,13 +1337,16 @@ describe.skipIf(!url)("extract builds", () => {
             const g3 = await build(p, 3, g2.entry);
             expect(g3.entry).toBeUndefined();
             expect(g3.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
             });
             expect(await snapshotCount()).toBe(before);
             // And a full generation that meets it writes no table.
             const g4 = await build(p, 4);
-            expect(g4.failure?.code).toBe("extract-precision-lost");
+            expect(g4.failure?.extractFinding?.code).toBe(
+               "extract-precision-lost",
+            );
             expect(
                await lake([
                   `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g4'`,
@@ -1498,7 +1511,8 @@ describe.skipIf(!url)("extract builds", () => {
             const g2 = await build(p, 2);
             expect(g2.entry).toBeUndefined();
             expect(g2.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
             });
             // A decimal(38,0) is stored as a BIGINT: a value past its range
@@ -1513,7 +1527,8 @@ describe.skipIf(!url)("extract builds", () => {
                const refused = await build(p, g);
                expect(refused.entry).toBeUndefined();
                expect(refused.failure).toMatchObject({
-                  code: "extract-precision-lost",
+                  code: "extract_finding",
+                  extractFinding: { code: "extract-precision-lost" },
                   retryable: false,
                });
                expect(refused.failure?.reason).toContain(

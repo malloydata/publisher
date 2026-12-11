@@ -96,6 +96,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    describeExtractOrigin?: OriginDescribe;
    /**
+    * The first package-file pattern `planned` reads whose files are not,
+    * now, the ones the package's load hashed into its address; undefined
+    * when each still is. Absent: nothing is checked.
+    */
+   extractPackageFilesChanged?(
+      planned: PlannedExtract,
+   ): Promise<string | undefined>;
+   /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its
     * connection and columns, and the tables it reads by content address;
@@ -202,6 +210,17 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    replanWhereRunPlans?(
       planned: ReadonlySet<string>,
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
+   /**
+    * Re-derive the package's plan when a run found sources dispatched at
+    * addresses of it (`dispatched`) compiling to others now
+    * (`definition_changed`), so the plan the host reads next names them
+    * (see Package.replanWhereDefinitionChanged). Nothing when the plan
+    * names none of them.
+    */
+   replanWhereDefinitionChanged?(
+      dispatched: readonly string[],
       options?: { isStale?: () => boolean },
    ): Promise<boolean>;
    /**

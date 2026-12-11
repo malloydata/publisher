@@ -12,7 +12,9 @@ or `2`, and `--check-fail-on-warnings` fails a check on a `warn`
 `--allow` and the `128+n` exit are proposed, as are the commands other than `publisher --check`.
 
 The format follows the [annotation rules](annotation-rules.md): codes are kebab-case, a printed
-position is 1-based, and a severity is `error` or `warn`.
+position is 1-based, and a severity is `error` or `warn`. `note` exists only in the text output,
+where `publisher --check` prints one `note` line per materialized item; it never fails a check
+and is never a problem's `severity`.
 
 ## Exit codes
 
@@ -55,6 +57,16 @@ Each entry of `problems[]` carries:
 | `model`, `subject` | no | as on a package warning |
 | `upstream` | no | `{ tool, id }`, for example `{ "tool": "dbt", "id": "model.jaffle.fct_orders" }` |
 | `detail` | no | a per-code object |
+| `id` | no | a stable identity: the same finding on the same subject keeps its `id` across loads, computed by a hash with a published test vector |
+| `scope` | no | the kind of part the finding is about (a source, a model file, a package, …) |
+| `cause` | no | why, from a small vocabulary (for example `connection`, for a revoked grant) |
+| `phase` | no | when it was found: at load, on a re-check, or at query time (`query`) |
+| `detectedAt` | no | the instant it was found, RFC 3339 |
+
+This page owns the finding shape: every family that reports findings, the load's binding check
+([inputs](inputs.md#4-the-binding-check)) included, uses these fields and adds no other top-level
+field. A finding that carries a `location` (as a load finding does) maps it onto `file`, `line`
+and `column`.
 
 **`fix`** has the shape an `ExtractFinding`'s does (`ExtractFix` in `api-doc.yaml`): an array of
 alternatives, first preferred, each `{ requiresConfirmation, note?, edits }`, where `edits` is an
@@ -70,11 +82,10 @@ target (`queryName`, or `sourceName` with or without `viewName`) is `subject`.
 ## Codes
 
 Codes share one kebab-case namespace with the package warning codes. Compiler and package warning
-codes pass through unchanged, except that a dbt binding maps Malloy's `user-type-*` codes onto
-`dbt-column-*`. `package-load-failed`, `check-config-missing`, `check-config-invalid`,
-`check-storage-failed` and `check-interrupted` are the check's own, and the dbt family is `dbt-*`
-(proposed in [dbt-roadmap.md](dbt-roadmap.md)). `--allow <code>` demotes a code to `warn`; v1
-accepts only `dbt-doc-changed`.
+codes pass through unchanged. The check's own code is `materialization-summary`, printed as one `note` line per
+materialized item in the text output only, saying whether it is built and how it is served.
 
-**Drift is an `error` in a check and a `warn` as a package warning at serve time,** so it never
-blocks serving on its own.
+**dbt manifest drift (`dbt-*`) is an `error` in a check and a `warn` as a package warning at
+serve time,** so it never blocks serving on its own. Load-time binding drift (`load-*`) is not
+the same: a bound table that no longer satisfies its contract refuses the sources it breaks, as
+[inputs §5](inputs.md#5-serving-and-refusal) says (proposed).

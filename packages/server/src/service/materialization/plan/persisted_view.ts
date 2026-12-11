@@ -84,10 +84,13 @@
  * `persisted_view_compile.ts`.
  */
 
+import { mkSourceID, parseSourceID } from "../../source_identity";
+import type { ResultLeg } from "../domain/vocabulary";
 import { refusalKey } from "./refusal_key";
 import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
 import {
    byCodepoint,
+   MATERIALIZE_QUERY_NOT_BUILT_CODE,
    MATERIALIZE_VIEW_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    PERSIST_VIEW_UNPARSEABLE_CODE,
@@ -110,12 +113,12 @@ import { persistDeclarationProblems } from "./persist_annotation_validation";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { persistedViewCompanionHref } from "../text/read_text";
 import {
-   splitSourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
 import {
    declaredPersistQueries,
+   PERSIST_QUERY_NOT_BUILT,
    persistQueryNotBuiltFinding,
    persistQueryProblems,
    spellingText,
@@ -131,6 +134,24 @@ import {
 
 /** The package warning for a persisted view that is not built, or not served. */
 export const PERSIST_VIEW_NOT_BUILT = "persist-view-not-built";
+
+/**
+ * The `*-not-built` code of a persisted view or named query, by the spelling
+ * its author declared it with: `materialize-view-not-built` or
+ * `materialize-query-not-built` for `#(materialize)`, else
+ * `persist-view-not-built` or `persist-query-not-built` for `#@ persist`.
+ */
+export function persistedResultNotBuiltCode(
+   kind: ResultLeg,
+   spelling: "materialize" | undefined,
+): string {
+   if (kind === "query") {
+      return spelling
+         ? MATERIALIZE_QUERY_NOT_BUILT_CODE
+         : PERSIST_QUERY_NOT_BUILT;
+   }
+   return spelling ? MATERIALIZE_VIEW_NOT_BUILT_CODE : PERSIST_VIEW_NOT_BUILT;
+}
 
 /** A declaration the planner would not build. */
 export interface PersistedViewRefusal {
@@ -196,7 +217,7 @@ function planSourcePersistedViews(
 } {
    const plans: PersistedViewPlan[] = [];
    const refused: PersistedViewRefusal[] = [];
-   const declared = splitSourceID(node.sourceID);
+   const declared = parseSourceID(node.sourceID);
    if (!declared) return { plans, refused };
    for (const f of (node.def.fields ?? []) as FieldLike[]) {
       if (f.type !== "turtle") continue;
@@ -228,7 +249,10 @@ function planSourcePersistedViews(
             sourceName: declared.name,
             viewName,
             buildSourceName,
-            buildSourceID: `${buildSourceName}@${persistedViewCompanionHref(declared.url)}`,
+            buildSourceID: mkSourceID(
+               buildSourceName,
+               persistedViewCompanionHref(declared.url),
+            ),
             persistLines,
             declaringURL: declared.url,
             ...(spelling ? { spelling } : {}),
@@ -328,7 +352,7 @@ export function planModelPersistedViews(
    );
    const scope = nodes.map((n) => n.def);
    for (const node of nodes) {
-      const declaredIn = splitSourceID(node.sourceID)?.url;
+      const declaredIn = parseSourceID(node.sourceID)?.url;
       if (!declaredIn) continue;
       if (declaredHere && !declaredHere(declaredIn)) continue;
       const planned = planSourcePersistedViews(node, scope);
@@ -397,7 +421,7 @@ export function persistedViewRefusalFinding(
       model,
       refused: resultRefusalKey(
          persistedViewBuildName(refusal.sourceName, refusal.viewName),
-         splitSourceID(refusal.sourceID)?.url ?? "",
+         parseSourceID(refusal.sourceID)?.url ?? "",
          outcome.refused,
       ),
    };
@@ -412,7 +436,7 @@ export function persistedViewRefusalSourceID(
 ): string {
    return resultSourceID(
       persistedViewBuildName(refusal.sourceName, refusal.viewName),
-      splitSourceID(refusal.sourceID)?.url ?? "",
+      parseSourceID(refusal.sourceID)?.url ?? "",
    );
 }
 
@@ -456,7 +480,7 @@ export function persistedQueryReadsGivenRefusal(
 
 /** A persisted result's generated build source's `sourceID`. */
 function resultSourceID(buildSourceName: string, declaringURL: string): string {
-   return `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`;
+   return mkSourceID(buildSourceName, persistedViewCompanionHref(declaringURL));
 }
 
 /**
@@ -484,6 +508,16 @@ export interface PersistedQueryRefusal {
    declaringURL: string;
    /** `materialize` for a query declared with `#(materialize)`. */
    spelling?: "materialize";
+}
+
+/** The `refusedSources` key of a persisted query's refusal. */
+export function persistedQueryRefusalSourceID(
+   refusal: Pick<PersistedQueryRefusal, "queryName" | "declaringURL">,
+): string {
+   return resultSourceID(
+      persistedQueryBuildName(refusal.queryName),
+      refusal.declaringURL,
+   );
 }
 
 /** The generated build source's name for query `q`. */
@@ -538,7 +572,7 @@ export function planModelPersistedQueries(
          const entry = contents[ref] as { sourceID?: unknown } | undefined;
          const declared =
             typeof entry?.sourceID === "string"
-               ? splitSourceID(entry.sourceID)
+               ? parseSourceID(entry.sourceID)
                : undefined;
          if (!declared) {
             refuse(
@@ -584,7 +618,10 @@ export function planModelPersistedQueries(
          ...(runTarget ?? {}),
          ...(importedSource !== undefined ? { importedSource } : {}),
          buildSourceName,
-         buildSourceID: `${buildSourceName}@${persistedViewCompanionHref(query.declaringURL)}`,
+         buildSourceID: mkSourceID(
+            buildSourceName,
+            persistedViewCompanionHref(query.declaringURL),
+         ),
          persistLines: notes.map((n) => n.text.trim()),
          declaringURL: query.declaringURL,
          ...(query.spelling ? { spelling: query.spelling } : {}),

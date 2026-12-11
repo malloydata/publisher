@@ -24,6 +24,7 @@
  * onto its source's own table.
  */
 
+import { parseSourceID } from "../../source_identity";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -80,7 +81,6 @@ import {
 } from "../text/read_text";
 import {
    pairLeafContractKeys,
-   splitSourceID,
    type OverStoredBase,
    type PersistedQueryPlan,
    type PersistedViewPlan,
@@ -401,7 +401,7 @@ function inheritedGateNoteRoutes(
 ): string[] {
    const map = SourceMap.of(modelDef);
    const node = map.node(sourceID);
-   const declaredIn = splitSourceID(sourceID)?.url;
+   const declaredIn = parseSourceID(sourceID)?.url;
    if (!node) return ["authorize"];
    const position = (n: AnnotationNote) =>
       n.at
@@ -973,7 +973,7 @@ async function compileOverStoredGroup(
          ? sources.find(
               (s) =>
                  s.name === base.plan.buildSourceName &&
-                 overlayKey(splitSourceID(s.sourceID)?.url ?? "") ===
+                 overlayKey(parseSourceID(s.sourceID)?.url ?? "") ===
                     overlayKey(
                        pathToFileURL(
                           path.join(path.dirname(modelFile), base.importFrom),

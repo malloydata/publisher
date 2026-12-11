@@ -11,7 +11,8 @@ import {
 function line(text: string): string | undefined {
    const finding = retiredPreaggregateFinding(text);
    if (!finding) return undefined;
-   expect(finding.code).toBe("rollup-invalid");
+   expect(finding.code).toBe("preaggregate-retired");
+   expect(finding.route).toBe("preaggregate");
    expect(finding.outcome).toBe("malformed");
    return `${finding.message}; ${finding.rewrite}`;
 }

@@ -15,6 +15,7 @@
  * answers, and returns plans and refusals.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { refusalKey } from "./refusal_key";
 import { freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
@@ -81,7 +82,6 @@ import {
 import {
    pairLeafContractKeys,
    pairLevelRowColumn,
-   splitSourceID,
    type MaterializeColumn,
    type LeftOutDimension,
    type CallerInput,
@@ -963,7 +963,7 @@ function inlinedPathOf(
                "whose every join is keyed on the joined source before it",
          };
       }
-      if (!next.sourceID || !splitSourceID(next.sourceID)) {
+      if (!next.sourceID || !parseSourceID(next.sourceID)) {
          return {
             reason:
                `inline= names ${quoted}, whose ${quotedName(names[k])} joins a ` +
@@ -1044,7 +1044,7 @@ function inlineRefusal(
       const shape = keyShapeRefusal(name, join);
       if (shape) return shape;
    }
-   if (!join.sourceID || !splitSourceID(join.sourceID)) {
+   if (!join.sourceID || !parseSourceID(join.sourceID)) {
       return (
          `inline= names \`${name}\`, which joins a source defined in place; ` +
          (join.relationship === "one"
@@ -1469,7 +1469,7 @@ function noWidthAdvice(
    const never = "which a `::number` cast never does";
    const cast = `\`::"${nativeBigintCast(at.dialect)}"\``;
    const joinedSource = quotedName(
-      splitSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
+      parseSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
    );
    const declare = `declare ${quotedName(at.keyColumn)} in ${joinedSource}`;
    const fractional = (name: string, t: KeyType) =>
@@ -1547,7 +1547,7 @@ function boundArgumentsRefusal(
    );
    if (bound.length === 0) return undefined;
    const source = quotedName(
-      splitSourceID(join.sourceID ?? "")?.name ?? join.name,
+      parseSourceID(join.sourceID ?? "")?.name ?? join.name,
    );
    const params = bound.map(quotedName).join(", ");
    return (
@@ -1786,7 +1786,7 @@ export function planModelMaterialize(
       if (!object || typeof object !== "object") continue;
       const def = object as SourceDefLike;
       if (typeof def.sourceID !== "string") continue;
-      const declaredIn = splitSourceID(def.sourceID)?.url;
+      const declaredIn = parseSourceID(def.sourceID)?.url;
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSource(name, def as PlannedDef, ctx);
       if (planned instanceof Declined) {
@@ -2923,7 +2923,7 @@ export function persistParentOf(
       | undefined;
    if (!source || typeof source.sourceID !== "string") return undefined;
    if (tableOwnerOf(source, contents) !== "persist") return undefined;
-   const at = splitSourceID(source.sourceID);
+   const at = parseSourceID(source.sourceID);
    if (!at) return undefined;
    const fields = new Annotations(
       (source.annotations ?? {}) as ConstructorParameters<
@@ -3196,7 +3196,7 @@ export function crossFileEntries(
       for (let i = 1; i < chain.length; i++) {
          const baseID = chain[i];
          below.push(chain[i - 1]);
-         const url = splitSourceID(baseID)?.url;
+         const url = parseSourceID(baseID)?.url;
          if (url === undefined) break;
          if (url !== own.url) {
             const path = below.reverse().map(declarationOfID);
@@ -3288,7 +3288,7 @@ export function chainWithinFile(
       return def ? declarationOf(def) : undefined;
    };
    const out: ReturnType<typeof chainWithinFile> = [];
-   const url = splitSourceID(entrySourceID)?.url;
+   const url = parseSourceID(entrySourceID)?.url;
    const below: TermUse[] = [];
    for (const sourceID of map.refinementChain(entrySourceID)) {
       const declaration = declarationOfID(sourceID);
@@ -3328,7 +3328,7 @@ export function chainThroughFile(
    const base = last ? map.node(last.sourceID)?.base : undefined;
    const url =
       base && base.hop !== "query" && base.sourceID !== undefined
-         ? splitSourceID(base.sourceID)?.url
+         ? parseSourceID(base.sourceID)?.url
          : undefined;
    return {
       declarations,

@@ -28,6 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { mkSourceID, parseSourceID } from "../source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -39,6 +40,9 @@ import {
 import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
 import { callerVisibleText } from "../../package_relative_text";
+import { logger } from "../../logger";
+import { outsideQueryPin } from "../extracts/extract_pin";
+import { errorCodeOf } from "../../error_code";
 import { type TableReadTrigger } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
@@ -76,8 +80,12 @@ import type {
 } from "./domain/index_upstreams";
 import {
    declaredSourceIn,
+   type IndexedField,
+   indexedDataIdentity,
+   fieldsReadAny,
    indexReachesYielding,
    renderIndexes,
+   rootReachKey,
    workerRootReaches,
 } from "./plan/index_upstreams";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
@@ -224,6 +232,10 @@ export class PackageMaterialization {
    private indexEntries: IndexUpstreamsEntry[] | undefined;
    /** Each wire plan with its `indexes`, rendered once. */
    private indexedPlans = new WeakMap<BuildPlan, BuildPlan>();
+   /** Told after each bind that changed the data bound ({@link onBoundDataChanged}). */
+   private readonly boundDataListeners = new Set<
+      (changed: ReadonlySet<string>) => void
+   >();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
       this.plan = new PlanLifecycle(owner, () => this.binding.publish());
@@ -259,13 +271,14 @@ export class PackageMaterialization {
 
    /**
     * The build plan as a host reads it (`GET …/build-plan`): the persist
-    * plan, with each `#(index)` dimension's upstreams rendered against it,
-    * and the package's extracts. A package that declares no persist source
-    * answers an empty persist plan, its indexes listed all the same.
+    * plan with the package's extracts joined, and each `#(index)`
+    * dimension's upstreams rendered against both. A package that declares
+    * no persist source answers an empty persist plan, its indexes listed all
+    * the same.
     */
    getServedBuildPlan(): BuildPlan {
-      return this.plan.servedBuildPlan(
-         this.withIndexUpstreams(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
+      return this.withIndexUpstreams(
+         this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
    }
 
@@ -295,7 +308,8 @@ export class PackageMaterialization {
     *
     * `computed` is the load worker's reach of each indexed source, used when
     * it was computed against what is in force here (`workerRootReaches`);
-    * any source it lacks is walked here, one per task.
+    * any source it lacks is walked here, one per task, and logs how many
+    * were.
     */
    async recordIndexUpstreams(
       dimensions: readonly IndexedDimension[],
@@ -312,10 +326,23 @@ export class PackageMaterialization {
          storesNothing: this.plan.storesNothing(),
       };
       try {
+         const fromWorker = workerRootReaches(computed, inputs);
+         if (dimensions.length > 0) {
+            const roots = new Set(
+               dimensions.map((d) => rootReachKey(d.modelPath, d.sourceName)),
+            );
+            logger.info("Package index reaches recorded", {
+               packageName: this.owner.packageName(),
+               indexedSources: roots.size,
+               // Sources the worker's reach did not cover, walked on this thread.
+               walkedOnMainThread: [...roots].filter((k) => !fromWorker?.has(k))
+                  .length,
+            });
+         }
          this.indexEntries = await indexReachesYielding(
             dimensions,
             inputs,
-            workerRootReaches(computed, inputs),
+            fromWorker,
          );
       } catch {
          this.indexEntries = dimensions.map(
@@ -326,7 +353,7 @@ export class PackageMaterialization {
          );
       }
       this.indexedPlans = new WeakMap();
-      return this.renderIndexes(this.plan.buildPlan ?? EMPTY_PLAN).unknown;
+      return this.renderIndexes(this.servedOrPersistPlan()).unknown;
    }
 
    /**
@@ -342,6 +369,19 @@ export class PackageMaterialization {
          this.indexedPlans.set(plan, rendered);
       }
       return rendered;
+   }
+
+   /**
+    * The plan as served, its extracts joined; the persist plan alone while
+    * the extract plan is still being made.
+    */
+   private servedOrPersistPlan(): BuildPlan {
+      const persist = this.plan.buildPlan ?? EMPTY_PLAN;
+      try {
+         return this.plan.servedBuildPlan(persist);
+      } catch {
+         return persist;
+      }
    }
 
    /** See `declaredSourceIn` (plan/index_upstreams.ts). */
@@ -632,9 +672,81 @@ export class PackageMaterialization {
       this.binding.markManifestBindFailed();
    }
 
-   /** See {@link BindingLifecycle.bindCompiled}. */
-   bindCompiled(update: BindUpdate): Promise<void> {
-      return this.binding.bindCompiled(update);
+   /**
+    * See {@link BindingLifecycle.bindCompiled}. Once it commits, each
+    * {@link onBoundDataChanged} listener is told which content addresses it
+    * bound new data for, if any.
+    */
+   async bindCompiled(update: BindUpdate): Promise<void> {
+      const before = this.binding.boundDataIdentities();
+      await this.binding.bindCompiled(update);
+      const after = this.binding.boundDataIdentities();
+      const changed = new Set<string>();
+      for (const [address, identity] of after) {
+         if (before.get(address) !== identity) changed.add(address);
+      }
+      for (const address of before.keys()) {
+         if (!after.has(address)) changed.add(address);
+      }
+      if (changed.size === 0) return;
+      for (const listener of this.boundDataListeners) {
+         try {
+            // What a listener starts outlives this bind, and reads the
+            // generations bound when it runs, never a query's pin.
+            outsideQueryPin(() => listener(changed));
+         } catch (error) {
+            logger.warn("A bound-data listener failed", {
+               packageName: this.owner.packageName(),
+               code: errorCodeOf(error),
+            });
+         }
+      }
+   }
+
+   /**
+    * Call `listener` after each bind that commits new data, with the content
+    * addresses whose bound table, generation or `dataAsOf` it changed: what
+    * an `#(index)` dimension's values may have changed with. Returns the
+    * unsubscribe.
+    */
+   onBoundDataChanged(
+      listener: (changed: ReadonlySet<string>) => void,
+   ): () => void {
+      this.boundDataListeners.add(listener);
+      return () => this.boundDataListeners.delete(listener);
+   }
+
+   /**
+    * Which bound data an `#(index)` dimension's values are read from now
+    * (`indexedDataIdentity`): changes exactly when a bind serves new data on
+    * its reach. Read just before the values are.
+    */
+   indexedDataIdentity(field: IndexedField): string {
+      return indexedDataIdentity(
+         this.servedIndexes(),
+         this.binding.boundDataIdentities(),
+         field,
+      );
+   }
+
+   /**
+    * Whether new data bound for `changed` reaches any of `fields`, by the
+    * rule {@link indexedDataIdentity} keys their values on.
+    */
+   boundDataReachesIndex(
+      changed: ReadonlySet<string>,
+      fields: readonly IndexedField[],
+   ): boolean {
+      return fieldsReadAny(this.servedIndexes(), fields, changed);
+   }
+
+   /** The served plan's `indexes`; undefined while it cannot be read. */
+   private servedIndexes(): BuildPlan["indexes"] | undefined {
+      try {
+         return this.getServedBuildPlan().indexes;
+      } catch {
+         return undefined;
+      }
    }
 
    /** See {@link BindingLifecycle.recordManifestBound}. */
@@ -880,15 +992,17 @@ export class PackageMaterialization {
          return (
             root !== undefined &&
             item.modelPath !== undefined &&
-            exported.has(`${root}@${item.modelPath}`)
+            exported.has(mkSourceID(root, item.modelPath))
          );
       };
    }
 
    /**
-    * Each name the published surface exports, as `name@file` with the file
-    * that declares it: a hidden source that shares an exported source's name
-    * in another file is not on the surface.
+    * Each name the published surface exports, as `name@file` with the name
+    * and file that declare it, read from the source's `sourceID`: a hidden
+    * source that shares an exported source's name in another file is not on
+    * the surface, and an export renamed on import (`orders is
+    * internal_orders`) is keyed by the source it declares.
     */
    private exportedDeclarations(
       surface: { modelPath: string; names: string[]; queries?: string[] }[],
@@ -899,9 +1013,11 @@ export class PackageMaterialization {
       for (const { modelPath, names, queries } of surface) {
          const contents = models.get(modelPath)?.getModelDef()?.contents;
          for (const name of [...names, ...(queries ?? [])]) {
-            const url = (
-               contents?.[name] as { location?: { url?: string } } | undefined
-            )?.location?.url;
+            const def = contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            const declared = parseSourceID(def?.sourceID);
+            const url = declared?.url ?? def?.location?.url;
             let file = modelPath;
             if (url?.startsWith("file:")) {
                try {
@@ -913,7 +1029,7 @@ export class PackageMaterialization {
                   // Not a file this package holds: named by its model.
                }
             }
-            exported.add(`${name}@${file}`);
+            exported.add(mkSourceID(declared?.name ?? name, file));
          }
       }
       return exported;
@@ -1091,7 +1207,10 @@ export class PackageMaterialization {
          this.plan.refusedRollups,
          this.plan.materializePlans,
          this.plan.refusalNotices,
-         this.plan.persistedViews,
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
          only,
       );
    }
@@ -1215,6 +1334,7 @@ export class PackageMaterialization {
             incrementalDeclarations: this.plan.incrementalDeclarations,
             materializePlans: this.plan.materializePlans,
             persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
             modelGateLines: {
                nearMiss: this.nearMissLines(),
                nameProblems: [...nameProblems],
@@ -1249,6 +1369,10 @@ export class PackageMaterialization {
          this.plan.buildPlan,
          this.plan.materializePlans,
          this.plan.versionOwnsTables(),
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
       );
    }
 }

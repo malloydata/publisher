@@ -21,6 +21,7 @@
 
 import {
    searchFailure,
+   type RetrievalReason,
    type PackageIndex,
    type ResolvedRequest,
    type SearchResult,
@@ -82,6 +83,8 @@ export function checkDeclaredInputs(
       "sourceContext" | "droppedSources" | "lockedSources" | "givensUnknown"
    >,
 ): DeclaredInputs {
+   // MALLOY-GAP(unfiled): Model.bindGivens. Names only: a value of the wrong
+   // type passes here, where the query route's binding refuses it.
    const givenNames = pkgIndex.givensUnknown
       ? []
       : Object.keys(request.givens ?? {});
@@ -131,6 +134,9 @@ export function undeclaredGivensRefusal(
             "Check the given's spelling against source_info.givens on a card of this package.",
          ],
       },
-      { sources: [], retrieval_reason: "invalid-givens" },
+      {
+         sources: [],
+         retrieval_reason: "invalid-givens" satisfies RetrievalReason,
+      },
    );
 }

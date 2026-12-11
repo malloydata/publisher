@@ -177,12 +177,12 @@ describe("deleting a version", () => {
 
    it("deletes an archived version", async () => {
       const archived = await call("PATCH", packageUrl(PKG, "/versions/1.1.0"), {
-         archiveStatus: "archive",
+         archived: true,
       });
       expect(archived.status).toBe(200);
       const deleted = await call("DELETE", packageUrl(PKG, "/versions/1.1.0"));
       expect(deleted.status).toBe(200);
-      expect(deleted.json.archiveStatus).toBe("archive");
+      expect(deleted.json.archived).toBe(true);
       expect(await versionIds(PKG)).toEqual(["2.0.0", "1.0.0"]);
    });
 

@@ -63,7 +63,7 @@ function controllerWith({
       rowLimit: 10,
       rowLimitSource: "server_default",
       queryCorrelationId: "corr-1",
-      servedFrom: "storage",
+      servedFrom: "database",
       executionTimeMs: 12,
       queryCostBytes: 345,
    });
@@ -100,8 +100,6 @@ function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
       environmentName: "env",
       packageName: "pkg",
       modelPath: "m.malloy",
-      sourceName: "s",
-      queryName: "",
       query: "run: s -> { group_by: a }",
       identity: {},
       ...opts,
@@ -178,6 +176,7 @@ describe("QueryController.getQuery", () => {
       const { controller, runQuery } = controllerWith();
       await run(controller, {
          query: null as unknown as string,
+         sourceName: "s",
          queryName: "q",
       });
       expect(runQuery.called).toBe(true);
@@ -200,7 +199,7 @@ describe("QueryController.getQuery", () => {
          queryRowLimit: 10,
          queryRowLimitSource: "server_default",
          queryCorrelationId: "corr-1",
-         servedFrom: "storage",
+         servedFrom: "database",
          executionTimeMs: 12,
          queryCostBytes: 345,
       });

@@ -88,23 +88,23 @@ describe("VersionStore.stage", () => {
    it("refuses a tree without a version, or with one that is not semver, and cleans up", async () => {
       await expectReason(
          store.stage("sales", writes(null)),
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectReason(
          store.stage("sales", writes({ description: "no version" })),
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectReason(
          store.stage("sales", writes({ version: "v1" })),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       await expectReason(
          store.stage("sales", writes({ version: 1 })),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       await expectReason(
          store.stage("sales", writes("{ not json")),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       expect(stagingEntries()).toEqual([]);
    });

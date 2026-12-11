@@ -40,6 +40,7 @@ import {
    snowflakeSetQueryTagStatement,
 } from "../warehouse_sql";
 import { runSQLBounded } from "../../../bounded_sql";
+import { duckdbLiteral } from "../../../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -128,7 +129,7 @@ const SNOWFLAKE_REQUIRED_SETTINGS = [
 
 /** `inner` run through the passthrough on `secretName`. */
 function throughSnowflake(inner: string, secretName: string): string {
-   return `SELECT * FROM snowflake_query('${inner.replace(/'/g, "''")}', '${secretName.replace(/'/g, "''")}')`;
+   return `SELECT * FROM snowflake_query(${duckdbLiteral(inner)}, ${duckdbLiteral(secretName)})`;
 }
 
 /**

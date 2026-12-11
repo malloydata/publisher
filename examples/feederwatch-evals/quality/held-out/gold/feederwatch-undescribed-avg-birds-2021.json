@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-undescribed-avg-birds-2021",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2022' and st.loc_id is null; aggregate: value is HOW_MANY.sum() / count(SUB_ID) }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2022' and st.loc_id is null; group_by: SUB_ID; aggregate: n is HOW_MANY.sum() } -> { aggregate: value is n.avg() }",
+ "truthRows": [
+  {
+   "value": 38.91090501660206
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 38.91090501660206
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

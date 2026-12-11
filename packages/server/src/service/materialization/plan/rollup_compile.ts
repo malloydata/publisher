@@ -34,6 +34,7 @@
  * the build source, not the rollup, against the plan's addresses.
  */
 
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -98,7 +99,6 @@ import { plannedSources } from "./addressing";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
 import {
-   splitSourceID,
    type GrainJoinKeyCheck,
    type OverStoredBase,
    type ParentKeyCheck,
@@ -228,7 +228,7 @@ function overStoredBaseNotes(
          );
          if (!base || "unusable" in base) continue;
          stored.set(plan.baseDeclaredName, base);
-         rollups.add(`${plan.rollupSourceName}@${companionHref}`);
+         rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
          continue;
       }
       const tag = readNotesIfAny(own, "@");
@@ -240,8 +240,11 @@ function overStoredBaseNotes(
       });
       if (spans.length !== own.length) continue;
       for (const span of spans) keep.add(span);
-      rollups.add(`${plan.rollupSourceName}@${companionHref}`);
-      persistOwners.set(`${plan.rollupSourceName}@${companionHref}`, owner);
+      rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
+      persistOwners.set(
+         mkSourceID(plan.rollupSourceName, companionHref),
+         owner,
+      );
    }
    return { keep, rollups, stored, persistOwners };
 }
@@ -585,6 +588,7 @@ async function compileOverStoredBases(args: {
             {
                modelPath: args.modelPath,
                base: name,
+               count: 1,
                code: errorCodeOf(error),
             },
          );
@@ -602,10 +606,11 @@ async function compileOverStoredBases(args: {
       // without any `#(materialize)` copy, as they would with none declared.
       reportPlanDiagnostic(
          "warn",
-         "rollup_bases_copy_failed",
+         "rollup_base_copy_failed",
          "The rollups over #(materialize) bases build from the warehouse: their companion over the bases' stored tables did not compile",
          {
             modelPath: args.modelPath,
+            count: stored.size,
             code: errorCodeOf(error),
          },
       );
@@ -651,20 +656,20 @@ async function compileOverStoredBases(args: {
          const found = sources.find(
             (s) =>
                s.name === base.plan.buildSourceName &&
-               overlayKey(splitSourceID(s.sourceID)?.url ?? "") ===
+               overlayKey(parseSourceID(s.sourceID)?.url ?? "") ===
                   overlayKey(declaring),
          );
          if (found) buildSources.set(name, found);
       }
       const baseOf = new Map(
          args.plans.map((p) => [
-            `${p.rollupSourceName}@${url.href}`,
+            mkSourceID(p.rollupSourceName, url.href),
             p.baseDeclaredName,
          ]),
       );
       const baseIDOf = new Map(
          args.plans.map((p) => [
-            `${p.rollupSourceName}@${url.href}`,
+            mkSourceID(p.rollupSourceName, url.href),
             p.baseSourceID,
          ]),
       );

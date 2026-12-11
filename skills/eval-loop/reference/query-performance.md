@@ -70,12 +70,14 @@ query times, with the baseline's beside it, and `summary.json` holds it as
 `build`. Read the two together: 3 seconds saved across the stored queries for
 a 40 second build each night is a trade, not a win. A measure the server did
 not report is null, never zero: a table that was reused was not built again,
-and DuckDB reports no bytes. The server reports no size on disk, so rows is
-the only size, and a table built beside its source in local DuckDB reports no
-rows either: measured, such a build reported its 4 ms and nothing else.
+and DuckDB reports no bytes. A build's manifest reports no size on disk, and
+a table built beside its source in local DuckDB reports no rows either. So
+after a replay, each built table's rows and bytes are read once from the
+package's table stats route (`publisher_rest.table_size`). A value it cannot
+give stays null.
 
 Which table answered a query is in its path report, not in `servedFrom`:
-`servedFrom` names only the tier (`storage`, `database`, `live_fallback`), and
+`servedFrom` names only the tier (`database`, `extract`, `live_fallback`), and
 cannot tell a rollup's answer from another table's. `run.json` also records
 each table's serve verdict (`serveVerdicts`: `serves`, `awaiting_build`, or
 `live` with a reason), which covers v2 tables; the package-wide binding status
@@ -115,7 +117,9 @@ text, givens and model, so it has the same name in tomorrow's file and two
 days' replays compare query by query. A host's logs are the usual source:
 `scripts/workload_from_logs.py` writes the file from a Publisher log at debug
 level (the request body holds the query text; the access record never does),
-or from any JSONL of executed queries, such as a host's request logs. A query
+from a Publisher's logs store (`--publisher <url>`: named queries and views
+only, since the store keeps no query text, each timed by the server), or
+from any JSONL of executed queries, such as a host's request logs. A query
 that names givens without their values is left out, not guessed, and a
 refused or failed one is left out and counted. `count` is runs a day: the
 window's runs over its days, from the rows' timestamps or `--days`, and with
@@ -172,13 +176,19 @@ targets, and nothing is set per query:
   N tiles on P parallel slots take ceil(N/P) waves, each as long as its
   slowest tile. P is `lake_slots` (4: a managed-lake worker runs 4 DuckDB
   threads) for tiles a stored table in the lake answers, and
-  `warehouse_slots` (8, not measured) for tiles the warehouse runs. The load
-  time is an estimate, and is labelled one.
+  `warehouse_slots` (8, not measured) for tiles the warehouse runs. On a
+  package's own DuckDB (every connection the model reads is `duckdb`) queries
+  run one at a time on one session, so a page's warehouse tiles add up: its
+  load is their sum. The load time is an estimate, and is labelled one.
 
 A query is a tile of a report when its workload line names the report
 (`"report": "sales.malloy"`), or when it ran with a report's path as its
-model (a `.malloy` file with `## artifact` in `[model] repo`). How often a
-query runs comes from the workload, never from the settings.
+model (a `.malloy` file with `## artifact` in `[model] repo`). A query with
+neither is a tile of each surface that asks it (`"surface": "dashboard"` on
+its workload line, `surfaces` in the replay), named `dashboard (surface)`:
+workload lines carry `surface` and no `report`, so without it the tile and
+load checks saw no page. How often a query runs comes from the workload,
+never from the settings.
 
 `simulate`'s default objective, `targets`, picks the cheapest option that
 meets every domain's targets. An option that misses one is not feasible, and
@@ -260,12 +270,55 @@ python3 skills/eval-loop/scripts/eval.py simulate --set <set> --from perf-01 --c
 python3 skills/eval-loop/scripts/eval.py simulate --set <set> --check sim-perf-01 --against perf-02
 ```
 
+A `--candidate` run writes its own folder, `sim-perf-01-candidate`, and leaves
+the first form's `sim-perf-01` (and its `options.json`) as it was. `--check`
+takes whichever simulation forecast the tables you built; use the folder the
+run printed.
+
 Step 4 of the optimization loop (`optimization-loop.md`). The first form
-proposes rollup grains from the queries still answered live and predicts, for
+proposes tables from the queries still answered live and predicts, for
 each, which queries it answers, the time saved, the build time a day at the
 refresh `max_staleness_hours` needs, and the cost when prices are set, ranked
 against the `[performance]` objective in `eval.toml`. `--package` writes the
 options app: serve it and show it to the person choosing.
+
+What it proposes, per source:
+
+- **Rollups:** each live query's own grain (with the fields its distinct
+  counts need), and the lattice of grain clusters: the union of each pair and
+  triple of grains of mergeable queries (every measure adds up and none needs
+  a field in the grain), while it holds at most 6 fields. A field only a
+  distinct count needs, such as a checklist id, never widens a union: the old
+  union of every query's grain carried it, and most such unions reached row
+  grain. A rollup whose grain holds another's and covers the same queries is
+  dropped, and at most 12 a source are kept, those covering the most live
+  time; the report says when the cap cut any. All of this is before
+  `--count-rows`, which spends one query on each candidate left; a rollup with
+  at least half its source's rows is then dropped. The report lists each
+  rollup candidate with where its grain came from and the queries it covers.
+- **A stored copy** of the source (`#(materialize)`).
+- **Exact stored results**, on by default: for each live query over
+  `slow_query_ms` that no candidate rollup or stored copy serves under it
+  (a copy that would leave it slow does not count), a table holding that
+  query's own result. A query that calls a named view as written (`run: s
+  -> v`) gets `#(materialize)` on that view, which serves only that call;
+  one that calls a named query gets it on that query. An ad hoc query gets
+  none by default: Publisher serves a stored result only to a call of its
+  view or query by name, never to the same query written out, so storing it
+  means a new named query and its callers rewritten to `run:` it, which a
+  replay of the workload as written can never confirm. `--answers` proposes
+  that form. To make an ad hoc query fast as written, use what is matched by
+  shape: a stored copy of its source, or a rollup (and write an average as
+  `sum(x) / count()` so a rollup can add it up). None is proposed for a result that nests, a view or query that reads
+  a given, or a source behind a row-level gate (`#(access_filter)`,
+  `#(authorize)`, or one it derives from or joins): Publisher builds none of
+  those, and the report says which queries were left out and why. Each is a
+  model change (`changes_shape: true`), picked without
+  `allow_model_changes`, and the report prints the lines to add under
+  `model changes`. It is read in `table_read_ms` when its rows (the replay's
+  row count of the answer) are few, and built in the query's own live time.
+  `--no-answers` or `stored_results = false` in `[performance]` turns them
+  off; `--answers` proposes one for every live query, slow or not.
 
 The first option is `fastest`: the set of candidate tables that gives the
 lowest objective (`weighted_ms` or `p95_ms`) while meeting every limit. Cost
@@ -275,7 +328,24 @@ is a limit, not the goal: `max_usd_per_day`, `max_build_ms_per_day` and
 what speed is worth. Choosing which tables to build is materialized view
 selection. Up to 12 useful candidates every combination is scored, so it is
 the fastest under these estimates; past that a greedy pick says it is not
-proven best. A query that runs over `max_query_ms` live and that no candidate
+proven best. Every table in `fastest` earns its place: without it some run is
+back over `slow_query_ms`, the objective is worse by more than the noise band
+(`min_table_gain`, else `latency_band`), or the workload loses at least
+`min_table_saved_ms_per_day` (10 s by default) of query time a day. So a
+rollup that saves 64 ms a run on 40 runs a day over a copy that already
+serves those queries is left out. `pareto` in `options.json` is the Pareto
+front of the sets the fastest search scored: the feasible ones, each table
+earning its place, that no other beats on the objective, the table count and
+the build time a day all at once. The report prints it as a table, fewest
+tables first, so a person can stop at the set that is fast enough.
+
+Each option also carries `surfaces`: per surface the workload names, its
+queries and runs, its p95 and share of runs over `slow_query_ms` today and
+forecast, and its open time if its queries load together (a sum on the
+package's own DuckDB, waves on parallel slots on a warehouse). The report
+prints them for `fastest`.
+
+A query that runs over `max_query_ms` live and that no candidate
 can answer makes `fastest` infeasible, and the reason names it: that query
 needs a change to the query or the model (a slow regular expression, a join
 outside every grain), not a table.

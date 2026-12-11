@@ -192,12 +192,100 @@ describe("a load its invalid annotations refuse", () => {
       expect(message).toContain(
          'book.malloynb line 7: `#(rollup) grain=["category"] Namespace="main" bogus=1`: Namespace= is retired; write name="main.by_category" in its place.',
       );
-      expect(message).toContain("[rollup-invalid]");
+      expect(message).toContain("[rollup-retired-key]");
       expect(message).toContain(
          "`bogus=` is not a key `#(rollup)` reads, so it does nothing",
       );
       expect(message).toContain("[rollup-unknown-key]");
    });
+
+   it("places a retired #(rollup) key and a typed #(materialize) query_metadata value at their lines, with their rewrites", async () => {
+      await usePool();
+      const rollup = (await refusalOf(
+         {
+            "raw.malloy": RAW,
+            "m.malloy": `import "raw.malloy"
+
+source: rolled is orders extend {
+  #(rollup) grain=["category"] namespace="scratch"
+  measure: total is amount.sum()
+}
+`,
+         },
+         "rollup-line",
+      )) as { message: string };
+      expect(rollup.message).toContain(
+         'm.malloy line 4: #(rollup) on measure "total" of source "rolled" has namespace="scratch", which is retired: write name="scratch.by_category" in its place.',
+      );
+      // At the note that declares it, not a note before it that only deletes.
+      const afterDeletion = (await refusalOf(
+         {
+            "raw.malloy": RAW,
+            "m.malloy": `import "raw.malloy"
+
+source: rolled is orders extend {
+  #(rollup) -storage
+  #(rollup) grain=["category"] namespace="scratch"
+  measure: total is amount.sum()
+}
+`,
+         },
+         "rollup-after-deletion",
+      )) as { message: string };
+      expect(afterDeletion.message).toContain(
+         'm.malloy line 5: #(rollup) on measure "total" of source "rolled" has namespace="scratch"',
+      );
+      const materialize = (await refusalOf(
+         {
+            "raw.malloy": RAW,
+            "m.malloy": `import "raw.malloy"
+
+#(materialize) name="ds.x" query_metadata.cost_center=42
+source: by_category is orders -> { group_by: category }
+`,
+         },
+         "materialize-line",
+      )) as { message: string };
+      // One line for the one mistake, at its line, with its rewrite.
+      expect(materialize.message).toBe(
+         'm.malloy line 3: `query_metadata.cost_center` must be a plain name with a string value; write `query_metadata.cost_center="42"`. [query-metadata-invalid]',
+      );
+   }, 60000);
+
+   it("places a typed #(materialize) query_metadata value on a view and on a named query at its line, as one line", async () => {
+      await usePool();
+      for (const [label, text, line] of [
+         [
+            "view",
+            `import "raw.malloy"
+
+source: s is orders extend {
+  #(materialize) query_metadata.cost_center=42
+  view: by_category is { group_by: category }
+}
+`,
+            4,
+         ],
+         [
+            "query",
+            `import "raw.malloy"
+
+#(materialize) query_metadata.cost_center=42
+query: by_category is orders -> { group_by: category }
+`,
+            3,
+         ],
+      ] as const) {
+         const refused = (await refusalOf(
+            { "raw.malloy": RAW, "m.malloy": text },
+            `typed-${label}`,
+         )) as { message: string };
+         expect([label, refused.message]).toEqual([
+            label,
+            `m.malloy line ${line}: \`query_metadata.cost_center\` must be a plain name with a string value; write \`query_metadata.cost_center="42"\`. [query-metadata-invalid]`,
+         ]);
+      }
+   }, 60000);
 
    it("places a notebook's finding at its line in the file, and keeps author SQL first", async () => {
       await usePool();

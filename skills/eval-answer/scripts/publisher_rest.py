@@ -45,9 +45,11 @@ swallow.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import pathlib
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -61,13 +63,26 @@ SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
                "timestamp_value", "json_value")
 
 
-def auth_headers() -> dict[str, str]:
+_WARNED_PLAIN_HTTP: set[str] = set()
+
+
+def auth_headers(url: str | None = None) -> dict[str, str]:
     """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN.
 
     A local Publisher takes none, so it is unset there. A hosted one answers
     401 without it; your host's setup says how to get one and export it. The
-    token is read from the environment and never printed or written."""
+    token is read from the environment and never printed or written. Sent
+    over plain http to a host other than this machine, it can be read on the
+    way: that is warned once per host, and still sent."""
     tok = os.environ.get("EVAL_PUBLISHER_TOKEN")
+    if tok and url:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname or ""
+        if u.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1") \
+                and host not in _WARNED_PLAIN_HTTP:
+            _WARNED_PLAIN_HTTP.add(host)
+            print(f"warning: EVAL_PUBLISHER_TOKEN is sent to {host} over plain http, where it can be read "
+                  f"on the way. Fix: name the server with https:// in [model] publisher", file=sys.stderr)
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
@@ -162,10 +177,10 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
         body["givens"] = givens
     if version:
         body["versionId"] = version
+    url = _query_url(base, environment, package, model)
     req = urllib.request.Request(
-        _query_url(base, environment, package, model),
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", **auth_headers()})
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **auth_headers(url)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         payload = json.loads(r.read().decode())
     rows = rows_from_result(payload)
@@ -243,10 +258,10 @@ def timed_query(base: str, environment: str, package: str, model: str,
         body["givens"] = givens
     if version:
         body["versionId"] = version
+    url = _query_url(base, environment, package, model)
     req = urllib.request.Request(
-        _query_url(base, environment, package, model),
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", **auth_headers()})
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **auth_headers(url)})
     out: dict[str, Any] = {"rows": [], "error": None, "executionTimeMs": None,
                            "servedFrom": None, "queryCostBytes": None, "path": None,
                            "queryCorrelationId": None, "roundTripMs": None, "rowsCapped": None}
@@ -359,6 +374,20 @@ def materialization_state(base: str, environment: str, package: str,
                                       f"{urllib.parse.quote(str(m['id']))}{q}")
                 m = full if isinstance(full, dict) else m
             builds = build_costs(m.get("manifest"))
+            if "persistSources" in out:
+                # The newest run may predate the model now served: a replay of
+                # the model before a candidate, after the candidate's build,
+                # would otherwise report the candidate's tables as its own.
+                planned = {*out["persistSources"], *out.get("refusedSources", [])}
+                builds = [b for b in builds if b.get("source") in planned]
+            for b in builds:
+                if b.get("error") or not b.get("table") or not b.get("connection"):
+                    continue
+                if b.get("rows") is None or b.get("storedBytes") is None:
+                    size = table_size(base, environment, package, b["connection"], b["table"], version)
+                    if b.get("rows") is None and size.get("rows") is not None:
+                        b["rows"] = size["rows"]
+                    b["storedBytes"] = size.get("bytes")
             if builds:
                 out["builds"] = builds
     except Exception:                                   # noqa: BLE001
@@ -381,6 +410,31 @@ def materialization_state(base: str, environment: str, package: str,
         out["bound"] = (out.get("manifestBindingStatus") == "bound"
                         or bool(out.get("storageServeBindings")))
     return out
+
+
+def table_size(base: str, environment: str, package: str, connection: str, table: str,
+               version: str | None = None) -> dict[str, Any]:
+    """A built table's `rows` and `bytes`, from the package's table stats
+    route (`GET …/packages/{pkg}/connections/{conn}/schemas/{schema}/tables/
+    {table}/stats`). One metadata read: on DuckDB it counts the table, on a
+    warehouse it reads the catalog. A row count the route gives only as an
+    estimate (`rowCountBand`) is left out: a stored row count is exact or
+    absent. `{}` when the route cannot say, the table is gone, or the server
+    is older than the route. Never raises. A table named `schema.table` is
+    read in that schema; a bare name in `main`."""
+    schema, _, name = str(table).rpartition(".")
+    path = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/{urllib.parse.quote(package)}"
+            f"/connections/{urllib.parse.quote(connection)}/schemas/{urllib.parse.quote(schema or 'main')}"
+            f"/tables/{urllib.parse.quote(name)}/stats{version_query(version)}")
+    try:
+        st = get_json(base, path)
+    except Exception:                                   # noqa: BLE001
+        return {}
+    if not isinstance(st, dict) or st.get("status") != "answered":
+        return {}
+    rows = st.get("rowCount") if not st.get("rowCountBand") else None
+    return {k: v for k, v in (("rows", rows), ("bytes", st.get("bytes")))
+            if isinstance(v, int) and not isinstance(v, bool)}
 
 
 def extract_states(base: str, environment: str, package: str) -> list[dict[str, Any]] | None:
@@ -435,9 +489,11 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
     read, which is the recurring cost of keeping the source materialized).
     Each is null when the server did not report it: a reused table was not
     built again, and DuckDB reports no bytes. Null is not zero. The server
-    reports no size on disk, so rows is the only size here. Each row names
-    its table (`table`, the physicalTableName, and `tableId`): two tables
-    of one source are two rows.
+    reports no size on disk in the manifest: `materialization_state` reads
+    each built table's rows and bytes from the table stats route when the
+    manifest left them out (`table_size`). Each row names its table
+    (`table`, the physicalTableName, and `tableId`) and its `connection`:
+    two tables of one source are two rows.
     """
     entries = (manifest or {}).get("entries") if isinstance(manifest, dict) else None
     out = []
@@ -460,6 +516,7 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
                     "table": e.get("physicalTableName"),
                     "tableId": e.get("materializedTableId"),
                     "storage": e.get("storageDestinationName") or e.get("destination"),
+                    "connection": e.get("connectionName"),
                     **({"generation": ex.get("generation"), "target": ex.get("target")} if ex else {}),
                     "rows": e.get("rowCount"),
                     "buildMs": e.get("buildDurationMs"),
@@ -472,7 +529,7 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
 
 def get_json(base: str, path: str, timeout: int = 30) -> Any:
     with urllib.request.urlopen(urllib.request.Request(
-            f"{base.rstrip('/')}/{path.lstrip('/')}", headers=auth_headers()),
+            f"{base.rstrip('/')}/{path.lstrip('/')}", headers=auth_headers(base)),
                                 timeout=timeout) as resp:
         return json.loads(resp.read())
 
@@ -610,7 +667,7 @@ def package_version(base: str, environment: str, package: str) -> dict[str, Any]
         v = get_json(base, f"{pkg_path}/versions/{urllib.parse.quote(vid)}")
         out["contentHash"] = v.get("contentHash")
         out["latest"] = bool(v.get("latest", out["latest"]))
-        out["archived"] = v.get("archiveStatus") == "archive"
+        out["archived"] = v.get("archived") is True
     except Exception:                                   # noqa: BLE001
         pass
     return out
@@ -675,3 +732,97 @@ def package_identity(base: str, environment: str, package: str) -> dict[str, str
     except Exception:                                   # noqa: BLE001
         return {}
     return {k: d[k] for k in keys if isinstance(d.get(k), str)}
+
+
+# A Publisher with the logs store writes each query, tool call and table
+# build it handles to publisher_data/logs/logs.duckdb and serves them as the
+# `logs` package in the `logs` environment. These read it through the
+# ordinary query route. Every row carries the store's own `event_id` and
+# `recorded_at`, so a reader keys its rows on `event_id`, and pulling the
+# same window twice adds nothing twice.
+LOGS_ENVIRONMENT = "logs"
+LOGS_PACKAGE = "logs"
+LOGS_MODEL = "logs.malloy"
+LOGS_PAGE = 1000
+
+
+class LogsStoreMissing(RuntimeError):
+    """The server answered 404 for the logs environment or package."""
+
+
+def logs_missing_said(base: str, fallback: str) -> str:
+    """The one-line fix for a server with no logs package to read."""
+    return (f"{base} has no logs package to read (404 for environment `{LOGS_ENVIRONMENT}`, "
+            f"package `{LOGS_PACKAGE}`): the logs store is off there (PUBLISHER_LOGS_ENABLED or "
+            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false; serve.py turns the store off on the "
+            f"servers it starts), or the release is older than the store. Fix: read its log "
+            f"instead, with {fallback}")
+
+
+def malloy_literal(text: str) -> str:
+    """A Malloy string literal, quotes included.
+
+    Single quotes and backslashes are escaped rather than stripped: an id is an
+    opaque token from a host, and silently rewriting one produces a query for a
+    DIFFERENT row that returns data and looks like a success.
+    """
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def logs_page_query(source: str, fields: list[str], where: str | None,
+                    after: str | None, page: int) -> str:
+    """One page of a logs `source`: rows after `after` in `event_id` order."""
+    conds = ([f"({where})"] if where else []) + (
+        [f"event_id > {malloy_literal(after)}"] if after is not None else [])
+    return ("run: " + source + " -> {\n"
+            + (f"  where: {' and '.join(conds)}\n" if conds else "")
+            + f"  select: {', '.join(fields)}\n"
+            + "  order_by: event_id\n"
+            + f"  limit: {page}\n}}")
+
+
+def logs_rows(base: str, source: str, fields: list[str], where: str | None = None,
+              fallback: str = "--log", page: int | None = None) -> list[dict[str, Any]]:
+    """Every row of `source` in the server's logs package, in `event_id` order.
+
+    Pages on `event_id` with an explicit `limit:` a page, so a long history is
+    never cut at the server's default row limit. `fields` must include
+    `event_id`. Raises LogsStoreMissing, whose message is the fix and names
+    `fallback`, when the server answers 404."""
+    if "event_id" not in fields:
+        raise ValueError("fields must include event_id: the pages are keyed on it")
+    page = page or LOGS_PAGE
+    out: list[dict[str, Any]] = []
+    after = None
+    while True:
+        try:
+            batch = query(base, LOGS_ENVIRONMENT, LOGS_PACKAGE, LOGS_MODEL,
+                          logs_page_query(source, fields, where, after, page))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise LogsStoreMissing(logs_missing_said(base, fallback)) from None
+            raise
+        out.extend(batch)
+        if len(batch) < page:
+            return out
+        after = batch[-1]["event_id"]
+
+
+def utc_iso(value: Any) -> str | None:
+    """A stored time (`recorded_at`) as an ISO 8601 time in UTC, or None."""
+    if value in (None, ""):
+        return None
+    t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone(dt.timezone.utc).isoformat()
+
+
+def json_object(value: Any) -> dict[str, Any]:
+    """A stored `json` column as an object: the query route answers it as text."""
+    if isinstance(value, dict):
+        return value
+    try:
+        out = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return {}
+    return out if isinstance(out, dict) else {}

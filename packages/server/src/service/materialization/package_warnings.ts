@@ -9,7 +9,6 @@
 
 import {
    findingSeverity,
-   MATERIALIZE_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
 } from "../annotation_reader";
@@ -108,6 +107,7 @@ export function loadVerdictOfPlan(
       | "materializePlans"
       | "modelGateLines"
       | "persistedViews"
+      | "persistedQueries"
    >,
    judgement: { versionScoped: boolean },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
@@ -341,12 +341,12 @@ const CHECK_DOES: Record<IncrementalCheck, string> = {
  * The warnings for incremental sources whose checks the newest refreshes
  * did not pass, each kept until that check passes:
  *
- *  - `persist-incremental-merge-key-not-unique`: a refresh read one
+ *  - `incremental-merge-key-not-unique`: a refresh read one
  *    `merge_key=` value on more than one row of the source. No merge leaves
  *    its table equal to live, so the source is rebuilt in full, as it is on
  *    every refresh that reads a repeated key. Every delta reads the rows
  *    whose watermark is NULL, so a key repeated among them fails each one.
- *  - `persist-incremental-check-failed`: a check could not run (named with
+ *  - `incremental-check-failed`: a check could not run (named with
  *    its error's code, never its message), so the source is rebuilt in full
  *    on every refresh until it can, which would otherwise show only as a
  *    `refresh: full` on each run.
@@ -533,10 +533,18 @@ export function persistRefusalWarnings(
    refusedRollups: Record<string, RefusedRollup>,
    materializePlans: Record<string, MaterializePlan>,
    notices: RefusalNotices = {},
-   /** Each persisted view's names, by its build source's sourceID. */
-   persistedViews: Readonly<
-      Record<string, { sourceName: string; viewName: string }>
-   > = {},
+   /** Each persisted view's and named query's names and spelling, by its build source's sourceID. */
+   names: {
+      persistedViews?: Readonly<
+         Record<
+            string,
+            { sourceName: string; viewName: string; spelling?: "materialize" }
+         >
+      >;
+      persistedQueries?: Readonly<
+         Record<string, { queryName: string; spelling?: "materialize" }>
+      >;
+   } = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
 ): ApiPackageWarning[] {
@@ -562,19 +570,21 @@ export function persistRefusalWarnings(
             },
          ];
       }
-      const preaggregate =
-         isRollupOrigin(source.origin) || source.tier === "preaggregate";
+      const preaggregate = isRollupOrigin(source.origin);
       const rollup = preaggregate
          ? (refusedRollups[sourceID] ?? plan?.sources?.[sourceID]?.preaggregate)
          : undefined;
       const subject = preaggregate
          ? rollup?.baseSourceName
-         : authoredSubject(sourceID, source.name, persistedViews);
+         : authoredSubject(sourceID, source.name, names.persistedViews ?? {});
       const code = preaggregate
          ? ROLLUP_NOT_BUILT_CODE
-         : materializePlans[sourceID]
-           ? MATERIALIZE_NOT_BUILT_CODE
-           : refusalCodeOf(sourceID, source.name);
+         : refusalCodeOf(
+              sourceID,
+              source.name,
+              names,
+              !!materializePlans[sourceID],
+           );
       const warning: ApiPackageWarning = {
          message: preaggregate
             ? (rollup ? rollupLabel(rollup) : "A #(rollup) rollup") +
@@ -982,9 +992,9 @@ function servedCopyProblemMessage(problem: ServedCopyProblem): string {
 }
 
 /** The code of the warning for a bound database table the bind could not read. */
-const DATABASE_TABLE_UNREAD_CODE = "database-table-unread";
+const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
-/** What a `database-table-unread` warning says of each reason. */
+/** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
    timed_out: "the catalog read timed out",
@@ -997,7 +1007,7 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 
 /**
  * One warning per bound table whose columns the bind could not read
- * (`database-table-unread`): its sources answer live until a read succeeds.
+ * (`database-table-unreadable`): its sources answer live until a read succeeds.
  * The reason is a fixed class, never the driver's text (the log has that).
  * Named by the table, and by the source a query names (a rollup's base), in
  * the model that declares it; `sourceEntityId` and `sourceName` name the
@@ -1025,7 +1035,7 @@ export function databaseTableUnreadWarnings(
       warnings.push({
          ...(source?.modelPath ? { model: source.modelPath } : {}),
          ...(name ? { subject: name } : {}),
-         code: DATABASE_TABLE_UNREAD_CODE,
+         code: DATABASE_TABLE_UNREADABLE_CODE,
          reason,
          // The unread table's own source, so a client routes it without
          // reading the message: `subject` is the source a query names (a

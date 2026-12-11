@@ -67,6 +67,8 @@ views and lays out what they return:
   candidate_events -> life; candidate_runs -> of_candidate
                                     each candidate, the keep rule's evidence, its life and
                                     its measurements
+  model_edits -> every              what each change did to the model's files: its diff,
+                                    commits, branch and pull request
   quality_points -> trend           the quality number over time
   recently_asked -> by_check        each check on the questions people asked in the week before it
   log_samples -> by_window          each read of the logs, and the asks of stored questions in it
@@ -85,7 +87,7 @@ views and lays out what they return:
                                     each replayed query with its noise band and the bytes it
                                     read; each simulated option with what a refresh costs;
                                     each option's forecast for each replayed query
-  issues -> by_issue, by_question; flips -> by_question; attention -> needs_person
+  issues -> by_issue, by_question; answers -> misses; built_tables -> by_candidate; flips -> by_question; attention -> needs_person
   targets -> picker                 every target with history or on the list, for the app's picker
 
 Views other scripts and agents read: targets -> listed_targets, next_quality,
@@ -313,8 +315,15 @@ CANDIDATE_RUNS_ALL = """select * from ({candidate_run})"""
 # is flagged beside its effect. A flag only: the keep rule decides on answers.
 TOKEN_RISE = 0.25
 
-# What the app calls a candidate. The number is only a prefix: "Candidate 1: season doc".
-CANDIDATE_TITLE = "'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '')"
+# What the app calls a candidate: its kind and its place among the target's
+# candidates of that kind, in the order they were tried (a candidate id starts
+# with its run's start time), then its title: "Latency change 2: store checklists".
+# "Try" is kept for a repeat of one measurement ("try 1 of 2"), so a candidate is a "change".
+# Numbered within the target, not the run, so two runs' first candidates
+# have different names.
+CANDIDATE_NUMBER = ("(case kind when 'latency' then 'Latency change ' else 'Quality change ' end) || "
+                    "(row_number() over (partition by target, kind order by candidate_id))::varchar")
+CANDIDATE_TITLE = f"{CANDIDATE_NUMBER} || coalesce(': ' || nullif(title, ''), '')"
 
 # An event's place in a candidate's life: the latest one reached is its status.
 # A confirm replay's outcome (OUTCOMES) is not a step further: a later replay
@@ -332,7 +341,15 @@ IS_OUTCOME = "event in (" + ", ".join(f"'{e}'" for e in OUTCOMES) + ")"
 # `undecided`: still open although its run is no longer running, so the run
 # stopped before the keep rule decided it; `stop_reason_label` says why, when
 # the run stored a reason. Its status stays `open`.
-CANDIDATE_STATUS = """with ev as (
+CANDIDATE_STATUS = """with ro as (
+      select candidate_id, max("at") as reopened_at from ({candidate_event})
+      where event = 'reopened' group by candidate_id),
+    -- a reopened candidate is read from the events after its last reopening
+    -- (and its `open`), so it reads as open until it is decided again
+    ce as (
+      select e.*, ro.reopened_at from ({candidate_event}) e left join ro using (candidate_id)
+      where e.event <> 'reopened' and (ro.reopened_at is null or e."at" >= ro.reopened_at or e.event = 'open')),
+    ev as (
       select candidate_id,
         coalesce(arg_max(event, "at") filter (where {is_outcome}), arg_max(event, {rank})) as status,
         arg_max(nullif(reason, ''), "at") filter (where {is_outcome}) as outcome_reason,
@@ -344,8 +361,9 @@ CANDIDATE_STATUS = """with ev as (
         max(nullif(pr_url, '')) as pr_url,
         arg_max(nullif(version, ''), "at") filter (where nullif(version, '') is not null) as version,
         arg_max(nullif(reason, ''), "at") filter (where event = 'rejected') as rejected_because,
-        max("at") as last_event_at
-      from ({candidate_event}) group by candidate_id),
+        -- the reopening is activity too, though its row is not read above
+        greatest(max("at"), coalesce(max(reopened_at), max("at"))) as last_event_at
+      from ce group by candidate_id),
     -- the questions a candidate screened on `focus` answered: its effect is
     -- counted on those alone, on the base and with it, so both sides are the
     -- same questions
@@ -422,21 +440,37 @@ CANDIDATE_STATUS = """with ev as (
     -- a latency candidate's measured effect: its latest valid confirm replay
     -- (not aborted, and a stored table answered some of it: one no table
     -- answered measured the model as it was), against the baseline replayed
-    -- beside it (record.py names it after the confirm, with `b`), else the
-    -- candidate's own baseline
+    -- beside it (record.py names it after the confirm, with `b`), else a base
+    -- replay earlier in the confirm's own workflow run (same server; the run's
+    -- baseline, or one linked to no candidate), else the candidate's own
+    -- baseline. `baseline_basis` says
+    -- which: a baseline from another server session can differ by more than
+    -- the change itself.
     lc as (select cr.candidate_id, arg_max(m.run_id, m.started_at) as confirm_run_id
            from ({candidate_run}) cr join ({measurement_totals}) m using (run_id)
            where cr.role = 'confirm' and m.kind = 'latency' and coalesce(m.status, '') <> 'aborted'
              and coalesce(m.from_storage, 0) > 0
            group by cr.candidate_id),
+    sr as (select lc.candidate_id, arg_max(s.run_id, s.started_at) as run_id
+           from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
+           join ({measurement_totals}) s on s.workflow_run_id = c.workflow_run_id and s.kind = 'latency'
+             and s.run_id <> c.run_id and coalesce(s.status, '') <> 'aborted' and s.total_ms is not null
+             -- a replay another candidate measured with its tables is not a base; a run's own
+             -- baseline replay is, though candidate_run links it to its candidates as `baseline`
+             and s.run_id not in (select run_id from ({candidate_run}) where role <> 'baseline')
+             and s.started_at < c.started_at
+           group by lc.candidate_id),
     lv as (select lc.candidate_id, lc.confirm_run_id, b.run_id as side_baseline_run_id,
+             case when bc.run_id is not null then 'beside' when sr.run_id is not null then 'same_run' end
+               as baseline_basis,
              c.test_package_words as confirm_test_package_words,
              c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
              b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
            from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
            left join ({candidate_run}) bc on bc.candidate_id = lc.candidate_id and bc.role = 'beside_confirm'
              and bc.paired_with = lc.confirm_run_id
-           left join ({measurement_totals}) b on b.run_id = bc.run_id),
+           left join sr on sr.candidate_id = lc.candidate_id
+           left join ({measurement_totals}) b on b.run_id = coalesce(bc.run_id, sr.run_id)),
     -- whether a candidate's run is still going, and the last reason a step of it stored
     w as (select workflow_run_id, bool_or(status = 'running') as running,
             -- why the run stopped: the code its last workflow step was ended
@@ -449,7 +483,7 @@ CANDIDATE_STATUS = """with ev as (
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
                          baseline_total_ms, baseline_p50_ms, baseline_p95_ms),
-            lv.confirm_run_id, lv.side_baseline_run_id, lv.confirm_test_package_words,
+            lv.confirm_run_id, lv.side_baseline_run_id, lv.baseline_basis, lv.confirm_test_package_words,
             case when c.kind = 'latency' then lv.lv_confirm_total_ms else r.confirm_total_ms end as confirm_total_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p50_ms else r.confirm_p50_ms end as confirm_p50_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p95_ms else r.confirm_p95_ms end as confirm_p95_ms,
@@ -475,7 +509,7 @@ CANDIDATE_STATUS = """with ev as (
       coalesce(candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 > {token_rise}, false)
         as token_rise_large,
       case when undecided then 'stopped before it was decided'
-           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its confirm replay settled nothing')
+           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its replay with the change settled nothing')
            else {status_label} end as status_label,
       undecided, case when undecided then {stop_reason_label} end as stop_reason_label,
       {kind_label} as kind_label, n, full_title as title,
@@ -488,7 +522,7 @@ CANDIDATE_STATUS = """with ev as (
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
       baseline_total_ms, candidate_total_ms, confirm_total_ms,
       baseline_p50_ms, baseline_p95_ms, confirm_p50_ms, confirm_p95_ms,
-      confirm_run_id, side_baseline_run_id, confirm_test_package_words,
+      confirm_run_id, side_baseline_run_id, baseline_basis, confirm_test_package_words,
       effect_kind,
       screened_on_focus,
       case when effect_kind = 'measured' and confirmed_on_draft then 'confirm_check'
@@ -518,8 +552,8 @@ CANDIDATE_STATUS = """with ev as (
 # managed database refuses raw SQL that holds the word "query", so no SQL
 # comment or string below says it.)
 # Its `label` says which model it measured and which try it was, in words a
-# person reads: "published 1.0.1 (before any edit) · try 1 of 2", "with
-# candidate 1: season doc · try 2 of 2". The app writes the time before it.
+# person reads: "before any change · try 1 of 2", "with Quality change 1 · try 2
+# of 2". The version it ran on is a column of its own, for the measurement's page. The app writes the time before it.
 # The storage words (check, run a and b, the slice) are columns of their own,
 # for the measurement's page; they are not in the label. `part` and `parts`
 # number a try that measured the set in several sittings. The label needs no
@@ -531,21 +565,25 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
-      (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
-            when m.role = 'candidate' then
-              'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
+      (case when cf.confirm_run_id is not null then 'every kept change, on every question'
+            when m.role = 'candidate' then 'with ' || coalesce(kn.name, 'a change')
             -- a candidate served as a package of its own, beside the untouched one
-            when m.role = 'confirm' and {test_package} is not null then
-              'candidate ' || coalesce(k.n::varchar, '?') || ', published as ' || {test_package}
-            when m.role = 'confirm' then
-              'candidate ' || coalesce(k.n::varchar, '?') || ', ' || {version_words}
-            when m.rerun is not null then
-              'the model candidate ' || coalesce(k.n::varchar, '?') || ' started from'
-            when m.role = 'baseline' then {version_words} || ' (before any edit)'
-            else {version_words} end)
+            when m.role = 'confirm' then 'with ' || coalesce(kn.name, 'a change') || ', its tables built'
+            when m.rerun is not null then 'before ' || coalesce(kn.name, 'the change')
+            -- the first run's baseline is the model before any change; a later run's starts from what
+            -- earlier runs kept
+            when m.role = 'baseline' and m.workflow_run_id = min(case when m.role = 'baseline' then m.workflow_run_id end)
+                                                          over (partition by m.target, m.kind)
+              then 'before any change'
+            -- a later run's baseline is named by the first change the run tried on it
+            when m.role = 'baseline' then 'before ' || coalesce(fc.first_change, 'this run''s change')
+            else 'the model' end)
       || (case when m.kind = 'latency' then ' · replay'
                when m.rerun is not null then ' · rerun of chosen questions, round ' || m.rerun
+                 -- a round asks its questions more than once: each repeat is told apart
+                 || (case when count(*) over (partition by m.workflow_run_id, m.candidate_id, m.role, m.rerun) > 1
+                     then ', repeat ' || row_number() over (partition by m.workflow_run_id, m.candidate_id, m.role, m.rerun order by m.started_at, m.run_id)
+                          || ' of ' || count(*) over (partition by m.workflow_run_id, m.candidate_id, m.role, m.rerun) else '' end)
                when m.side = 'a' then ' · try 1 of ' || (1 + max(case when m.side = 'b' then 1 else 0 end)
                                                            over (partition by m.workflow_run_id, m.check_n))
                when m.side = 'b' then ' · try 2 of 2'
@@ -559,6 +597,10 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       date_diff('second', m.started_at, m.ended_at) as seconds
     from ({measurement}) m
     left join ({candidate}) k on k.candidate_id = m.candidate_id
+    left join (select candidate_id, {candidate_number} as name from ({candidate})) kn on kn.candidate_id = m.candidate_id
+    left join (select workflow_run_id, kind, arg_min(name, candidate_id) as first_change
+               from (select workflow_run_id, kind, candidate_id, {candidate_number} as name from ({candidate}))
+               group by workflow_run_id, kind) fc on fc.workflow_run_id = m.workflow_run_id and fc.kind = m.kind
     left join (select workflow_run_id, origin as workflow_origin from ({workflow})) w
       on w.workflow_run_id = m.workflow_run_id
     left join (select distinct run_id as confirm_run_id from ({candidate_run}) where role = 'confirm') cf
@@ -611,7 +653,7 @@ MEASUREMENT_TOTALS = """select m.*,
                       sum("bytes")::double as bytes_once, sum("bytes" * w)::double as bytes_weighted,
                       count("bytes") as bytes_recorded,
                       count(*) filter (where nullif(error, '') is not null) as failed,
-                      count(*) filter (where served_from like '%storage%') as from_storage,
+                      count(*) filter (where regexp_matches(served_from, 'storage|database|extract')) as from_storage,
                       min(median_ms) filter (where median_ms is not null and cum >= 0.5 * tot) as p50_ms,
                       min(median_ms) filter (where median_ms is not null and cum >= 0.95 * tot) as p95_ms,
                       sum(w) filter (where median_ms < 1000) / nullif(max(tot), 0) as share_instant,
@@ -698,6 +740,30 @@ def complete(col: str) -> str:
     return f"coalesce(nullif({col}, ''), 'complete') = 'complete'"
 
 
+# A candidate's statuses that mean it was kept: its change is in the model
+# people use. The app's KEPT_STATUSES (words.js) is the same list.
+KEPT = ("kept", "pr_opened", "merged", "published", "confirmed")
+
+
+def in_use(alias: str) -> str:
+    """A check or measurement (`alias`) of the model people use: a baseline
+    or plain measure, one linked to no candidate, or a candidate's that was
+    kept. After a kept change, the candidate's own check (or a latency
+    candidate's confirm replay) is the first measurement of the model in
+    use, so "the latest" includes it; the replay of a change that was not
+    kept is never the model in use. Reads the part `candidate_status`."""
+    kept = ", ".join(f"'{k}'" for k in KEPT)
+    kept_ids = f"(select candidate_id from {CTE.format('candidate_status')} where status in ({kept}))"
+    return (f"(case when {alias}.role = 'candidate' then coalesce({alias}.candidate_id in {kept_ids}, false)"
+            f" when coalesce({alias}.role, '') in ('baseline', '') then true"
+            f" else nullif({alias}.candidate_id, '') is null or {alias}.candidate_id in {kept_ids} end)")
+
+
+def state_sql(template: str, alias: str) -> str:
+    """STATE_N or STATE_LABEL for the measurement `alias`, reading the part `kept_changes`."""
+    return template.replace("{alias}", alias).replace("{kept_changes}", "select * from " + CTE.format("kept_changes"))
+
+
 # The measured noise of each set: every VALID check of the model as it is
 # (`unedited`: the model against itself, an A/A check), with the set and
 # model its runs measured.
@@ -745,7 +811,7 @@ QUESTION_STABILITY = """with m as (
 # measurement it belongs to, and the class of its flip when the two runs of
 # its check disagreed on it.
 ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
-      m.role as measurement_role, m.check_n, m.base_version, m.draft,
+      m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
       case a.outcome when 'pass' then 'right' when 'fail' then 'wrong'
            when 'near' then 'near match' else 'no verdict' end as outcome
@@ -800,11 +866,12 @@ ANSWER_RETRIEVAL = """select x.*,
 # answers, and the pass rate over the same answers the history scores.
 # `entity_share` is the headline: entities search found out of the entities
 # the checked answers needed, pooled (`entities_found` / `entities_needed`).
-# `in_use`: a try of a model people use, over the whole set (never a
-# candidate's draft, a rerun of chosen questions, focus questions, or a run
-# that did not complete); only
+# `in_use`: a try of a model people use, over the whole set (never the draft
+# of a candidate that was not kept, a rerun of chosen questions, focus
+# questions, or a run that did not complete); only
 # those make the trend. `is_latest`: a target's newest such try. `run_id` is its
-# first part, the page a link opens.
+# first part, the page a link opens; `run_ids` is every part's, comma-joined,
+# for what was stored per part (its misses, its issues).
 RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_share,
       p.entities_found * 1.0 / nullif(p.entities_needed, 0) as entity_share,
       p.passed * 1.0 / nullif(p.scored, 0) as pass_rate,
@@ -813,10 +880,13 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
     from (select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id) as point_key,
             max(m.target) as target, max(m.workflow_run_id) as workflow_run_id, max(m.check_n) as check_n,
             max(m.side) as side, min(m.run_id) as run_id, count(distinct m.run_id) as parts,
+            string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
             min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
-            bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
+            bool_and({in_use_m} and m.rerun is null and m.selection = 'all' and {complete})
               as in_use,
+            bool_and(m.role = 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
+              as full_candidate,
             count(*) as answers,
             count(*) filter (where a.outcome = 'pass') as passed,
             count(*) filter (where a.{scored}) as scored,
@@ -850,17 +920,164 @@ MEASUREMENT_SPLITS = """select run_id, target, split, run_id || '|' || split as 
           from ({answer}) group by run_id)"""
 
 # The quality number over time: one row per VALID check of a model people
-# use (a baseline, a plain measure or a confirm; never a candidate's draft)
-# and split. The two runs of a check are pooled: `passed` of `scored` over
-# both, with the 95% Wilson range of that pooled rate.
+# use, and split: a baseline, a plain measure, a confirm, or the check of a
+# candidate that was kept (`in_use`: after a kept change, its check measured
+# the model people use). A candidate that was not kept is never a point.
+# The two runs of a check are pooled: `passed` of `scored` over both, with
+# the 95% Wilson range of that pooled rate.
 QUALITY_POINTS = """select workflow_run_id, target, check_n, split, workflow_run_id || '|' || check_n || '|' || split as point_key,
-      "at", role, passed, scored, questions, passed * 1.0 / nullif(scored, 0) as rate, {low} as low, {high} as high
+      "at", role, candidate_id, passed, scored, questions, passed * 1.0 / nullif(scored, 0) as rate, {low} as low, {high} as high
     from (select s.workflow_run_id, max(k.target) as target, s.check_n, s.split, max(k."at") as "at", max(k.role) as role,
+                 max(k.candidate_id) as candidate_id,
                  sum(s.passed) as passed, sum(s.scored) as scored, max(s.scored) as questions
           from ({check_split}) s
           join ({check}) k on k.workflow_run_id = s.workflow_run_id and k.check_n = s.check_n
-          where k.verdict = 'VALID' and coalesce(k.role, '') <> 'candidate'
+          where k.verdict = 'VALID' and {in_use_k}
           group by all)"""
+# ---- Before and after, defined once ----
+# "Before" is the first measurement in the record of the model people use,
+# "after" the latest. The three parts below give the app that, for quality
+# and for query time, with no arithmetic left to the page.
+
+# Each kept change, numbered across the record in the order it was first
+# measured (`change_n`: change 1, change 2, ... whatever its kind). A
+# quality change is first measured by its candidate's own check, a latency
+# change by its confirm replay. `kept_at` is when it was first marked kept;
+# `measured_run_id` is the measurement that shows it (the page a marker on a
+# chart opens). `title` is the candidate's own title, `candidate_name` the
+# name the app uses for it elsewhere ("Quality change 1: ...").
+KEPT_CHANGES = """with k as (
+      select candidate_id, min("at") as kept_at from ({candidate_event})
+      where event in ({kept}) group by candidate_id),
+    m as (select candidate_id, min(started_at) as measured_at, min(run_id) filter (where started_at = mt) as first_run_id
+          from (select *, min(started_at) over (partition by candidate_id) as mt from ({measurement_totals})
+                where nullif(candidate_id, '') is not null and rerun is null and coalesce(selection, 'all') = 'all'
+                  and role in ('candidate', 'confirm') and {complete})
+          group by candidate_id)
+    select c.candidate_id, c.target, c.workflow_run_id, c.kind, nullif(c.title, '') as title,
+      s.title as candidate_name, s.status, s.status_label, k.kept_at,
+      coalesce(m.measured_at, k.kept_at) as measured_at,
+      case when c.kind = 'latency' then coalesce(s.confirm_run_id, m.first_run_id) else m.first_run_id end
+        as measured_run_id,
+      row_number() over (partition by c.target order by coalesce(m.measured_at, k.kept_at), c.candidate_id)
+        as change_n
+    from ({candidate}) c
+    join ({candidate_status}) s on s.candidate_id = c.candidate_id
+    join k on k.candidate_id = c.candidate_id
+    left join m on m.candidate_id = c.candidate_id
+    where s.status in ({kept})"""
+
+# Which model a measurement measured, from the kept changes: the newest
+# change kept before it started, or, for a kept candidate's own check or
+# replay, that change. `{alias}` is the measurement; `in_use` its column
+# saying it measured the model people use. In words (STATE_LABEL, joined to
+# that change as `x`): "Before any change", "With Quality change 2" (the
+# change's name as the app gives it, CANDIDATE_TITLE), or "Not kept: ...".
+STATE_N = """(case when {alias}.in_use and {alias}.candidate_id in (select candidate_id from ({kept_changes}))
+            then (select max(change_n) from ({kept_changes}) x where x.candidate_id = {alias}.candidate_id)
+           when {alias}.in_use
+            then (select max(change_n) from ({kept_changes}) x
+                  where x.target = {alias}.target and x.kept_at <= {alias}.started_at) end)"""
+STATE_LABEL = """(case when not {alias}.in_use
+            then 'Not kept: ' || coalesce(regexp_extract({alias}.candidate_name, '^[^:]*'), 'a change')
+           when {alias}.state_n is null then 'Before any change'
+           else 'With ' || coalesce(nullif(regexp_extract(x.candidate_name, '^[^:]*'), ''),
+                                     'change ' || {alias}.state_n) end)"""
+
+# One row per try of a full quality measurement: every question of the set,
+# not a rerun of chosen questions, not focus questions, run to the end. A
+# try measured in parts is one row (`run_ids` lists the parts, `run_id` is
+# the first). Its answers split into right, near match, wrong and no verdict,
+# which add up to `answers`; a near match counts as not right. The same for
+# the working (dev) and holdout questions.
+QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id)
+        as try_key,
+      coalesce(m.workflow_run_id || '|' || m.check_n::varchar, m.run_id) as check_key,
+      max(m.target) as target, max(m.workflow_run_id) as workflow_run_id, max(m.check_n) as check_n,
+      max(nullif(m.side, '')) as side, min(m.run_id) as run_id,
+      string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
+      min(m.started_at) as started_at, max(m.ended_at) as ended_at, max(m.role) as role,
+      max(nullif(m.candidate_id, '')) as candidate_id,
+      count(*) as answers,
+      count(*) filter (where a.outcome = 'pass') as right_answers,
+      count(*) filter (where a.outcome = 'near') as near_answers,
+      count(*) filter (where a.outcome = 'fail') as wrong_answers,
+      count(*) filter (where coalesce(a.outcome, 'none') not in ('pass', 'near', 'fail')) as no_verdict_answers,
+      count(*) filter (where a.split = 'dev') as working_answers,
+      count(*) filter (where a.split = 'dev' and a.outcome = 'pass') as working_right,
+      count(*) filter (where a.split = 'holdout') as holdout_answers,
+      count(*) filter (where a.split = 'holdout' and a.outcome = 'pass') as holdout_right
+    from ({measurement_labelled}) m
+    join ({answer}) a on a.run_id = m.run_id
+    where m.kind = 'quality' and m.rerun is null and coalesce(m.selection, 'all') = 'all' and {complete}
+    group by 1, 2"""
+
+# One row per full quality measurement (a check: its tries together), with
+# each number averaged over its tries and the tries listed ("81, 74", try 1
+# first). A check the harness stored as not VALID is left out. `in_use`: it
+# measured the model people use (not a candidate that was not kept).
+# `is_first` and `is_latest`: the target's first and latest such
+# measurement: "before" and "after". `measured_again`: the same model as the
+# point before it, measured again (a new run's baseline). `state_n` and `state_label` say which
+# model it measured ("Before any change", "With Quality change 1"); `open_run_id` is
+# the page a click on it opens (its first try).
+QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
+    c as (select t.check_key, max(t.target) as target, max(t.workflow_run_id) as workflow_run_id,
+            max(t.check_n) as check_n, min(t.started_at) as started_at, max(t.ended_at) as ended_at,
+            max(t.role) as role, max(t.candidate_id) as candidate_id, count(*) as tries,
+            max(t.answers) as answers,
+            avg(t.right_answers) as right_avg, avg(t.near_answers) as near_avg, avg(t.wrong_answers) as wrong_avg,
+            avg(t.no_verdict_answers) as no_verdict_avg,
+            string_agg(t.right_answers::varchar, ', ' order by t.side, t.started_at) as right_tries,
+            max(t.working_answers) as working_answers, avg(t.working_right) as working_right_avg,
+            string_agg(t.working_right::varchar, ', ' order by t.side, t.started_at) as working_tries,
+            max(t.holdout_answers) as holdout_answers, avg(t.holdout_right) as holdout_right_avg,
+            string_agg(t.holdout_right::varchar, ', ' order by t.side, t.started_at) as holdout_tries,
+            arg_min(t.run_id, coalesce(t.side, '') || t.started_at::varchar) as open_run_id,
+            string_agg(t.run_id, ',' order by t.side, t.started_at) as try_run_ids
+          from t
+          left join ({check}) k on k.workflow_run_id = t.workflow_run_id and k.check_n = t.check_n
+          where coalesce(k.verdict, 'VALID') = 'VALID'
+          group by t.check_key),
+    u as (select c.*, {in_use_c} as in_use, s.title as candidate_name from c
+          left join ({candidate_status}) s on s.candidate_id = c.candidate_id),
+    n as (select u.*, {state_n} as state_n from u)
+    select n.*, {state_label} as state_label, x.title as state_change_title,
+      n.right_avg * 1.0 / nullif(n.answers, 0) as right_share,
+      n.in_use and row_number() over (partition by n.target, n.in_use order by n.started_at, n.check_key) = 1
+        as is_first,
+      -- the same model as the point before it on the line, measured again
+      n.in_use and row_number() over (partition by n.target, n.in_use order by n.started_at, n.check_key) > 1
+        and n.state_n is not distinct from lag(n.state_n) over (partition by n.target, n.in_use order by n.started_at, n.check_key)
+        as measured_again,
+      n.in_use and row_number() over (partition by n.target, n.in_use order by n.started_at desc, n.check_key desc) = 1
+        as is_latest
+    from n left join ({kept_changes}) x on x.target = n.target and x.change_n = n.state_n"""
+
+# One row per usable replay (USABLE_REPLAY), the latency twin of
+# quality_history: `in_use` (not the replay of a candidate that was not
+# kept: a rejected change's replay is never a point on the model's line),
+# `is_first` and `is_latest` among those, which model it measured, and the
+# typical query (`p50_ms`) and the slowest 5% (`p95_ms`).
+LATENCY_HISTORY = """with u as (select m.run_id, m.target, m.workflow_run_id, m.started_at, m.role,
+            nullif(m.candidate_id, '') as candidate_id, m.label, m.p50_ms, m.p95_ms, m.total_ms, m.queries,
+            m.share_instant, m.share_slow, {in_use_m} as in_use, s.title as candidate_name,
+            s.status_label as candidate_status_label
+          from ({measurement_totals}) m
+          left join ({candidate_status}) s on s.candidate_id = m.candidate_id
+          where m.kind = 'latency' and m.usable_replay),
+    n as (select u.*, {state_n} as state_n from u)
+    select n.*, {state_label} as state_label, x.title as state_change_title, n.run_id as open_run_id,
+      n.in_use and row_number() over (partition by n.target, n.in_use order by n.started_at, n.run_id) = 1
+        as is_first,
+      -- the same model as the point before it on the line, measured again
+      n.in_use and row_number() over (partition by n.target, n.in_use order by n.started_at, n.run_id) > 1
+        and n.state_n is not distinct from lag(n.state_n) over (partition by n.target, n.in_use order by n.started_at, n.run_id)
+        as measured_again,
+      n.in_use and row_number() over (partition by n.target, n.in_use order by n.started_at desc, n.run_id desc) = 1
+        as is_latest
+    from n left join ({kept_changes}) x on x.target = n.target and x.change_n = n.state_n"""
+
 # `questions`: how many questions one try scored on the split. A rate over
 # fewer than MIN_HEADLINE of them is never the app's headline.
 MIN_HEADLINE = 10
@@ -909,6 +1126,25 @@ RECENTLY_ASKED = """with k as (select workflow_run_id, target, check_n, role, ca
 
 # Each read of the logs, with the asks it stored for questions the set holds:
 # new questions and, since optimize-agents 0.0.34, questions already in it.
+# Each change to the model's files (record.py's model_edit), with the
+# candidate whose change undoes it (`undone_by`), so a candidate's page shows
+# the change it undoes beside its own.
+# Each table a replay built for a candidate, with the queries that replay answered from it (a timing row whose
+# table_id is the table's): the latency candidate page's "What was built".
+# A local build stores its table id short and prefixed ("local-8e7375eae1dd"); a timing stores the path report's
+# whole id ("8e7375eae1dd24…"). The two match on the build's id without its prefix leading the timing's.
+BUILT_TABLES = """select b.*, q.queries_answered, q.query_ids
+    from ({build}) b
+    left join lateral (select count(*) as queries_answered, string_agg(t.query_id, ',' order by t.query_id) as query_ids
+               from ({timing}) t where t.run_id = b.run_id and t.table_id is not null
+                 and (t.table_id = b.table_id or starts_with(t.table_id, regexp_replace(b.table_id, '^[a-z]+-', '')))) q
+      on true"""
+
+MODEL_EDITS = """select e.*, u.candidate_id as undone_by
+    from ({model_edit}) e
+    left join (select undoes, target, min(candidate_id) as candidate_id from ({model_edit})
+               where undoes is not null group by all) u on u.undoes = e.edit_id and u.target = e.target"""
+
 LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked, coalesce(c.asks, 0) as stored_asks
     from ({log_sample}) ls
     left join (select sample_id, count(distinct qid) as questions, sum(asks)::bigint as asks
@@ -1085,9 +1321,9 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     union all
     select k.workflow_run_id, k."at", null, 'check', k.check_n::varchar, null,
       'Compared the two tries on ' || (case when cf.run_id is not null then
-            'every kept edit, on every question (the confirm check)' else (case coalesce(k.role, '')
-          when 'baseline' then 'the published model'
-          when 'candidate' then 'candidate ' || coalesce(kc.n::varchar, '?')
+            'every question, with the kept changes' else (case coalesce(k.role, '')
+          when 'baseline' then 'the model before the change'
+          when 'candidate' then coalesce(kcn.name, 'the change')
           when 'confirm' then 'the published version' else 'the model' end) end),
       coalesce(k.passed_a::varchar, '?') || ' and ' || coalesce(k.passed_b::varchar, '?') || ' of '
         || coalesce(k.cases::varchar, '?') || ' right'
@@ -1098,28 +1334,49 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
       false, null, null, null, null, null, null, null
     from ({check}) k
     left join ({candidate}) kc on kc.candidate_id = k.candidate_id
+    left join (select candidate_id, {candidate_number} as name from ({candidate})) kcn on kcn.candidate_id = k.candidate_id
     left join (select distinct run_id from ({candidate_run}) where role = 'confirm') cf
       on cf.run_id = k.first_run
     union all
     select e.workflow_run_id, e."at", null, 'candidate', e.candidate_id || ' ' || e.event, null,
-      'Candidate ' || coalesce(c.n::varchar, '?') || ' ' || (case e.event
-          when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'rejected'
+      coalesce(cn.name, 'A change') || ' ' || (case e.event
+          when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'tried, not kept'
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
           when 'merged' then 'merged' when 'published' then 'published'
-          when 'confirmed' then 'confirmed by a replay'
-          when 'answers_changed' then 'refused: its confirm replay changed an answer'
-          when 'key_read' then 'void: an agent of its run read a held-out answer key'
+          when 'confirmed' then (case when e.next_outcome is not null and e.next_outcome <> 'confirmed'
+            then 'kept at first, built and checked by a replay; set aside at ' || strftime(try_cast(e.next_at as timestamp), '%H:%M')
+                 || ' when a later check ' || (case e.next_outcome when 'slower' then 'found a call slower with its tables'
+                   when 'answers_changed' then 'found an answer changed with its tables' else 'settled nothing' end)
+            else 'kept, built and checked by a replay' end)
+          when 'answers_changed' then (case when e.prev_outcome = 'confirmed'
+            then 'set aside, not kept: a later check found an answer changed with its tables'
+            else 'tried, not kept: an answer changed with its tables' end)
+          when 'slower' then (case when e.prev_outcome = 'confirmed'
+            then 'set aside, not kept: a later check found a call slower with its tables'
+            else 'tried, not kept: a call ran slower with its tables' end)
+          when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
+          when 'reopened' then 'reopened: what it was decided on changed'
           else e.event end),
       case e.event when 'open' then c.title when 'rejected' then {reason_words}
+                   when 'reopened' then e.reason
                    when 'key_read' then e.reason
                    when 'pr_opened' then e.pr_url when 'published' then nullif(e.version, '') end,
       null, null, null, null,
-      e.event, {event_label}, null, 'candidate', e.candidate_id,
+      e.event, (case when e.event = 'confirmed' and e.next_outcome is not null and e.next_outcome <> 'confirmed' then 'kept at first, then set aside'
+                     when e.prev_outcome = 'confirmed' and e.event in ('slower', 'answers_changed') then 'set aside, not kept'
+                     else {event_label} end), null, 'candidate', e.candidate_id,
       false, null, null, null, null, null, null, null
-    from ({candidate_event}) e
-    left join ({candidate}) c on c.candidate_id = e.candidate_id) t
+    -- A candidate may be checked by a replay more than once, and the latest outcome is its status (record.py
+    -- EVENTS). An earlier outcome a later one overturned says so, so the timeline never reads kept, then not kept.
+    from (select *,
+            case when {is_outcome} then lead(event) over (partition by candidate_id, {is_outcome} order by "at") end as next_outcome,
+            case when {is_outcome} then lead("at") over (partition by candidate_id, {is_outcome} order by "at") end as next_at,
+            case when {is_outcome} then lag(event) over (partition by candidate_id, {is_outcome} order by "at") end as prev_outcome
+          from ({candidate_event})) e
+    left join ({candidate}) c on c.candidate_id = e.candidate_id
+    left join (select candidate_id, {candidate_number} as name from ({candidate})) cn on cn.candidate_id = e.candidate_id) t
     left join (select workflow_run_id, target from ({workflow})) w using (workflow_run_id)"""
 
 # An answer as the history reads it: a person's override (record.py's
@@ -1138,9 +1395,13 @@ CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run from ({check_stor
                       string_agg(run_id, ',' order by "position") filter (where side = 'b') as run_b,
                       arg_min(run_id, "position") filter (where side = 'a') as first_run
                from ({check_run}) group by all) r using (workflow_run_id, check_n)"""
-CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids from ({candidate_stored}) c
+# `run_caveat`: its workflow run's caveat (`R caveat`), so a candidate's page
+# and its mark on a chart say it too.
+CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids, w.run_caveat from ({candidate_stored}) c
     left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
-               from ({candidate_target}) group by candidate_id) t using (candidate_id)"""
+               from ({candidate_target}) group by candidate_id) t using (candidate_id)
+    left join (select workflow_run_id, nullif(trim(caveat), '') as run_caveat from ({workflow})) w
+      using (workflow_run_id)"""
 
 # A check with why it failed in words, and a flip with its class in words.
 # A check's selection is its first measurement's: run a and run b answer the
@@ -1166,16 +1427,24 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
         as stored_table,
       m.started_at as measured_at, m.label as measurement_label,
       m.host as measured_host, m.environment as measured_environment,
-      -- the target's newest replay: what the Latency page opens on
-      (m.started_at is not distinct from max(m.started_at) over (partition by t.target)) as in_latest_replay,
+      -- the target's latest replay of the model people use (latency_history's is_latest): what the
+      -- Latency page opens on. A target with no usable replay of it falls back to its newest replay.
+      case when bool_or(coalesce(lh.is_latest, false)) over (partition by t.target) then coalesce(lh.is_latest, false)
+           else m.started_at is not distinct from max(m.started_at) over (partition by t.target) end
+        as in_latest_replay,
+      -- its first: "before" on the Latency page
+      coalesce(lh.is_first, false) as in_first_replay,
       -- the named view it runs (`run: src -> by_day`), else empty when it names none
       nullif(regexp_extract(t.query_text, '->\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*$', 1), '') as view_name
     from ({timing}) t
-    left join ({measurement_labelled}) m on m.run_id = t.run_id"""
+    left join ({measurement_labelled}) m on m.run_id = t.run_id
+    left join (select run_id, is_first, is_latest from ({latency_history})) lh on lh.run_id = t.run_id"""
 
 # A latency candidate's effect per query: each confirm replay against the
 # base replayed beside it (record.py names it after the confirm, with `b`),
-# else the candidate's own baseline (`base_kind` says which). One row per
+# else a replay in the confirm's own workflow run that no candidate measured
+# its tables on (the same server; the run's own baseline counts), else the candidate's own baseline (`base_kind` says
+# which: beside, same_run or baseline). One row per
 # query either side ran. `saved_ms` is the base's typical time less the
 # candidate's (negative: slower). `bands_overlap`: the two noise bands (min
 # to max over the repeats) overlap, so the change is within the noise.
@@ -1184,12 +1453,19 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 # only. `same_rows`: both sides returned the same rows; null when not compared.
 QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({candidate_run})
           where role = 'baseline' group by candidate_id),
+    sr as (select c.run_id as confirm_run_id, max(t.run_id) as run_id
+          from ({candidate_run}) c join ({timing}) t on t.workflow_run_id = c.workflow_run_id
+            and t.run_id <> c.run_id
+            and t.run_id not in (select run_id from ({candidate_run}) where role <> 'baseline')
+          where c.role = 'confirm' group by c.run_id),
     p as (select c.candidate_id, c.target, c.run_id as candidate_run_id,
-            coalesce(b.run_id, bl.run_id) as base_run_id,
-            case when b.run_id is not null then 'beside' when bl.run_id is not null then 'baseline' end as base_kind
+            coalesce(b.run_id, sr.run_id, bl.run_id) as base_run_id,
+            case when b.run_id is not null then 'beside' when sr.run_id is not null then 'same_run'
+                 when bl.run_id is not null then 'baseline' end as base_kind
           from ({candidate_run}) c
           left join ({candidate_run}) b on b.candidate_id = c.candidate_id and b.role = 'beside_confirm'
             and b.paired_with = c.run_id
+          left join sr on sr.confirm_run_id = c.run_id
           left join bl on bl.candidate_id = c.candidate_id
           where c.role = 'confirm'),
     q as (select distinct p.*, t.query_id from p
@@ -1304,17 +1580,21 @@ ATTENTION = """with t as (select target from ({workflow}) union select target fr
       union all
       select target, 'invalid_checks', count(*) from ({check}) where verdict = 'INVALID' group by target
       union all
-      -- by its final outcome: a step stopped and then begun again and finished is not one
-      select target, 'stopped', count(*) from ({kind_status}) where status in ('stopped', 'lost') group by target
+      -- by its final outcome: a step stopped and then begun again and finished is not one. Nor is a
+      -- stop a later run of the same loop (quality, latency) finished past: that run redid the work.
+      select k.target, 'stopped', count(*) from ({kind_status}) k where k.status in ('stopped', 'lost')
+        and not exists (select 1 from ({kind_status}) l where l.target = k.target and l.status = 'done'
+          and l.workflow_run_id > k.workflow_run_id and split_part(l.kind, '_', 2) = split_part(k.kind, '_', 2))
+        group by k.target
       union all
       select target, 'open_candidates', count(*) from ({candidate_status}) where undecided group by target)
-    select t.target, a.what, a.label, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
+    select t.target, a.what, a.label, a.todo, a.loop, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
     from t cross join (values
-        ('keys', 'Answer keys that need review', 'questions'),
-        ('no_key', 'Selected questions with no usable key', 'questions'),
-        ('invalid_checks', 'Checks that came out invalid', 'runs'),
-        ('stopped', 'Workflows that stopped, or never recorded an end', 'runs'),
-        ('open_candidates', 'Candidates a run stopped before deciding', 'candidates')) a(what, label, opens)
+        ('keys', 'Right answers that need a person to review them', 'Check each right answer, then accept or reject it.', 'quality', 'questions'),
+        ('no_key', 'Selected questions with no usable right answer', 'Work out a right answer for each, or retire the question.', 'quality', 'questions'),
+        ('invalid_checks', 'Checks that came out invalid', 'Open the run to see why, then measure again.', 'quality', 'runs'),
+        ('stopped', 'Runs that stopped early and were not run again', 'Open each to see why it stopped, then start it again.', 'both', 'runs'),
+        ('open_candidates', 'Changes a run stopped before deciding', 'Decide each one, or start its run again.', 'both', 'candidates')) a(what, label, todo, loop, opens)
     left join n on n.target = t.target and n.what = a.what"""
 
 # The set over time: one row per day, workflow run and kind of change.
@@ -1348,13 +1628,27 @@ SET_MEASURED = """select k.workflow_run_id, max(k.target) as target, min(k."at")
     from ({check}) k group by k.workflow_run_id"""
 
 # One row per simulated option, with the candidate that wrote it, if one did.
-OPTION_CHOSEN = """select o.*, c.candidate_id, s.status as candidate_status, s.status_label as candidate_status_label,
-      c.candidate_id is not null as chosen, w.started_at as simulated_at
+# Several candidates can choose one option (a try that was not kept, then
+# another that was): the option is still one row. `candidate_id` and its
+# status are the kept one's, else the newest's; `candidates` counts them and
+# `candidates_words` names each with its status, oldest first ("Latency change 2:
+# tried, not kept; Latency change 3: kept").
+OPTION_CHOSEN = """with ch as (
+      select c.target, c.option_id, c.simulation_id,
+        arg_max(c.candidate_id, (case when s.status in ({kept}) then '1' else '0' end) || c.candidate_id) as candidate_id,
+        count(*) as candidates,
+        string_agg(regexp_extract(s.title, '^[^:]*') || ': ' || s.status_label, '; ' order by c.candidate_id)
+          as candidates_words
+      from ({candidate}) c left join ({candidate_status}) s on s.candidate_id = c.candidate_id
+      where c.kind = 'latency' and nullif(c.option_id, '') is not null
+      group by all)
+    select o.*, ch.candidate_id, s.status as candidate_status, s.status_label as candidate_status_label,
+      coalesce(ch.candidates, 0) as candidates, ch.candidates_words,
+      ch.candidate_id is not null as chosen, w.started_at as simulated_at
     from ({option}) o
     left join ({workflow}) w on w.workflow_run_id = o.workflow_run_id
-    left join ({candidate}) c on c.target = o.target and c.option_id = o.option
-      and c.simulation_id = o.simulation_id and c.kind = 'latency'
-    left join ({candidate_status}) s on s.candidate_id = c.candidate_id"""
+    left join ch on ch.target = o.target and ch.option_id = o.option and ch.simulation_id = o.simulation_id
+    left join ({candidate_status}) s on s.candidate_id = ch.candidate_id"""
 
 # Each target's newest price card (record.py's `price_card`), `basis`
 # `price_card`: what cost.malloy prices a replayed row and an option with. A
@@ -1506,6 +1800,19 @@ source: set_versions is {db}.sql(\"\"\"{set_versions}\"\"\") extend {{
   }}
 }}
 
+// The set audit R begin ran before each quality run (set_audit.py): the
+// tier and group sizes, its label, its gaps with their fixes, and the reason
+// a person gave to run anyway. Splits and pattern names, never a key.
+source: set_audits is {db}.sql(\"\"\"{set_audit}\"\"\") extend {{
+  primary_key: `key`
+  view: latest is {{
+    select: workflow_run_id, `at`, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
+      checks_json, patterns_json, no_working_json, retrieval_configured, retrieval_previous
+    order_by: `at` desc
+    limit: 50
+  }}
+}}
+
 source: set_members is {db}.sql(\"\"\"{set_member}\"\"\") extend {{
   primary_key: `key`
   view: by_question is {{
@@ -1559,11 +1866,12 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
     decided_count is count() {{ where: outcome_code != 'none' }}
     # percent
     pass_rate is count() {{ where: outcome_code = 'pass' }} / nullif(count() {{ where: outcome_code != 'none' }}, 0)
-  // One question across every measurement, newest first, filtered by qid.
+  // One question across every measurement, newest first, filtered by qid. A rerun of chosen questions names its
+  // round (measurement_rerun), so a page can tell it from a measurement of every question.
   view: by_run is {{
-    select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, split, verdict,
-      passed, outcome, no_golden, flip_cause, flip_cause_label, `seconds`, turns, retrieval_group, entities_needed,
-      entities_found
+    select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun, measurement_candidate,
+      split, verdict, passed, outcome, no_golden, flip_cause, flip_cause_label, `seconds`, turns,
+      retrieval_group, entities_needed, entities_found
     order_by: measured_at desc, run_id
     limit: 2000
   }}
@@ -1583,6 +1891,14 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
       measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree
+  }}
+  // One measurement's answers that were not right, filtered by run_id: each with the judge's reason, for
+  // the Quality page's "why not all of them".
+  view: misses is {{
+    where: outcome_code != 'pass'
+    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason
+    order_by: split, qid
+    limit: 1000
   }}
   view: question_total is {{
     aggregate: passed is passed_count, decided is decided_count
@@ -1616,10 +1932,12 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   primary_key: point_key
   // Every try of a model people use, oldest first: retrieval over time,
   // beside the pass rate, so an edit's effect on each shows apart.
+  // A candidate's check of every question rides along (`full_candidate`), so the app can plot a kept edit's
+  // score after the baseline it beat; every other reader keeps to `in_use`.
   view: trend is {{
-    where: in_use = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
-      base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
+    where: in_use = true or full_candidate = true
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
+      base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: started_at
@@ -1627,7 +1945,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   }}
   // Every try of one workflow run, filtered by workflow_run_id.
   view: in_run is {{
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
@@ -1637,7 +1955,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   // Each target's newest try of a model people use.
   view: by_target is {{
     where: is_latest = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
@@ -1662,8 +1980,8 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     order_by: weighted_ms desc
     limit: 5000
   }}
-  // The newest replay's rows, the same columns as by_query: what the Latency
-  // page opens on, with no replay to look up first.
+  // The latest replay of the model people use, the same columns as by_query:
+  // what the Latency page opens on, with no replay to look up first.
   view: latest_replay is {{
     where: in_latest_replay
     select: run_id, query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable, error, times_run,
@@ -1671,7 +1989,7 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     order_by: weighted_ms desc
     limit: 5000
   }}
-  // What people run, from the newest replay's workload (the queries the logs
+  // What people run, from the latest replay's workload (the queries the logs
   // held, each with how often it ran): one row per source.
   view: traffic_by_source is {{
     where: in_latest_replay
@@ -1689,6 +2007,20 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     select: query_id, source_name, view_name, times_run, median_ms, stored_table, query_text
     order_by: times_run desc, median_ms desc
     limit: 500
+  }}
+  #(doc) The workload before and after, one row per query: its typical time at the first replay of the model people use (first_ms) and at the latest (latest_ms), and the same times how often it runs a day (first_day_ms, latest_day_ms). A query only one of the two replays ran has the other side null.
+  view: workload_before_after is {{
+    where: in_first_replay or in_latest_replay
+    group_by: query_id, source_name
+    aggregate:
+      times_run_a_day is times_run.max()
+      first_ms is median_ms.max() {{ where: in_first_replay }}
+      latest_ms is median_ms.max() {{ where: in_latest_replay }}
+      first_day_ms is weighted_ms.max() {{ where: in_first_replay }}
+      latest_day_ms is weighted_ms.max() {{ where: in_latest_replay }}
+      latest_stored_table is stored_table.max() {{ where: in_latest_replay }}
+    order_by: first_day_ms desc
+    limit: 5000
   }}
   // One query in every replay that ran it, filtered by query_id.
   view: query_history is {{
@@ -1730,6 +2062,17 @@ source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
     select: seq, tool, `mode`, arguments, error, retrieval_mode, entities_returned, unmeasured
     order_by: seq
     limit: 500
+  }}
+  // How each run's ranked searches were ranked: by meaning (semantic) or by
+  // words (lexical). A listing ranks nothing, so it has no mode and is left
+  // out. A run whose searches fell back to lexical is not comparable with a
+  // fully semantic one.
+  view: by_mode is {{
+    where: tool = 'get_context' and `mode` = 'ranked'
+    group_by: workflow_run_id, run_id, search_mode is coalesce(nullif(retrieval_mode, ''), 'unreported')
+    aggregate: searches is count()
+    order_by: run_id
+    limit: 5000
   }}
 }}
 
@@ -2024,13 +2367,106 @@ source: check_splits is {db}.sql(\"\"\"{check_split}\"\"\") extend {{
 }}
 
 // The quality number over time: one row per VALID check of a model people
-// use (never a candidate's draft) and split, its two runs pooled, with the
-// 95% Wilson range of the pooled rate.
+// use (a kept candidate's check included; never one that was not kept) and
+// split, its two runs pooled, with the 95% Wilson range of the pooled rate.
 source: quality_points is {db}.sql(\"\"\"{quality_points}\"\"\") extend {{
   primary_key: point_key
   view: trend is {{
-    select: workflow_run_id, check_n, split, `at`, role, passed, scored, questions, rate, low, high
+    select: workflow_run_id, check_n, split, `at`, role, candidate_id, passed, scored, questions, rate, low, high
     order_by: `at`
+    limit: 5000
+  }}
+}}
+
+// ---- Before and after, defined once ----
+// "Before" is the first measurement of the model people use, "after" the
+// latest. A kept change's own check or replay is the model people use from
+// then on; a change that was not kept never is.
+
+#(doc) Each change the loop kept, numbered across the record in the order it was first measured (change 1, change 2, whatever its kind). measured_run_id is the measurement that shows it: what a marker on a chart opens.
+source: kept_changes is {db}.sql(\"\"\"{kept_changes}\"\"\") extend {{
+  primary_key: candidate_id
+  #(doc) Every kept change, oldest first: the markers on the quality and latency charts. kind says which chart (quality or latency).
+  view: markers is {{
+    select: change_n, candidate_id, kind, title, candidate_name, workflow_run_id, measured_at, kept_at,
+      measured_run_id, status, status_label
+    order_by: change_n
+    limit: 1000
+  }}
+}}
+
+#(doc) One row per full quality measurement (a check: its tries together), each number averaged over its tries, with the tries listed ("81, 74", try 1 first). in_use: it measured the model people use. is_first and is_latest mark "before" and "after". state_label says which model it measured; open_run_id is the measurement a click opens.
+source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
+  primary_key: check_key
+  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; near_avg and wrong_avg make up the rest; working_ and holdout_ the same split by question group.
+  view: first_and_latest is {{
+    where: is_first or is_latest
+    select: check_key, is_first, is_latest, started_at, ended_at, workflow_run_id, check_n, role, candidate_id,
+      state_n, state_label, state_change_title, tries, answers, right_avg, right_tries, right_share, near_avg,
+      wrong_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers,
+      holdout_right_avg, holdout_tries, open_run_id, try_run_ids
+    order_by: started_at
+  }}
+  #(doc) Answers right over time: every full measurement of the model people use, oldest first. Each point says which model it measured (state_label; measured_again when it is the model of the point before) and what a click opens (open_run_id).
+  view: over_time is {{
+    where: in_use
+    select: check_key, started_at, workflow_run_id, check_n, role, candidate_id, state_n, state_label,
+      state_change_title, measured_again, tries, answers, right_avg, right_tries, right_share, near_avg, wrong_avg,
+      no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
+      holdout_tries, is_first, is_latest, open_run_id, try_run_ids
+    order_by: started_at
+    limit: 5000
+  }}
+  #(doc) Full measurements of a change that was not kept: never a point on the model's line. A chart may mark them as tries that were not kept.
+  view: not_kept is {{
+    where: not in_use
+    select: check_key, started_at, workflow_run_id, check_n, candidate_id, candidate_name, state_label, tries,
+      answers, right_avg, right_tries, open_run_id
+    order_by: started_at
+    limit: 5000
+  }}
+}}
+
+#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + wrong_answers + no_verdict_answers = answers. A near match counts as not right.
+source: quality_tries is {db}.sql(\"\"\"{quality_tries}\"\"\") extend {{
+  primary_key: try_key
+  join_one: quality_history on check_key = quality_history.check_key
+  #(doc) Each try's answers, split into right, near match, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions; which model it measured (state_label) and whether that is the model people use (in_use). Filter by run_id for one measurement, or by check_key for the tries of one check.
+  view: outcomes is {{
+    select: try_key, check_key, run_id, run_ids, workflow_run_id, check_n, side, started_at, role, candidate_id,
+      answers, right_answers, near_answers, wrong_answers, no_verdict_answers,
+      working_answers, working_right, holdout_answers, holdout_right,
+      state_label is quality_history.state_label, in_use is quality_history.in_use,
+      tries is quality_history.tries
+    order_by: started_at
+    limit: 5000
+  }}
+}}
+
+#(doc) One row per usable latency replay: the typical query (p50_ms) and the slowest 5% (p95_ms), each query counted as often as the workload runs it. in_use: it replayed the model people use (a replay of a change that was not kept never is). is_first and is_latest mark "before" and "after".
+source: latency_history is {db}.sql(\"\"\"{latency_history}\"\"\") extend {{
+  primary_key: run_id
+  #(doc) Before and after: the first and the latest replay of the model people use, one row each (one row with both flags when there is only one).
+  view: first_and_latest is {{
+    where: is_first or is_latest
+    select: run_id, is_first, is_latest, started_at, workflow_run_id, role, candidate_id, state_n, state_label,
+      state_change_title, p50_ms, p95_ms, total_ms, queries, share_instant, share_slow, open_run_id
+    order_by: started_at
+  }}
+  #(doc) Query time over time: every usable replay of the model people use, oldest first, with which model it measured (state_label; measured_again when it is the model of the point before) and what a click opens (open_run_id).
+  view: over_time is {{
+    where: in_use
+    select: run_id, started_at, workflow_run_id, role, candidate_id, state_n, state_label, state_change_title,
+      measured_again, p50_ms, p95_ms, total_ms, queries, share_instant, share_slow, is_first, is_latest, open_run_id
+    order_by: started_at
+    limit: 5000
+  }}
+  #(doc) Replays of a change that was not kept: never a point on the model's line. A chart may mark them as tries that were not kept.
+  view: not_kept is {{
+    where: not in_use
+    select: run_id, started_at, workflow_run_id, candidate_id, candidate_name, candidate_status_label, state_label,
+      p50_ms, p95_ms, total_ms, queries, open_run_id
+    order_by: started_at
     limit: 5000
   }}
 }}
@@ -2096,6 +2532,14 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }}
+  // How many questions of each split one candidate's decision compared,
+  // filtered by candidate_id: the split the keep rule ran on, which a later
+  // rescore of the runs does not change.
+  view: splits is {{
+    group_by: split
+    aggregate: questions is count()
+    order_by: split
+  }}
   // Every candidate's targets, regressions and lost questions, with its
   // decision's gained, lost and net and the conductor's explanation: what
   // the candidates list writes its "why" from.
@@ -2125,6 +2569,22 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
 
 // Each time the keep rule read a candidate's runs, in order: a `more_runs`
 // round asked for reruns, and the last round is the decision.
+// What each change did to the model's files: a candidate's edit, or a change
+// the run did not make and a reader must know about (a flaw planted for a
+// demo, with the run's caveat). The diff is the model's files only, cut at
+// record.DIFF_CAP bytes (`truncated`); files, added and removed count it whole.
+source: model_edits is {db}.sql(\"\"\"{model_edits}\"\"\") extend {{
+  primary_key: edit_id
+  // Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id.
+  view: every is {{
+    select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
+      undone_by, caveat, files, added, removed, diff, diff_bytes, truncated
+    order_by: `at`
+    // One row a candidate: small enough to read whole.
+    limit: 2000
+  }}
+}}
+
 source: decisions is {db}.sql(\"\"\"{decision}\"\"\") extend {{
   primary_key: `key`
   // One candidate's rounds, filtered by candidate_id.
@@ -2161,7 +2621,7 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
   }}
   view: candidate_row is {{
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why,
+      target_qids, status, summary, gates, why, run_caveat,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
@@ -2175,7 +2635,8 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.effect_after, candidate_status.effect_after_of,
       candidate_status.baseline_p50_ms, candidate_status.baseline_p95_ms,
       candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
-      candidate_status.confirm_test_package_words,
+      candidate_status.confirm_test_package_words, candidate_status.confirm_run_id,
+      candidate_status.side_baseline_run_id, candidate_status.baseline_basis,
       candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
       candidate_status.token_change, candidate_status.token_rise_large
     order_by: last_event_at desc, candidate_id desc
@@ -2238,7 +2699,7 @@ source: options is {db}.sql(\"\"\"{option_chosen}\"\"\") extend {{
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
       warehouse_bytes_per_day, warehouse_ms_per_day, feasible, why_not, chosen,
-      candidate_id, candidate_status, candidate_status_label, simulated_at, `key`
+      candidate_id, candidate_status, candidate_status_label, candidates, candidates_words, simulated_at, `key`
     order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after
     limit: 2000
   }}
@@ -2282,6 +2743,19 @@ source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
     select: build_id, recorded_from, `source`, kind, grain, physical_table, table_id, storage_destination,
       ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, refresh, serving_state, data_as_of
     order_by: `source`, physical_table
+    limit: 2000
+  }}
+}}
+
+// The tables built for a candidate, filtered by candidate_id: each with the
+// queries its replay answered from it.
+source: built_tables is {db}.sql(\"\"\"{built_tables}\"\"\") extend {{
+  primary_key: build_id
+  view: by_candidate is {{
+    select: build_id, run_id, workflow_run_id, recorded_from, `source`, kind, grain, physical_table, table_id,
+      started_at, ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, serving_state, data_as_of,
+      queries_answered, query_ids
+    order_by: ended_at, `source`
     limit: 2000
   }}
 }}
@@ -2487,7 +2961,7 @@ source: targets is {db}.sql(\"\"\"{targets}\"\"\") extend {{
 source: attention is {db}.sql(\"\"\"{attention}\"\"\") extend {{
   primary_key: attention_key
   view: needs_person is {{
-    select: what, label, opens, n
+    select: what, label, todo, loop, opens, n
   }}
 }}
 
@@ -2525,7 +2999,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
   // SQL computes them once a run) and one status per step kind.
   view: run_row is {{
     group_by: workflow_run_id, title, target, origin, started_at, ended_at, base_version, request, agents_version,
-      facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
+      caveat, facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
       facts.checks_unverified, facts.checks_total,
       facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
       facts.latency_total_ms, facts.latency_queries, facts.latency_p50_ms, facts.latency_p95_ms,
@@ -2556,6 +3030,8 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
         candidates.candidate_status.baseline_p50_ms, candidates.candidate_status.baseline_p95_ms,
         candidates.candidate_status.confirm_p50_ms, candidates.candidate_status.confirm_p95_ms,
         candidates.candidate_status.confirm_test_package_words,
+        candidates.candidate_status.confirm_run_id, candidates.candidate_status.side_baseline_run_id,
+        candidates.candidate_status.baseline_basis,
         candidates.candidate_status.baseline_tokens_per_answer,
         candidates.candidate_status.candidate_tokens_per_answer,
         candidates.candidate_status.token_change, candidates.candidate_status.token_rise_large
@@ -2690,7 +3166,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
 
     part("check", CHECK_WITH_RUNS, "check_stored check_run")
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
-    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target")
+    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow")
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")
     part("steps_labelled", STEPS_LABELLED, "steps")
@@ -2704,11 +3180,11 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("set_noise", SET_NOISE, "check check_run measurement", unedited_c=unedited("c.role"))
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
-         test_package=TEST_PACKAGE_WORDS,
+         test_package=TEST_PACKAGE_WORDS, candidate_number=CANDIDATE_NUMBER,
          selection_label=label("coalesce(nullif(m.selection, ''), 'all')", SELECTION_LABEL),
          reason_label=label("nullif(m.selection_reason, '')", FALLBACK_LABEL))
     part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)
-    part("timing_detail", TIMING_DETAIL, "timing measurement_labelled")
+    part("timing_detail", TIMING_DETAIL, "timing measurement_labelled latency_history")
     part("entity_needs", ENTITY_NEEDS, "answer case")
     part("set_events", SET_EVENTS, "case_all golden_all review")
     part("set_measured", SET_MEASURED, "check")
@@ -2725,19 +3201,31 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          not_checkable=NOT_CHECKABLE)
     part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
          cause_label=label("f.cause", FLIP_LABEL))
-    part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval", not_scored=NOT_SCORED,
-         not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT), complete=complete("m.status"))
+    part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval candidate_status",
+         not_scored=NOT_SCORED, not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT),
+         complete=complete("m.status"), in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
     part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL))
     part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
-    part("quality_points", QUALITY_POINTS, "check_split check", low=low, high=high)
+    kept_words = ", ".join(f"'{k}'" for k in KEPT)
+    part("kept_changes", KEPT_CHANGES, "candidate_event measurement_totals candidate candidate_status",
+         kept=kept_words, complete=complete("status"))
+    part("quality_tries", QUALITY_TRIES, "measurement_labelled answer", complete=complete("m.status"))
+    part("quality_history", QUALITY_HISTORY, "quality_tries check candidate_status kept_changes",
+         in_use_c=in_use("c"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
+    part("latency_history", LATENCY_HISTORY, "measurement_totals candidate_status kept_changes",
+         in_use_m=in_use("m"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
+    part("quality_points", QUALITY_POINTS, "check_split check candidate_status", low=low, high=high,
+         in_use_k=in_use("k"))
     all_low, all_high = wilson_sql("all_passed", "all_n")
     test_low, test_high = wilson_sql("test_passed", "test_n")
     part("recently_asked", RECENTLY_ASKED, "check check_run answer case_ask log_sample",
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
+    part("model_edits", MODEL_EDITS, "model_edit")
+    part("built_tables", BUILT_TABLES, "build timing")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
          stable_tries=REGRESSION_ATTEMPTS)
@@ -2747,10 +3235,12 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("timeline", TIMELINE, "steps_labelled measurement_totals check candidate_event candidate candidate_run workflow",
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
          undecided_label=label("e.reason", UNDECIDED_LABEL),
-         reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL))
+         reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL),
+         candidate_number=CANDIDATE_NUMBER, is_outcome=IS_OUTCOME)
     part("targets", TARGETS, "workflow case steps target")
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
-    part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
+    part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow",
+         kept=", ".join(f"'{k}'" for k in KEPT))
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
     part("query_pairs", QUERY_PAIRS, "candidate_run timing")
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
@@ -2892,7 +3382,7 @@ def place_files(copy: pathlib.Path, db: str) -> None:
         note.write_text(TRUTH_NOTE)
 
 
-def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) -> str:
+def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, recording: bool = False) -> str:
     """The app into <copy>/public: the template's own files and the data app
     kit it is built on (copied whole from the malloy-html-data-apps skill,
     never edited). One page, index.html: a console lists every .html file
@@ -2901,7 +3391,9 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) ->
     workflow run this version was built after, and the Overview leads with a
     link to that run's page (no script is added). With `target`, it names
     the target too, so the app shows whose history it is before it has asked
-    the model for anything."""
+    the model for anything. With `recording`, it marks the app as a recording:
+    every page then says so in a banner, dated from the runs' own rows. A
+    live install is never marked."""
     public = copy / "public"
     public.mkdir(parents=True, exist_ok=True)
     if not (KIT / "kit.js").is_file():
@@ -2917,13 +3409,14 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) ->
         raise SystemExit(f"Invalid --run {run!r}: expected a workflow run id.")
     if target and not SAFE_TARGET.match(target):
         raise SystemExit(f"Invalid --target {target!r}: expected a package name (letters, digits, - _ .).")
-    if not (run or target):
+    if not (run or target or recording):
         return "index.html"
     html = (TEMPLATE / "index.html").read_text()
     anchor = '<html lang="en">'
     if anchor not in html:
         raise SystemExit(f"The template's index.html has no {anchor}; the page cannot name the run.")
-    names = (f' data-run="{run}"' if run else "") + (f' data-target="{target}"' if target else "")
+    names = ((f' data-run="{run}"' if run else "") + (f' data-target="{target}"' if target else "")
+             + (' data-recording="yes"' if recording else ""))
     (public / "index.html").write_text(html.replace(anchor, f'<html lang="en"{names}>', 1))
     return f"index.html#/run/{run}" if run else "index.html"
 
@@ -2948,8 +3441,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("history.malloy"))
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the editable copy of the history package: write the whole app there and bump its version")
+    ap.add_argument("--recording", action="store_true",
+                    help="with --package: the copy is a recording kept to read, such as a worked example; every "
+                         "page says that nothing in it runs live")
     ap.add_argument("--run", default=None,
-                    help="with --package: the workflow run this version is built after; the Overview links to it")
+                    help="with --package: the workflow run this version is built after; the Runs page links to it first")
     ap.add_argument("--publisher", default=None,
                     help="with --package: the Publisher that publishes the copy, to read its highest "
                          "published version")
@@ -2975,6 +3471,8 @@ def main(argv: list[str]) -> int:
         ap.error("name the tables: --tables FILE with --database, --local DIR, or --csv DIR")
     if not SCHEMA_NAME.match(a.schema):
         raise SystemExit(f"Invalid --schema {a.schema!r}: expected a schema name (lowercase letters, digits, _).")
+    if a.recording and not a.package:
+        raise SystemExit("--recording needs --package: the banner is written into the app's page.")
     if a.run and not a.package:
         raise SystemExit("--run needs --package: the run is named in the app's page.")
     if a.run and not SAFE_RUN.match(a.run):
@@ -3046,7 +3544,7 @@ def main(argv: list[str]) -> int:
     print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
     print("static " + ("yes" if is_static(batches, a.schema) else "no"))
     if a.package:
-        page = place_app(a.package, a.run, a.target)
+        page = place_app(a.package, a.run, a.target, a.recording)
         place_files(a.package, db)
         version = next_version(a.package / "publisher.json", published,
                                new=a.new_package or bool(a.publisher and not published))

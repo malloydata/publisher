@@ -11,6 +11,7 @@
  * a table takes from the sources served through it, as v1 stamped it.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -23,7 +24,6 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { splitSourceID } from "../domain/table_plans";
 import {
    collectModelBuildPlan,
    derivePackagePlan,
@@ -117,7 +117,7 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
          null,
       );
       const wire = packagePlan.plan;
-      const nameOf = (id: string) => splitSourceID(id)?.name ?? id;
+      const nameOf = (id: string) => parseSourceID(id)?.name ?? id;
       const index = declaredFreshnessIndex(wire);
       return {
          wire: Object.fromEntries(

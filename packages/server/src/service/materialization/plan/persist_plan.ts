@@ -13,6 +13,7 @@
  * Pure: it reads a compiled model's contents.
  */
 
+import { parseSourceID } from "../../source_identity";
 import {
    PERSIST_NOT_BUILT_CODE,
    persistUnparseableFinding,
@@ -22,7 +23,6 @@ import { routeOfNote } from "../../annotation_reader";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import { refusalKey } from "./refusal_key";
 import { readNotes, tableOwnerOf } from "./declaration";
-import { splitSourceID } from "../domain/table_plans";
 import { reachPersisted, SourceMap } from "../text/source_map";
 import { authorModelReachContext } from "../text/author_model";
 
@@ -79,7 +79,7 @@ export function selectPersistSources(
       const def = object as Record<string, unknown> & { type?: unknown };
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
-      const at = splitSourceID(sourceID);
+      const at = parseSourceID(sourceID);
       if (!at || !inFile(at.url) || at.name !== name || seen.has(sourceID)) {
          continue;
       }
