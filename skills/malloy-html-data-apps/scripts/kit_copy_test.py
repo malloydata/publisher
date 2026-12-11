@@ -1,8 +1,9 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
-"""The FeederWatch example app carries this skill's kit unchanged. An older copy there fails the documented ?check=1.
-To bring it up to date, from the repository root:
+"""The FeederWatch example app and the server's built-in logs app carry this skill's kit unchanged. An older copy fails
+the documented ?check=1. To bring them up to date, from the repository root:
 rm -rf examples/feederwatch/public/kit && cp -R skills/malloy-html-data-apps/assets/data-app/kit examples/feederwatch/public/kit
+rm -rf packages/server/src/logs-package/public/kit && cp -R skills/malloy-html-data-apps/assets/data-app/kit packages/server/src/logs-package/public/kit
 """
 import filecmp
 import os
@@ -12,6 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.join(HERE, "..", "assets", "data-app", "kit")
 COPY = os.path.join(HERE, "..", "..", "..", "examples", "feederwatch", "public", "kit")
+LOGS_COPY = os.path.join(HERE, "..", "..", "..", "packages", "server", "src", "logs-package", "public", "kit")
 
 
 def differences(a, b, at=""):
@@ -30,6 +32,10 @@ class KitCopyTest(unittest.TestCase):
     def test_the_feederwatch_app_carries_this_kit(self):
         self.assertEqual(differences(KIT, COPY), [], "examples/feederwatch/public/kit differs from the skill's kit: copy it again")
 
+    @unittest.skipUnless(os.path.isdir(LOGS_COPY), "no packages/server in this tree")
+    def test_the_logs_app_carries_this_kit(self):
+        self.assertEqual(differences(KIT, LOGS_COPY), [], "packages/server/src/logs-package/public/kit differs from the skill's kit: copy it again")
+
 
 class DifferencesTest(unittest.TestCase):
     def test_a_file_replaced_by_a_directory_is_a_difference(self):
@@ -38,9 +44,9 @@ class DifferencesTest(unittest.TestCase):
             os.mkdir(os.path.join(b, "core.js"))
             self.assertEqual(differences(a, b), ["core.js"])
 
-    def test_the_copy_command_is_one_line(self):
-        line = next(l for l in __doc__.splitlines() if "cp -R" in l)
-        self.assertTrue(line.rstrip().endswith("examples/feederwatch/public/kit"), line)
+    def test_each_copy_command_is_one_line(self):
+        lines = [l.rstrip() for l in __doc__.splitlines() if "cp -R" in l]
+        self.assertEqual([l.rsplit(" ", 1)[1] for l in lines], ["examples/feederwatch/public/kit", "packages/server/src/logs-package/public/kit"], lines)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+/* Copyright (c) Credible Data Inc. SPDX-License-Identifier: MIT */
+/* The logs app's own pieces: a call's facts, its arguments and its queries. Colours and type come from the kit. */
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 24px; margin: 0 0 8px; }
+.facts dt { color: var(--muted); font-size: 13px; }
+.facts dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.args__part { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.args__title { margin: 0 0 10px; font-size: 14px; font-weight: 500; color: var(--ink); }
+.args__list { margin: 0; padding-left: 18px; }
+.args__table { width: 100%; }
+.code { margin: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--hover); color: var(--ink); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+.dt.plain th, .dt.plain td { padding: 6px 20px 8px 0; }
+.dt.plain th:last-child, .dt.plain td:last-child { padding-right: 0; }

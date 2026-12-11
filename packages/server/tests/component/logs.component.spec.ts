@@ -230,6 +230,47 @@ describe.skipIf(process.platform === "win32")("logs store", () => {
       expect(byTool.status).toBe(200);
       expect(byTool.rows.map((r) => r.tool)).toContain("execute_query");
 
+      // The package's page is served, and the views it reads answer for
+      // this call: its arguments, and the query row that shares its span.
+      const page = await fetch(
+         `${server.baseUrl}/environments/logs/packages/logs/index.html`,
+      );
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("./app.js");
+      const call = await restQuery(
+         server,
+         "logs",
+         "logs",
+         "logs.malloy",
+         `run: tool_calls -> call_detail + { where: span_id = '${mcpRow.span_id}' }`,
+      );
+      expect(call.rows).toHaveLength(1);
+      expect(call.rows[0]).toMatchObject({
+         tool: "execute_query",
+         caller: MCP_CALLER,
+      });
+      expect(
+         JSON.parse(String(call.rows[0].arguments)) as Record<string, unknown>,
+      ).toMatchObject({
+         modelPath: "nums.malloy",
+         query: "run: nums -> { aggregate: c }",
+         givens: { REGION: "?" },
+      });
+      const ran = await restQuery(
+         server,
+         "logs",
+         "logs",
+         "logs.malloy",
+         `run: queries -> for_call + { where: tool_call.event_id = '${call.rows[0].event_id}' }`,
+      );
+      expect(ran.rows).toEqual([
+         expect.objectContaining({
+            source_name: "nums",
+            outcome: "ok",
+            answered_from: "live",
+         }),
+      ]);
+
       // Raw SQL on the logs connection is refused, at both scopes.
       for (const url of [
          `${server.baseUrl}/api/v0/environments/logs/connections/logs/sqlQuery`,
