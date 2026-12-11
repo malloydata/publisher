@@ -81,9 +81,11 @@ the model with a name list (`import { a } from "a.malloy"`).
 
 **What now loads or builds that did not:**
 
-- **A table-shaped source** (a filtered pass-through, a table with added fields, an inline join):
-  it failed the load as `persist-not-materializable` and now builds, as `#(materialize)` stores a
-  source as written. The `persist-not-materializable` code is removed.
+- **A table-shaped source** (a filtered pass-through, a table with added fields, a source with a
+  reference join): it failed the load as `persist-not-materializable` and now builds, as
+  `#(materialize)` stores a source as written. The `persist-not-materializable` code is removed. To
+  store a join's columns in the table, write `#(materialize) inline=[…]`: `inline=` is not a key
+  `#@ persist` reads, and on it the load fails (`persist-unknown-key`), as before 0.24.0.
 - **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
   or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
   so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
