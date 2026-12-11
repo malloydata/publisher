@@ -542,6 +542,26 @@ describe("a SQL Server login that Azure SQL could not serve", () => {
       });
    }
 
+   it("reads only its last attempt's number: 40613, then a retry, then 18456 is a password", async () => {
+      let observed: FakeTds | undefined;
+      const driver = sqlserverSessionDriver({
+         requestTimeoutMs: 0,
+         connect: async (observe) => {
+            observed = new FakeTds();
+            observe(observed);
+            observed.emit("errorMessage", { number: 40613 });
+            observed.emit("retry");
+            observed.emit("errorMessage", { number: 18456 });
+            throw Object.assign(new Error("Login failed for user 'u'."), {
+               code: "ELOGIN",
+            });
+         },
+      });
+      const err = await driver.open().catch((e: unknown) => e);
+      expect(classifyDriverError(err)).toBe("auth");
+      expect(observed?.listenerCount("retry")).toBe(0);
+   });
+
    it("still reads a wrong password as rejected credentials", async () => {
       const driver = sqlserverSessionDriver({
          requestTimeoutMs: 0,

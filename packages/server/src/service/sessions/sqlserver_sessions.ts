@@ -336,10 +336,16 @@ export function sqlserverSessionDriver(
    let loggedInBefore = false;
    return {
       async open() {
+         // The numbers the server sent in this login's last attempt: tedious
+         // retries a transient refusal, and an earlier attempt's number must
+         // not stand for the last one's (40613, then 18456, is a password).
          const numbers: number[] = [];
          const hear = (token: unknown) => {
             const n = (token as { number?: unknown } | undefined)?.number;
             if (typeof n === "number") numbers.push(n);
+         };
+         const retried = () => {
+            numbers.length = 0;
          };
          let heard: TdsConnection | undefined;
          let connection: TdsConnection;
@@ -347,6 +353,7 @@ export function sqlserverSessionDriver(
             connection = await spec.connect((c) => {
                heard = c;
                c.on("errorMessage", hear);
+               c.on("retry", retried);
             });
          } catch (err) {
             if (typeof err === "object" && err !== null) {
@@ -372,6 +379,7 @@ export function sqlserverSessionDriver(
             throw err;
          } finally {
             heard?.removeListener("errorMessage", hear);
+            heard?.removeListener("retry", retried);
          }
          loggedInBefore = true;
          const session: SqlServerSession = {
