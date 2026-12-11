@@ -507,6 +507,9 @@ export class BrokeredPgPool {
 }
 
 /** Register one Postgres connection with the process's broker. */
+/** Numbers each connection test's own session group. */
+let probeGroups = 0;
+
 export function brokeredPgPool(args: {
    connectionName: string;
    clientConfig: ClientConfig;
@@ -518,25 +521,34 @@ export function brokeredPgPool(args: {
    sessionLimit?: number;
    pooler?: "none" | "transaction";
    buildStatementTimeoutMs?: number;
+   /** A connection test's: a group of its own, never reused, so every session is a fresh login. */
+   probe?: boolean;
 }): BrokeredPgPool {
    const pooler = args.pooler ?? "none";
    // Sessions differ by their build timeout too: their lane settings say so.
-   const groupKey = postgresGroupKey(
-      args.clientConfig,
-      args.setupSQL,
-      `${pooler}|build:${args.buildStatementTimeoutMs ?? ""}`,
-   );
+   // A probe's group is its own: it shares no idle session with the live
+   // connection whose login it would otherwise match.
+   const groupKey = args.probe
+      ? `probe:${++probeGroups}`
+      : postgresGroupKey(
+           args.clientConfig,
+           args.setupSQL,
+           `${pooler}|build:${args.buildStatementTimeoutMs ?? ""}`,
+        );
    const member = sessionBroker().register<PgSession>({
       databaseKey:
          args.databaseKey ??
          postgresDatabaseKey(postgresTarget(args.clientConfig)),
       groupKey,
-      onGroupRetired: () => retirePostgresGroupKey(groupKey),
+      ...(args.probe
+         ? {}
+         : { onGroupRetired: () => retirePostgresGroupKey(groupKey) }),
       connectionName: args.connectionName,
       ...(args.sessionLimit !== undefined
          ? { sessionLimit: args.sessionLimit }
          : {}),
-      reuse: pooler === "none",
+      // A probe's session is closed after its statement, never kept.
+      reuse: pooler === "none" && !args.probe,
       driver: postgresSessionDriver({
          clientConfig: args.clientConfig,
          setup: args.setup,

@@ -1393,6 +1393,8 @@ export interface PostgresSessionOptions {
    pooler?: "none" | "transaction";
    statementTimeoutMs?: number;
    buildStatementTimeoutMs?: number;
+   /** A connection test's: a group of its own, every session a fresh login, closed after use. */
+   probe?: boolean;
 }
 
 /**
@@ -1633,6 +1635,7 @@ function postgresSessionOptions(
          ? { buildStatementTimeoutMs: api.buildStatementTimeoutMs }
          : {}),
       ...(timeout !== undefined ? { statementTimeoutMs: timeout } : {}),
+      ...(metadata.probe ? { probe: true } : {}),
    };
 }
 
@@ -1875,6 +1878,7 @@ export function buildEnvironmentMalloyConfig(
       onDuckDBReopened,
       sessionsPerDestination,
       destinations = [],
+      probe = false,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1892,6 +1896,8 @@ export function buildEnvironmentMalloyConfig(
        * config says of them is never read.
        */
       destinations?: readonly ApiConnection[];
+      /** A connection test's: every session logs in fresh (`probe`). */
+      probe?: boolean;
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
@@ -1903,6 +1909,11 @@ export function buildEnvironmentMalloyConfig(
       environmentPath,
       origin,
    );
+   if (probe) {
+      for (const metadata of assembled.metadata.values()) {
+         metadata.probe = true;
+      }
+   }
    // Orders this build's attachments against other builds' on a shared
    // DuckDB instance (attachDatabasesToDuckDB).
    const generation = ++environmentConfigGenerations;
@@ -3294,7 +3305,16 @@ export async function testConnectionConfig(
       // unsaved connection's sessionLimit must not lower the cap for every
       // connection that reaches that database while the test runs.
       const { sessionLimit: _probeLimit, ...probed } = connectionConfig;
-      environmentConfig = buildEnvironmentMalloyConfig([probed], testRoot);
+      // A probe logs in fresh: never lent the live connection's idle session,
+      // so the test proves the credentials it was given.
+      environmentConfig = buildEnvironmentMalloyConfig(
+         [probed],
+         testRoot,
+         false,
+         {
+            probe: true,
+         },
+      );
       const connection =
          await environmentConfig.malloyConfig.connections.lookupConnection(
             connectionConfig.name,

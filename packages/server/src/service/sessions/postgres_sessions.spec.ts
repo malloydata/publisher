@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import net from "node:net";
 import { Client } from "pg";
 import {
@@ -12,10 +12,18 @@ import {
    retirePostgresGroupKey,
 } from "./postgres_sessions";
 import { NestedSessionLeaseError, SessionBroker } from "./broker";
+import { sessionBroker } from "./instance";
+
+const sessionBrokerStatus = () => sessionBroker().status();
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
 import { laneSettingsSQL } from "./postgres_sessions";
-import { EnvironmentPooledPostgresConnection } from "../connection";
+import {
+   buildEnvironmentMalloyConfig,
+   EnvironmentPooledPostgresConnection,
+   testConnectionConfig,
+} from "../connection";
+import * as metrics from "./metrics";
 import { installSettings } from "../../test_helpers/settings_env";
 
 describe("the database a Postgres connection reaches", () => {
@@ -339,6 +347,51 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          });
       } finally {
          await pool.end();
+      }
+   });
+
+   it("logs a connection test in fresh, though the live connection holds an idle session", async () => {
+      const parsed = new URL(url!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         databaseName: parsed.pathname.slice(1) || "postgres",
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      const live = buildEnvironmentMalloyConfig(
+         [{ name: "pg_live_probe", type: "postgres", postgresConnection: pg }],
+         "/tmp",
+      );
+      const logins = spyOn(metrics, "recordSessionLogin");
+      try {
+         const connection =
+            (await live.malloyConfig.connections.lookupConnection(
+               "pg_live_probe",
+            )) as unknown as EnvironmentPooledPostgresConnection;
+         await connection.runSQL("SELECT 1");
+         const idleOpen = () =>
+            sessionBrokerStatus().find((d) =>
+               d.connections.includes("pg_live_probe"),
+            )?.open;
+         // The live connection's session sits idle in its pool.
+         expect(idleOpen()).toBe(1);
+         logins.mockClear();
+         const result = await testConnectionConfig({
+            name: "pg_probe_fresh",
+            type: "postgres",
+            postgresConnection: pg,
+         });
+         expect(result.status).toBe("ok");
+         // The test logged in itself, rather than borrow the idle session.
+         expect(
+            logins.mock.calls.filter(([, outcome]) => outcome === "ok"),
+         ).toHaveLength(1);
+         // And its session was closed after: only the live one is open.
+         expect(idleOpen()).toBe(1);
+      } finally {
+         logins.mockRestore();
+         await live.releaseConnections();
       }
    });
 

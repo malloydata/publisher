@@ -748,6 +748,11 @@ that names it, and by every kind of work: queries, schema and catalog reads, con
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
 The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
 
+A connection test always logs in fresh, under its database's cap: it is never lent an idle session
+of a live connection with the same login, so it proves the credentials it was given, and its
+session is closed after the test. A `sessionLimit` on the connection being tested does not lower
+the cap while it runs.
+
 A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
 for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
 a scan wants more), and the build's own statements on that database run under that reservation, so
