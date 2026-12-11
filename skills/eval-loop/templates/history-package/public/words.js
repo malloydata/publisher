@@ -1562,7 +1562,7 @@ export function slowReasons(live, whyNot) {
   for (const p of live || []) {
     const why = whyNot.get(p.query_id)
     const code = reasonCode(why) || (why ? 'OTHER' : 'UNKNOWN')
-    const g = by.get(code) || { code, words: SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : 'The simulation did not say why no table answers them.'), n: 0, ms: 0, queries: [] }
+    const g = by.get(code) || { code, words: SLOW_REASON[code] || (why ? cap1(String(why).replace(/^[A-Z_]+:\s*/, '').replace(/\.?$/, '.')) : 'The simulation stored no reason why no table answers them.'), n: 0, ms: 0, queries: [] }
     g.n += 1; g.ms += p.before; g.queries.push(p.query_id)
     by.set(code, g)
   }

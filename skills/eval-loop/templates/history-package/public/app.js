@@ -815,7 +815,7 @@ function needsPerson(kicker, loops) {
 // The Overview: answers right and query time, each first to latest with its chart, then every improve run and what
 // needs a person. The Quality and Latency pages hold the rest.
 function overview() {
-  return [targetPicker(), blocks(historyBlock('quality', { overview: true }), historyBlock('latency', { overview: true }), runsBlock()), needsLine()]
+  return [targetPicker(), pageHead('Overview', 'Answers right and query time, from the first measurement to the latest.'), blocks(historyBlock('quality', { overview: true }), historyBlock('latency', { overview: true }), runsBlock()), needsLine()]
 }
 
 // Where a page's questions came from: each stored source, with how many questions it gave.
@@ -874,10 +874,15 @@ function improveRuns(cands, kind, qh = [], lh = []) {
 /** The Overview's list of every improve run, quality and latency, newest first, each linking to its run and its kept change. */
 function runsBlock() {
   return block({
-    kicker: 'Each improve run', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.qualityHistory, Q.latencyHistory],
+    kicker: 'Each improve run', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.qualityHistory, Q.latencyHistory, Q.runs],
     what: 'Every improve run, newest first, from its own first measurement to its last. Open a run for what it tried and why; open its change for what it changed in the model and why it was kept.',
     headline: null,
-    draw: ([cands, qh, lh], body) => put(body, improveRuns(cands, ['quality', 'latency'], sortAt(qh), sortAt(lh)), h('p', { class: 'lead2__say' }, 'See ', link('runs', null, 'every run'), ', including runs that measured without improving, or ', link('candidates', null, 'every change'), '.')),
+    draw: ([cands, qh, lh, runs], body) => {
+      // Runs that tried no change, counted from the rows: said only when there are some (readthrough T-17).
+      const tried = new Set(arr(cands).map((c) => c.workflow_run_id))
+      const others = arr(runs).filter((r) => r.workflow_run_id && !tried.has(r.workflow_run_id)).length
+      put(body, improveRuns(cands, ['quality', 'latency'], sortAt(qh), sortAt(lh)), h('p', { class: 'lead2__say' }, 'See ', link('runs', null, 'every run'), others ? `, including ${others === 1 ? 'one' : others} that only measured` : '', ', or ', link('candidates', null, 'every change'), '.'))
+    },
   })
 }
 
@@ -919,7 +924,10 @@ function resultOf(c, pairs, tabled, tags) {
 /** Each query's time before and after, as paired bars on one scale (`max`); the first `first` shown, the rest folded. */
 function pairBars(list, max, words, { first = 10 } = {}) {
   const w = (v) => `${max > 0 ? Math.max(0.4, (v / max) * 100) : 0}%`
-  const row = (p) => h('li', { class: 'qbar', 'data-query': p.query_id }, h('span', { class: 'qbar__name' }, link('query', p.query_id, queryShort(p))),
+  // Two queries that read alike ("by common_name: birds_counted") are told apart by their id (readthrough T-30).
+  const seen = list.reduce((m, p) => m.set(queryShort(p), (m.get(queryShort(p)) || 0) + 1), new Map())
+  const name = (p) => (seen.get(queryShort(p)) > 1 ? `${queryShort(p)} (${p.query_id})` : queryShort(p))
+  const row = (p) => h('li', { class: 'qbar', 'data-query': p.query_id }, h('span', { class: 'qbar__name' }, link('query', p.query_id, name(p))),
     h('span', { class: 'qbar__track' }, h('i', { class: 'qbar__bar qbar__bar--before', style: { width: w(p.before) } }), h('i', { class: 'qbar__bar qbar__bar--after', style: { width: w(p.after) } })),
     h('span', { class: 'qbar__value', text: words(p) }))
   const ol = (xs) => h('ol', { class: 'qbars' }, xs.map(row))
@@ -1719,7 +1727,7 @@ function candidateWhy(c, st) {
 const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: candidateWhy(c, candidateStory(c.candidate_id, evidence)), effect: effectWithTokens(c) || '', pr: c.pr_number ? `Pull request ${c.pr_number}` : '', run: runName(c.workflow_run_id) })
 // A long reason in a cell: its first sentence, and the rest behind a closed "more".
 const firstThenMore = (text) => { const [first, rest] = firstSentence(text); return rest ? h('div', { class: 'why' }, first, ' ', h('details', { class: 'why__more' }, h('summary', { text: 'more' }), h('p', { text: rest }))) : first }
-const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Change', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2)' }, { key: 'why', label: 'Why', cell: (r) => firstThenMore(r.why) }, { key: 'pr', label: 'Pull request' }]
+const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Change', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2)' }, { key: 'why', label: 'Why', cell: (r) => firstThenMore(r.why) }, { key: 'pr', label: 'Pull request', optional: true }]
 function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
   return [pageHead('Candidates', 'A candidate is one change the loop tried. Open one to see what it changed and why it was kept or not.'),
@@ -2493,8 +2501,11 @@ function queryPage(s) {
           const best = [...covering].sort((a, z) => a.predicted_ms - z.predicted_ms)[0]
           const faster = (o) => o && isTrue(o.covered) && o.saves_ms > 0
           if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the tables ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'a change'} chose.`]
-          if (chosen && faster(best)) return [b('Not with the chosen set of tables'), `: no table ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'the change'} chose makes it faster. ${best.option} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
-          if (faster(best)) return [b(`It could: ${secsChange(best.before_ms, best.predicted_ms)} predicted`), ` with ${best.option}, which no candidate wrote.`]
+          if (chosen && faster(best)) return [b('Not with the chosen set of tables'), `: no table ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'the change'} chose makes it faster. ${optionWords(best.option)} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
+          if (faster(best)) return [b(`It could: ${secsChange(best.before_ms, best.predicted_ms)} predicted`), ` with ${optionWords(best.option).replace(/^[A-Z]/, (x) => x.toLowerCase())}, which no change chose.`]
+          // A query a stored table already answers is not "not faster": say what answers it now (readthrough T-19).
+          const now = rows.at(-1)
+          if (now?.stored_table) return [b('It already reads a stored table'), `: ${secs(now.median_ms)} at the latest replay. No set of tables simulated is predicted to make it faster than that.`]
           return [b('Not with any set of tables simulated'), covering.length ? ': the tables that could answer it are not predicted faster than running it live.' : `: none of the ${plural(mine.length, 'set of tables', 'sets of tables')} builds a table that answers it.`]
         },
         draw: ([rows, pred, opts], body) => {
