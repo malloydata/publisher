@@ -48,7 +48,8 @@ const PROOF_TABLE = "publisher_over_stored_proof_table";
  * `#@ persist`-kept upstream. Each base the variant re-roots, the first and
  * `alsoOver`, must present its build source at its planned address, and the
  * variant's SQL must read the table of every one its query uses (at least
- * one), and contain nothing of one it does not. `plannedOf` finds the planned
+ * one), and contain nothing of one it does not. Bases built by the same SQL
+ * are one table, as the compiler keys them. `plannedOf` finds the planned
  * table source of an upstream `alsoOver` names, when the variant does not
  * carry it. Never throws: a check that cannot be made is false.
  */
@@ -75,9 +76,19 @@ export function overStoredProven(
             planned: b.plannedSource ?? plannedOf(b.rerootedSourceID),
          })),
       ];
-      const all = new Manifest();
-      const each: { table: string; manifest: Manifest; ownSQL: string }[] = [];
-      for (const [k, b] of bases.entries()) {
+      // One proof table per key the compiler can read a base by: its address
+      // and, where the address folds in a `name=` or projection, the
+      // compiler's own key. Two bases built by the same SQL (`a` and `b`,
+      // both `raw -> { select: k, v }`) share those keys, and Malloy
+      // substitutes a table by its key alone, so they are one table here,
+      // as they are to the compiler; each its own would overwrite the
+      // other's entry, and the query would never read the first.
+      const each: {
+         table: string;
+         keys: Set<string>;
+         ownSQL: string;
+      }[] = [];
+      for (const b of bases) {
          if (!b.planned) return false;
          const buildSource = presentAs(b.buildSource, {
             name: b.planned.name,
@@ -85,21 +96,31 @@ export function overStoredProven(
          });
          const baseAddress = address(b.planned);
          if (address(buildSource) !== baseAddress) return false;
-         const table = `${PROOF_TABLE}_${k}`;
-         const manifest = new Manifest();
-         for (const m of [all, manifest]) {
-            m.update(baseAddress, { tableName: table });
-            // Also under the compiler's own key for the base, which differs
-            // from its address when the address folds in a `name=` or
-            // projection.
-            m.update(compilerBuildId(buildSource), { tableName: table });
+         const keys = [baseAddress, compilerBuildId(buildSource)];
+         const ownSQL = buildSQLOf(buildSource, new Manifest().buildManifest);
+         const shared = each.filter((t) => keys.some((key) => t.keys.has(key)));
+         // Bases that share a key are one build: their SQL must agree, and
+         // they must not bridge two tables the compiler keeps apart.
+         if (shared.length > 1) return false;
+         if (shared.length === 1) {
+            if (shared[0].ownSQL !== ownSQL) return false;
+            for (const key of keys) shared[0].keys.add(key);
+            continue;
          }
          each.push({
-            table,
-            manifest,
-            ownSQL: buildSQLOf(buildSource, new Manifest().buildManifest),
+            table: `${PROOF_TABLE}_${each.length}`,
+            keys: new Set(keys),
+            ownSQL,
          });
       }
+      const manifestOf = (tables: typeof each) => {
+         const m = new Manifest();
+         for (const t of tables) {
+            for (const key of t.keys) m.update(key, { tableName: t.table });
+         }
+         return m;
+      };
+      const all = manifestOf(each);
       // Every base the query uses is read from its planned table, so none is
       // recomputed from the warehouse and no two snapshots of one upstream
       // mix. A base it does not use (a join no field of the query reads)
@@ -108,7 +129,10 @@ export function overStoredProven(
       const sql = buildSQLOf(variant.source, all.buildManifest);
       let used = 0;
       for (const b of each) {
-         const alone = buildSQLOf(variant.source, b.manifest.buildManifest);
+         const alone = buildSQLOf(
+            variant.source,
+            manifestOf([b]).buildManifest,
+         );
          if (alone === live) {
             if (live.includes(b.ownSQL.trim())) return false;
             continue;
