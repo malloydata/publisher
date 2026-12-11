@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 A 503 `QUERY_RESOURCES_EXHAUSTED` says why: `cause` is `memory` or `spill_refused`
