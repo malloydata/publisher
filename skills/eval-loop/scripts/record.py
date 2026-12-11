@@ -478,7 +478,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # rerun, and answered every question (selection `all`; a latency
         # replay has no selection). Readers take "the model's number" only
         # from these. Empty on a row written before it was stored.
-        ("full", "boolean", V)]),
+        ("full", "boolean", V),
+        # The model it measured: run.json's `modelSha`, the hash of the model
+        # files run_baseline.py pinned. Not `content_hash`, which is a
+        # version's hash of every file when one was served, else packageSha.
+        # Empty on a latency replay, whose run.json carries no modelSha.
+        ("model_sha", "varchar", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -3072,7 +3077,8 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "package": meta.get("package"), "host": host_of(meta.get("publisher")),
         "environment": meta.get("environment"),
         "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
-        "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else "")}])
+        "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else ""),
+        "model_sha": meta.get("modelSha")}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid

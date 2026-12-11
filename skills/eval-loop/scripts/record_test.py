@@ -5944,6 +5944,14 @@ class MeasurementRecordTest(Base):
         self.assertFalse(record.full_measurement("incomplete", None, "all"))
         self.assertTrue(record.full_measurement("complete", None, ""))
 
+    def test_the_model_a_run_measured_is_its_model_sha(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.run_meta[f"q-{wf}-1a"] = {"modelSha": "m1", "packageSha": "p1"}
+        self.R("measure")
+        m = self.measurements()[f"q-{wf}-1a"]
+        self.assertEqual((m["model_sha"], m["content_hash"]), ("m1", "p1"))
+
 
 if __name__ == "__main__":
     unittest.main()
