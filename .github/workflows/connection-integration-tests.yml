@@ -13,6 +13,11 @@ on:
       - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
       - "packages/server/src/package_load/package_load_postgres_cancel.spec.ts"
+      # What the Postgres cancellation spec exercises: the load deadline, the
+      # pool that answers a job's reads under it, and the deadline's setting.
+      - "packages/server/src/service/package_load_deadline.ts"
+      - "packages/server/src/package_load/package_load_pool.ts"
+      - "packages/server/src/settings/registry/query.ts"
       - "packages/server/src/service/ducklake_catalog_sessions_postgres.spec.ts"
       - "packages/server/src/service/duckdb_lockdown.ts"
       - "packages/server/src/service/duckdb_instance_sharing.ts"
@@ -126,6 +131,11 @@ on:
       - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
       - "packages/server/src/package_load/package_load_postgres_cancel.spec.ts"
+      # What the Postgres cancellation spec exercises: the load deadline, the
+      # pool that answers a job's reads under it, and the deadline's setting.
+      - "packages/server/src/service/package_load_deadline.ts"
+      - "packages/server/src/package_load/package_load_pool.ts"
+      - "packages/server/src/settings/registry/query.ts"
       - "packages/server/src/service/ducklake_catalog_sessions_postgres.spec.ts"
       - "packages/server/src/service/duckdb_lockdown.ts"
       - "packages/server/src/service/duckdb_instance_sharing.ts"
