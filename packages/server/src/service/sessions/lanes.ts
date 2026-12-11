@@ -104,7 +104,7 @@ export function laneAdmits(
 
 /**
  * What one DuckDB attach to Postgres reserves of its database: a long-lived
- * attach (a connection's own, a DuckLake catalog's) 1 session from the
+ * attach (a DuckDB connection's attached Postgres database) 1 session from the
  * `query` lane, whose statements it serves; a build's or an extract's
  * attach 1 from the `build` lane, so one is always admitted while that lane
  * is idle, and as many builds run at once on a database as its ceiling.

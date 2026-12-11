@@ -303,6 +303,42 @@ describe("SessionBroker", () => {
       b.close();
    });
 
+   it("waits for a token at a tiny login rate rather than spinning", async () => {
+      let logins = 0;
+      const f = fakeDriver({
+         failOpen: () => {
+            logins += 1;
+            return false;
+         },
+      });
+      const m = member(
+         new SessionBroker(
+            limits({
+               loginsPerSecond: 0.0000001,
+               loginBurst: 1,
+               idleMs: 0,
+               waitMs: 50,
+            }),
+         ),
+         f.driver,
+      );
+      (await m.acquire("query", "q")).release();
+      const timers = spyOn(globalThis, "setTimeout");
+      try {
+         // The next token is years away: the caller waits out its deadline,
+         // and no login is tried meanwhile.
+         const err = await m.acquire("query", "q").catch((e) => e);
+         expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+         expect(logins).toBe(1);
+         // No timer past what the runtime keeps, which would fire at once.
+         const delays = timers.mock.calls.map(([, ms]) => Number(ms ?? 0));
+         expect(Math.max(...delays)).toBeLessThanOrEqual(2_147_483_647);
+      } finally {
+         timers.mockRestore();
+      }
+      await m.close();
+   });
+
    it("spends a token per login, refused ones included", async () => {
       let attempts = 0;
       const f = fakeDriver({

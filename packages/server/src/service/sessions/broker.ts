@@ -1085,7 +1085,12 @@ export class SessionBroker {
          return true;
       }
       if (!db.tokenTimer) {
-         const ms = Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000);
+         // Bounded to the longest timer the runtime keeps: a longer one fires
+         // at once, and a tiny rate would spin.
+         const ms = Math.min(
+            2_147_483_647,
+            Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000),
+         );
          db.tokenTimer = setTimeout(() => {
             db.tokenTimer = undefined;
             this.pump(db);
