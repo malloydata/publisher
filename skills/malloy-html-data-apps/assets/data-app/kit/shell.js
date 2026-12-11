@@ -34,7 +34,7 @@ import { MOTION } from './draw.js'
  * })
  */
 /** The kit's version, as kit.js describes it. */
-export const KIT_VERSION = '1.2.4'
+export const KIT_VERSION = '1.2.5'
 
 export async function dataApp(cfg) {
   const persona = pickPersona(cfg)
