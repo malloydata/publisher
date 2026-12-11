@@ -1486,9 +1486,11 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 
 /**
  * Why a query did not fit, the `QUERY_RESOURCES_EXHAUSTED` body's `cause`, a
- * stable set. `memory`: the query needed more memory than its limit allows.
- * `spill_refused`: it would have fit by spilling to disk, but this package
- * sandbox may not spill (the worker log's `spillRefused`).
+ * stable set. `memory`: DuckDB's own out-of-memory error, so the memory
+ * available to the query ran out (the instance's limit, shared by its
+ * queries), or a spill outgrew the space it may use, which DuckDB reports in
+ * the same words. `spill_refused`: the query needed to spill, and this
+ * package sandbox may not (the worker log's `spillRefused`).
  */
 export type QueryResourcesExhaustedCause = "memory" | "spill_refused";
 
