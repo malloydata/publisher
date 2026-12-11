@@ -60,6 +60,14 @@ describe("a contractLocation under a configured root", () => {
       });
    }
 
+   it("is refused for a control or line-terminator character, with that reason", async () => {
+      for (const c of ["\n", "\r", "\u2028", "\u0001"]) {
+         await expect(
+            check(`gs://bucket/prefix/a${c}b/contract.json`),
+         ).rejects.toThrow(/contains a control or line-terminator character/);
+      }
+   });
+
    it("is refused when no root is configured for it", async () => {
       await expect(
          check("gs://bucket/prefix/v1/contract.json", []),

@@ -122,6 +122,10 @@ export async function assertContractLocationAllowed(
          `\`contractLocation\` ${why}: it must be under this server's package storage or a configured contractLocationRoots root.`,
       );
    };
+   // eslint-disable-next-line no-control-regex
+   if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(location)) {
+      refuse("contains a control or line-terminator character");
+   }
    if (/[%\\]/.test(location)) refuse("may not hold % or \\");
    const segments = location.split("/");
    if (segments.some((s) => s === ".." || s === ".")) {

@@ -7,7 +7,10 @@
 // path, SQL, connection, kind or expression the contract alone names never
 // reaches SQL or a connection.
 import { MalloyConfig } from "@malloydata/malloy";
+import * as fs from "fs";
+import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { BadRequestError } from "../../errors";
 import { Package } from "../package";
 import {
    usePackageLoadPool,
@@ -21,6 +24,7 @@ import {
    type PackageLoadInputs,
    type VersionContract,
 } from "./contract";
+import { readContractLocation } from "./contract_location";
 import { ContractSchemas } from "./contract_schemas";
 
 usePackageLoadPool();
@@ -123,6 +127,59 @@ describe("a stored contract's decoder", () => {
       it(`refuses ${label}`, () => {
          const value = typeof make === "function" ? make() : make;
          expect(() => decodeContract(value)).toThrow(ContractUnreadableError);
+      });
+   }
+});
+
+describe("an unusable contract's 400", () => {
+   const MARKER = "MARKER_7f3a_from_the_file";
+   const cases: [string, () => unknown][] = [
+      [
+         "formatVersion",
+         () => ({ ...structuredClone(contract), formatVersion: MARKER }),
+      ],
+      [
+         "an input's kind",
+         () =>
+            tampered("table", (i) => {
+               (i as unknown as Record<string, unknown>).kind = MARKER;
+            }),
+      ],
+      [
+         "an input's origin",
+         () =>
+            tampered("table", (i) => {
+               (i as unknown as Record<string, unknown>).origin = MARKER;
+            }),
+      ],
+      [
+         "an unknown schema key",
+         () =>
+            tampered("table", (i) => {
+               i.schema[MARKER] = 1;
+            }),
+      ],
+      [
+         "an unknown field key",
+         () =>
+            tampered("table", (i) => {
+               (i.schema.fields as Record<string, unknown>[])[0][MARKER] = 1;
+            }),
+      ],
+   ];
+   for (const [label, make] of cases) {
+      it(`does not quote ${label} back from the file`, async () => {
+         const file = path.join(
+            temp.dir,
+            `bad-${label.replace(/\W+/g, "_")}.json`,
+         );
+         fs.writeFileSync(file, JSON.stringify({ schema: make() }));
+         const error = await readContractLocation(file).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect((error as Error).message).not.toContain(MARKER);
       });
    }
 });
