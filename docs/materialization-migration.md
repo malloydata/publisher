@@ -53,8 +53,10 @@ since `#(materialize)` also stores the `extend` block's dimensions. One exceptio
 refused one may move address and rebuild once. It is never silent: the plan logs and counts
 `fold_siblings_unplanned` ([configuration.md](configuration.md), plan findings).
 
-**Nothing is answered live that was served from its table.** A stored source whose trailing
-`extend` writes `rename:` is served from its table, as before.
+**Nothing is answered live that was served from its table, with one exception.** A stored source
+whose trailing `extend` writes `rename:` is served from its table, as before. The exception is an
+extension that inherits a given-reading `where:` in one bare `#@ persist` statement: it is now
+refused and answered live (see "What is now refused alone", below).
 
 **What is now refused at load:** two `#@ persist` sources that write the same `name=` on one
 connection (`materialization-table-collision`), as two `#(materialize)` sources always were: each
