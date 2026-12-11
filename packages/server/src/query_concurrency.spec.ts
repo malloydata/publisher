@@ -104,6 +104,17 @@ describe("QuerySlots.middleware", () => {
       expect(slots.active).toBe(0);
    });
 
+   it("keeps counting a query as running after its client disconnects, until the handler ends the response", () => {
+      setCap("2");
+      const res = makeRes();
+      callMiddleware(makeReq(), res);
+      res.fireClose();
+      // The slot is back; the handler is still working.
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      res.end();
+      expect([slots.active, slots.running]).toEqual([0, 0]);
+   });
+
    it("counts running queries with the cap on and off, for the memory governor", () => {
       setCap("0");
       const uncapped = makeRes();

@@ -58,7 +58,10 @@ export const STUCK_RSS_FALL_FRACTION = 0.05;
 export interface MemoryGovernorProbes {
    /** The JS heap in use, in bytes. */
    heapUsedSampler?: RssSampler;
-   /** Wall-clock ms. */
+   /**
+    * A monotonic clock in ms (`performance.now()`), for the stuck rule's
+    * waits: a wall clock that steps would cut a wait short or stretch it.
+    */
    now?: () => number;
    /**
     * Work in flight that could still be using, or about to free, memory:
@@ -70,7 +73,10 @@ export interface MemoryGovernorProbes {
    inFlight?: () => number;
    /** Open DuckDB instances by owner, for the stuck warnings. */
    duckdbInstances?: () => Map<string, number>;
-   /** Ends the process; `process.exit` unless a test injects its own. */
+   /**
+    * Ends the process. `process.exit` until the composition root installs
+    * its graceful shutdown with {@link PackageMemoryGovernor.setExit}.
+    */
    exit?: (code: number) => void;
 }
 
@@ -108,7 +114,7 @@ export class PackageMemoryGovernor {
    private readonly now: () => number;
    private inFlight: () => number;
    private readonly duckdbInstances: () => Map<string, number>;
-   private readonly exit: (code: number) => void;
+   private exit: (code: number) => void;
    private readonly highWaterBytes: number;
    private readonly lowWaterBytes: number;
    private timer: ReturnType<typeof setInterval> | null = null;
@@ -220,7 +226,7 @@ export class PackageMemoryGovernor {
       this.rssSampler = rssSampler ?? DEFAULT_RSS_SAMPLER;
       this.heapUsedSampler =
          probes.heapUsedSampler ?? DEFAULT_HEAP_USED_SAMPLER;
-      this.now = probes.now ?? Date.now;
+      this.now = probes.now ?? (() => performance.now());
       this.inFlight = probes.inFlight ?? (() => 0);
       this.duckdbInstances = probes.duckdbInstances ?? (() => new Map());
       this.exit = probes.exit ?? ((code) => process.exit(code));
@@ -254,6 +260,15 @@ export class PackageMemoryGovernor {
       logger.info(
          `PackageMemoryGovernor started (max=${this.config.maxMemoryBytes}B, high=${this.highWaterBytes}B, low=${this.lowWaterBytes}B, interval=${this.config.checkIntervalMs}ms, backpressure=${this.config.backpressureEnabled}, stuckReadinessAfter=${this.config.stuckReadinessAfterMs}ms, stuckExitAfter=${this.config.stuckExitAfterMs}ms)`,
       );
+   }
+
+   /**
+    * How the stuck rule ends the process: the composition root's graceful
+    * shutdown, once its listeners exist, so access records and telemetry are
+    * flushed and the store closed before the exit.
+    */
+   public setExit(exit: (code: number) => void): void {
+      this.exit = exit;
    }
 
    /** Count the work in flight the stuck rule waits on (see {@link MemoryGovernorProbes.inFlight}). */
@@ -290,7 +305,7 @@ export class PackageMemoryGovernor {
          return;
       }
       this.lastSampledRss = rss;
-      this.lastSampledAt = this.now();
+      this.lastSampledAt = Date.now();
 
       if (!this.config.backpressureEnabled) {
          // Monitoring-only mode: sample for metrics, never flip the flag.
@@ -420,7 +435,10 @@ export class PackageMemoryGovernor {
          nativeBytes,
          highWaterBytes: this.highWaterBytes,
          lowWaterBytes: this.lowWaterBytes,
-         stuckWindowSince: new Date(backpressuredWindowSince).toISOString(),
+         // The window began on the monotonic clock; logged as wall time.
+         stuckWindowSince: new Date(
+            Date.now() - (this.now() - backpressuredWindowSince),
+         ).toISOString(),
          duckdbInstances,
       };
    }

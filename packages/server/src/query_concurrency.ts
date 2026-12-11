@@ -140,6 +140,24 @@ export class QuerySlots {
     * in their own try/finally.
     */
    tryAcquire(routeLabel: string): QuerySlotHandle {
+      const { slot, run } = this.#acquire(routeLabel);
+      return {
+         release: () => {
+            slot.release();
+            run.release();
+         },
+      };
+   }
+
+   /**
+    * A slot (none with the cap off) and the query's count in {@link running},
+    * released apart: the middleware gives the slot back on a disconnect, but
+    * counts the query as running until its handler ends the response.
+    */
+   #acquire(routeLabel: string): {
+      slot: QuerySlotHandle;
+      run: QuerySlotHandle;
+   } {
       observe(this);
       // On every call so the gauges exist even on pods that never hit the cap.
       queryConcurrencyGauges();
@@ -148,7 +166,7 @@ export class QuerySlots {
       if (limit <= 0) {
          // Opt-out: for deployments with an upstream concurrency bound. No
          // slot is held, but the query still counts as running.
-         return this.#run();
+         return { slot: { release: () => undefined }, run: this.#run() };
       }
 
       if (this.#active >= limit) {
@@ -166,15 +184,16 @@ export class QuerySlots {
       }
 
       this.#active += 1;
-      const run = this.#run();
       let released = false;
       return {
-         release: () => {
-            if (released) return;
-            released = true;
-            this.#active = Math.max(0, this.#active - 1);
-            run.release();
+         slot: {
+            release: () => {
+               if (released) return;
+               released = true;
+               this.#active = Math.max(0, this.#active - 1);
+            },
          },
+         run: this.#run(),
       };
    }
 
@@ -214,17 +233,24 @@ export class QuerySlots {
    readonly middleware: RequestHandler = Object.assign(
       (req: Request, res: Response, next: NextFunction): void => {
          let handle: QuerySlotHandle;
+         let run: QuerySlotHandle;
          try {
             // The registered route pattern, not the concrete URL, keeps label
             // cardinality bounded.
-            handle = this.tryAcquire(req.route?.path ?? req.path);
+            ({ slot: handle, run } = this.#acquire(
+               req.route?.path ?? req.path,
+            ));
          } catch (error) {
             next(error);
             return;
          }
          // `close` fires on client disconnect (and sometimes after `finish`);
-         // the release is idempotent.
+         // the release is idempotent. A disconnect gives the slot back but not
+         // the running count: a handler with no abort signal (compile,
+         // sqlSource) is still working, and the memory governor must not read
+         // the process as idle until it ends the response.
          res.on("finish", handle.release);
+         res.on("finish", run.release);
          res.on("close", handle.release);
          // Bun 1.3.13 emits neither event on a response whose client went away
          // mid-request: not at the disconnect, and not when the handler later
@@ -236,6 +262,7 @@ export class QuerySlots {
          const end = res.end;
          res.end = function (this: Response, ...args: unknown[]) {
             handle.release();
+            run.release();
             return (end as (...a: unknown[]) => Response).apply(this, args);
          } as Response["end"];
          next();

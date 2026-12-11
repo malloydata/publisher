@@ -31,6 +31,7 @@ import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
 import {
    drainAndShutdown,
+   exitStuckProcess,
    registerSignalHandlers,
    setMemoryStuckProbe,
    type StoreCloser,
@@ -94,6 +95,7 @@ import {
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
+import { backgroundWorkInFlight } from "./service/background_work";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
 import { createAdminApp } from "./routes/admin";
@@ -419,13 +421,16 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
    // The work the memory governor's stuck rule waits on: while any of it runs,
-   // memory may still be in use or about to be freed.
+   // memory may still be in use or about to be freed. Queries until their
+   // handler ends, package loads, admin table loads, materialization runs from
+   // hand-off to settlement, and dry runs, plan re-derivations and binds.
    memoryGovernor?.setInFlightProbe(
       () =>
          querySlots.running +
          environmentStore.packageLoadsInFlight() +
          (ADMIN_CATALOGS?.slots.active ?? 0) +
-         materializationService.buildsInFlightCount,
+         materializationService.runsInFlight +
+         backgroundWorkInFlight(),
    );
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       retrieval.onPackageLoaded(environmentName, pkg);
@@ -716,6 +721,22 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       }
 
       const otherServers = adminServer ? [adminServer] : [];
+      // A stuck memory governor's exit takes the shutdown SIGTERM takes, minus
+      // the drain (readiness has been failing for memory.stuckExitAfterMs), so
+      // access records and telemetry are flushed and the store is closed.
+      memoryGovernor?.setExit((code) =>
+         exitStuckProcess(code, SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS, () =>
+            drainAndShutdown(
+               mainServer,
+               mcpServer,
+               0,
+               SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
+               otherServers,
+               closableStore(environmentStore),
+               code,
+            ),
+         ),
+      );
       return {
          rest: mainServer,
          mcp: mcpServer,

@@ -496,4 +496,44 @@ describe("PackageMemoryGovernor stuck rule", () => {
       gov.tick();
       expect(heapReads).toBe(0);
    });
+
+   it("ends the process through the exit setExit installs", () => {
+      const { state, gov, at } = stuckRig();
+      const graceful: number[] = [];
+      gov.setExit((code) => graceful.push(code));
+      at(0);
+      at(10 * MINUTE);
+      at(20 * MINUTE);
+      expect(graceful).toEqual([MEMORY_STUCK_EXIT_CODE]);
+      expect(state.exits).toEqual([]);
+   });
+
+   it("times its waits on a monotonic clock by default, not the wall clock", () => {
+      const wall = spyOn(Date, "now");
+      const mono = spyOn(performance, "now");
+      try {
+         const exits: number[] = [];
+         const gov = new PackageMemoryGovernor(
+            makeConfig({
+               stuckReadinessAfterMs: 10 * MINUTE,
+               stuckExitAfterMs: 0,
+            }),
+            () => 0.9 * ONE_GB,
+            { heapUsedSampler: () => 0.1 * ONE_GB, exit: (c) => exits.push(c) },
+         );
+         wall.mockReturnValue(1_000_000);
+         mono.mockReturnValue(0);
+         gov.tick();
+         // The wall clock jumps a day; the monotonic one has not moved.
+         wall.mockReturnValue(1_000_000 + 24 * 60 * MINUTE);
+         gov.tick();
+         expect(gov.isStuck()).toBe(false);
+         mono.mockReturnValue(10 * MINUTE);
+         gov.tick();
+         expect(gov.isStuck()).toBe(true);
+      } finally {
+         wall.mockRestore();
+         mono.mockRestore();
+      }
+   });
 });

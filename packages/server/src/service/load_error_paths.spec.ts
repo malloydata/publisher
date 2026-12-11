@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { backgroundWorkInFlight } from "./background_work";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -317,6 +318,29 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       );
       expect(message).toContain("model.malloy");
       expectNoServerPaths(message);
+   });
+
+   it("counts a dry run as background work, for the memory governor, from its download through its load", async () => {
+      boot("versioned", GOOD);
+      const env = await environment();
+      const from = path.join(root, "sources", "counted");
+      writePackageFiles(
+         from,
+         { "model.malloy": GOOD },
+         { manifest: { name: "counted", version: "1.0.0" } },
+      );
+      const before = backgroundWorkInFlight();
+      let duringDownload = -1;
+      const duringLoad = await env.dryRunInstall(
+         "counted",
+         async (staging) => {
+            duringDownload = backgroundWorkInFlight();
+            await fs.promises.cp(from, staging, { recursive: true });
+         },
+         { readVersion: false, describe: () => backgroundWorkInFlight() },
+      );
+      expect([duringDownload, duringLoad]).toEqual([before + 1, before + 1]);
+      expect(backgroundWorkInFlight()).toBe(before);
    });
 
    it("judges a dry run as the version it would publish: two equal name=s are two tables only under scope: version", async () => {

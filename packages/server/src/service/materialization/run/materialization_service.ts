@@ -700,6 +700,11 @@ export class MaterializationService {
       return this.lifecycle.runningAbortControllers;
    }
 
+   /** Runs in this process from hand-off until they settle (see RunLifecycle.runsInFlight). */
+   get runsInFlight(): number {
+      return this.lifecycle.runsInFlight;
+   }
+
    private runInBackground(
       id: string,
       run: (signal: AbortSignal) => Promise<void>,
@@ -1542,11 +1547,6 @@ export class MaterializationService {
       } finally {
          this.buildsInFlight.delete(id);
       }
-   }
-
-   /** How many runs in this process are writing tables now. */
-   get buildsInFlightCount(): number {
-      return this.buildsInFlight.size;
    }
 
    /** Record that `run` started writing `table` (see buildsInFlight). */

@@ -102,7 +102,9 @@ The governor counts itself stuck when all of these hold for `PUBLISHER_MEMORY_ST
 
 - back-pressure is active;
 - native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
-- no query, package load, admin table load or materialization build is in flight at any sample;
+- no work is in flight at any sample: a query, until its handler ends the response (even after its
+  client went away), a package load, dry run, build-plan re-derivation or manifest bind, an admin table
+  load, or a materialization run from its start until it settles;
 - RSS has not fallen 5% below where the window began.
 
 Any sample that breaks one starts the window again. Stuck, it:
@@ -111,9 +113,16 @@ Any sample that breaks one starts the window again. Stuck, it:
    orchestrator stops routing to the pod, sets `publisher_memory_stuck` to `1`, and logs a warning
    with RSS, heap, native and the open DuckDB instances by owner;
 2. if still stuck `PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS` later (default 20 minutes, so 30 after
-   back-pressure set in), logs an error with the same figures and exits with code `1`, so the
-   orchestrator or the container's restart policy starts a fresh process. Liveness stays `200`
-   throughout: the exit is the restart.
+   back-pressure set in), logs an error with the same figures and shuts down as SIGTERM does, minus
+   the drain (access records and telemetry flushed, the store closed), exiting with code `1`; a
+   shutdown that hangs is cut off 60 seconds past `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`.
+   Liveness stays `200` throughout: the exit is the restart. A SIGTERM shutdown already under way is
+   left to finish.
+
+**Something has to restart it.** Kubernetes does, and so does Docker with a restart policy
+(`--restart unless-stopped`). A server started by hand, or under a supervisor that does not restart
+it, stays down after the exit: set `PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0` there. Both waits run on
+a monotonic clock, so a wall-clock step neither shortens nor stretches them.
 
 It clears, and readiness passes again, when back-pressure clears, RSS falls, or work starts. Set
 `PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0` to keep a stuck pod running and unready (to take a heap or

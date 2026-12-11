@@ -124,6 +124,8 @@ export function drainAndShutdown(
    shutdownGracefulCloseTimeoutSeconds: number = 0,
    otherServers: Server[] = [],
    store?: StoreCloser,
+   /** The code the process exits with: non-zero for a shutdown that is a failure (a stuck memory governor). */
+   exitCode: number = 0,
 ): Promise<void> {
    // SIGTERM and the root's shutdown() can both arrive; the second joins the
    // first instead of closing the servers and the SDK again.
@@ -134,6 +136,7 @@ export function drainAndShutdown(
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
       store,
+      exitCode,
    );
    return shutdownInProgress;
 }
@@ -145,6 +148,7 @@ async function drainThenClose(
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[],
    store: StoreCloser | undefined,
+   exitCode: number,
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
@@ -165,6 +169,7 @@ async function drainThenClose(
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
       store,
+      exitCode,
    );
 }
 
@@ -181,6 +186,7 @@ export async function performGracefulShutdownAfterDrain(
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[] = [],
    store?: StoreCloser,
+   exitCode: number = 0,
 ): Promise<void> {
    const closeServer = (server: Server | null, name: string) =>
       new Promise<void>((resolve) => {
@@ -280,8 +286,47 @@ export async function performGracefulShutdownAfterDrain(
       /* do nothing */
    }
 
-   process.exit(0);
+   process.exit(exitCode);
 }
+
+/**
+ * End a process the memory governor found stuck: through `shutdown`, the
+ * graceful sequence, with a backstop that exits anyway should it hang. A
+ * shutdown already under way (SIGTERM) is left to finish as it is.
+ */
+export function exitStuckProcess(
+   code: number,
+   gracefulCloseTimeoutSeconds: number,
+   shutdown: () => Promise<void>,
+   deps: {
+      draining?: () => boolean;
+      exit?: (code: number) => void;
+      setTimer?: (fn: () => void, ms: number) => void;
+   } = {},
+): void {
+   const draining = deps.draining ?? (() => operationalState === "draining");
+   const exit = deps.exit ?? ((c: number) => process.exit(c));
+   const setTimer =
+      deps.setTimer ??
+      ((fn: () => void, ms: number) => {
+         setTimeout(fn, ms).unref?.();
+      });
+   if (draining()) {
+      logger.warn(
+         "PackageMemoryGovernor: stuck, but a shutdown is already under way; leaving it to finish.",
+      );
+      return;
+   }
+   // The graceful wait, the store's close bound, and the rest of shutdown.
+   setTimer(
+      () => exit(code),
+      (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) * 1000,
+   );
+   void shutdown();
+}
+
+/** How long past the graceful-close wait a stuck exit waits for shutdown before exiting anyway. */
+const STUCK_EXIT_BACKSTOP_MARGIN_SECONDS = 60;
 
 /**
  * Close the store within its bound. Never throws and never waits past the

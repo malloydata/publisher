@@ -345,6 +345,52 @@ describe("readiness while the memory governor is stuck", () => {
    });
 });
 
+describe("exitStuckProcess: a stuck memory governor's exit", () => {
+   it("runs the graceful shutdown, with a backstop past its wait that exits with the same code", async () => {
+      const health = await freshHealth();
+      const timers: { ms: number; fn: () => void }[] = [];
+      const exits: number[] = [];
+      let shutdowns = 0;
+      health.exitStuckProcess(
+         1,
+         15,
+         async () => {
+            shutdowns += 1;
+         },
+         {
+            exit: (code) => exits.push(code),
+            setTimer: (fn, ms) => timers.push({ fn, ms }),
+         },
+      );
+      expect(shutdowns).toBe(1);
+      expect(exits).toEqual([]);
+      expect(timers.map((t) => t.ms)).toEqual([(15 + 60) * 1000]);
+      timers[0].fn();
+      expect(exits).toEqual([1]);
+   });
+
+   it("leaves a shutdown already under way to finish", async () => {
+      const health = await freshHealth();
+      const timers: number[] = [];
+      let shutdowns = 0;
+      health.exitStuckProcess(
+         1,
+         0,
+         async () => {
+            shutdowns += 1;
+         },
+         {
+            draining: () => true,
+            exit: () => {
+               throw new Error("must not exit");
+            },
+            setTimer: (_fn, ms) => timers.push(ms),
+         },
+      );
+      expect([shutdowns, timers]).toEqual([0, []]);
+   });
+});
+
 describe("SIGTERM: drain, then refuse, then shut down", () => {
    it("fails readiness at once, refuses app routes only after the drain, and closes both servers", async () => {
       const health = await freshHealth();
@@ -414,6 +460,20 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
 // the "Waiting N seconds..." line because the logger was closed before it.
 describe("performGracefulShutdownAfterDrain", () => {
    const idle = () => ({ listening: false }) as unknown as Server;
+
+   it("exits with the code it is given, after closing the logger", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(
+         idle(),
+         idle(),
+         0,
+         [],
+         undefined,
+         1,
+      );
+      const close = calls.indexOf("close");
+      expect(calls.slice(close + 1)).toEqual(["exit:1"]);
+   });
 
    it("logs the graceful-close wait, then closes the logger once, then exits", async () => {
       const health = await freshHealth();

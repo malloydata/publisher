@@ -1456,6 +1456,22 @@ describe("runInBackground (terminal recording)", () => {
       };
    }
 
+   it("counts a run in flight from hand-off until it settles, whatever it builds", async () => {
+      // An extract-only run never reports a table build: the count must not
+      // depend on one, or the memory governor reads the process as idle.
+      let finish!: () => void;
+      background().runInBackground(
+         "bg-held",
+         () => new Promise<void>((resolve) => (finish = resolve)),
+      );
+      expect(ctx.service.runsInFlight).toBe(1);
+      await flush();
+      expect(ctx.service.runsInFlight).toBe(1);
+      finish();
+      await flush();
+      expect(ctx.service.runsInFlight).toBe(0);
+   });
+
    it("records FAILED with the error message when the run rejects", async () => {
       background().runInBackground("bg-1", async () => {
          throw new Error("boom");
