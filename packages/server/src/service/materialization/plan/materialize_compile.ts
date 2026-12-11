@@ -2064,7 +2064,7 @@ export async function otherFileBases(
          reportPlanDiagnostic(
             "warn",
             "cross_file_parent_unplanned",
-            "A stored base's model in another file could not be walked for its build targets; downstreams over its sources build without its tables",
+            "A stored base's model in another file could not be walked for its build targets; its stored sources are unavailable to downstream planning, and each downstream reports its own outcome",
             {
                modelPath: args.modelPath,
                parentFile: path.relative(args.packagePath, file),
