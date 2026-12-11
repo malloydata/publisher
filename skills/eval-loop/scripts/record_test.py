@@ -1491,12 +1491,12 @@ class SelectionHistoryTest(SelectionBase):
         self.assertEqual((c["candidate_id"], c["effect_from"], c["effect_before"], c["effect_before_of"],
                           c["effect_after"], c["effect_after_of"]), (cid, "confirm_check", 36, 40, 40, 40))  # the lower baseline try: 36
         label = {r["run_id"]: r["label"] for r in self.sql("measurement_totals", "run_id, label")}
-        self.assertIn("every kept candidate (through candidate 1) on every question", label[f"q-{wf}-3a-k"])
+        self.assertIn("every kept change, on every question", label[f"q-{wf}-3a-k"])
         self.assertIn("focus questions", label[f"q-{wf}-2a-f"])
         sel = {r["check_n"]: r["selection"] for r in self.sql("check_labelled", "check_n, selection")}
         self.assertEqual(sel, {1: "all", 2: "focus", 3: "all"})  # a run's quality range reads the `all` checks
         tl = [r["label"] for r in self.sql("timeline", "label") if r["label"].startswith("Compared")]
-        self.assertIn("Compared the two tries on every question, with the kept changes (After)", tl)
+        self.assertIn("Compared the two tries on every question, with the kept changes", tl)
 
     def test_the_set_page_counts_the_asks_of_each_window(self):
         wf = self.baseline_of_every_question(task="measure-quality")
@@ -2072,7 +2072,8 @@ class LatencyTest(Base):
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label, host, published from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "local 0.2.4, not published · replay|host.example:443|false")
+        # The label says which model in words; whether it was published is a column of its own.
+        self.assertEqual(r.stdout.strip(), "the model · replay|host.example:443|false")
 
     def test_options_says_what_it_recorded_and_what_comes_next(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
