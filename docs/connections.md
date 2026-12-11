@@ -786,8 +786,20 @@ write on the admin catalog's database).
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
   lane, the cap, the sessions in use and waiting, the wait and its cause.
 - **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
-  `CONNECTION LIMIT` included, or a pooler's refusal), the cap drops to the sessions open less one,
-  at least one, and climbs back by one with each login that succeeds (`sessions.breaker`).
+  `CONNECTION LIMIT` included, or a pooler's refusal), the breaker opens (`sessions.breaker`): the
+  cap on statement sessions drops to those open less one, at least one, and no other login is
+  tried for a cool-down of 5 s. During it, a statement that can take a session of its connection
+  that is idle or comes free gets one; one that would need a new login fails at once with `503
+  CONNECTION_POOL_EXHAUSTED` (cause `breaker`), its `Retry-After` the cool-down left. The cap climbs
+  back by one after each cool-down and with each login that succeeds.
+- **Fixed timings and per-session settings.** A login gives up after 30 s from connect to ready (and
+  is abandoned after 35 s with its setup); a session's reset or its lane settings after 10 s, the
+  session then destroyed and its slot freed. A lent session gets `statement_timeout` by lane:
+  `sessions.queryStatementTimeoutMs` (the query timeout) for queries,
+  `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, none for builds, and a
+  connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
+  the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
+  `application_name` naming its lane and path.
 
 `GET /api/v0/status` reports each database under `databases`, and the `publisher_db_session*`
 metrics carry the same numbers per connection and lane.
