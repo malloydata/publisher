@@ -108,7 +108,11 @@ the model with a name list (`import { a } from "a.malloy"`).
 query output, so its build is the source itself and its address does not move. The one exception
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
 refused before 0.24.0): `monthly` would consume rows that bound excludes, so it is built from the
-warehouse. A persisted view,
+warehouse. So is a query over a refinement written in the query's own statement
+(`monthly is daily extend { join_one: … } -> { … }`): it names no source over `daily`, so it reads
+none of the stored tables its statement reaches and recomputes them (on 0.23.x it read them). Name
+the refinement as a source (`source: daily_x is daily extend { … }`, then
+`monthly is daily_x -> { … }`) for the query to read `daily`'s table. A persisted view,
 named query or rollup over stored sources, joined or in another file, reads their tables when the
 downstream's model imports each stored source's declaring file itself. A base reached only through
 another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not
