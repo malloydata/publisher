@@ -152,7 +152,11 @@ export async function withPackageLoadDeadline<T>(
       return await frames.run(load, () =>
          withSessionScope({ signal: controller.signal }, async () => {
             load.signal.throwIfAborted();
-            return await fn();
+            const result = await fn();
+            // A load cancelled while it finished (a dry run's cleanup) is
+            // answered as cancelled, unless it committed before.
+            if (!load.committed) load.signal.throwIfAborted();
+            return result;
          }),
       );
    } catch (error) {

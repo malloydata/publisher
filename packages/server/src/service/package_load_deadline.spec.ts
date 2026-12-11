@@ -98,6 +98,24 @@ describe("withPackageLoadDeadline", () => {
       expect(isTransientDatabaseError(error)).toBe(false);
    });
 
+   it("answers a load cancelled while it finished as cancelled, not as done", async () => {
+      // A dry run's cleanup outlasts the deadline, then completes normally.
+      const failure = await requestLoad("sales", async () => {
+         enterLoadPhase("discovering reports");
+         await sleep(250);
+         return "preview";
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      // One that committed first is done, whatever happens after.
+      await expect(
+         requestLoad("sales", async () => {
+            commitLoad();
+            await sleep(250);
+            return "committed";
+         }),
+      ).resolves.toBe("committed");
+   });
+
    it("answers why it stopped, not the error a cancelled step failed with", async () => {
       const failure = await requestLoad("sales", async () => {
          enterLoadPhase("compiling");
