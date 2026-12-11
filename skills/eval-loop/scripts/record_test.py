@@ -4206,15 +4206,16 @@ class SetVersionTest(Base):
             record.write = real
         self.assertEqual({r["qid"] for r in self.rows("opt_set_member__")}, set(QIDS))
 
-    def test_a_set_already_stored_is_not_stored_again(self):
+    def test_a_set_already_stored_is_stored_again_as_stored(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
         before = len(self.rows("opt_case__"))
         self.R("end")
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
-        # a second workflow run writes the version again (it is keyed), never the cases
-        self.assertEqual(len(self.rows("opt_case__")), before)
+        # a second workflow run writes the version and its cases again (both keyed): the same rows
+        self.assertEqual(len(self.rows("opt_case__")), 2 * before)
+        self.assertEqual(len({r["key"] for r in self.rows("opt_case__")}), before)
         self.assertEqual(len(self.rows("opt_set_version__")), 2)
 
     def test_a_set_changed_since_the_run_stores_no_version(self):
@@ -5935,7 +5936,8 @@ class SetIntegrityTest(Base):
         at = "2026-12-01T00:00:00+00:00"
         row = (set_store.case_row(c, TARGET, "earlier", at) if table == "case"
                else set_store.golden_row(c, None, TARGET, "earlier", at))
-        record.write(self.out, table, f"earlier_{table}_{qid}_{revision}", [row])
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, table, f"earlier_{table}_{qid}_{revision}", [row])
 
     def test_every_writer_numbers_a_new_revision_from_storage(self):
         # Seen on a run: a changed case written at revision 1 under a stored
@@ -5950,6 +5952,8 @@ class SetIntegrityTest(Base):
         self.R("measure")
         mine = lambda t, q: [r for r in self.rows(f"opt_{t}__") if r["qid"] == q and r["workflow_run_id"] != "earlier"]
         self.assertEqual([r["revision"] for r in mine("case", "q1")], ["3"])
+        stored_again = [r for r in self.rows("opt_case__") if r["qid"] == "q3"]
+        self.assertEqual([r["revision"] for r in stored_again], ["7", "7"])  # stored content keeps its number
         self.R("end")
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         self.R("repair", "--qid", "q2", "--hold", "--reason", RepairTest.REASON)
@@ -5961,6 +5965,25 @@ class SetIntegrityTest(Base):
         self.R("begin", "--task", "review-set", "--target", TARGET)
         self.R("review", "--retire", "q3")
         self.assertEqual([r["revision"] for r in mine("case", "q3") if r["state"] == "retired"], ["8"])
+
+    def test_each_run_stores_the_rows_of_the_set_it_measured(self):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev",
+             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 1}}}) + "\n" for q in QIDS))
+        wfs = []
+        for _ in range(2):
+            self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+            wfs.append(self.state()["workflow"])
+            self.R("measure")
+            self.R("end")
+        for wf in wfs:
+            mine = lambda t: [r for r in self.rows(f"opt_{t}__") if r["workflow_run_id"] == wf]  # noqa: E731
+            cases = {r["content_sha"] for r in self.rows(f"opt_case__{wf}")}
+            goldens = {r["content_sha"] for r in self.rows(f"opt_golden__{wf}")}
+            members = mine("set_member")
+            self.assertEqual(len(members), len(QIDS))
+            self.assertTrue(all(m["case_sha"] in cases and m["golden_sha"] in goldens for m in members))
+            self.assertTrue(all(r["case_sha"] in cases and r["golden_sha"] in goldens for r in mine("answer")))
 
 
 if __name__ == "__main__":

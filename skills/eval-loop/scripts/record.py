@@ -849,8 +849,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
-    # it, with a `set_member` row per question and the `case` and `golden`
-    # rows storage lacked, so the stored set is the set the runs measured.
+    # it, with a `set_member` row per question and each member's `case` and
+    # `golden` row, so the stored set is the set the runs measured.
     # When it was first measured is the earliest measurement of it.
     "set_version": (("target", "set_sha"), [
         ("target", "varchar", V), ("set_sha", "varchar", V), ("workflow_run_id", "varchar", V),
@@ -3282,9 +3282,9 @@ def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
 def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     """qid -> the set_member row of the set a quality run measured. The
     first time this workflow run sees a set hash it stores that version: a
-    `set_version` row, a `set_member` row per question, and the `case` and
-    `golden` rows storage does not hold yet. Nothing is stored when the set
-    on disk is not the one the run scored."""
+    `set_version` row, a `set_member` row per question, and every member's
+    `case` and `golden` row, so each run's rows resolve their own hashes.
+    Nothing is stored when the set on disk is not the one the run scored."""
     import ledger
     import set_store
     if not sha:
@@ -3317,14 +3317,32 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
         **base_row(st), "set_sha": sha, "at": at, "questions": len(members),
         **{s: splits.count(s) for s in ("dev", "holdout", "test")}}])
     write(a.out, "set_member", batch, list(members.values()))
-    # A row the set was pulled from (it names its hash) is in storage already.
+    # Every member's case and golden row goes in this run's batch, so its
+    # rows alone resolve every hash its members and answers name. A row
+    # storage holds is written again as stored (same key, same revision): a
+    # repeat is harmless. A pulled set's file is not that row (it carries a
+    # reviewed key's effective status), so a pulled row R cannot read here (a
+    # command loader's storage) is named, not rebuilt from the file.
+    unread: list[str] = []
     for t, col, pulled in (("case", "case_sha", "caseSha"), ("golden", "golden_sha", "goldenSha")):
         stored = stored_rows(a, t)
-        have = {(r.get("qid"), r.get("content_sha")) for r in stored}
-        fresh = [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
-                 and (r["qid"], members[r["qid"]][col]) not in have]
+        by_sha = {(str(r.get("qid") or ""), r.get("content_sha")): r for r in stored
+                  if str(r.get("target") or "") == target}
+        again, fresh = [], []
+        for r in rows[t]:
+            had = by_sha.get((r["qid"], members[r["qid"]][col]))
+            if had:
+                again.append({c: had.get(c) for c in columns(t) if c not in ("key", "content_sha")})
+            elif (cases.get(r["qid"]) or {}).get(pulled):
+                unread.append(f"{t} {r['qid']}")
+            else:
+                fresh.append(r)
         # Numbered from storage, never from the set file (new_revisions).
-        write(a.out, t, batch, new_revisions(t, fresh, stored, keep_stored=True)[0])
+        write(a.out, t, batch, again + new_revisions(t, fresh, stored, keep_stored=True)[0])
+    if unread:
+        print(f"# {len(unread)} row(s) the set was pulled from are not readable here, so this run's files do "
+              f"not hold them (storage does): {', '.join(unread[:10])}{' ...' if len(unread) > 10 else ''}",
+              file=sys.stderr)
     # Marked stored only once every row is written: a run killed part way
     # writes them all again (the same batch names) the next time.
     st["sets_seen"] = seen
