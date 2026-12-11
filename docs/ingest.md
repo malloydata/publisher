@@ -87,7 +87,7 @@ within a chain, the dlt child, the `syncs` resource and today's skill.
 rows land, and the handle names the sync and stream. The tag sits on the source, never the `type:`, because a type
 names no producer ([inputs §1](inputs.md#1-the-rule-and-its-terms), "Interfaces carry no producer").
 
-**Keys:** `freshness.window=`, resolved as an extract's, and `freshness.max=` once inputs' I8 (the expiry clock)
+**Keys:** `freshness.window=`, resolved as an extract's, and `freshness.max=` once inputs' I8 (stored tables under the contract, with their bound)
 is on main; until then `freshness.max=` fails the load, `ingest-unknown-key`. Every other key fails the load: mode,
 key, cursor, lag and floor are the dlt resource's hints (Appendix C). Each declaration finding is a line of the load
 error and fails the load; a second package pulling one stream is a live status warning (D17).
@@ -145,11 +145,11 @@ serves alone ([inputs §4](inputs.md#4-the-binding-check), "A build checks its o
 |---|---|
 | Plan entry | an extract entry: v0 `origin: ingest`, v1 `kind: ingest` with `mechanism: extract`, and an optional `ExtractPlan.handle`; no `sql` (D7, Appendix D) |
 | Instruction | a repair `interval`; `maxDroppedRows`; `importFrom`, set by a host |
-| Run | build failures `ingest-*` under `extract_finding`, `ingest-child-unavailable` and `ingest-child-lost` among them (Appendix F) |
+| Run | build failures `ingest-*` under `extract_finding`, with `extract-merge-key-null` for a NULL key, `ingest-child-unavailable` and `ingest-child-lost` among them (Appendix F) |
 | Manifest | cursor and key in the snapshot's tag; `failureCode` on a prefix commit; `importedFrom` |
 | Merge key | compound keys; the staged copy keeps one row per key and drops rows older than the head's, then the extract's own apply commits it (Appendix C) |
 | Status | `kind: "ingest"`; a row without `kind` is an extract |
-| Configuration | `syncs`; `sync.command` or `sync.socket` (Appendix F) |
+| Configuration | `syncs`; `sync.command` or `sync.socket`, and `sync.sourcesDir` (§8, Appendix F) |
 
 **One commit per entry per run.** On any stream failure, a type mismatch (`ingest-type-mismatch`) included,
 the run commits the contiguous prefix of checked ranges. On cancel it commits nothing.
@@ -230,8 +230,8 @@ keeps serving.*
   ingest with no window runs on demand.
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
   `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, or `ingest-staging-full` when
-  nothing committed (Appendix G). Parked is derived from the last build's failure code, so it survives a restart.
-  Updating the sync or a manual run re-arms it. This is an exception to the freshness draft's rule 4 ("never
+  nothing committed (Appendix G). Parked is derived from the last build's failure code and holds while the sync is
+  unchanged since that build, so it survives a restart; updating the sync, or a manual run, re-arms it. This is an exception to the freshness draft's rule 4 ("never
   disarms", [freshness](freshness.md#rules-proposed)), which the maintainers ruled fits in review.
 
 ## 8. Execution and security
@@ -334,7 +334,7 @@ docs.
 | D13 | Execution | Publisher starts the dlt child everywhere, by `sync.command` or `sync.socket`; behind a host, a build runner is that Publisher. Whether the child runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4, the maintainers' to rule | decided |
 | D16 | Existing tables | The first build of an address imports `<sync>.<stream>` as generation 1 only when its snapshots carry the skill's commit message, `dlt-sync <run> <stream>[ cursor=<col>]` (`dlt_sync.py:253-254`). A host may name another table to import through the instruction's `importFrom`. No rows are re-pulled; one plan-only child call (`RunInput.planOnly`) gives the cursor and key, and generation 1's entry records `importedFrom`. Cost: the stable `<sync>.<stream>` name is lost, for Malloy readers too | decided |
 | D17 | One stream in two packages | Allowed: generations are per package, so each pulls. The warning `ingest-pulled-twice` is computed live on every package metadata and status read from the other packages' latest loaded versions, and clears when the other package goes; it is never a load finding (Appendix C) | decided |
-| D19 | What M1 builds of inputs | The package-provider step ([the resolution order](inputs.md#the-resolution-order)), the binding record for an ingest's handle ([the binding record](inputs.md#the-binding-record)), rename pinning (D10), and the record's virtual map on the package's `Runtime`/`MalloyConfig.virtualMap`, set where package runtimes are made (`model_runtime.ts:183-189`) and merged with the served-copy map in `buildVirtualMap` (`serve/bindings.ts:67`); SQL generation reads it at every query. Model info reads the same map, for schema only, since Malloy's `modelDefToModelInfo` takes none ([Malloy ask 9](inputs.md#appendix-d-publisher-work-and-malloy-asks)); that read goes once Malloy takes the runtime's map. Reader refusal (the binding check and the refusal provider: inputs' I6 and I7, [Appendix D](inputs.md#appendix-d-publisher-work-and-malloy-asks)) lands first, and M1 builds on it; I8, the expiry clock, brings `freshness.max=`; an ingest's rows are type-checked before commit (Appendix C) | decided |
+| D19 | What M1 builds of inputs | The package-provider step ([the resolution order](inputs.md#the-resolution-order)), the binding record for an ingest's handle ([the binding record](inputs.md#the-binding-record)), rename pinning (D10), and the record's virtual map on the package's `Runtime`/`MalloyConfig.virtualMap`, set where package runtimes are made (`model_runtime.ts:183-189`) and merged with the served-copy map in `buildVirtualMap` (`serve/bindings.ts:67`); SQL generation reads it at every query. Model info reads the same map, for schema only, since Malloy's `modelDefToModelInfo` takes none ([Malloy ask 9](inputs.md#appendix-d-publisher-work-and-malloy-asks)); that read goes once Malloy takes the runtime's map. Reader refusal (the binding check and the refusal provider: inputs' I6 and I7, [Appendix D](inputs.md#appendix-d-publisher-work-and-malloy-asks)) lands first, and M1 builds on it; I8, stored tables under the contract with their bound, brings `freshness.max=`; an ingest's rows are type-checked before commit (Appendix C) | decided |
 
 ## Appendix B. The skill today, and N0 and N1
 
@@ -391,7 +391,7 @@ it warns. The declaration rows ship with the first ingest release, as experiment
 |---|---|
 | Root | `<connection>.virtual('<sync>.<stream>')::<T>`; another root, a root with no `::<T>`, a handle that is not exactly `<sync>.<stream>`, or a stream name outside `^[a-z_][a-z0-9_]{0,62}$` (the child's identifier rule) fails the load, `ingest-not-virtual`. A sync's name is checked when the sync is written (`^[a-z][a-z0-9_]{0,62}$`, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`, reserved because the import reads the skill's schema of the same name). The connection must be a managed database, where generations live; another fails the load, `ingest-invalid`, as an extract's `into=` does ([extract findings](extracts.md#the-contract)) |
 | Notebook | `#(ingest)` in a `.malloynb` cell, where it is never read, fails the load, `ingest-in-notebook` |
-| Keys | `freshness.window=` only, resolved as an extract's ([the build plan](extracts.md#the-build-plan)). A window that is not a duration fails the load, `ingest-invalid`. Every other key fails it, `ingest-unknown-key`: `into`, `refresh`, `watermark`, `merge_key`, `lookback`, `mode`, `key`, `cursor`, `lag` and `floor` among them, and `freshness.max=` until inputs' I8 (the expiry clock) is on main; from then `freshness.max=` is accepted, read from the tag only. Trigger keys wait on [freshness](freshness.md#4-proposed-refresh-keys) |
+| Keys | `freshness.window=` only, resolved as an extract's ([the build plan](extracts.md#the-build-plan)). A window that is not a duration fails the load, `ingest-invalid`. Every other key fails it, `ingest-unknown-key`: `into`, `refresh`, `watermark`, `merge_key`, `lookback`, `mode`, `key`, `cursor`, `lag` and `floor` among them, and `freshness.max=` until inputs' I8 (stored tables under the contract) is on main; from then `freshness.max=` is accepted, read from the tag only. Trigger keys wait on [freshness](freshness.md#4-proposed-refresh-keys) |
 | The sync | a handle whose sync the root's connection lacks in the package's environment fails the load, `ingest-sync-unknown`: the load reads the environment's syncs, whose plan applies before packages load, so a cached compile (v1's effective tree) keys on them; one naming a stream the source lacks fails at run time, `ingest-stream-unknown`. A package may use a sync when it may use the sync's connection |
 | One declaration per handle | a second source of one package declaring the same handle on the same connection fails the load, `ingest-handle-duplicate` |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
@@ -490,7 +490,8 @@ A repair interval fetches a late row below the lag, and splits a range too large
 
 **The transports.** `sync.command`, unset by default, starts the child as a process, recommended `uv run
 skills/dlt-sync/scripts/dlt_sync.py sync`; `sync.socket` reaches a child container over a Unix socket, as in a build
-runner. Setting both, either on Windows, or `sync.socket` off Linux refuses startup; a work directory Publisher cannot
+runner. `sync.sourcesDir`, an environment variable or flag only, is the operator's directory of sources (§8). Setting
+both transports, either on Windows, or `sync.socket` off Linux refuses startup; a work directory Publisher cannot
 use makes every run `ingest-child-unavailable`. One child runs at a time per Publisher process, across both transports.
 One protocol, versioned by `protocol`: `RunInput` is one JSON line in, `RunEvent`s are NDJSON out, and EOF or a close
 means exit, which is also how a cancel reaches the child.
@@ -498,7 +499,7 @@ means exit, which is also how a cancel reaches the child.
 | `RunInput` field | Meaning |
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the contract's version |
-| `sources.dir`, `source`, `settings`, `secrets` | the host's per-run copy of the source's directory in `sync.sourcesDir` (no `.dlt/secrets.toml`, no symlinks), which `source` must resolve inside; `<name>.py:<fn>`, or `builtin:<name>` resolved inside the `-dlt` image (§8); its parameters; its secrets by name, never logged |
+| `sources.dir`, `source`, `settings`, `secrets` | the host's per-run copy of `sync.sourcesDir`, the whole directory (no `.dlt/secrets.toml`, no symlinks, at most 50 MiB), which `source` must resolve inside; `<name>.py:<fn>`, or `builtin:<name>` resolved inside the `-dlt` image (§8); its parameters; its secrets by name, never logged |
 | `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full` and the checked prefix commits). It counts the staged objects, the child's scratch and temp files under the staging directory, and a URL download as it is written; dlt's extract and normalize of one range can peak past it by one range's normalized files, so the disk needs that much more. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child, capped at 50 MiB, `ingest-sources-too-large`), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
 | `streams[].name`, `.type` | the stream; the type's top-level fields `{name, type}` in Malloy's names, which the child hints and stages |
 | `streams[].cursor`, `.key` | from the base snapshot's tag; null on a full generation from the source |
@@ -642,8 +643,8 @@ The arithmetic: (1000 + 2050 + 1200) / 100 = 42.50. By `created_at`'s day in UTC
 
 **M1's test,** `packages/server/src/service/ingest/ingest_build.spec.ts`, builds the ingest from a fake child that
 stages the fixture as ranges, then the chained extract, and asserts through Publisher's runtime that `revenue` is 42.5
-and `daily_revenue` has the two rows. It also asserts: `EXTRACT_AWAITING_BUILD` before the first build, and
-`SOURCE_REFUSED` with `load-table-expired` past a `freshness.max`, once I8 lands; `ingest-type-mismatch` with
+and `daily_revenue` has the two rows. It also asserts: `EXTRACT_AWAITING_BUILD` before the first build, and,
+once I8 lands, a variant tagged `freshness.max="2h"` answering `SOURCE_REFUSED` with `load-table-expired` past it; `ingest-type-mismatch` with
 `created_at :: timestamp`; `SOURCE_REFUSED` on `revenue_total`, with no statement run, once `amount_cents` is dropped
 out of band, while `daily_revenue` answers from its copy; a build whose copy lacks `id` failing before it reads; a
 repeated key keeping the greater cursor; a staged row older than the head's row for its key dropped; a keyless

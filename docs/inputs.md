@@ -233,8 +233,8 @@ today. Until it can, a package reads its own extracts as it does now, through th
 Each provider keeps its own ownership rule. This page adds none.
 
 - **Ingest:** none across packages, because the address is per package, as an extract's is. A
-  second package's ingest of the same stream is allowed: each package pulls, and the load warns
-  `ingest-pulled-twice` ([ingest](ingest.md#appendix-c-declaration-and-binding-rules)). Within a
+  second package's ingest of the same stream is allowed: each package pulls, and package status warns
+  `ingest-pulled-twice`, live ([ingest](ingest.md#appendix-c-declaration-and-binding-rules)). Within a
   package, one declaration per handle.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.

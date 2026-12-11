@@ -89,7 +89,7 @@ Decision 4:
   origins, and nothing a serving replica needs.
 - **Network isolation.** A runner reaches only its origins, its destinations and the host.
 - **An image variant.** A runner image without the serving surface (no Console, no MCP).
-- **The dlt child process.** An ingest runs dlt, which executes Python the package supplies. Whether
+- **The dlt child process.** An ingest runs dlt, which executes Python the operator installed, or a built-in source. Whether
   that child process runs in a runner, under which of the controls above, is the security question
   this page answers once Decision 4 is decided.
 

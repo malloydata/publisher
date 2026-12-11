@@ -613,8 +613,8 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 [stored column types](materialization.md#stored-column-types-follow-the-model-not-the-warehouse).
 
 A sync stream is planned, not built: `#(ingest)` is a reserved route today. Its connector (a dlt
-source the operator installed or a built-in one, its settings and a write-only secret) lives on a sync, a resource under the landing
-connection. The tag sits on the `virtual()` source it provides, not on a type: several pipelines may
+source the operator installed or a built-in one, its settings and a write-only secret) lives on a
+sync, a resource under the landing connection. The tag sits on the `virtual()` source it provides, not on a type: several pipelines may
 ingest the same shape, and the tag is what injects this pipeline's data into this source. It takes
 no `into=`, because the handle names the stream: `shop.orders` is sync `shop`, stream `orders`,
 landed as generations at the package's own address in the catalog `lake` reads. It does not select
