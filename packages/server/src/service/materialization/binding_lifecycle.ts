@@ -1839,20 +1839,46 @@ export class BindingLifecycle implements BoundTables {
     */
    readonly declaringModelLookup = (sourceID: string): unknown => {
       const declaredIn = parseSourceID(sourceID)?.url;
-      let held: unknown;
-      for (const [modelPath, model] of this.owner.models()) {
-         const modelDef = model.getModelDef();
-         if (!SourceMap.of(modelDef).node(sourceID)) continue;
-         const file = overlayKeyOfPath(
-            path.join(this.owner.packagePath(), modelPath),
-         );
-         if (declaredIn !== undefined && sameFileURL(file, declaredIn)) {
-            return modelDef;
+      if (declaredIn !== undefined) {
+         const declaring = this.modelDefsByFile().get(fileKeyOf(declaredIn));
+         if (declaring && SourceMap.of(declaring).node(sourceID)) {
+            return declaring;
          }
-         held ??= modelDef;
       }
-      return held;
+      for (const model of this.owner.models().values()) {
+         const modelDef = model.getModelDef();
+         if (SourceMap.of(modelDef).node(sourceID)) return modelDef;
+      }
+      return undefined;
    };
+
+   /** Each package model's compiled definition, by its file's URL. */
+   private byFile:
+      | { models: Map<string, Model>; defs: Map<string, unknown> }
+      | undefined;
+
+   /**
+    * The package's models by file, built once per model set: a reload
+    * replaces the set, and the index with it.
+    */
+   private modelDefsByFile(): Map<string, unknown> {
+      const models = this.owner.models();
+      if (this.byFile?.models !== models) {
+         const defs = new Map<string, unknown>();
+         for (const [modelPath, model] of models) {
+            defs.set(
+               fileKeyOf(
+                  overlayKeyOfPath(
+                     path.join(this.owner.packagePath(), modelPath),
+                  ),
+               ),
+               model.getModelDef(),
+            );
+         }
+         this.byFile = { models, defs };
+      }
+      return this.byFile.defs;
+   }
 
    /**
     * The served copy's bindings for the database `#(materialize)` and v1
@@ -2159,11 +2185,11 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       host: HOST_COLLATIONS,
    });
 
-/** Whether two file URLs name one file, however each is spelled. */
-function sameFileURL(a: string, b: string): boolean {
+/** A file URL in one spelling, so two spellings of one file key alike. */
+function fileKeyOf(url: string): string {
    try {
-      return overlayKey(a) === overlayKey(b);
+      return overlayKey(url);
    } catch {
-      return a === b;
+      return url;
    }
 }

@@ -28,6 +28,7 @@ import type {
    ObservedColumns,
 } from "./domain/types";
 import { PlanLifecycle } from "./plan_lifecycle";
+import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
 import type { SimulatedBuild } from "./simulated_build";
 
 const ADDRESS = "build-orders";
@@ -246,5 +247,77 @@ describe("a released lifecycle", () => {
       // Its read landed after the release: nothing committed, nothing more read.
       expect(b.hasUnreadDatabaseTables()).toBe(true);
       expect(reads).toEqual(["retry"]);
+   });
+});
+
+describe("declaringModelLookup", () => {
+   const def = (ids: Record<string, string>) => ({
+      contents: Object.fromEntries(
+         Object.entries(ids).map(([name, sourceID]) => [
+            name,
+            { type: "table", name, sourceID, fields: [] },
+         ]),
+      ),
+   });
+   const ORDERS = testSourceID("orders", "pkg", "a.malloy");
+   const ELSEWHERE = testSourceID("trips", "pkg", "gone.malloy");
+
+   async function over(models: () => Map<string, unknown>) {
+      const plan = new PlanLifecycle(
+         {
+            packageName: () => "pkg",
+            versionId: () => undefined,
+            metadata: () => ({}) as never,
+            buildPlanPackage: {} as never,
+         },
+         () => {},
+      );
+      await plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
+      return new BindingLifecycle({
+         owner: {
+            packageName: () => "pkg",
+            versionId: () => undefined,
+            models: models as never,
+            packagePath: () => testFilePath("pkg"),
+            malloyConfig: () => ({}) as never,
+         },
+         plan,
+         mode: () => "local",
+         columns: recordingSource(() => READ).source,
+      });
+   }
+
+   it("answers the declaring file's model, reading each model once per model set", async () => {
+      // m.malloy imports orders and is listed first; a.malloy declares it.
+      const importer = def({ orders: ORDERS, trips: ELSEWHERE });
+      const declaring = def({ orders: ORDERS });
+      let reads = 0;
+      const model = (d: unknown) => ({
+         getModelDef: () => {
+            reads += 1;
+            return d;
+         },
+      });
+      let models = new Map<string, unknown>([
+         ["m.malloy", model(importer)],
+         ["a.malloy", model(declaring)],
+      ]);
+      const binding = await over(() => models);
+      expect(binding.declaringModelLookup(ORDERS)).toBe(declaring);
+      const afterFirst = reads;
+      for (let i = 0; i < 10; i++) {
+         expect(binding.declaringModelLookup(ORDERS)).toBe(declaring);
+      }
+      expect(reads).toBe(afterFirst);
+      // A declaring file no model is: the first model that holds it.
+      expect(binding.declaringModelLookup(ELSEWHERE)).toBe(importer);
+      expect(
+         binding.declaringModelLookup(testSourceID("nope", "pkg", "a.malloy")),
+      ).toBe(undefined);
+      // A reload replaces the set, and the index with it.
+      const reloaded = def({ orders: ORDERS });
+      models = new Map([["a.malloy", model(reloaded)]]);
+      expect(binding.declaringModelLookup(ORDERS)).toBe(reloaded);
+      binding.dispose();
    });
 });
