@@ -1011,6 +1011,19 @@ describe("SSH proxy validation", () => {
       },
    );
 
+   it.each([-1, 1.5, 2147483648])(
+      "rejects buildStatementTimeoutMs %p, past what Postgres accepts too",
+      (value) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               { ...directPg({}), buildStatementTimeoutMs: value },
+            ]),
+         ).toThrow(
+            `Connection 'pg-direct' has buildStatementTimeoutMs ${JSON.stringify(value)}: expected a whole number of milliseconds from 0 (none) to 2147483647.`,
+         );
+      },
+   );
+
    it.each([1, 30000, 2147483647])(
       "accepts statementTimeoutMilliseconds %p",
       (value) => {

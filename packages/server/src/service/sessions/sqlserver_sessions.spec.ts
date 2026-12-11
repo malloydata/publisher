@@ -250,6 +250,10 @@ describe("a SQL Server lane's settings", () => {
       expect(laneRequestTimeoutMs("build", 600_000)).toBe(600_000);
       // A query's own timeout, from its request, replaces the lane's.
       expect(laneRequestTimeoutMs("query", 600_000, 5_000)).toBe(5_000);
+      // Never past the longest timer the runtime keeps.
+      expect(laneRequestTimeoutMs("query", 0, 3_000_000_000)).toBe(
+         2_147_483_647,
+      );
       expect(laneRequestTimeoutMs("metadata", 600_000, 5_000)).toBe(metadata);
    });
 });

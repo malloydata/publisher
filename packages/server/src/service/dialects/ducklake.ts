@@ -431,10 +431,17 @@ async function preflightDuckLakeCatalogFormat(
       await connection.runSQL(
          `ATTACH '${escapeSQL(catalog.path)}' AS ${tempDbRef} (TYPE postgres, READ_ONLY${catalog.secret ? `, SECRET ${catalog.secret}` : ""});`,
       );
+      // As on the real attach: a cap that cannot be set leaves DuckDB's own
+      // pool, and the preflight still reads the catalog.
       await capPostgresAttachPool(
          connection,
          tempDb,
          DUCKLAKE_CATALOG_SESSIONS,
+      ).catch((capError: unknown) =>
+         logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
+            dbName: tempDb,
+            error: errMessage(capError),
+         }),
       );
       if (metadataSchema !== undefined) {
          const found = await runSQLBounded(

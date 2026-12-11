@@ -13,13 +13,22 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { isCodeSearch, withCodeView, withoutCodeView } from "./codeView";
 import { isEditSearch } from "./documentRoutes";
 import { usePackageRoute } from "./usePackageRoute";
+import { useReportFile } from "./useReportFile";
+
+const TOGGLE_SX = {
+   "& .MuiToggleButton-root": { textTransform: "none", py: 0.25 },
+} as const;
 
 /**
  * The header's way to a file's Malloy. On a `.malloy` file's page, a Model /
  * Code switch between its Model view and its read-only Code view, whichever
  * model page the server shows. On a report's page, "View code", which opens
- * the report's file in the Code view. Absent everywhere else, and in the
- * report builder, whose own bar takes this slot.
+ * the report's file in the Code view. A report's file gets Report / Code
+ * instead, so Report is the way back to the report: its Model view is the
+ * file's sources and fields, not the report. Whether a file is a report is
+ * `useReportFile`'s answer, which the breadcrumb shares, so the file's
+ * switch waits for it. Absent everywhere else, and in the report
+ * builder, whose own bar takes this slot.
  */
 export function CodeViewToggle() {
    const { pathname, search } = useLocation();
@@ -42,10 +51,34 @@ export function CodeViewToggle() {
       route.versionId,
       reportShaped,
    );
+   const reportFile = useReportFile();
    const page = pathname.replace(/\/$/, "");
 
    if (fileRoute) {
+      if (!reportFile.settled) return null;
       const code = isCodeSearch(search);
+      const report = reportFile.report;
+      if (report) {
+         return (
+            <ToggleButtonGroup
+               // On the file's Model view, reached by its address, neither
+               // is current: both lead off it.
+               value={code ? "code" : null}
+               exclusive
+               size="small"
+               aria-label="Show the report as"
+               onChange={(_, next) => {
+                  if (next === "report") navigate(report.href);
+                  if (next === "code" && !code)
+                     navigate(`${page}${withCodeView(search)}`);
+               }}
+               sx={TOGGLE_SX}
+            >
+               <ToggleButton value="report">Report</ToggleButton>
+               <ToggleButton value="code">Code</ToggleButton>
+            </ToggleButtonGroup>
+         );
+      }
       return (
          <ToggleButtonGroup
             value={code ? "code" : "model"}
@@ -59,9 +92,7 @@ export function CodeViewToggle() {
                if (next === "model" && code)
                   navigate(`${page}${withoutCodeView(search)}`);
             }}
-            sx={{
-               "& .MuiToggleButton-root": { textTransform: "none", py: 0.25 },
-            }}
+            sx={TOGGLE_SX}
          >
             <ToggleButton value="model">Model</ToggleButton>
             <ToggleButton value="code">Code</ToggleButton>

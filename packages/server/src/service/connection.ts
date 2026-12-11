@@ -2723,7 +2723,7 @@ export function buildEnvironmentMalloyConfig(
    const defaultPostgresName =
       defaultConnectionName !== undefined &&
       assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
-         "postgres"
+         POSTGRES.type
          ? defaultConnectionName
          : undefined;
    // And a SQL Server default, which would otherwise get the registry's

@@ -5,7 +5,10 @@ import {
    DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
    DEFAULT_SESSIONS_PER_DATABASE,
 } from "../../constants";
-import { statementTimeoutFor } from "../../service/sessions/timeouts";
+import {
+   MAX_STATEMENT_TIMEOUT_MS,
+   statementTimeoutFor,
+} from "../../service/sessions/timeouts";
 import { setting } from "../setting";
 import { boolean, integer, number } from "../types";
 
@@ -21,7 +24,7 @@ export const sessions = [
       type: integer({ min: 1 }),
       default: DEFAULT_SESSIONS_PER_DATABASE,
       description: "Most sessions this server opens on one database.",
-      notes: "The most sessions this server holds open on one Postgres or SQL Server database (host, port and database name; for SQL Server, the instance name in place of the port when one is set; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each) and a build's or an extract's DuckDB attach (at most 2 each). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each) and the admin API's catalog lock; budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated, and SQL Server's driver pool of 4 per connection.",
+      notes: "The most sessions this server holds open on one Postgres or SQL Server database (host, port and database name; for SQL Server, the instance name in place of the port when one is set, and the database name folded to lower case; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each) and a build's or an extract's DuckDB attach (one session each). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each) and the admin API's catalog lock; budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated, and SQL Server's driver pool of 4 per connection.",
       aliases: {
          env: ["PUBLISHER_POSTGRES_POOL_MAX"],
          flags: ["--postgres-pool-max"],
@@ -42,7 +45,7 @@ export const sessions = [
       default: 10_000,
       description:
          "How long a caller waits for a database session before a 503, in ms.",
-      notes: "How long a statement waits in the queue for a session of its database before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A package load's schema read that waits it out stops the load with `503 DATABASE_BUSY`.",
+      notes: "How long a statement waits in the queue for a session of its database before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A package load's schema read that waits it out stops the load with the same `503 CONNECTION_POOL_EXHAUSTED`.",
       defaultText: "`10000` (10 s)",
    }),
    setting({
@@ -99,7 +102,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.queryStatementTimeoutMs",
-      type: integer({ min: 0 }),
+      // Postgres refuses a longer statement_timeout.
+      type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: (resolving) =>
          statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
@@ -109,7 +113,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.buildStatementTimeoutMs",
-      type: integer({ min: 0 }),
+      // Postgres refuses a longer statement_timeout.
+      type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: 3_600_000,
       description:
          "statement_timeout of a database session lent to a build, in ms; 0 sets none.",
@@ -118,7 +123,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.metadataStatementTimeoutMs",
-      type: integer({ min: 0 }),
+      // Postgres refuses a longer statement_timeout.
+      type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
          "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",

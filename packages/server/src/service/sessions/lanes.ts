@@ -99,15 +99,14 @@ export function laneAdmits(
  * What one DuckDB attach to Postgres reserves of its database: a long-lived
  * attach (a connection's own, a DuckLake catalog's) 1 session from the
  * `query` lane, whose statements it serves; a build's or an extract's
- * attach up to 2 from the `build` lane, never more than its ceiling, so one
- * is always admitted while that lane is idle.
+ * attach 1 from the `build` lane, so one is always admitted while that lane
+ * is idle, and as many builds run at once on a database as its ceiling.
  */
-export function attachReservation(
-   kind: "long-lived" | "build",
-   cap: number,
-): { lane: Lane; k: number } {
-   if (kind === "long-lived") return { lane: "query", k: 1 };
-   return { lane: "build", k: Math.min(2, laneLimits(cap).ceiling.build) };
+export function attachReservation(kind: "long-lived" | "build"): {
+   lane: Lane;
+   k: number;
+} {
+   return { lane: kind === "long-lived" ? "query" : "build", k: 1 };
 }
 
 /**

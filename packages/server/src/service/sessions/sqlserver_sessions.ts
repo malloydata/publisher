@@ -72,6 +72,7 @@ import {
    METADATA_LOCK_TIMEOUT_MS,
 } from "./postgres_sessions";
 import type { Lane } from "./scope";
+import { MAX_STATEMENT_TIMEOUT_MS } from "./timeouts";
 
 /** The tedious connection a session is: the members this module uses. */
 export interface TdsConnection {
@@ -254,7 +255,12 @@ export function laneRequestTimeoutMs(
       lane === "query" && requestStatementTimeoutMs !== undefined
          ? requestStatementTimeoutMs
          : laneStatementTimeoutMs(lane);
-   return lowerTimeout(laneTimeout, ownRequestTimeoutMs);
+   // A timer past the runtime's longest fires at once: never more than it,
+   // the same bound Postgres's statement_timeout takes.
+   return Math.min(
+      lowerTimeout(laneTimeout, ownRequestTimeoutMs),
+      MAX_STATEMENT_TIMEOUT_MS,
+   );
 }
 
 /**
