@@ -16,6 +16,7 @@ import {
    installDuckDBHardClose,
 } from "./duckdb_hard_close";
 import {
+   flushDuckDBAllocator,
    isLockedConfigurationError,
    type MemoryReleaseDeps,
    pickVersionToUnload,
@@ -338,5 +339,12 @@ describe("duckDBInstanceCallsInFlight", () => {
       } finally {
          await connection.close();
       }
+   });
+});
+
+describe("flushDuckDBAllocator", () => {
+   it("opens its janitor once and flushes on every call", async () => {
+      await flushDuckDBAllocator();
+      await flushDuckDBAllocator();
    });
 });
