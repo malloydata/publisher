@@ -303,6 +303,17 @@ class BeforeAndAfter(unittest.TestCase):
         self.assertEqual(out.splitlines(), ["q-1,Before any change", "q-2,With Quality change 1",
                                             "q-3,With Quality change 1", "q-4,With Latency change 1"])
 
+    def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
+        """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""
+        rows = [("old", "", "all", None), ("old-focus", "", "focus", None), ("not-full", "false", "all", None),
+                ("full", "true", "all", None), ("rerun", "", "all", 1)]
+        write(self.d, "measurement", [{"run_id": r, "workflow_run_id": "w", "kind": "quality", "role": "baseline",
+                                       "full": f, "selection": sel, "rerun": rr, "status": "complete",
+                                       "started_at": "2026-12-10T01:00:00+00:00"} for r, f, sel, rr in rows])
+        write(self.d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "outcome": "pass"} for r, *_ in rows])
+        self.assertEqual(run_sql(self.d, "quality_tries", "select run_id from {x} order by run_id").splitlines(),
+                         ["full", "old"])
+
     def test_the_latency_pages_latest_replay_is_never_a_rejected_one(self):
         """The Latency page opened on the target's newest replay, whatever it measured: a rejected change's
         replay at the end of a run made it the workload's "now" (audit N-7, N-10)."""

@@ -630,6 +630,15 @@ VERSION_WORDS = """(case when m.published = false
                 then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
            else coalesce('version ' || nullif(m.base_version, ''), 'the model') end)"""
 
+# A measurement as stored, with `full` defined once (C2 of the loop plan):
+# the column record.full_measurement wrote, and for a row written before it
+# existed the same test: no rerun, every question (an empty selection is
+# `all`; `focus` is not), and run to the end (`complete`). Every reader that
+# wants "the model's number" reads `full`, never its own copy of the test.
+MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
+        and coalesce(nullif(m.selection, ''), 'all') = 'all' and {complete}) as "full")
+    from ({measurement_stored}) m"""
+
 # A measurement with its numbers. A try that measured the set in parts also
 # carries the whole try: `try_passed` of `try_questions`, over its parts.
 # What it took is in time, turns and tokens (the answerer's: everything it
@@ -921,10 +930,8 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
             string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
             min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
-            bool_and({in_use_m} and m.rerun is null and m.selection = 'all' and {complete})
-              as in_use,
-            bool_and(m.role = 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
-              as full_candidate,
+            bool_and({in_use_m} and m."full") as in_use,
+            bool_and(m.role = 'candidate' and m."full") as full_candidate,
             count(*) as answers,
             count(*) filter (where a.outcome = 'pass') as passed,
             count(*) filter (where a.{scored}) as scored,
@@ -989,8 +996,7 @@ KEPT_CHANGES = """with k as (
       where event in ({kept}) group by candidate_id),
     m as (select candidate_id, min(started_at) as measured_at, min(run_id) filter (where started_at = mt) as first_run_id
           from (select *, min(started_at) over (partition by candidate_id) as mt from ({measurement_totals})
-                where nullif(candidate_id, '') is not null and rerun is null and coalesce(selection, 'all') = 'all'
-                  and role in ('candidate', 'confirm') and {complete})
+                where nullif(candidate_id, '') is not null and "full" and role in ('candidate', 'confirm'))
           group by candidate_id)
     select c.candidate_id, c.target, c.workflow_run_id, c.kind, nullif(c.title, '') as title,
       s.title as candidate_name, s.status, s.status_label, k.kept_at,
@@ -1070,7 +1076,7 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
       count(*) filter (where a.split = 'holdout' and a.outcome = 'pass') as holdout_right
     from ({measurement_labelled}) m
     join ({answer}) a on a.run_id = m.run_id
-    where m.kind = 'quality' and m.rerun is null and coalesce(m.selection, 'all') = 'all' and {complete}
+    where m.kind = 'quality' and m."full"
     group by 1, 2"""
 
 # One row per full quality measurement (a check: its tries together), with
@@ -3221,6 +3227,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     # to read: from candidate_target.
     body["check_stored"], body["candidate_stored"] = body["check"], body["candidate"]
     body["answer_stored"] = body["answer"]
+    body["measurement_stored"] = body["measurement"]
     needs: dict[str, list[str]] = {}
 
     def part(name: str, template: str, reads: str, **words: str) -> None:
@@ -3231,6 +3238,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
     part("check", CHECK_WITH_RUNS, "check_stored check_run")
+    part("measurement", MEASUREMENT_READ, "measurement_stored", complete=complete("m.status"))
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
     part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow")
     part("steps", STEPS, "step")
@@ -3270,15 +3278,15 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          cause_label=label("f.cause", FLIP_LABEL))
     part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval candidate_status",
          not_scored=NOT_SCORED, not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT),
-         complete=complete("m.status"), in_use_m=in_use("m"))
+         in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
     part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL))
     part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
     kept_words = ", ".join(f"'{k}'" for k in KEPT)
     part("kept_changes", KEPT_CHANGES, "candidate_event measurement_totals candidate candidate_status",
-         kept=kept_words, complete=complete("status"))
-    part("quality_tries", QUALITY_TRIES, "measurement_labelled answer", complete=complete("m.status"))
+         kept=kept_words)
+    part("quality_tries", QUALITY_TRIES, "measurement_labelled answer")
     part("kept_models", KEPT_MODELS, "kept_changes measurement")
     part("quality_history", QUALITY_HISTORY, "quality_tries check candidate_status kept_changes kept_models",
          in_use_c=in_use("c"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
