@@ -30,6 +30,7 @@ import {
    type BuildPlanParts,
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
+import type { BoundTableContract } from "../domain/plan_input";
 import { installSettings } from "../../../test_helpers/settings_env";
 
 const dirs: string[] = [];
@@ -54,6 +55,7 @@ async function planPackage(
    files: Record<string, string>,
    models: string[],
    mode: Mode,
+   boundTableContract?: BoundTableContract,
 ): Promise<BuildPlanParts> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dot-directory-plan-"));
    dirs.push(dir);
@@ -88,6 +90,7 @@ async function planPackage(
             malloyModel: await materializer.getModel(),
             runtime,
             crossFileCompanions,
+            ...(boundTableContract ? { boundTableContract } : {}),
             getRuntime: async (overlay) => ({
                runtime: new Runtime({
                   urlReader: reader(overlay),
@@ -252,6 +255,40 @@ source: x is a extend { where: b > 0 }
             planned: ["a", "x"],
             edges: ["x<-a"],
          });
+      });
+   }
+});
+
+describe("an extension over a pair-table parent under a dot-directory", () => {
+   const PAIR = `##! experimental { persistence }
+source: items is duckdb.sql("SELECT 100 AS item_id, 1 AS order_id") extend {
+  primary_key: item_id
+}
+#(materialize) name="dd_orders" inline=["items"]
+source: orders is duckdb.sql("SELECT 1 AS id, 5 AS amount") extend {
+  primary_key: id
+  join_many: items on items.order_id = id
+}
+#(materialize) name="dd_ext"
+source: ext is orders extend { dimension: big is amount > 6 }
+`;
+   for (const mode of MODES) {
+      it(`is planned against the package's bound contract for that parent (${mode})`, async () => {
+         // The parent's bound contract records no leaf key check, so the
+         // extension waits for the parent's rebuild.
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": PAIR,
+               "m.malloy": importing(".shared", "ext"),
+            },
+            ["m.malloy"],
+            mode,
+            () => ({}) as never,
+         );
+         const ext = Object.values(parts.tables).find(
+            (t) => t.source.name === "ext",
+         ) as { unusableUnlessParentRebuilt?: true } | undefined;
+         expect(ext?.unusableUnlessParentRebuilt).toBe(true);
       });
    }
 });
