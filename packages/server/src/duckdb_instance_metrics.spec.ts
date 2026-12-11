@@ -104,21 +104,30 @@ describe("DuckDB instance metrics", () => {
       ).toBe(6);
    });
 
-   it("reports DuckDB memory by owner, and package sandboxes by whether they served a query, from one read per scrape", async () => {
+   it("reports DuckDB memory by owner, unread instances, and package sandboxes by last query, from one read per scrape", async () => {
       let reads = 0;
       observeDuckDBMemory(async () => {
          reads++;
          return {
+            // No reading for any destination instance: absent, not 0.
             bytesByOwner: new Map([
                ["environment", 1_000],
-               ["destination", 0],
                ["package", 7_000],
                ["session", 0],
                ["unscoped", 0],
             ]),
+            unreadByOwner: new Map([
+               ["environment", 0],
+               ["destination", 2],
+               ["package", 1],
+               ["session", 0],
+               ["unscoped", 0],
+            ]),
             packageSandboxes: new Map([
-               ["true", { count: 2, bytes: 6_000 }],
-               ["false", { count: 3, bytes: 1_000 }],
+               ["never", { count: 3, bytes: 1_000 }],
+               ["under_1h", { count: 2, bytes: 6_000 }],
+               // Sandboxes with no reading at all: their bytes are absent.
+               ["over_1h", { count: 1 }],
             ]),
          };
       });
@@ -137,7 +146,6 @@ describe("DuckDB instance metrics", () => {
          ),
       ).toEqual({
          environment: 1_000,
-         destination: 0,
          package: 7_000,
          session: 0,
          unscoped: 0,
@@ -146,19 +154,33 @@ describe("DuckDB instance metrics", () => {
       expect(
          byLabel(
             await harness.collectGaugePoints(
+               "publisher_duckdb_memory_unread_instances",
+            ),
+            "owner",
+         ),
+      ).toEqual({
+         environment: 0,
+         destination: 2,
+         package: 1,
+         session: 0,
+         unscoped: 0,
+      });
+      expect(
+         byLabel(
+            await harness.collectGaugePoints(
                "publisher_duckdb_package_sandboxes",
             ),
-            "queried",
+            "last_query",
          ),
-      ).toEqual({ true: 2, false: 3 });
+      ).toEqual({ never: 3, under_1h: 2, over_1h: 1 });
       expect(
          byLabel(
             await harness.collectGaugePoints(
                "publisher_duckdb_package_sandbox_memory_bytes",
             ),
-            "queried",
+            "last_query",
          ),
-      ).toEqual({ true: 6_000, false: 1_000 });
+      ).toEqual({ never: 1_000, under_1h: 6_000 });
    });
 
    it("reports no DuckDB memory when the read has nothing, or fails, and the scrape still succeeds", async () => {

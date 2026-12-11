@@ -9,6 +9,8 @@ import * as os from "os";
 import * as path from "path";
 import { ConnectionController } from "../controller/connection.controller";
 import { PackageLoadPool } from "../package_load/package_load_pool";
+import { QuerySlots } from "../query_concurrency";
+import { indexValueFetcherFor } from "../retrieval/index/values_index";
 import type { ConnectionMetadataRequest } from "../package_load/protocol";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -25,8 +27,9 @@ import { duckDBInstanceUse } from "./duckdb_hard_close";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import {
+   inPackageSandboxUpkeep,
    PACKAGE_SANDBOX_OPEN_TRIGGERS,
-   packageInstanceHasQueried,
+   packageInstanceLastQueryAt,
    packageSandboxOpenTrigger,
    withPackageSandboxUse,
 } from "./package_sandbox_use";
@@ -359,10 +362,10 @@ describe("package sandbox opens", () => {
             (sandbox as unknown as { shareKey: string }).shareKey
          ];
       const queried = () =>
-         packageInstanceHasQueried(
+         packageInstanceLastQueryAt(
             instance,
             duckDBInstanceUse(instance)?.wrappers ?? [],
-         );
+         ) !== undefined;
       expect(queried()).toBe(false);
 
       // An edit at file scope adds a source the schema cache has not seen: its
@@ -383,6 +386,32 @@ describe("package sandbox opens", () => {
 
       await sandbox.runSQL("SELECT 42 AS answer");
       expect(queried()).toBe(true);
+   });
+
+   it("runs the value index's own reads as the package's upkeep, not as a query", async () => {
+      let upkeep: boolean | undefined;
+      const fetchValues = indexValueFetcherFor({
+         querySlots: new QuerySlots(),
+         queryModelResolver: undefined,
+      });
+      await fetchValues({
+         environmentStore: {
+            getEnvironment: async () => {
+               // Where the read reaches the package: is it upkeep?
+               upkeep = inPackageSandboxUpkeep();
+               throw new Error("stop here");
+            },
+         },
+         environmentName: "env",
+         packageName: "pkg",
+         modelPath: "model.malloy",
+         source: "orders",
+         dimension: "status",
+         limit: 10,
+      } as unknown as Parameters<typeof fetchValues>[0]).catch(() => {});
+
+      expect(upkeep).toBe(true);
+      expect(inPackageSandboxUpkeep()).toBe(false);
    });
 
    it("reads the trigger from the enclosing scope, else from the name", () => {

@@ -22,7 +22,11 @@ import {
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import { Package } from "./package";
-import { withPackageSandboxUse } from "./package_sandbox_use";
+import {
+   PACKAGE_SANDBOX_IDLE_AFTER_MS,
+   packageSandboxLastQuery,
+   withPackageSandboxUse,
+} from "./package_sandbox_use";
 
 type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
 
@@ -172,7 +176,7 @@ describe("DuckDB instance memory", () => {
       expect(snapshot?.read).toBe(3);
    });
 
-   it("splits package sandboxes by whether they have served a query", async () => {
+   it("splits package sandboxes by when they last served a query", async () => {
       const probedOnly = await sandboxOf(packageConfig());
       const queriedConfig = packageConfig();
       const queried = await sandboxOf(queriedConfig);
@@ -189,14 +193,53 @@ describe("DuckDB instance memory", () => {
          10_000,
       );
 
-      expect(snapshot?.packageSandboxes.get("false")).toEqual({
+      expect(snapshot?.packageSandboxes.get("never")).toEqual({
          count: 1,
          bytes: await ownBytes(probedOnly),
       });
-      expect(snapshot?.packageSandboxes.get("true")).toEqual({
+      expect(snapshot?.packageSandboxes.get("under_1h")).toEqual({
          count: 1,
          bytes: await ownBytes(queried),
       });
+      // Every bucket is reported, an empty one at 0.
+      expect(snapshot?.packageSandboxes.get("over_1h")).toEqual({
+         count: 0,
+         bytes: 0,
+      });
+   });
+
+   it("buckets a last query by its age: never, under an hour, over an hour", () => {
+      const now = 10 * PACKAGE_SANDBOX_IDLE_AFTER_MS;
+      expect(packageSandboxLastQuery(undefined, now)).toBe("never");
+      expect(packageSandboxLastQuery(now - 1, now)).toBe("under_1h");
+      expect(
+         packageSandboxLastQuery(now - PACKAGE_SANDBOX_IDLE_AFTER_MS + 1, now),
+      ).toBe("under_1h");
+      expect(
+         packageSandboxLastQuery(now - PACKAGE_SANDBOX_IDLE_AFTER_MS, now),
+      ).toBe("over_1h");
+   });
+
+   it("reports an owner none of whose instances has a reading as unknown, not 0, and counts it unread", async () => {
+      const warehouse = environmentConnection();
+      await warehouse.runSQL("ATTACH ':memory:' AS side");
+      const sandbox = await sandboxOf(packageConfig());
+
+      const snapshot = await readDuckDBMemoryOf(
+         [listed(warehouse), listed(sandbox)],
+         10_000,
+      );
+
+      // The catalog instance is never read: its owner's memory is unknown.
+      expect(snapshot?.bytesByOwner.has("environment")).toBe(false);
+      expect(snapshot?.unreadByOwner.get("environment")).toBe(1);
+      // An owner with a reading, and one with no instance at all, are reported.
+      expect(snapshot?.bytesByOwner.get("package")).toBe(
+         await ownBytes(sandbox),
+      );
+      expect(snapshot?.unreadByOwner.get("package")).toBe(0);
+      expect(snapshot?.bytesByOwner.get("destination")).toBe(0);
+      expect(snapshot?.unreadByOwner.get("destination")).toBe(0);
    });
 
    it("keeps an instance queried after the sandbox that queried it is released, while another of the same package holds it", async () => {
@@ -227,8 +270,8 @@ describe("DuckDB instance memory", () => {
       await closeMalloyConfig(querying);
 
       const snapshot = await readDuckDBMemoryOf([entry], 10_000);
-      expect(snapshot?.packageSandboxes.get("true")?.count).toBe(1);
-      expect(snapshot?.packageSandboxes.get("false")?.count).toBe(0);
+      expect(snapshot?.packageSandboxes.get("under_1h")?.count).toBe(1);
+      expect(snapshot?.packageSandboxes.get("never")?.count).toBe(0);
    });
 
    it("runs no statement on a connect that finishes past the budget, and counts the instance at its last reading", async () => {
@@ -404,7 +447,9 @@ describe("DuckDB instance memory", () => {
       connects.restore();
       expect(connects.count).toBe(0);
       expect(snapshot?.leftOut).toBe(1);
-      expect(snapshot?.bytesByOwner.get("environment")).toBe(0);
+      // Never read: unknown, not 0.
+      expect(snapshot?.bytesByOwner.has("environment")).toBe(false);
+      expect(snapshot?.unreadByOwner.get("environment")).toBe(1);
    });
 
    it("never reads an instance busy with a query, and counts it at its last reading", async () => {
@@ -457,7 +502,8 @@ describe("DuckDB instance memory", () => {
       connects.restore();
       expect(connects.count).toBe(0);
       expect(closed?.leftOut).toBe(1);
-      expect(closed?.bytesByOwner.get("package")).toBe(0);
+      expect(closed?.bytesByOwner.has("package")).toBe(false);
+      expect(closed?.unreadByOwner.get("package")).toBe(1);
    });
 
    it("never touches an instance a fatal error invalidated", async () => {
@@ -472,7 +518,8 @@ describe("DuckDB instance memory", () => {
       expect(connects.count).toBe(0);
       expect(snapshot?.leftOut).toBe(1);
       expect(snapshot?.read).toBe(0);
-      expect(snapshot?.bytesByOwner.get("package")).toBe(0);
+      expect(snapshot?.bytesByOwner.has("package")).toBe(false);
+      expect(snapshot?.unreadByOwner.get("package")).toBe(1);
    });
 
    it("starts no read past its budget, and counts the rest at their last reading", async () => {

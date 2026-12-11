@@ -119,8 +119,12 @@ export function recordPackageSandboxOpen(trigger: string): void {
 
 /** What one memory read of the open DuckDB instances found (duckdb_instance_memory.ts). */
 export interface DuckDBMemoryReading {
+   /** By owner; an owner whose memory is unknown (no instance has any reading) is absent. */
    bytesByOwner: Map<string, number>;
-   packageSandboxes: Map<string, { count: number; bytes: number }>;
+   /** Instances not read now, by owner, every owner present. */
+   unreadByOwner: Map<string, number>;
+   /** By `last_query` bucket; `bytes` absent for a bucket with no reading at all. */
+   packageSandboxes: Map<string, { count: number; bytes?: number }>;
 }
 
 let readMemory: (() => Promise<DuckDBMemoryReading | undefined>) | null = null;
@@ -129,21 +133,28 @@ const memoryGauges = lazyInstrument(() => {
    const meter = publisherMeter();
    const bytes = meter.createObservableGauge("publisher_duckdb_memory_bytes", {
       description:
-         "Memory DuckDB's buffer manager holds in the server's open DuckDB instances (the sum of memory_usage_bytes over duckdb_memory(), each instance read on its own fresh connection), in bytes. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'), every owner reported. Read at most once per 10s, starting no instance after 2s: an instance busy with a query, or one the read did not reach in time, counts at its last reading (0 before its first, so a first scrape that runs out of time under-reports); a dead or closing instance, and one that attached a catalog (DuckLake, MotherDuck), counts 0. It is memory within each instance's memory_limit; DuckDB's fixed per-instance cost is outside it.",
+         "Memory DuckDB's buffer manager holds in the server's open DuckDB instances (the sum of memory_usage_bytes over duckdb_memory(), each instance read on its own fresh connection), in bytes. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'). An owner with no open instance reads 0; an owner none of whose instances has any reading is absent rather than 0, since its memory is unknown (an instance that attached a catalog, DuckLake or MotherDuck, is never read). Read at most once per 10s, starting no instance after 2s: an instance busy with a query, or one the read did not reach in time, counts at its last reading. publisher_duckdb_memory_unread_instances says how much of each owner's sum is stale or missing. It is memory within each instance's memory_limit; DuckDB's fixed per-instance cost is outside it.",
       unit: "By",
    });
+   const unread = meter.createObservableGauge(
+      "publisher_duckdb_memory_unread_instances",
+      {
+         description:
+            "Open DuckDB instances the last memory read did not read, by owner, every owner reported: counted in publisher_duckdb_memory_bytes at an earlier reading (busy with a query, past the read's budget, or a failed read) or not at all (a catalog, dead, closing). Non-zero says that owner's bytes are stale or partial.",
+      },
+   );
    const sandboxes = meter.createObservableGauge(
       "publisher_duckdb_package_sandboxes",
       {
          description:
-            "Open package DuckDB sandboxes. Label: queried ('true': served at least one query | 'false': only its own setup, the load's data-file probe and compiles).",
+            "Open package DuckDB sandboxes. Label: last_query, when a sandbox on the instance last served a query ('never': only its own upkeep, meaning setup, the load, the data-file probe, compiles and Publisher's value-index reads | 'under_1h' | 'over_1h'), every bucket reported.",
       },
    );
    const sandboxBytes = meter.createObservableGauge(
       "publisher_duckdb_package_sandbox_memory_bytes",
       {
          description:
-            "publisher_duckdb_memory_bytes{owner=\"package\"} split by whether each sandbox has served a query. Label: queried ('true'|'false').",
+            "publisher_duckdb_memory_bytes{owner=\"package\"} split by when each sandbox last served a query. Label: last_query ('never'|'under_1h'|'over_1h'); a bucket whose sandboxes have no reading at all is absent.",
          unit: "By",
       },
    );
@@ -160,12 +171,19 @@ const memoryGauges = lazyInstrument(() => {
          for (const [owner, value] of reading.bytesByOwner) {
             result.observe(bytes, value, { owner });
          }
-         for (const [queried, entry] of reading.packageSandboxes) {
-            result.observe(sandboxes, entry.count, { queried });
-            result.observe(sandboxBytes, entry.bytes, { queried });
+         for (const [owner, count] of reading.unreadByOwner) {
+            result.observe(unread, count, { owner });
+         }
+         for (const [lastQuery, entry] of reading.packageSandboxes) {
+            result.observe(sandboxes, entry.count, { last_query: lastQuery });
+            if (entry.bytes !== undefined) {
+               result.observe(sandboxBytes, entry.bytes, {
+                  last_query: lastQuery,
+               });
+            }
          }
       },
-      [bytes, sandboxes, sandboxBytes],
+      [bytes, unread, sandboxes, sandboxBytes],
    );
    return bytes;
 });

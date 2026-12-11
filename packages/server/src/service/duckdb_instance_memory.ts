@@ -14,7 +14,8 @@
  * call running or queued on any of its connections (a retired one still
  * draining included) is not read, and counts at its last reading. A dead
  * instance, one already closing, and one carrying a catalog (DuckLake,
- * MotherDuck) are never touched and count 0. Each instance is held open while
+ * MotherDuck) are never touched and have no reading; an owner none of whose
+ * instances has one is reported as unknown, not 0. Each instance is held open while
  * it is read, as a joining open is (duckdb_instance_sharing.ts), so the read
  * never races its close; the hold lasts until the native connect and
  * statement settle, past the budget if they do, since dropping it earlier
@@ -43,7 +44,12 @@ import {
    holdDuckDBInstanceOpen,
    openDuckDBInstances,
 } from "./duckdb_instance_sharing";
-import { packageInstanceHasQueried } from "./package_sandbox_use";
+import {
+   PACKAGE_SANDBOX_LAST_QUERY,
+   type PackageSandboxLastQuery,
+   packageInstanceLastQueryAt,
+   packageSandboxLastQuery,
+} from "./package_sandbox_use";
 
 /** What the owners of {@link openDuckDBInstances} are, every one reported. */
 const OWNERS = [
@@ -59,18 +65,39 @@ const MEMORY_SQL =
 
 /** One reading of every open instance. */
 export interface DuckDBMemorySnapshot {
-   /** Bytes by owner, every owner present, 0 when it has none. */
+   /**
+    * Bytes by owner, from each instance's reading now or its last one. An
+    * owner with no open instance is present at 0. An owner none of whose
+    * instances has any reading (each carries a catalog, or was never reached)
+    * is absent: its memory is unknown, and a 0 would read as a measurement.
+    */
    bytesByOwner: Map<string, number>;
    /**
-    * Open package sandboxes, by whether they have served a query ("true") or
-    * only their own setup, the data-file probe and compiles ("false"): how
-    * many, and their bytes.
+    * Instances this read did not read now, by owner, every owner present:
+    * counted at an earlier reading (busy, past the budget, failed) or not
+    * counted at all (a catalog, dead, closing). Non-zero says the owner's
+    * bytes are stale or partial.
     */
-   packageSandboxes: Map<"true" | "false", { count: number; bytes: number }>;
-   /** Instances read now, skipped as busy (counted at their last reading), and left out (dead, closing, failed, or past the budget). */
+   unreadByOwner: Map<string, number>;
+   /**
+    * Open package sandboxes by when one last served a query (`never`,
+    * `under_1h`, `over_1h`): how many, and their bytes. `bytes` is absent for
+    * a bucket whose sandboxes have no reading at all.
+    */
+   packageSandboxes: Map<
+      PackageSandboxLastQuery,
+      { count: number; bytes?: number }
+   >;
+   /** Instances read now, skipped as busy, and left out (dead, closing, a catalog, failed, or past the budget). */
    read: number;
    busy: number;
    leftOut: number;
+}
+
+/** An instance's bytes this read, and whether they are a reading now, an earlier one, or none. */
+interface InstanceBytes {
+   bytes: number;
+   reading: "now" | "earlier" | "none";
 }
 
 /** A snapshot is reused for this long, so scrapes closer together than this read nothing. */
@@ -144,19 +171,30 @@ export async function readDuckDBMemoryOf(
    budgetMs: number,
 ): Promise<DuckDBMemorySnapshot | undefined> {
    const deadline = Date.now() + budgetMs;
-   const bytesByOwner = new Map<string, number>(
-      OWNERS.map((owner) => [owner, 0]),
+   // Per owner: the bytes of its instances that have a reading, and how many
+   // instances it has and how many have none.
+   const owners = new Map<
+      string,
+      { bytes: number; instances: number; unread: number; none: number }
+   >(
+      OWNERS.map((owner) => [
+         owner,
+         { bytes: 0, instances: 0, unread: 0, none: 0 },
+      ]),
    );
-   const packageSandboxes = new Map<
-      "true" | "false",
-      { count: number; bytes: number }
-   >([
-      ["true", { count: 0, bytes: 0 }],
-      ["false", { count: 0, bytes: 0 }],
-   ]);
+   const sandboxes = new Map<
+      PackageSandboxLastQuery,
+      { count: number; bytes: number; none: number }
+   >(
+      PACKAGE_SANDBOX_LAST_QUERY.map((bucket) => [
+         bucket,
+         { count: 0, bytes: 0, none: 0 },
+      ]),
+   );
    const snapshot: DuckDBMemorySnapshot = {
-      bytesByOwner,
-      packageSandboxes,
+      bytesByOwner: new Map(),
+      unreadByOwner: new Map(),
+      packageSandboxes: new Map(),
       read: 0,
       busy: 0,
       leftOut: 0,
@@ -164,28 +202,63 @@ export async function readDuckDBMemoryOf(
    for (const { activeDB, owner } of instances) {
       const use = duckDBInstanceUse(activeDB);
       if (!use) return undefined;
-      const bytes = await bytesOf(activeDB, use, deadline, snapshot);
-      bytesByOwner.set(owner, (bytesByOwner.get(owner) ?? 0) + bytes);
+      const { bytes, reading } = await bytesOf(
+         activeDB,
+         use,
+         deadline,
+         snapshot,
+      );
+      let tally = owners.get(owner);
+      if (!tally) {
+         tally = { bytes: 0, instances: 0, unread: 0, none: 0 };
+         owners.set(owner, tally);
+      }
+      tally.instances += 1;
+      tally.bytes += bytes;
+      if (reading !== "now") tally.unread += 1;
+      if (reading === "none") tally.none += 1;
       if (owner === "package") {
-         const queried = packageInstanceHasQueried(activeDB, use.wrappers)
-            ? "true"
-            : "false";
-         const entry = packageSandboxes.get(queried)!;
+         const bucket = packageSandboxLastQuery(
+            packageInstanceLastQueryAt(activeDB, use.wrappers),
+            Date.now(),
+         );
+         const entry = sandboxes.get(bucket)!;
          entry.count += 1;
          entry.bytes += bytes;
+         if (reading === "none") entry.none += 1;
       }
+   }
+   for (const [owner, tally] of owners) {
+      snapshot.unreadByOwner.set(owner, tally.unread);
+      // Unknown, not 0, when no instance of the owner has a reading.
+      if (tally.instances === 0 || tally.none < tally.instances) {
+         snapshot.bytesByOwner.set(owner, tally.bytes);
+      }
+   }
+   for (const [bucket, entry] of sandboxes) {
+      snapshot.packageSandboxes.set(bucket, {
+         count: entry.count,
+         ...(entry.count === 0 || entry.none < entry.count
+            ? { bytes: entry.bytes }
+            : {}),
+      });
    }
    return snapshot;
 }
 
-/** `activeDB`'s bytes now, or at its last reading when it cannot be read now. */
+/** `activeDB`'s bytes now, or at its last reading when it cannot be read now, or none. */
 async function bytesOf(
    activeDB: DuckDBActiveInstance,
    use: { wrappers: object[]; callsInFlight: number },
    deadline: number,
    snapshot: DuckDBMemorySnapshot,
-): Promise<number> {
-   const previous = lastBytes.get(activeDB) ?? 0;
+): Promise<InstanceBytes> {
+   const earlier = lastBytes.get(activeDB);
+   const previous: InstanceBytes =
+      earlier === undefined
+         ? { bytes: 0, reading: "none" }
+         : { bytes: earlier, reading: "earlier" };
+   const none: InstanceBytes = { bytes: 0, reading: "none" };
    // Never touched: a dead instance; one a fresh connection failed to leave
    // (its native state is unknown); and one carrying a catalog, whose
    // DuckLake reopen refuses while any holder outside its own pool, a reader
@@ -198,7 +271,7 @@ async function bytesOf(
       activeDB.connections.length === 0
    ) {
       snapshot.leftOut += 1;
-      return 0;
+      return none;
    }
    // An instance with no bound wrapper is still opening (its preload's LOAD
    // and SET statements run before the bind), so it counts as busy too.
@@ -219,7 +292,7 @@ async function bytesOf(
    const release = holdDuckDBInstanceOpen(activeDB, READER);
    if (!release) {
       snapshot.leftOut += 1;
-      return 0;
+      return none;
    }
    reading.add(activeDB);
    outstanding += 1;
@@ -267,7 +340,7 @@ async function bytesOf(
    }
    lastBytes.set(activeDB, outcome.value);
    snapshot.read += 1;
-   return outcome.value;
+   return { bytes: outcome.value, reading: "now" };
 }
 
 /** `work`'s value, or undefined past `ms`; `work` carries on either way. */

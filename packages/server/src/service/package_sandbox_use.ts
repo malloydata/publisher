@@ -143,35 +143,64 @@ export function notePackageSandboxBuilt(
    onDuckDBCallStart(sandbox, () => notePackageSandboxStatement(sandbox));
 }
 
-/** Sandboxes (their db-duckdb wrappers) that have served at least one query. */
-const queried = new WeakSet<object>();
+/** When each sandbox (its db-duckdb wrapper) last started a query. */
+const lastQueryOfSandbox = new WeakMap<object, number>();
 /**
- * Instances any sandbox on them served a query from, latched for the life of
- * the instance: a wrapper that queried and was then released leaves the
- * instance as queried as it was, whoever still holds it.
+ * When any sandbox on each instance last started a query, kept for the life
+ * of the instance: a sandbox that queried and was then released leaves the
+ * time on the instance, whoever still holds it.
  */
-const queriedInstances = new WeakSet<DuckDBActiveInstance>();
+const lastQueryOfInstance = new WeakMap<DuckDBActiveInstance, number>();
 
 /** Note that `sandbox` started a statement that is not its upkeep. */
 export function notePackageSandboxStatement(sandbox: object): void {
    if (inPackageSandboxUpkeep()) return;
-   queried.add(sandbox);
+   const now = Date.now();
+   lastQueryOfSandbox.set(sandbox, now);
    // Bound by now: the lookup's upkeep step opened it before any query.
    const instance = boundDuckDBInstanceOf(sandbox);
-   if (instance) queriedInstances.add(instance);
+   if (instance) lastQueryOfInstance.set(instance, now);
 }
 
 /**
- * Whether a package sandbox has served a query on `activeDB`: latched on the
- * instance, or marked on one of `wrappers` (a query that started before its
- * wrapper was bound), which latches it.
+ * When a package sandbox last started a query on `activeDB`, or undefined
+ * if none ever did: the later of the instance's own time and any of
+ * `wrappers`' (a query that started before its wrapper was bound), which is
+ * kept on the instance from then on.
  */
-export function packageInstanceHasQueried(
+export function packageInstanceLastQueryAt(
    activeDB: DuckDBActiveInstance,
    wrappers: readonly object[],
-): boolean {
-   if (queriedInstances.has(activeDB)) return true;
-   if (!wrappers.some((wrapper) => queried.has(wrapper))) return false;
-   queriedInstances.add(activeDB);
-   return true;
+): number | undefined {
+   let last = lastQueryOfInstance.get(activeDB);
+   for (const wrapper of wrappers) {
+      const at = lastQueryOfSandbox.get(wrapper);
+      if (at !== undefined && (last === undefined || at > last)) last = at;
+   }
+   if (last !== undefined) lastQueryOfInstance.set(activeDB, last);
+   return last;
+}
+
+/** A sandbox whose last query is older than this is idle. */
+export const PACKAGE_SANDBOX_IDLE_AFTER_MS = 60 * 60 * 1000;
+
+/** The `last_query` label: a sandbox that never served a query, or how long ago it last did. */
+export type PackageSandboxLastQuery = "never" | "under_1h" | "over_1h";
+
+/** Every {@link PackageSandboxLastQuery}, each reported even at 0. */
+export const PACKAGE_SANDBOX_LAST_QUERY: readonly PackageSandboxLastQuery[] = [
+   "never",
+   "under_1h",
+   "over_1h",
+];
+
+/** Which `last_query` bucket a last-query time falls in at `now`. */
+export function packageSandboxLastQuery(
+   lastQueryAt: number | undefined,
+   now: number,
+): PackageSandboxLastQuery {
+   if (lastQueryAt === undefined) return "never";
+   return now - lastQueryAt < PACKAGE_SANDBOX_IDLE_AFTER_MS
+      ? "under_1h"
+      : "over_1h";
 }
