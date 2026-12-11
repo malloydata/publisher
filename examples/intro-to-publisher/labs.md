@@ -286,6 +286,9 @@ The steps:
 - You see it in your app: its **Viewing as** menu picks who you are. Pick an analyst role, and
   the rows change to that state's. The app is the same for everyone; the rows differ because the
   rule is in the model.
+- Your report from step 3 now reads "Access denied" in Publisher. That is the rule working: the
+  values that say who you are must come from a login system, there is none on your laptop, and
+  the report page has no menu to stand in for it. The app's **Viewing as** menu does.
 - The agent shows the few lines of Malloy that enforce the rule, including the `#(secure)` mark
   on the values that say who you are: the ones a login system must always set. The menu is
   testing them, and every app, report and agent gets the same rule.

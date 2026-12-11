@@ -312,6 +312,11 @@ When the rules are written, keep the message short, in this shape (intent, not w
 1. One sentence on what changed, such as "analysts now see only their own state's rows".
 2. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
    change. No test table and no list of addresses; offer more only if the person asks.
+   Say, before they find it, that the step-3 report now reads "Access denied" in Publisher's own
+   page, and that this is the rule working: a secure given is set by the login system in front
+   of Publisher, there is none on a laptop, and the report page has no control for one. The
+   app's menu stands in for that login system. Never send the person to the report in this
+   step.
 3. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
    source), quoted in the chat, with a phrase saying what `#(secure)` marks, and one line saying
    the menu is testing this rule, and the rule lives in the model, so every app, report and agent
