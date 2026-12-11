@@ -247,8 +247,10 @@ points to make. In short:
 - **Step 3, build a report.** Write a grid report on the model's views and open it. The person
   edits it in Publisher and sees the lines that changed.
 - **Step 4, ask questions.** Answer a suggested question, then stop and explain the search you
-  ran: one target per measure, dimension and value, and what matched. The person then finds
-  both of your calls in Publisher's logs.
+  ran: one target per measure, dimension and value, what matched, and the person's own
+  `#(doc)` (and `#(index)`) lines that made it match. The search reads those descriptions, so a
+  clearer one is how a question finds the right field. The person then finds both of your calls
+  in Publisher's logs.
 - **Step 5, build a data app.** Set the app's title first, then build it on the same views.
 - **Step 6, decide who sees what.** Curate, then the access rules, as below.
 

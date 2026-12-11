@@ -231,9 +231,12 @@ Skills: malloy-reports. Look at: your report in Publisher.
 - The agent suggests a question built from your own model, of a shape such as "How many
   Dark-eyed Juncos were counted at urban sites last winter?", and answers it. For more ideas, see `examples/feederwatch/QUESTIONS.md`, or ask
   your own.
-- Then it stops and shows how it searched your model: one search target for each thing the
-  question needs, with the values in it, and what each one matched: a field and its
-  description, or a value it found in your data.
+- Then it stops and shows how it searched your model. First the assumptions the answer made.
+  Then one line for each thing the question needs: the field it matched, or the value it found
+  in your data, with the lines of your model that made it match: the description you saw in
+  step 2 (its `#(doc)` line), the field itself, and `#(index)` when a value was found. The
+  search reads those descriptions, so a clearer description is how a plain-English question
+  finds the right field. If a question finds the wrong one, improve its description.
 - It answers from your model, never from the raw tables under it, because the raw tables skip
   the model's rules, such as which counts are kept. It says which source and measures it used.
 - Then you open Publisher's logs, where every tool call the agent made is recorded, and find

@@ -191,10 +191,25 @@ is what step 2 built the index for.
 If the reply says the package's search index is still being built, send the same call again in
 a few seconds. Run the query on the model's source with `execute_query`, and give the answer.
 
-Then **stop and explain the search**, before anything else, as a short list: each target you
-sent (one for the measure, one per dimension, the values the person named inside the dimension
-that holds them), and what matched: the field's name and its description, or the value the
-index found. Say that the descriptions from step 2 are what the search read.
+Then **stop and explain the search**, before anything else:
+
+1. The assumptions the answer made (a definition, which season "last winter" is), one line each.
+2. One numbered line per search target you sent (one for the measure, one per dimension, each
+   value inside the dimension that holds it): what it matched, and for a value, the stored value
+   found. Under each, quote the person's own lines that made it match, as a short Malloy block
+   copied from their file: the field's `#(doc)` line, which you call "the description you saw in
+   step 2", and its declaration, plus its `#(index)` line when a value was found. For instance:
+
+   ```malloy
+   #(index)
+   #(doc) Housing density around the count site: Rural, Rural/suburban, Suburban or Urban.
+   housing_density is sites.housing_density_label
+   ```
+
+   "Found the stored value `Urban` because the field is tagged `#(index)`."
+3. Close with one plain point: the search reads your `#(doc)` lines, so a clearer description is
+   how a plain-English question finds the right field. If a question finds the wrong one,
+   improve its `#(doc)`.
 
 ### 4b. Find both calls in the logs
 
