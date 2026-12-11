@@ -21,6 +21,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
 import { parsePackageName, VersionRef } from "../identity";
+import { withSettings } from "../../test_helpers/settings_env";
 import type { Package } from "../package";
 
 const ENV_ID = "env-1";
@@ -298,5 +299,61 @@ describe("where a contractLocation may point", () => {
             "gs://host-bucket/m.json",
          ),
       ).rejects.toThrow(/another bucket/);
+   });
+});
+
+describe("what a version's binding check reports", () => {
+   /** A package over a CSV in its own folder, so a test can change its data. */
+   function csvSource(version: string): string {
+      const dir = path.join(root, "sources", `csv-${version}`);
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label,extra\n1,a,x\n",
+            "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+         },
+         { manifest: { name: PKG, version } },
+      );
+      return dir;
+   }
+
+   it("lists a drifted version on /status without operator detail or model names", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      // The warehouse changes under the published version: a contract
+      // column goes.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      const loaded = await version(env, "1.0.0");
+      expect(loaded.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      const status = env.inputFindingsForStatus();
+      expect(status).toHaveLength(1);
+      expect(status[0].versionId).toBe("1.0.0");
+      for (const f of status[0].findings) {
+         expect(f.detail).toBeUndefined();
+         expect(f.location).toBeUndefined();
+         expect(JSON.stringify(f)).not.toContain("t.csv");
+         expect(f.message).not.toMatch(/Source t\b/);
+      }
+   });
+
+   it("warns load-contract-large on the publish answer, above the setting", async () => {
+      await withSettings(
+         { env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "2" } },
+         async () => {
+            const published = await publish(
+               await newEnvironment(),
+               csvSource("1.0.0"),
+            );
+            const warnings = published.getPackageMetadata().warnings ?? [];
+            expect(warnings.map((w) => w.code)).toContain(
+               "load-contract-large",
+            );
+         },
+      );
    });
 });

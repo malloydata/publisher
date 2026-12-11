@@ -5517,7 +5517,10 @@ components:
             table or column gone, a type changed or widened, a declared number
             over a column wider than it reads exactly. Reported only, in this
             release: nothing is refused and nothing changes what is served.
-            Absent when every checked version's inputs match.
+            Each finding is the caller's form: no operator `detail`, no
+            `location`, and no model or table names in `message` or `why`
+            (the operator's detail is in the server log). Absent when every
+            checked version's inputs match.
           items:
             type: object
             required: [environment, package, findings]

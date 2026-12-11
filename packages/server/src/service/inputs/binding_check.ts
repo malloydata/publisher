@@ -415,16 +415,18 @@ export function contractLarge(
    contract: VersionContract,
    threshold: number,
 ): FindingDraft | undefined {
-   const columns = contract.inputs.reduce((n, i) => n + i.columns.length, 0);
+   // Inferred contracts only: a declared one is the author's own size.
+   const inferred = contract.inputs.filter((i) => i.origin === "inferred");
+   const columns = inferred.reduce((n, i) => n + i.columns.length, 0);
    if (columns <= threshold) return undefined;
    return {
       scope: "package",
       cause: "model_text",
       code: "load-contract-large",
       severity: "warn",
-      message: `The version's inferred contract holds ${columns} columns of ${contract.inputs.length} tables.`,
+      message: `The version's inferred contract holds ${columns} columns of ${inferred.length} tables.`,
       why: `Every column of an exported source is in the contract. Narrow what the package exports with accept: and except: to make it smaller. The warning fires above ${threshold} columns.`,
-      detail: { columns, tables: contract.inputs.length },
+      detail: { columns, tables: inferred.length },
    } as FindingDraft;
 }
 
@@ -493,5 +495,28 @@ export function finishFinding(
       ...draft,
       phase: "load",
       detectedAt: detectedAt.toISOString(),
+   };
+}
+
+/**
+ * `finding` as `/status` reports it: no operator `detail` and no model
+ * names (a source a curated package hides included), as MCP `get_status`
+ * reports a package; the operator's detail stays in the logs.
+ */
+export function statusFinding(finding: LoadFinding): LoadFinding {
+   const words = wording(finding.code, "a source");
+   return {
+      id: finding.id,
+      scope: finding.scope,
+      cause: finding.cause,
+      code: finding.code,
+      severity: finding.severity,
+      message:
+         finding.code === "load-contract-large"
+            ? finding.message
+            : words.message,
+      why: finding.code === "load-contract-large" ? finding.why : words.why,
+      phase: finding.phase,
+      detectedAt: finding.detectedAt,
    };
 }

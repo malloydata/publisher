@@ -11,7 +11,7 @@ import {
    assertContractLocationAllowed,
    readContractLocation,
 } from "./inputs/contract_location";
-import type { LoadFinding } from "./inputs/binding_check";
+import { statusFinding, type LoadFinding } from "./inputs/binding_check";
 import type {
    StoredVersionContract,
    VersionContractStore,
@@ -3650,7 +3650,7 @@ export class Environment {
       return [...this.versionInputFindings.values()].map((v) => ({
          package: v.packageName,
          versionId: v.versionId,
-         findings: [...v.findings],
+         findings: v.findings.map(statusFinding),
       }));
    }
 

@@ -2006,7 +2006,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             // A published version's inferred contract, captured from what
             // this compile reads (docs/inputs.md, §2).
             ...(capture
-               ? { inputs: { capture: true } }
+               ? {
+                    inputs: {
+                       capture: true,
+                       contractLargeColumns: settings.get(
+                          "contractLargeColumns",
+                       ),
+                    },
+                 }
                : inputs?.contract
                  ? // Compiled against its stored contract (docs/inputs.md, §8).
                    {
@@ -3143,6 +3150,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
+         ...this.inputContractWarnings(),
          ...this.physicalTableReadWarnings(),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
@@ -3846,6 +3854,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
       }
       return warnings;
+   }
+
+   /**
+    * The input contract's package-level warnings (`load-contract-large`,
+    * docs/inputs.md Appendix A): on the publish and dry-run answers, which
+    * capture the contract, and on every load that checks it.
+    */
+   private inputContractWarnings(): ApiPackageWarning[] {
+      return this.inputFindings
+         .filter((f) => f.scope === "package")
+         .map((f) => ({ code: f.code, severity: "warn", message: f.message }));
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {

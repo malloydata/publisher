@@ -2044,7 +2044,7 @@ async function loadPackage(
              jobInputs,
              models,
           )
-        : await captureContract(job.requestId, jobInputs, models);
+        : await captureContract(job, jobInputs, models);
    // Only a published version's tables are named per version.
    const versionScoped =
       !!job.publishedVersion && packageMetadata.scope === "version";
@@ -2451,7 +2451,7 @@ function publishedSurface(
  * capture never fails the load: what went wrong is returned instead.
  */
 async function captureContract(
-   jobId: string,
+   job: LoadPackageRequest,
    jobInputs: JobInputs,
    models: readonly SerializedModel[],
 ): Promise<NonNullable<LoadPackageResult["inputs"]>> {
@@ -2470,7 +2470,7 @@ async function captureContract(
                  const req: UpstreamSchemasRequest = {
                     type: "upstream-schemas",
                     requestId,
-                    jobId,
+                    jobId: job.requestId,
                     tables,
                  };
                  port.postMessage(req);
@@ -2494,18 +2494,21 @@ async function captureContract(
             ),
          );
       }
-      return {
-         contract: buildContract(
-            reads,
-            {
-               table: (c, p) => jobInputs.table(c, p),
-               sql: (c, name) => jobInputs.sqlSchema(c, name),
-               nativeType: (c, p, column) =>
-                  nativeTypes.get(inputKey(c, p))?.get(column.toLowerCase()),
-            },
-            new Date(),
-         ),
-      };
+      const contract = buildContract(
+         reads,
+         {
+            table: (c, p) => jobInputs.table(c, p),
+            sql: (c, name) => jobInputs.sqlSchema(c, name),
+            nativeType: (c, p, column) =>
+               nativeTypes.get(inputKey(c, p))?.get(column.toLowerCase()),
+         },
+         new Date(),
+      );
+      const large = contractLarge(
+         contract,
+         job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
+      );
+      return { contract, ...(large ? { findings: [large] } : {}) };
    } catch (error) {
       return { captureError: errMessage(error) };
    }
