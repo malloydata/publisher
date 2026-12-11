@@ -506,7 +506,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await connection.runSQL("SELECT 1");
          const idleOpen = () =>
             sessionBrokerStatus().find((d) =>
-               d.connections.includes("pg_live_probe"),
+               d.connections.some((c) => c.connection === "pg_live_probe"),
             )?.open;
          // The live connection's session sits idle in its pool.
          expect(idleOpen()).toBe(1);

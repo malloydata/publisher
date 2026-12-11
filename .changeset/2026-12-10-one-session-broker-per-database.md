@@ -59,8 +59,10 @@ What changes for an operator:
   one past that room is refused at load and reported as `sessions-cap-too-small`, with the cap that
   would hold it, on the environment's packages, in `/status` and in the log. A DuckLake catalog in
   Postgres is capped at 2 DuckDB sessions.
-- **`GET /api/v0/status` gains `databases`**, and the `publisher_db_session*` metrics report sessions
-  open, in use and waiting, wait time, exhaustions, logins, closes and the effective cap.
+- **`GET /api/v0/status` gains `databases`**, one entry per physical database, its `connections`
+  naming every environment and connection that reaches it (`{ environment, connection }`), and the
+  `publisher_db_session*` metrics report sessions open, in use and waiting, wait time, exhaustions,
+  logins, closes and the effective cap, labelled by the first connection that reached the database.
 
 Size every database for its servers: cap × servers + build runners + headroom must stay under the
 database's `max_connections` and the role's `CONNECTION LIMIT`.

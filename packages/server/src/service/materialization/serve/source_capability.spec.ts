@@ -342,7 +342,8 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
    const openOn = (name: string) =>
       sessionBroker()
          .status()
-         .find((d) => d.connections.includes(name))?.open ?? 0;
+         .find((d) => d.connections.some((c) => c.connection === name))?.open ??
+      0;
 
    it("reads a load's models over one session, each statement once", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({

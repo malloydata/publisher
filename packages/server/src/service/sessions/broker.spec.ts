@@ -276,7 +276,7 @@ describe("SessionBroker", () => {
       expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
       expect(broker.status()).toEqual([
          expect.objectContaining({
-            connections: ["a", "b"],
+            connections: [{ connection: "a" }, { connection: "b" }],
             open: 2,
             inUse: 2,
             cap: 2,
@@ -640,7 +640,7 @@ describe("SessionBroker", () => {
       fail(new Error("connect ECONNREFUSED"));
       await pending;
       await tick();
-      expect(broker.status().map((d) => d.name)).not.toContain("pg");
+      expect(broker.status()).toEqual([]);
    });
 
    it("refuses a caller sent back to a full queue, as on arrival", async () => {
@@ -1343,13 +1343,46 @@ describe("SessionBroker", () => {
       const broker = new SessionBroker(limits());
       const first = member(broker, f.driver, { name: "first" });
       const second = member(broker, f.driver, { name: "second", group: "g2" });
-      expect(broker.status()[0].name).toBe("first");
+      // The metrics' connection label: the first connection that reached it.
+      expect(broker.gauges()[0].connection).toBe("first");
       await first.close();
-      expect(broker.status()[0]).toMatchObject({
-         name: "second",
-         connections: ["second"],
-      });
+      expect(broker.gauges()[0].connection).toBe("second");
+      expect(broker.status()[0].connections).toEqual([
+         { connection: "second" },
+      ]);
       await second.close();
+   });
+
+   it("lists each environment's connections to one database in one entry, and one name's databases apart", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits());
+      const join = (db: string, environment: string, connection: string) =>
+         broker.register<FakeSession>({
+            databaseKey: db,
+            groupKey: `${environment}/${connection}`,
+            connectionName: connection,
+            environment,
+            reuse: true,
+            driver: f.driver,
+         });
+      // Two environments, each with a `warehouse`, at different databases.
+      const a = join("sales_db", "prod", "warehouse");
+      const b = join("ops_db", "staging", "warehouse");
+      // Two connections, in two environments, to one database.
+      const c = join("sales_db", "staging", "reporting");
+      const byDatabase = () =>
+         broker
+            .status()
+            .map((d) => d.connections)
+            .sort((x, y) => x.length - y.length);
+      expect(byDatabase()).toEqual([
+         [{ environment: "staging", connection: "warehouse" }],
+         [
+            { environment: "prod", connection: "warehouse" },
+            { environment: "staging", connection: "reporting" },
+         ],
+      ]);
+      for (const m of [a, b, c]) await m.close();
    });
 
    it("tries no login during the cool-down after a refusal", async () => {

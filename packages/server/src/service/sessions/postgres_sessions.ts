@@ -561,6 +561,8 @@ export function brokeredPgPool(args: {
    buildStatementTimeoutMs?: number;
    /** A connection test's: a group of its own, never reused, so every session is a fresh login. */
    probe?: boolean;
+   /** The environment that names the connection, for /status. */
+   environment?: string;
 }): BrokeredPgPool {
    const pooler = args.pooler ?? "none";
    // Sessions differ by their build timeout too: their lane settings say so.
@@ -582,6 +584,9 @@ export function brokeredPgPool(args: {
          ? {}
          : { onGroupRetired: () => retirePostgresGroupKey(groupKey) }),
       connectionName: args.connectionName,
+      ...(args.environment !== undefined
+         ? { environment: args.environment }
+         : {}),
       ...(args.sessionLimit !== undefined
          ? { sessionLimit: args.sessionLimit }
          : {}),

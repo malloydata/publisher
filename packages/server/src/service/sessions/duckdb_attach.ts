@@ -55,6 +55,8 @@ export async function reservePostgresAttach(args: {
    };
    kind: "long-lived" | "build";
    sessionLimit?: number;
+   /** The environment the attaching connection belongs to, for /status. */
+   environment?: string;
 }): Promise<AttachReservation> {
    const databaseKey = postgresDatabaseKey(
       postgresTarget({
@@ -69,6 +71,9 @@ export async function reservePostgresAttach(args: {
       databaseKey,
       groupKey: ATTACH_GROUP,
       connectionName: args.connectionName,
+      ...(args.environment !== undefined
+         ? { environment: args.environment }
+         : {}),
       ...(args.sessionLimit !== undefined
          ? { sessionLimit: args.sessionLimit }
          : {}),
@@ -104,6 +109,22 @@ export async function reservePostgresAttach(args: {
          void member.close();
       },
    };
+}
+
+/** The environment each DuckDB connection's long-lived attaches are reported under. */
+const attachEnvironments = new WeakMap<object, string>();
+
+/** Report `owner`'s long-lived attaches under `environment` in /status. */
+export function noteAttachEnvironment(
+   owner: object,
+   environment: string,
+): void {
+   attachEnvironments.set(owner, environment);
+}
+
+/** The environment `owner`'s attaches are reported under, if any. */
+export function attachEnvironmentOf(owner: object): string | undefined {
+   return attachEnvironments.get(owner);
 }
 
 /** Long-lived attaches' reservations, by the DuckDB connection and catalog name they attach under. */

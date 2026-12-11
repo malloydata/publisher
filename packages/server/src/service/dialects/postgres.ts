@@ -39,6 +39,7 @@ import type {
    NamedConnection,
 } from "./types";
 import {
+   attachEnvironmentOf,
    type AttachReservation,
    holdAttachReservation,
    reservePostgresAttach,
@@ -110,10 +111,12 @@ async function attachPostgres(
 
    // A long-lived attach: one session of the database's query lane, held
    // until the attach is detached or its connection closes.
+   const environment = attachEnvironmentOf(connection);
    const reservation = await reservePostgresAttach({
       connectionName: connection.name,
       target: config,
       kind: "long-lived",
+      ...(environment !== undefined ? { environment } : {}),
    });
    let attached = false;
    try {

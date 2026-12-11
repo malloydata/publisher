@@ -5414,18 +5414,30 @@ components:
         One database's sessions under the session broker
         (`GET /api/v0/status` `databases`).
       required:
-        [name, connections, open, inUse, waiting, cap, capEffective, breaker]
+        [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
-        name:
-          type: string
-          description: >-
-            The name its metrics carry (`connection` label): the first
-            connection that reached the database.
         connections:
           type: array
           items:
-            type: string
-          description: Every connection that reaches the database now, by name.
+            type: object
+            required: [connection]
+            properties:
+              environment:
+                type: string
+                description: >-
+                  The environment that names the connection. Absent for a
+                  session no environment's connection owns: a connection
+                  test's, or a build's own DuckDB attach.
+              connection:
+                type: string
+          description: >-
+            Every environment and connection that reaches this physical
+            database now (host, port and database name; behind an SSH
+            tunnel, the far end). The cap is per database, shared by all of
+            them, so two environments' connections of one name to different
+            databases are two entries, and two connections to one database
+            are one entry listing both. The metrics' `connection` label is
+            the first connection that reached the database.
         open:
           type: integer
           description: >-
