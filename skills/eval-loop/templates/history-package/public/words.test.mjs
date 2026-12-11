@@ -1378,3 +1378,20 @@ test('a field named only in a returned source’s description is found, and the 
   assert.equal(neededHeadline([{ found: false }, rows[1]]), 'Search missed 1 of the 2 things the answer needed.')
   assert.equal(neededHeadline([]), null)
 })
+
+test('a measurement is all its tries, and a link to it opens its first try', async () => {
+  const { measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, failuresCard } = await import('./words.js')
+  const rows = [{ open_run_id: 'q-1a', try_run_ids: 'q-1a,q-1b', right_tries: '81, 74', right_avg: 77.5, answers: 88, is_first: true },
+    { open_run_id: 'q-2a', try_run_ids: 'q-2a,q-2b', right_tries: '87, 86', right_avg: 86.5, answers: 88, is_latest: true }]
+  assert.deepEqual(measurementTries(rows[1]), ['q-2a', 'q-2b'])
+  assert.deepEqual(measurementTries({ open_run_id: 'r' }), ['r'])
+  assert.equal(firstMeasurement(rows).opens, 'q-1a')
+  assert.equal(latestMeasurement(rows).opens, 'q-2a')
+  assert.equal(latestMeasurement([]), null)
+  const m = measurementOfTry(rows, 'q-2b')
+  assert.equal(m.index, 1)
+  assert.equal(tryPlace(m).join(''), 'This is try 2 of 2 of one measurement. Try 1 got 87 of 88 right; the measurement’s number is the average of its tries, 86.5 of 88.')
+  assert.equal(tryPlace(measurementOfTry([{ open_run_id: 'x' }], 'x')), null)
+  assert.equal(measurementOfTry(rows, 'nope'), null)
+  assert.deepEqual(failuresCard('1.5', '0.5', 2).numbers, [['Not right, on average', '1.5'], ['Search missed a field', '0.5']])
+})

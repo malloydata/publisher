@@ -1632,10 +1632,10 @@ export function scoreCard(points, newest) {
   return { numbers: [['Measurements', String(points)], ['Latest', newest || 'not scored']], say: 'Each measurement and each change, in time order, with the number to quote.' }
 }
 /** Quality › Why answers failed: the answers the latest try did not get right, and how many of them search missed a field for. */
-export function failuresCard(notRight, missed) {
+export function failuresCard(notRight, missed, tries = 1) {
   if (notRight == null) return { numbers: [], say: 'Not measured yet.' }
-  return { numbers: [['Not right', String(notRight)], ['Search missed a field', String(missed ?? 0)]],
-    say: 'Each answer the latest measurement did not get right, why, and who owns the fix.' }
+  return { numbers: [[tries > 1 ? 'Not right, on average' : 'Not right', String(notRight)], ['Search missed a field', String(missed ?? 0)]],
+    say: `Each answer the latest measurement did not get right${tries > 1 ? `, in each of its ${numberWord(tries)} tries` : ''}, why, and who owns the fix.` }
 }
 /** Quality › Candidates (and the same card on Latency): tried and kept. */
 export function candidatesCard(tried, kept) {
@@ -1923,6 +1923,42 @@ export function firstAndLatest(points) {
   const first = list.find((p) => isTrue(p.is_first)) || list[0]
   const latest = list.find((p) => isTrue(p.is_latest)) || list.at(-1)
   return { first, latest, n: list.length }
+}
+/**
+ * A measurement is all its tries; its number is their average. These say which runs a measurement's tries are (a
+ * quality_history or latency_history row: try_run_ids, else open_run_id), and which one a link to it opens: the
+ * first. Every page that says "the first measurement" or "the latest measurement" goes through them.
+ */
+export const measurementTries = (m) => {
+  const ids = String(m?.try_run_ids ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+  return ids.length ? ids : m?.open_run_id ? [m.open_run_id] : []
+}
+const withTries = (m) => (m ? { row: m, tries: measurementTries(m), opens: measurementTries(m)[0] || m.open_run_id || null } : null)
+/** The first measurement in a history (oldest first), with its tries: { row, tries, opens }. Null with none. */
+export const firstMeasurement = (rows) => withTries(firstAndLatest(rows)?.first)
+/** The latest measurement in a history (oldest first), with its tries: { row, tries, opens }. Null with none. */
+export const latestMeasurement = (rows) => withTries(firstAndLatest(rows)?.latest)
+/** The measurement (history row) one of whose tries is `runId`, with its tries and this try's place: null when none. */
+export function measurementOfTry(rows, runId) {
+  const m = (rows || []).find((r) => measurementTries(r).includes(runId))
+  if (!m) return null
+  const w = withTries(m)
+  return { ...w, index: w.tries.indexOf(runId) }
+}
+/**
+ * One try's place in its measurement, in a sentence, for its page: "This is try 1 of 2. Try 2 got 86 of 88 right; the
+ * measurement's number is their average, 86.5 of 88." `links(i)` turns try i (0-based) into a link node or text.
+ * Null for a measurement of one try.
+ */
+export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
+  if (!m || m.tries.length < 2) return null
+  const right = triesOf(m.row.right_tries)
+  const others = m.tries.map((_, i) => i).filter((i) => i !== m.index)
+  const out = [`This is try ${m.index + 1} of ${m.tries.length} of one measurement. `]
+  others.forEach((i, k) => out.push(k ? ', ' : '', links(i), right[i] != null && m.row.answers != null ? ` got ${right[i]} of ${m.row.answers} right` : ''))
+  if (m.row.right_avg != null && m.row.answers != null) out.push(`; the measurement’s number is the average of its tries, ${avgText(m.row.right_avg)} of ${m.row.answers}.`)
+  else out.push('.')
+  return out
 }
 /**
  * The quality headline's words: { first, latest } each "77.5 of 88", and the sentence's other parts. With one
