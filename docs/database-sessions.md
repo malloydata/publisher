@@ -53,9 +53,13 @@ in a bounded queue, never by logging in again.
 The Postgres path, on main:
 
 - `EnvironmentPooledPostgresConnection` (`packages/server/src/service/connection.ts:1372`) opens a
-  pg-pool with `max` set to `postgres.poolMax` (default 5) and `maxUses: 1`
-  (`connection.ts:1361`), so every query logs in, runs one statement and closes. The pool waits
-  30 s for a free session, then fails with `503 CONNECTION_POOL_EXHAUSTED`.
+  pg-pool with `max` set to `postgres.poolMax` (default 5) and `maxUses: 1` (the constant at
+  `connection.ts:1361`, set at `:1387`), so every query logs in, runs one statement and closes. The
+  pool waits 30 s for a free session, then fails with `503 CONNECTION_POOL_EXHAUSTED`. A
+  connection's own `statementTimeoutMilliseconds` becomes a `SET statement_timeout` in its setup
+  SQL (`connection.ts:1559`-`1565`).
+- An SSH-proxied Postgres connection gets the same pool, over a local tunnel endpoint
+  (`proxyConnectionCache`, `connection.ts:1847`).
 - There is one pool per connection name per environment config generation (the
   `postgresConnectionCache` at `connection.ts:1851`). Two environments over one database hold two
   pools and two caps. A connection edit makes a new generation and a new pool beside the old one
@@ -66,7 +70,8 @@ The Postgres path, on main:
 - Collation reads hold one session for a load
   (`packages/server/src/service/materialization/serve/collation/catalog_io.ts`): it is given back
   after 1 s idle (`SESSION_IDLE_MS`, `:188`) and handed to a waiting query after a 250 ms slice
-  (`SESSION_SLICE_MS`).
+  (`SESSION_SLICE_MS`, `:200`). Given back means destroyed (`release(true)`, `:256`), so the waiter
+  logs in again.
 - Other reads run on the same pools with their own concurrency: upstream schema reads
   (`materialization/run/upstream_schema_read.ts`), bind and catalog reads
   (`materialization/run/database_column_read.ts`, `BIND_READ_CONCURRENCY = 4` at `:56`) and schema
@@ -81,6 +86,10 @@ The Postgres path, on main:
 
   None sets a pool limit. On the pinned DuckDB the extension's acquire mode defaults to `force`,
   which ignores the limit, and a parallel scan can open more sessions than the pool holds.
+- The admin API's DuckLake write holds a Postgres advisory lock on the table
+  (`CatalogAdmin.withTableLock`, `service/catalog_admin.ts:1127`-`1156`; `pg_advisory_lock` at
+  `:1202`). It is one unpooled node-pg session (`connectPgClient`, `service/postgres_conninfo.ts`)
+  on the admin catalog's database, not on a connection's.
 - Timeouts that race a promise stop waiting but do not cancel the statement on the server.
 - `query.maxConcurrent` (default 32) caps in-flight work per process, across every database.
 
@@ -103,7 +112,9 @@ Other drivers:
 ## 3. One pool per database
 
 **Decided.** The broker keeps one pool per database for the whole process, keyed by host, port and
-database name. Within it, sessions are grouped by what makes one session unlike another: the role,
+database name. For an SSH-proxied connection the key is the remote host, port and database behind
+the tunnel, never the local endpoint, so a tunnel and a direct connection to one database share a
+cap. Within it, sessions are grouped by what makes one session unlike another: the role,
 the credentials and the digest of the connection's setup SQL. A session is lent only to a caller
 with the same group. Every group counts against the database's cap.
 
@@ -152,7 +163,8 @@ a credential rotation is picked up.
   scans are bounded (DuckDB's threads, or the extension's scan parallelism) so the pool cannot
   overshoot. The pool's connection cache stays on: turning it off logs in once per transaction;
 
-- a DuckLake load's advisory-lock session.
+- the admin API's DuckLake advisory-lock session. It is on the admin catalog's database, not a
+  connection's, and holds its own small fixed reservation there: one session per lock held.
 
 ## 4. Login rate
 
@@ -202,7 +214,9 @@ time. The breaker is on by default; `sessions.breaker` turns it off.
 **Decided.** Each session's setup sets limits by lane, re-applied after each reset:
 
 - `statement_timeout`, per lane: shorter for metadata, the query timeout for queries, longer for
-  builds;
+  builds. A connection's own `statementTimeoutMilliseconds` still applies: when it is lower than
+  the lane's, it wins;
+
 - `lock_timeout`, so a catalog read never waits behind a long DDL lock;
 - `idle_in_transaction_session_timeout`, so a session a client abandoned mid-transaction is ended
   by the database;
