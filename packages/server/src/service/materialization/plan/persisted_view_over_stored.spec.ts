@@ -253,3 +253,37 @@ source: s is a extend {
       ).toEqual([]);
    });
 });
+
+describe("persisted results grouped by the stored bases they read", () => {
+   // `a__b` is one stored base; `a` joined to `b` is two. Joined by name,
+   // their keys were both `a__b`, and the second group compiled over the
+   // first one's copy.
+   it("keeps a view over `a__b` apart from one over `a` joined to `b`", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
+#(materialize) name="gk_a"
+source: a is raw -> { select: k, v }
+#(materialize) name="gk_b"
+source: b is raw -> { select: k, v } extend { primary_key: k }
+#(materialize) name="gk_ab"
+source: a__b is raw -> { select: k, v }
+source: j is a extend {
+  join_one: b with k
+  #(materialize) name="gk_v1"
+  view: v1 is { group_by: k; aggregate: t is b.v.sum() }
+}
+source: s is a__b extend {
+  #(materialize) name="gk_v2"
+  view: v2 is { group_by: k; aggregate: t is v.sum() }
+}
+`,
+      });
+      const v2 = Object.values(c.tables).find(
+         (t) => t.source.name === "s__v2__view",
+      ) as { overStoredBase?: { upstreamSourceIDs?: string[] } } | undefined;
+      expect(
+         v2?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a__b"]);
+   });
+});

@@ -817,7 +817,11 @@ async function compileOverStoredUpstreams(args: {
    const { overStored } = args;
    const groups = new Map<string, string[]>();
    for (const id of overStored.candidates) {
-      const key = storedKeyOf(overStored.stored.get(id) ?? []);
+      // By the ordered sourceIDs, never the joined names: `a__b` alone and
+      // `a` with `b` would share a name key and the first one's inputs.
+      const key = JSON.stringify(
+         (overStored.stored.get(id) ?? []).map((b) => b.plan.sourceID),
+      );
       groups.set(key, [...(groups.get(key) ?? []), id]);
    }
    const out = new Map<string, OverStoredBase>();
