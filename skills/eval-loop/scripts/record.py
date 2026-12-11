@@ -6510,6 +6510,12 @@ def cmd_void(a) -> int:
              + (st.get("base_labels") or [])}
     if oc and oc[1].get("check"):
         reads[f"the open candidate's check {oc[1]['check']}"] = runs_of(oc[1]["check"])
+    cf = st.get("confirm") or {}
+    if cf and not cf.get("decided"):
+        # decide_confirm reads the confirm check's runs and the origin check's.
+        reads[f"the confirm check {cf.get('check')}"] = (cf.get("a") or []) + (cf.get("b") or [])
+        reads["the baseline check the confirm check compares with"] = (
+            (st.get("origin") or {}).get("a", []) + (st.get("origin") or {}).get("b", []))
     for what, runs in reads.items():
         if a.run in runs:
             raise Refused(f"{a.run} is a run of {what}, so voiding it would leave that decision reading it.",

@@ -1265,6 +1265,16 @@ class SelectionTest(SelectionBase):
         self.assertEqual(self.state()["confirm"]["decided"], "confirmed")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
+    def test_a_run_of_an_undecided_confirm_check_cannot_be_voided(self):
+        """R decide reads the confirm check's runs: voiding one before the
+        decision left the decision reading a run that must not count."""
+        wf = self.kept_on_focus()
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertIn("the confirm check 3", self.refused("void", "--run", f"q-{wf}-3a-k", "--why", "x"))
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.R("decide")
+        self.assertEqual(self.R("void", "--run", f"q-{wf}-3a-k", "--why", "x")[0], 0)
+
     def test_a_candidate_after_the_confirm_check_started_runs_it_again(self):
         wf = self.kept_on_focus()
         self.R("measure")  # run a of the confirm check

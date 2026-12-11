@@ -210,8 +210,9 @@ A measurement that must not count (it ended incomplete, or measured the
 wrong thing) is voided with `R void --run <run_id> --why "<text>"`. It adds a
 `measurement_void` row with the reason and changes no older row. `R void`
 refuses a run of the open check: `R check --abandon` drops that whole check
-instead. It also refuses a run the next decision reads (the base's runs, or
-the open candidate's check): decide or `R reject` the candidate first, or
+instead. It also refuses a run the next decision reads (the base's runs, the
+open candidate's check, or an undecided confirm check and the baseline it
+compares with): decide or `R reject` the candidate first, or
 measure the model again as a new check. A voided rerun of the open candidate
 leaves its round, so `R measure --rerun` runs it again under the same label
 with a `-2` suffix (`-3` the time after), so no run id is used twice. A step
