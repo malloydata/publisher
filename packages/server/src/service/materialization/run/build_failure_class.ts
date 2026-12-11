@@ -338,7 +338,10 @@ function authorModelOfGenerated(label: string | undefined): string | undefined {
    for (const suffix of GENERATED_SUFFIXES) {
       if (!label.endsWith(suffix)) continue;
       const stem = label.slice(0, -suffix.length);
-      const author = /^(.*?\.malloy)(?:\.\d+)?$/.exec(stem)?.[1];
+      // The author's model is the first `.malloy` file name in the stem: a
+      // copy beside another generated file (`m.malloy.down.malloy.1`)
+      // still names `m.malloy`.
+      const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
       if (author !== undefined) return author;
    }
    return label;
