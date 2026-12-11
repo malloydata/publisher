@@ -74,7 +74,9 @@ import {
    type PackageAnnotationFinding,
    routeDeletesKey,
    routeGroup,
+   routeOfNote,
 } from "../../annotation_reader";
+import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    materializeNotes,
    readNotesIfAny,
@@ -772,7 +774,26 @@ async function collectGeneratedMaterialize(
       omitted,
       { failure, modelPath: args.modelPath },
    );
-   await addFoldSiblings(parts, refused, args);
+   // Only a `#@ persist` synonym was ever in a name fold: an explicit
+   // `#(materialize)` refusal needs no walk, and no fold warning.
+   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   await addFoldSiblings(
+      parts,
+      refused.filter((r) => {
+         const def = Object.values(contents).find(
+            (d) =>
+               (d as { sourceID?: unknown } | null)?.sourceID === r.sourceID,
+         );
+         return (
+            def !== undefined &&
+            !declaredNotes(
+               def as Parameters<typeof declaredNotes>[0],
+               contents,
+            ).some((note) => routeOfNote(note.text) === "materialize")
+         );
+      }),
+      args,
+   );
    if (!generated) return undefined;
    for (const [key, compile] of generated.checkCompilers) {
       args.keyCheckCompilers?.set(key, compile);

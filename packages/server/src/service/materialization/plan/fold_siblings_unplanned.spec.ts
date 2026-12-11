@@ -45,11 +45,20 @@ source: p is (raw -> { select: a, b }) extend { where: a = $G }
 source: q is p extend { dimension: c is a + 1 }
 `;
 
-/** The finding the walk's failure leaves, and the plan's folds, for `MODEL`. */
-async function planWith(walkFails: boolean) {
+/** A refused explicit `#(materialize)` source and no `#@ persist` at all. */
+const MATERIALIZE_ONLY = `##! experimental { persistence givens }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+given: G :: number is 1
+source: p is (raw -> { select: a, b }) extend { where: a = $G }
+#(materialize) name="m2"
+source: q is p extend { dimension: c is a + 1 }
+`;
+
+/** The finding the walk's failure leaves, and the plan's folds, for `model`. */
+async function planWith(walkFails: boolean, model = MODEL) {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fold-siblings-"));
    dirs.push(dir);
-   fs.writeFileSync(path.join(dir, "m.malloy"), MODEL);
+   fs.writeFileSync(path.join(dir, "m.malloy"), model);
    const duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
    connections.push(duckdb);
    const conns = new FixedConnectionMap(
@@ -141,5 +150,12 @@ describe("a refused #@ persist source the walk cannot plan", () => {
       const { findings, folded } = await planWith(false);
       expect(findings).toEqual([]);
       expect(folded).toEqual(["p"]);
+   });
+});
+
+describe("a refused explicit #(materialize) source and a walk that throws", () => {
+   it("warns nothing: no #@ persist source is in a name fold", async () => {
+      const { findings } = await planWith(true, MATERIALIZE_ONLY);
+      expect(findings).toEqual([]);
    });
 });
