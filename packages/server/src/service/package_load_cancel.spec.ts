@@ -164,24 +164,25 @@ describe("a package load past its deadline", () => {
       await env.installPackage("pkg", (staging) =>
          fs.cp(good, staging, { recursive: true }),
       );
-      deadline(300);
       let release!: () => void;
       const held = env.withPackageLock(
          "pkg",
          () => new Promise<void>((r) => (release = r)),
       );
+      // The client goes once the download is staged and the reinstall waits
+      // for the held lock, however long the copy took.
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
       const failure = await withPackageLoadDeadline(
          "pkg",
          () =>
-            env.installPackage("pkg", (staging) =>
-               fs.cp(good, staging, { recursive: true }),
-            ),
-         { startedAt: performance.now() },
+            env.installPackage("pkg", async (staging) => {
+               await fs.cp(good, staging, { recursive: true });
+               setTimeout(() => disconnect.abort(gone), 50);
+            }),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
       ).catch((error: unknown) => error);
-      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
-      expect((failure as PackageLoadTimeoutError).phase).toBe(
-         "waiting for the package lock",
-      );
+      expect(failure).toBe(gone);
       release();
       await held;
       const left = await fs

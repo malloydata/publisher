@@ -41,7 +41,9 @@ describe("a load failure's code", () => {
                [
                   "pkg",
                   {
-                     message: joinLoadMessages([TIMEOUT, WITHDRAWN]),
+                     // The coded line alone: the store's own join must
+                     // keep it the last of its line.
+                     message: TIMEOUT,
                      failedAt: "2026-12-11T00:00:00.000Z",
                   },
                ],
@@ -62,5 +64,8 @@ describe("a load failure's code", () => {
          codes: ["package-load-timeout"],
       });
       expect(entry.message).toContain("upstream_unread");
+      // The message keeps the coded line a line of its own, as `codes` is
+      // documented to be read from it.
+      expect(codesOfLines(entry.message)).toEqual(["package-load-timeout"]);
    });
 });
