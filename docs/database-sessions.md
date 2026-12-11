@@ -96,8 +96,14 @@ database name. Within it, sessions are grouped by what makes one session unlike 
 the credentials and the digest of the connection's setup SQL. A session is lent only to a caller
 with the same group. Every group counts against the database's cap.
 
-Two caps apply. `sessions.perDatabase` is the most sessions this server opens on one database.
-`sessions.total` is the most it opens across all databases. A login that would cross either waits.
+Two caps apply. `sessions.perDatabase` (default 5) is the most sessions this server opens on one
+database. `sessions.total` (default 64) is the most it opens across all databases. A login that
+would cross either waits. `postgres.poolMax` becomes a deprecated alias of `sessions.perDatabase`.
+
+**A per-connection limit.** A connection's config may carry an optional `sessionLimit`, which
+overrides `sessions.perDatabase` for that connection's database. When several connections name one
+database, the strictest wins: the database's cap is the lowest `sessionLimit` among them, or
+`sessions.perDatabase` when none sets one. The field is additive to the API.
 
 **Sessions are reused.** A session goes back to the pool after each use, not closed. On return the
 broker runs, in order:
@@ -125,20 +131,20 @@ a credential rotation is picked up.
 - schema, catalog, collation and bind reads;
 - connection tests and connection edits (an edited connection's pool takes over the old one's
   budget; it does not add to it);
-- a DuckDB `TYPE postgres` attach, which reserves a slice of the cap and is opened with
-  `pg_connection_limit` set to that slice and its connection cache off;
+- a DuckDB `TYPE postgres` attach, which reserves `k` sessions from the broker and is opened with
+  `pg_connection_limit` set to `k` and its connection cache off: `k` is 1 for a long-lived attach,
+  and 2 for each build or extract attach, released when the build ends;
 - a DuckLake load's advisory-lock session.
 
-## 4. Login rate and rollout start
+## 4. Login rate
 
-**Decided.** Logins to one database go through a token bucket: a steady rate with a small burst.
-A caller that finds no idle session and no token waits in the queue. This bounds churn even when
-the cap is high, and it is the control aimed at the incident above.
+**Decided.** Logins to one database go through a token bucket: 5 new sessions a second, with a
+burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A caller that finds no idle session
+and no token waits in the queue. This bounds churn even when the cap is high, and it is the control
+aimed at the incident above.
 
-**A jittered start.** When many replicas start at once, each delays its first package loads by a
-random amount within a window. The window spreads a rollout's cold loads over time, so the
-databases see a ramp, not a wall. Whether Publisher owns this or the host does is open
-([§14](#14-decided-and-open)). The host should, at least, roll out in batches.
+Publisher does not stagger or jitter package loads. If a fleet ever needs its cold loads spread
+out, the host's control plane does it, by how it rolls out.
 
 ## 5. Admission: lanes, statements, queue, refusal
 
@@ -150,10 +156,18 @@ running while metadata reads saturate, and a burst of loads cannot take every se
 A sketch, for a cap of 10: `query` floor 4, ceiling 10; `metadata` floor 1, ceiling 4; `build`
 floor 0, ceiling 3.
 
-**Concurrent statements.** Separate from sessions, a cap on statements in flight per database.
-Sessions can be idle (held between a load's statements, or by a DuckDB attach); statements are
-what press on the database's locks and memory. The statement cap is what limits many loads reading
-the catalog at once.
+**Three lanes, for now.** Builds keep running in serving workers for the next releases, so a
+serving worker has all three lanes. The `build` lane's ceiling is also the per-database cap on
+concurrent builds, which is missing today. When builds move to per-build runners (the
+[build runner design](build-runner.md)), serving workers drop to two lanes, `query` and `metadata`.
+A runner has its own broker, with a small cap per database: 3 by default.
+
+**Concurrent statements.** Separate from sessions, a cap on statements in flight per database
+(`sessions.statementsPerDatabase`), which defaults to the database's session cap. Sessions can be
+idle (held between a load's statements, or by a DuckDB attach); statements are what press on the
+database's locks and memory. The `metadata` lane is held tighter: at most 2 catalog statements in
+flight per database, however many loads are running. That is what limits many loads reading the
+catalog at once.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`). When the queue is full (`sessions.queueMax`), or the deadline
@@ -163,7 +177,7 @@ names the connection and the lane. A load's metadata read keeps today's `503 DAT
 **The breaker.** A login refused with `53300` (too many connections), a role's connection limit, or
 a pooler's refusal opens a breaker for that database. While it is open the effective cap drops (to
 the sessions open now, less one, at least one) for a cool-down, then climbs back one session at a
-time. Whether the breaker is on by default is open.
+time. The breaker is on by default; `sessions.breaker` turns it off.
 
 ## 6. Per-session protection
 
@@ -219,17 +233,20 @@ on session state: held sessions, `SET` in setup that must outlive a statement, a
 locks. A DuckLake catalog behind a transaction-mode pooler is refused with a clear error, since its
 lock cannot hold.
 
-**Sizing.** For one database, the cap times the replicas that may connect to it, plus headroom for
-other clients, must stay under the database's `max_connections` (and under the role's
-`CONNECTION LIMIT`):
+**Sizing.** Sizing is the host's job; Publisher takes no replica count and makes no
+`max_connections` check. For one database, every serving replica's cap, every build runner's cap,
+and headroom for other clients must stay under the database's `max_connections` (and under the
+role's `CONNECTION LIMIT`):
 
 ```
-sessions.perDatabase x replicas + headroom <= max_connections
+serving cap x replicas + runner cap x concurrent runners + headroom <= max_connections
 ```
 
 During a rollout old and new pods run together, so "replicas" is the peak, not the steady state.
-The host should size each pod's cap for that peak. For a large fleet, put a pooler in front of the
-database and let it hold the connections.
+The host sizes each pod's cap for that peak. The host also budgets `runner cap x concurrent runners`
+per connection, and admits runners per connection; that admission is open in the
+[build runner design](build-runner.md). For a large fleet, put a pooler in front of the database
+and let it hold the connections.
 
 ## 10. Observability
 
@@ -279,8 +296,7 @@ Few, large PRs, in order:
 1. **The broker core, for Postgres:** one pool per database with reuse and reset (§3), admission,
    lanes, the statement cap, the queue and the breaker (§5), per-session protection with real
    cancel (§6), retries (§8) and metrics (§10). The session budget spec moves to invariants (§12).
-2. **Rate and fleet:** the login token bucket and the jittered start (§4), pooler mode, and the
-   sizing guidance in [configuration.md](configuration.md) and [deployment.md](deployment.md) (§9).
+2. **Rate and fleet:** the login token bucket (§4), pooler mode, and the sizing guidance in [configuration.md](configuration.md) and [deployment.md](deployment.md) (§9).
 3. **Other drivers** (§11).
 
 Inputs PR 1 (#2452) waits on PR 1 here for its session budget. The fewer-statements changes (§7)
@@ -294,7 +310,7 @@ Decided:
    (`ROLLBACK`, `DISCARD ALL`, setup again; destroyed on any error), with `sessionReuse=false` for
    transaction-mode poolers. `min` 0, an idle timeout near 10 s, a life near 30 min. A DuckDB
    Postgres attach, the DuckLake lock, connection tests and edits count against the cap.
-2. A token bucket on logins per database, and a jittered start of package loads across replicas.
+2. A token bucket on logins per database: 5 a second, burst 5.
 3. Admission by lane (`query`, `metadata`, `build`, each with a floor and ceiling), a separate cap
    on concurrent statements, a bounded queue with a deadline, then `503 CONNECTION_POOL_EXHAUSTED`
    with `Retry-After`, and a breaker that lowers the cap on a refused login.
@@ -309,27 +325,36 @@ Decided:
 8. Metrics per database and lane, and a `databases` block in status.
 9. The other drivers as §11 says.
 10. The session budget spec as invariants against the cap.
+11. **A per-connection `sessionLimit`**, optional, overrides `sessions.perDatabase` for that
+    connection's database; when connections share a database the lowest wins. Additive to the API.
+12. **Settings:** `sessions.perDatabase` (5), `sessions.total` (64), `sessions.waitMs` (10000) and
+    `sessions.queueMax` (100). `postgres.poolMax` becomes a deprecated alias of
+    `sessions.perDatabase`.
+13. **No replica hint and no `max_connections` check.** The sizing formula is documented (§9);
+    sizing is the host's job.
+14. **The DuckDB attach reservation:** `k` is 1 for a long-lived attach and 2 for each build or
+    extract attach, reserved from the broker, with `pg_connection_limit` set to `k` and the
+    connection cache off.
+15. **Three lanes now.** Builds keep running in serving workers for the next releases, and the
+    `build` lane is the per-database cap on concurrent builds. When builds move to per-build
+    runners, serving workers drop to two lanes; a runner has its own broker with a cap of 3 per
+    database by default. The host budgets runners per connection, and the sizing formula counts
+    them.
+16. **The breaker is on by default**, with `sessions.breaker` to turn it off.
+17. **The concurrent-statement cap defaults to the session cap.** The `metadata` lane runs at most
+    2 catalog statements at once per database.
+18. **The login rate:** 5 new sessions a second per database, burst 5 (`sessions.loginsPerSecond`,
+    `sessions.loginBurst`).
+19. **No staggered or jittered package loads.** If a fleet ever needs its loads spread out, the
+    host's control plane does it.
 
-Open:
-
-1. **A per-connection `sessionLimit`** that lowers the cap for one connection's share of a
-   database. Additive to the API.
-2. **Setting names:** `sessions.perDatabase`, `sessions.total`, `sessions.waitMs`,
-   `sessions.queueMax`; and whether `postgres.poolMax` becomes an alias of `sessions.perDatabase`.
-3. **A `sessions.replicas` hint**, and a startup check of the cap times replicas against the
-   database's `max_connections`, which warns.
-4. **The DuckDB attach reservation:** how much of the cap an attach holds.
-5. **A third `build` lane**, or builds in `metadata`.
-6. **The breaker on by default.**
-7. **The default for the concurrent-statement cap.**
-8. **The default login rate and burst.**
-9. **Who owns the jittered start:** Publisher, or the host.
+No design item is open.
 
 ## Appendix A: settings sketch
 
 Names follow the settings registry; each gets its `PUBLISHER_` variable and its flag from the key.
 
-| Key | Sketch default | Meaning |
+| Key | Default | Meaning |
 | --- | --- | --- |
 | `sessions.perDatabase` | 5 | most sessions this server opens on one database |
 | `sessions.total` | 64 | most sessions this server opens across all databases |
@@ -337,8 +362,15 @@ Names follow the settings registry; each gets its `PUBLISHER_` variable and its 
 | `sessions.queueMax` | 100 | callers that may wait per database and lane |
 | `sessions.idleMs` | 10000 | an idle session closes after this |
 | `sessions.maxLifetimeMs` | 1800000 | a session closes at its next return after this |
-| `sessions.loginsPerSecond` | open | the steady login rate per database |
-| `sessions.statementsPerDatabase` | open | the concurrent-statement cap |
+| `sessions.loginsPerSecond` | 5 | new sessions a second per database (the token bucket's rate) |
+| `sessions.loginBurst` | 5 | logins a database may take at once above the rate (the bucket's size) |
+| `sessions.statementsPerDatabase` | the session cap | statements in flight per database |
+| `sessions.breaker` | `true` | the refusal breaker; `false` turns it off |
+
+`postgres.poolMax` is a deprecated alias of `sessions.perDatabase`. A connection's optional
+`sessionLimit` overrides `sessions.perDatabase` for its database, and the lowest among connections
+that share one wins. A build runner's broker defaults its per-database cap to 3. The `metadata`
+lane's limit of 2 catalog statements per database is not a setting.
 
 Codes: `503 CONNECTION_POOL_EXHAUSTED` (with `Retry-After`) for a request that waited out the queue;
 `503 DATABASE_BUSY` for a load's metadata read, as today. Both exist on main.
