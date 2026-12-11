@@ -79,7 +79,11 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   ([node selection methods](https://docs.getdbt.com/reference/node-selection/methods)), so the
   wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and selects on the
   command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …
-  --exclude "resource_type:snapshot"` (decided). Refinement, relayed, to confirm with Kyle: the
+  --exclude "resource_type:snapshot"` (decided). An `fqn:` criterion also matches every node whose
+  fqn it prefixes (`fqn:shop.orders` matches `shop.orders.daily`), so before writing anything the
+  wrapper checks each criterion, the build's and a snapshot step's, against the committed manifest
+  and refuses the run when one would select a node it did not plan (code name pending: Kyle;
+  relayed, to confirm with Kyle). Refinement, relayed, to confirm with Kyle: the
   wrapper adds `--indirect-selection eager` on the command line, which overrides a
   `flags.indirect_selection` in the project, because the test gate ([§5](#5-tests)) needs every
   test of a selected node to run. It writes no
@@ -269,8 +273,9 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   In generations mode the batch follows the binding: a generation that binds sends its outcomes
   as mapped; a run whose generation does not bind sends every node it selected in `failed[]`, so
   nothing rebuilds over a generation no reader sees. A planned snapshot is the exception: it
-  writes outside the generation, before the build ([§2](#2-the-dbt-child)), so a snapshot step
-  that succeeded stays in `changed[]` even when the generation does not bind. In place, the
+  writes outside the generation, before the build ([§2](#2-the-dbt-child)), so a snapshot whose
+  final outcome passed (its step succeeded and its follow-up tests passed) stays in `changed[]`
+  even when the generation does not bind; one whose tests failed is only in `failed[]`. In place, the
   per-node outcomes stand, since each relation is already written.
   Its `asOf` is the run's start ([freshness](freshness.md#5-open-decisions), Decision 10): for the
   child, the time Publisher started the child process, which it records itself and which is never
@@ -409,7 +414,11 @@ stale a dependent's answer may be.
   on the external path; they are the owner's writes, checked against the second package's own
   contracts. In generations mode it has no bound generation of its own, so its dbt-provided
   sources answer as before a provider's first build ([inputs §5](inputs.md#5-serving-and-refusal))
-  until it can run.
+  until it can run. Its committed manifest may have been parsed under another target, so
+  (relayed, to confirm with Kyle) the names it binds are those its own parse-only child resolves
+  under its generated target, the step [checking at run time](#10-ownership) defines, run at its
+  first load and again when its target changes; that step writes nothing. Until it has run, the
+  package's `#(dbt)` handles answer as before a provider's first build.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
   overlap (or switched to `external`); the second package's runs then start.
 
@@ -446,7 +455,7 @@ New keys, codes and fields this page introduces, each pending (name pending: Kyl
   target Publisher generates, and `dbt.manifest`, `dbt.semanticManifest` and `dbt.catalog` become
   overrides of the paths a run writes ([S1](dbt-roadmap.md#the-open-source-primitives)).
 - `#(dbt)`: the cadence key, once freshness Decision 3 picks it.
-- Codes: `dbt-manifest-stale`; the deps lock and tree-hash check's code; the snapshot shrink guard's code; the
+- Codes: `dbt-manifest-stale`; the ambiguous-selection refusal's code; the deps lock and tree-hash check's code; the snapshot shrink guard's code; the
   two-packages-one-project ownership warning's code.
 - Manifest: `dbt { relation, runId, manifestHash }`, `generation`.
 - Findings: `upstream { tool: "dbt", id: "test.…" }` on `test-failed`.

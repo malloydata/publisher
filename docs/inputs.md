@@ -440,7 +440,8 @@ When serving versions' contracts differ, the running version's contract decides 
 outcome, and every other version refuses its own handle by drift if the relation fails its
 contract ([dbt §4](dbt.md#4-plan-run-and-manifest)). In
 generations mode that is before the generation binds, so a node that fails its contract never
-reaches a reader. In place, the default, dbt has already written the relation: live readers see a
+reaches a reader, except a planned snapshot: it writes outside the generation, before the build,
+so its live readers can see a changed relation until its check refuses the handle, as in place. In place, the default, dbt has already written the relation: live readers see a
 changed shape until the check refuses the handle, as any drift does ([§6](#6-drift-and-recovery)),
 and only the stored tables over it are protected, since they are not rebuilt over it. dbt's own
 enforced model contracts, checked before dbt writes, close that window only while the dbt
@@ -572,7 +573,8 @@ ingest or a run of its [dbt child](dbt.md#4-plan-run-and-manifest), or a run els
 the route. Only the relations in `changed[]` rebuild what reads them; a relation in `failed[]` is
 re-checked, and the stored tables over it keep serving. In the dbt child's generations mode the
 batch follows the binding: a run whose generation does not bind names everything it selected in
-`failed[]` ([dbt §4](dbt.md#4-plan-run-and-manifest)). Each producer emits one event, **new data
+`failed[]`, except a planned snapshot, which writes outside the generation and stays in
+`changed[]` when its own outcome passed ([dbt §4](dbt.md#4-plan-run-and-manifest)). Each producer emits one event, **new data
 arrived**, once per run, as a batch: `{changed[], failed[], asOf}`, each item shaped like a
 `TableRead` plus its handle. A run that lands `orders` and then `customers` therefore never rebuilds
 a reader that joins them in between. The dbt roadmap's
