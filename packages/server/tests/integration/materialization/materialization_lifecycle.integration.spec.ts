@@ -366,12 +366,17 @@ describe("Materialization REST API: single-call (E2E)", () => {
             const routed = await servedBy();
             expect(routed.kind).toBe("materialized");
             expect(routed.tableSql).not.toContain("data/orders.csv");
+            // `/compile` previews through its own compiler manifest path: it
+            // must read the bound table too, never the base CSV.
+            const routedCompiled = await compiledSql();
+            expect(routedCompiled).not.toContain("data/orders.csv");
             // The bound table is referenced QUOTED for the connection's dialect,
             // byte-compatible with the CREATE side's quoteTablePath: a
             // case-folding engine (Snowflake uppercases unquoted identifiers)
             // can only resolve the case-preserved created table through the
             // same quoting (Package.quoteBoundTableNames).
             expect(routed.tableSql).toContain('"order_summary"');
+            expect(routedCompiled).toContain('"order_summary"');
 
             // Cleanup: delete the record, then reload back to live so the
             // dangling binding doesn't leak into later groups.
