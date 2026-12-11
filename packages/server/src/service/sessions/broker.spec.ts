@@ -585,7 +585,12 @@ describe("SessionBroker", () => {
    it("lets a login run after a refusal while an attach holds a reservation", async () => {
       let refuse = true;
       const f = fakeDriver({ refuse: () => refuse });
-      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 50 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 10 },
+      );
       const m = member(broker, f.driver);
       const releaseAttach = await m.reserve("query", 1, "attach");
       // Refused again and again until its deadline, under the login rate.
@@ -782,5 +787,24 @@ describe("SessionBroker", () => {
          connections: ["second"],
       });
       await second.close();
+   });
+
+   it("tries no login during the cool-down after a refusal", async () => {
+      let refusals = 0;
+      const f = fakeDriver({ refuse: () => (refusals++, true) });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 200 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 10_000 },
+      );
+      const m = member(broker, f.driver);
+      await Promise.all(
+         [1, 2, 3].map(() => m.acquire("query", "q").catch(() => undefined)),
+      );
+      // Three callers, 200 ms each: their three logins went out together,
+      // and once refused, none was tried again; they waited.
+      expect(refusals).toBe(3);
+      await m.close();
    });
 });

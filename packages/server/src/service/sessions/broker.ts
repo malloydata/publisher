@@ -255,6 +255,8 @@ interface Database<S> {
     */
    breakerCap?: number;
    breakerTimer?: ReturnType<typeof setTimeout>;
+   /** After a refused login, no other is tried before this (the cool-down). */
+   loginsHeldUntil?: number;
 }
 
 interface Member<S> extends BrokerMember<S> {
@@ -803,6 +805,12 @@ export class SessionBroker {
       ) {
          return "total";
       }
+      // A refused login holds the next one back for the cool-down: callers
+      // wait for a session to come free rather than ask the database again.
+      if (db.loginsHeldUntil !== undefined) {
+         if (this.now() < db.loginsHeldUntil) return "breaker";
+         db.loginsHeldUntil = undefined;
+      }
       if (!this.takeToken(db)) return "login_rate";
       if (overCap) this.evictIdle(db, waiter.group);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
@@ -886,7 +894,11 @@ export class SessionBroker {
          const refused = group.driver.isRefusal(err);
          recordSessionLogin(db.label, refused ? "refused" : "failed");
          if (refused) {
-            if (this.limits().breaker) this.openBreaker(db);
+            if (this.limits().breaker) {
+               this.openBreaker(db);
+               db.loginsHeldUntil = this.now() + this.timings.breakerCooldownMs;
+               this.armBreakerTimer(db);
+            }
             // The database has no room now: the caller waits, until its
             // deadline, for a session to come free or a login to succeed,
             // rather than failing at once and logging in again.

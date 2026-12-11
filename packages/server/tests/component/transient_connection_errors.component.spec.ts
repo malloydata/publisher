@@ -153,10 +153,7 @@ describe.skipIf(!POSTGRES_URL)(
             "tce_refresh",
             { "m.malloy": MODEL },
             SEED,
-            {
-               PUBLISHER_SESSIONS_IDLE_MS: "0",
-               PUBLISHER_SESSIONS_WAIT_MS: "1000",
-            },
+            { PUBLISHER_SESSIONS_IDLE_MS: "0" },
          );
          await pg.build();
          hogs = new Hogs(pg.warehouseUrl);
@@ -214,7 +211,11 @@ describe.skipIf(!POSTGRES_URL)(
                stale: true,
                transient: true,
                sources: ["deals"],
-               lastError: expect.stringContaining(NO_FREE_SESSION),
+               // Waiting for a session: the broker's deadline, or the
+               // read's own shorter one, whichever ends first.
+               lastError: expect.stringMatching(
+                  /has no free database session|catalog read timed out/,
+               ),
             }),
          ]);
       });
