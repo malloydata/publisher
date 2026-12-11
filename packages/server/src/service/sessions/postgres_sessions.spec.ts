@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { EventEmitter } from "node:events";
 import net from "node:net";
+import tls from "node:tls";
 import { Client } from "pg";
 import {
    BrokeredPgPool,
@@ -16,7 +18,11 @@ import { NestedSessionLeaseError, SessionBroker } from "./broker";
 import { sessionBroker } from "./instance";
 
 const sessionBrokerStatus = () => sessionBroker().status();
-import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
+import {
+   postgresSessionDriver,
+   sendCancel,
+   type PgSession,
+} from "./postgres_sessions";
 import { withSessionScope } from "./scope";
 import { laneSettingsSQL } from "./postgres_sessions";
 import {
@@ -148,6 +154,50 @@ describe("a build statement's timeout", () => {
       expect(
          laneSettingsSQL("build", "b", undefined, undefined, 0),
       ).not.toContain("statement_timeout");
+   });
+});
+
+describe("a cancel request over TLS", () => {
+   it("verifies an IP-literal host and keeps the client key, as pg's own upgrade does", async () => {
+      // Answers the SSLRequest with "S", as a TLS-taking Postgres does.
+      const server = net.createServer((socket) => {
+         socket.once("data", () => socket.write("S"));
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const port = (server.address() as net.AddressInfo).port;
+      const seen: tls.ConnectionOptions[] = [];
+      const upgrade = spyOn(tls, "connect").mockImplementation(((
+         options: tls.ConnectionOptions,
+      ) => {
+         seen.push(options);
+         options.socket?.destroy();
+         const fake = new EventEmitter();
+         Object.assign(fake, {
+            destroy: () => undefined,
+            end: () => undefined,
+         });
+         queueMicrotask(() => fake.emit("close"));
+         return fake;
+      }) as never);
+      try {
+         const ssl: Record<string, unknown> = { rejectUnauthorized: true };
+         // pg keeps the key off the object's own enumerable fields.
+         Object.defineProperty(ssl, "key", { value: "KEY", enumerable: false });
+         await sendCancel({
+            processID: 1,
+            secretKey: 2,
+            host: "127.0.0.1",
+            port,
+            ssl,
+         } as never);
+         expect(seen).toHaveLength(1);
+         expect(seen[0].host).toBe("127.0.0.1");
+         expect(seen[0].servername).toBeUndefined();
+         expect(seen[0].key).toBe("KEY");
+      } finally {
+         upgrade.mockRestore();
+         server.close();
+      }
    });
 });
 

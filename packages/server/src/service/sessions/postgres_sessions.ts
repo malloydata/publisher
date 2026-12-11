@@ -190,11 +190,18 @@ export function sendCancel(client: Client): Promise<void> {
                typeof ssl === "object" && ssl !== null
                   ? (ssl as tls.ConnectionOptions)
                   : {};
+            // As pg's own upgrade: the host to verify the certificate
+            // against, an IP literal included (a socket to an IP names no
+            // host, so Node would check `localhost`), SNI only for a name,
+            // and the client key, which pg keeps non-enumerable.
+            const key = (options as { key?: tls.ConnectionOptions["key"] }).key;
             const upgraded = tls.connect({
+               ...(host.startsWith("/") ? {} : { host }),
                ...(net.isIP(host) || host.startsWith("/")
                   ? {}
                   : { servername: host }),
                ...options,
+               ...(key !== undefined ? { key } : {}),
                socket,
             });
             secure = upgraded;
