@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import {
    executeTest,
+   goldenPath,
    malloyLiteral,
    renderDiff,
    type QueryAnswer,
@@ -282,6 +286,33 @@ describe("executeTest: a named query", () => {
          fakePort(rows([], [], "SELECT current_timestamp")),
       );
       expect(out.status).toBe("not_run");
+   });
+
+   it("a column aliased like a clock function, or a string, does not read the clock", async () => {
+      for (const sql of [
+         'SELECT d AS "current_date" FROM t',
+         "SELECT 'now()' AS label",
+         "SELECT d AS `current_timestamp`",
+      ]) {
+         const out = await executeTest(
+            declare("#(test) expect.empty"),
+            context(),
+            fakePort(rows([], [], sql)),
+         );
+         expect(out.status).toBe("passed");
+      }
+   });
+
+   it("a #(secure) given in a run without the bypass is not run, and nothing is queried", async () => {
+      const port = fakePort(rows([]));
+      const out = await executeTest(
+         declare('#(test) run_as="caller" givens.ROLE="analyst" expect.empty'),
+         context({ secureGivens: new Set(["ROLE"]), bypass: false }),
+         port,
+      );
+      expect(out.status).toBe("not_run");
+      expect(out.reason).toBe("no-bypass");
+      expect(port.requests).toEqual([]);
    });
 
    it('a #(secure) given: run_as="system" written is invalid; unwritten, it runs as the caller', async () => {
@@ -618,6 +649,38 @@ describe("executeTest: field and source checks", () => {
       );
    });
 
+   it("use= with where= filters the source the view reads", async () => {
+      const port = fakePort(failures(0));
+      await executeTest(
+         declare(
+            '#(test) use="negative_totals" where="active"',
+            "source",
+            "orders",
+         ),
+         context(),
+         port,
+      );
+      expect(port.requests[0].query).toBe(
+         "run: `orders` extend { where: (active) } -> `negative_totals` -> { aggregate: failures is count() }",
+      );
+   });
+
+   it("rows with max_failures= shows the failure count, not the row count", async () => {
+      const out = await executeTest(
+         declare("#(test) rows.min=10 max_failures=1", "source", "orders"),
+         context(),
+         fakePort(rows([{ n: 1 }])),
+      );
+      expect(out.status).toBe("passed");
+      expect(out.actual).toBe("1");
+      const plain = await executeTest(
+         declare("#(test) rows.min=10", "source", "orders"),
+         context(),
+         fakePort(rows([{ n: 3 }])),
+      );
+      expect(plain.actual).toBe("3");
+   });
+
    it("use= on a named query runs the named query", async () => {
       const port = fakePort(failures(1), rows([{ id: 1 }]));
       const out = await executeTest(
@@ -659,6 +722,9 @@ describe("malloyLiteral", () => {
       expect(malloyLiteral(new Date("2026-03-01T09:30:00Z"))).toBe(
          "@2026-03-01 09:30:00",
       );
+      expect(malloyLiteral(new Date("2026-03-01T09:00:00.123Z"))).toBe(
+         "@2026-03-01 09:00:00.123",
+      );
    });
 });
 
@@ -696,5 +762,37 @@ describe("renderDiff", () => {
       const lines = renderDiff(diff, "fixtures");
       expect(lines).toHaveLength(21);
       expect(lines[20]).toBe("… and 5 more differences");
+   });
+});
+
+describe("goldenPath", () => {
+   it("keeps a golden inside its package, through symlinks too", () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "golden-"));
+      const pkg = path.join(root, "pkg");
+      const outside = path.join(root, "outside");
+      fs.mkdirSync(path.join(pkg, "tests"), { recursive: true });
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, "x.csv"), "a\n");
+      fs.symlinkSync(outside, path.join(pkg, "tests", "linked"));
+      try {
+         expect(goldenPath(pkg, "tests/expected/a.csv")).toBe(
+            path.join(pkg, "tests/expected/a.csv"),
+         );
+         expect(goldenPath(pkg, "../outside/x.csv")).toBeUndefined();
+         expect(goldenPath(pkg, "/etc/x.csv")).toBeUndefined();
+         expect(goldenPath(pkg, "tests/linked/x.csv")).toBeUndefined();
+         expect(goldenPath(pkg, "tests/linked/new.csv")).toBeUndefined();
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+
+   it("an expect.file outside the package is invalid", async () => {
+      const out = await executeTest(
+         declare('#(test) expect.file="../elsewhere.csv"'),
+         context({ packageDir: os.tmpdir() }),
+         fakePort(rows([{ a: 1 }])),
+      );
+      expect(out.status).toBe("invalid");
    });
 });

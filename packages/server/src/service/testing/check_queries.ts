@@ -39,9 +39,16 @@ export function valueLiteral(v: TestScalar): string {
    if (typeof v === "boolean") return v ? "true" : "false";
    if (v instanceof Date) {
       const iso = v.toISOString();
+      // Milliseconds are kept when written: `.123Z` is not `.000Z`.
       return iso.endsWith("T00:00:00.000Z")
          ? timeLiteral("date", iso.slice(0, 10))
-         : timeLiteral("timestamp", iso.slice(0, 19).replace("T", " "));
+         : timeLiteral(
+              "timestamp",
+              iso
+                 .slice(0, 23)
+                 .replace("T", " ")
+                 .replace(/\.000$/, ""),
+           );
    }
    return stringLiteral(v);
 }
@@ -179,10 +186,14 @@ export function checkQueries(
       }
       case "use": {
          const view = quotedIdentifier(check.target);
+         // A view runs over the source as written, so a where= filters the
+         // source the view reads.
+         const over =
+            filter === undefined ? S : `${S} extend { where: (${filter}) }`;
          const failing =
             test.placement === "query"
                ? `run: ${view}`
-               : `run: ${S} -> ${view}`;
+               : `run: ${over} -> ${view}`;
          return {
             count: `${failing} -> { aggregate: failures is count() }`,
             rows: failing,

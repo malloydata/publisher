@@ -56,4 +56,30 @@ describe("criteriaOf", () => {
          expected: "≤ 24h",
       });
    });
+
+   it("with max_failures=, a row bound is a setting and failures are compared", () => {
+      expect(
+         criteria("#(test) rows.min=10 max_failures=1", "source", "o"),
+      ).toEqual({
+         details: [{ label: "Rows", value: "≥ 10" }],
+         expected: "≤ 1",
+      });
+   });
+
+   it("names the view a custom-named use= test runs", () => {
+      expect(
+         criteria(
+            '#(test) name="customer check" use="negative_totals"',
+            "source",
+            "o",
+         ),
+      ).toEqual({
+         details: [{ label: "View", value: "negative_totals" }],
+         expected: "0",
+      });
+      expect(criteria('#(test) use="negative_totals"', "source", "o")).toEqual({
+         details: [],
+         expected: "0",
+      });
+   });
 });

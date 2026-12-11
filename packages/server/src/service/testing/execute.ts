@@ -26,6 +26,7 @@ import {
    type Row,
 } from "./compare";
 import { quotedIdentifier } from "../malloy_text";
+import { safeJoinUnderRoot, stepsOutside } from "../../path_safety";
 import { checkQueries, splitSubject } from "./check_queries";
 import type { TestResult, TestStatus } from "./results";
 import type { FieldCheck, TestDeclaration, TestScalar } from "./test_note";
@@ -75,6 +76,12 @@ export interface TestContext {
    defaultGivens: Record<string, TestScalar>;
    /** The model's `#(secure)` givens, which a system run may not set (D6). */
    secureGivens: ReadonlySet<string>;
+   /**
+    * The run carries the data-management bypass. A server run without it
+    * keeps the `#(secure)` givens its request carries: a test that would set
+    * its own is not run. Absent: it does (the CLI's own run).
+    */
+   bypass?: boolean;
    /** `--check-tests-update`, honored outside CI. */
    update: boolean;
    /** Golden files a test named in this run, package-relative. */
@@ -118,6 +125,15 @@ export async function executeTest(
    const secure = Object.keys(test.setup.givens).filter((g) =>
       ctx.secureGivens.has(g),
    );
+   if (secure.length > 0 && ctx.bypass === false) {
+      return {
+         status: "not_run",
+         failures: 0,
+         message: `it sets the #(secure) given ${secure.join(", ")}, and a run without the data-management bypass keeps the secure givens its request carries; run it from CI, or over REST with the x-publisher-bypass-authorize header`,
+         reason: "no-bypass",
+         details: [],
+      };
+   }
    if (secure.length > 0 && test.runAs === "system") {
       if (test.runAsWritten) {
          return {
@@ -192,6 +208,9 @@ function clockProblem(
    ctx: TestContext,
 ): string | undefined {
    if (ctx.mode !== "fixtures" || !sql) return undefined;
+   // Only SQL text reads the clock: a string literal or a quoted identifier
+   // (a column aliased "current_date") does not.
+   sql = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`/g, "''");
    if (/\bLOCALTIMESTAMP\b/i.test(sql) && !ctx.now) {
       return 'the query reads the clock (Malloy\'s now), so its answer changes from day to day; set now="<ISO timestamp>" on the test, its case or its fixture set';
    }
@@ -301,7 +320,15 @@ async function runQueryTest(
    // A golden file.
    const rel = expect.file;
    ctx.goldensRead.add(rel);
-   const file = path.join(ctx.packageDir, rel);
+   const file = goldenPath(ctx.packageDir, rel);
+   if (file === undefined) {
+      return {
+         status: "invalid",
+         failures: 0,
+         message: `expect.file="${rel}" is outside the package; a golden file lives in the package`,
+         details: [],
+      };
+   }
    const actualColumns = answer.rows[0] ? Object.keys(answer.rows[0]) : [];
    if (!fs.existsSync(file)) {
       if (ctx.update) {
@@ -361,6 +388,41 @@ async function runQueryTest(
    });
 }
 
+/**
+ * A golden file's path, when it is inside the package: lexically, and through
+ * any symlink on the way. Undefined when it is not, so neither a comparison
+ * nor a `.new` write reaches a file outside the package.
+ */
+export function goldenPath(
+   packageDir: string,
+   rel: string,
+): string | undefined {
+   let file: string;
+   try {
+      file = safeJoinUnderRoot(packageDir, rel);
+   } catch {
+      return undefined;
+   }
+   const root = realOrSelf(packageDir);
+   // The deepest part of the path that exists, resolved: a symlinked folder
+   // or file is followed to where it points.
+   let probe = file;
+   while (!fs.existsSync(probe) && path.dirname(probe) !== probe) {
+      probe = path.dirname(probe);
+   }
+   const real = realOrSelf(probe);
+   if (stepsOutside(path.relative(root, real))) return undefined;
+   return file;
+}
+
+function realOrSelf(p: string): string {
+   try {
+      return fs.realpathSync(p);
+   } catch {
+      return path.resolve(p);
+   }
+}
+
 function writeNew(file: string, columns: string[], rows: Row[]): void {
    fs.mkdirSync(path.dirname(file), { recursive: true });
    fs.writeFileSync(`${file}.new`, toCsv(columns, rows));
@@ -415,7 +477,6 @@ function sample(rows: Row[], limit: number): string[] {
 /** A golden's text cell as the value it spells, for display. */
 function looseCell(v: unknown): unknown {
    if (typeof v !== "string") return v;
-   if (v === "") return null;
    const n = Number(v);
    return v.trim() !== "" && !Number.isNaN(n) ? n : v;
 }
@@ -608,8 +669,11 @@ async function runFieldTest(
             ...(check.min !== undefined ? [`at least ${check.min}`] : []),
             ...(check.max !== undefined ? [`at most ${check.max}`] : []),
          ].join(" and ");
-         return judge(test, low || high ? 1 : 0, {
-            actual: String(n),
+         const failed = low || high ? 1 : 0;
+         // With max_failures= set, the result shows the failure it allows
+         // against the failure it found (criteria.ts), not the row count.
+         return judge(test, failed, {
+            actual: test.maxFailures > 0 ? String(failed) : String(n),
             message: `${source} has ${rows(n)}; expected ${bounds}`,
             details: [],
          });
@@ -647,8 +711,9 @@ async function runFieldTest(
             });
          }
          const age = Date.parse(nowIso) - newest;
-         return judge(test, age > check.maxAgeMs ? 1 : 0, {
-            actual: humanAge(age),
+         const stale = age > check.maxAgeMs ? 1 : 0;
+         return judge(test, stale, {
+            actual: test.maxFailures > 0 ? String(stale) : humanAge(age),
             message: `the newest ${check.field} is ${humanAge(age)} old; the bound is ${check.maxAge}`,
             details: [],
          });

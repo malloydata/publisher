@@ -74,14 +74,27 @@ export function criteriaOf(test: TestDeclaration): Criteria {
          });
       case "range":
          return plain({ label: "Range", value: range(c.min, c.max) });
+      // A row count or an age is one failure or none: with max_failures=
+      // set, the bound is a setting and the failures allowed are compared.
       case "rows":
-         return { details: [], expected: range(c.min, c.max) };
+         return test.maxFailures > 0
+            ? plain({ label: "Rows", value: range(c.min, c.max) })
+            : { details: [], expected: range(c.min, c.max) };
       case "recency":
-         return {
-            details: [{ label: "Field", value: c.field }],
-            expected: `≤ ${c.maxAge}`,
-         };
+         return test.maxFailures > 0
+            ? plain(
+                 { label: "Field", value: c.field },
+                 { label: "Max age", value: c.maxAge },
+              )
+            : {
+                 details: [{ label: "Field", value: c.field }],
+                 expected: `≤ ${c.maxAge}`,
+              };
       case "use":
+         // A custom name may not say which view it runs.
+         return test.name.split(".").includes(c.target)
+            ? plain()
+            : plain({ label: "View", value: c.target });
       case "join_fanout":
          return plain();
    }

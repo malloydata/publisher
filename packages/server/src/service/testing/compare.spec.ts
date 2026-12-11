@@ -62,8 +62,10 @@ describe("cellsEqual", () => {
       ).toBe(false);
    });
 
-   it("loose (a CSV cell): empty is null, numbers and booleans as spelled", () => {
-      expect(cellsEqual("", null, {}, true)).toBe(true);
+   it("loose (a CSV cell): numbers and booleans as spelled", () => {
+      expect(cellsEqual(null, null, {}, true)).toBe(true);
+      expect(cellsEqual("", "", {}, true)).toBe(true);
+      expect(cellsEqual("", null, {}, true)).toBe(false);
       expect(cellsEqual("", "x", {}, true)).toBe(false);
       expect(cellsEqual("42.50", 42.5, {}, true)).toBe(true);
       expect(cellsEqual("42", 42, {}, true)).toBe(true);
@@ -192,9 +194,27 @@ describe("compareRows", () => {
       ).toBe(true);
    });
 
+   it("a key aligns rows but its cells still compare exactly", () => {
+      const cmp = compareRows([{ k: "01", n: 1 }], [{ k: "1", n: 1 }], {
+         keys: ["k"],
+      });
+      expect(cmp.equal).toBe(false);
+   });
+
+   it("within a tolerance, the actual rows' order does not change the verdict", () => {
+      const expected = [{ v: 0 }, { v: 1 }];
+      const tolerance = { abs: 0.6 };
+      expect(
+         compareRows(expected, [{ v: 0.5 }, { v: -0.5 }], { tolerance }).equal,
+      ).toBe(true);
+      expect(
+         compareRows(expected, [{ v: -0.5 }, { v: 0.5 }], { tolerance }).equal,
+      ).toBe(true);
+   });
+
    it("loose: CSV text cells against typed values", () => {
       const cmp = compareRows(
-         [{ region: "emea", revenue: "42.50", ok: "true", note: "" }],
+         [{ region: "emea", revenue: "42.50", ok: "true", note: null }],
          [{ region: "emea", revenue: 42.5, ok: true, note: null }],
          { loose: true },
       );
@@ -210,9 +230,43 @@ describe("CSV", () => {
          columns: ["name", "quote", "n"],
          rows: [
             { name: "Smith, Ada", quote: 'she said "hi"', n: "1" },
-            { name: "two\nlines", quote: "", n: "2" },
+            { name: "two\nlines", quote: null, n: "2" },
          ],
       });
+   });
+
+   it("an unquoted empty cell is null, a quoted one the empty string", () => {
+      expect(parseCsv('a,b\n,""\n').rows).toEqual([{ a: null, b: "" }]);
+   });
+
+   it("roundtrips null and the empty string, and a one-column null row", () => {
+      const rows = [
+         { id: "1", note: "" },
+         { id: "2", note: null },
+      ];
+      expect(parseCsv(toCsv(["id", "note"], rows)).rows).toEqual(rows);
+      expect(parseCsv(toCsv(["note"], [{ note: null }])).rows).toEqual([
+         { note: null },
+      ]);
+      expect(parseCsv(toCsv(["note"], [])).rows).toEqual([]);
+      expect(parseCsv(toCsv(["note"], [{ note: "" }])).rows).toEqual([
+         { note: "" },
+      ]);
+   });
+
+   it("a generated golden matches the rows it was written from", () => {
+      const rows = [
+         { id: 1, note: "" },
+         { id: 2, note: null },
+      ];
+      const golden = parseCsv(toCsv(["id", "note"], rows));
+      expect(
+         compareRows(golden.rows, rows, { loose: true, keys: ["id"] }).equal,
+      ).toBe(true);
+      const one = parseCsv(toCsv(["note"], [{ note: null }]));
+      expect(
+         compareRows(one.rows, [{ note: null }], { loose: true }).equal,
+      ).toBe(true);
    });
 
    it("reads a file with no final newline, skips blank lines and a BOM", () => {
@@ -222,8 +276,8 @@ describe("CSV", () => {
       });
    });
 
-   it("a short row's missing cells are empty", () => {
-      expect(parseCsv("a,b\n1\n").rows).toEqual([{ a: "1", b: "" }]);
+   it("a short row's missing cells are null", () => {
+      expect(parseCsv("a,b\n1\n").rows).toEqual([{ a: "1", b: null }]);
    });
 
    it("toCsv quotes what needs it and writes null as empty", () => {

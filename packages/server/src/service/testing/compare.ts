@@ -81,7 +81,7 @@ function isNullish(v: Cell): boolean {
 /**
  * Whether an actual cell matches an expected one. `loose` reads an expected
  * string as the number, time or boolean it spells (a CSV golden's cells are
- * all text).
+ * all text, and its null is parsed as null: see {@link parseCsv}).
  */
 export function cellsEqual(
    expected: Cell,
@@ -89,9 +89,9 @@ export function cellsEqual(
    tolerance: Tolerance = {},
    loose = false,
 ): boolean {
-   const expectNull =
-      expected === null || expected === undefined || (loose && expected === "");
-   if (expectNull) return actual === null || actual === undefined;
+   if (expected === null || expected === undefined) {
+      return actual === null || actual === undefined;
+   }
    if (actual === null || actual === undefined) return false;
    const e =
       typeof expected === "number" || loose ? asNumber(expected) : undefined;
@@ -244,8 +244,9 @@ export function compareRows(
             failures++;
             continue;
          }
+         // The key found the candidate; its cells still compare by the
+         // scalar rules, so "01" and "1" align but do not match.
          const cells = columns
-            .filter((c) => !keys.includes(c))
             .filter((c) => !cellsEqual(e[c], a[c], tolerance, loose))
             .map((c) => ({ column: c, expected: e[c], actual: a[c] }));
          if (cells.length > 0) {
@@ -263,18 +264,21 @@ export function compareRows(
    }
 
    // A multiset of whole rows.
-   const unmatched = [...actual];
+   const equal = (e: Row, a: Row) => rowsEqual(e, a, columns, tolerance, loose);
+   const partner = multisetMatch(
+      expected,
+      actual,
+      equal,
+      tolerance.abs !== undefined || tolerance.rel !== undefined,
+   );
+   const unmatched = actual.filter((_, j) => !partner.includes(j));
    let failures = 0;
-   for (const e of expected) {
-      const i = unmatched.findIndex((a) =>
-         rowsEqual(e, a, columns, tolerance, loose),
-      );
-      if (i >= 0) unmatched.splice(i, 1);
-      else {
+   expected.forEach((e, i) => {
+      if (partner[i] < 0) {
          diff.push({ kind: "missing", row: e });
          failures++;
       }
-   }
+   });
    // One row expected and one returned, unequal: say which cells differ.
    const missing = diff.filter((d) => d.kind === "missing");
    if (
@@ -303,6 +307,48 @@ export function compareRows(
       failures++;
    }
    return { equal: failures === 0, failures, diff };
+}
+
+/**
+ * Pair each expected row with an equal actual row, each actual row used once:
+ * the index of each expected row's partner, or -1. Exact equality is an
+ * equivalence, so first-fit pairs as many rows as any pairing can. Within a
+ * tolerance it is not (0 and 1 both match 0.5 at abs 0.6), so `tolerant`
+ * also tries to re-pair an earlier match (augmenting paths), and a result's
+ * row order cannot change the verdict.
+ */
+function multisetMatch(
+   expected: readonly Row[],
+   actual: readonly Row[],
+   equal: (e: Row, a: Row) => boolean,
+   tolerant: boolean,
+): number[] {
+   const partner = expected.map(() => -1);
+   const owner = actual.map(() => -1);
+   expected.forEach((e, i) => {
+      const j = actual.findIndex((a, k) => owner[k] < 0 && equal(e, a));
+      if (j >= 0) {
+         partner[i] = j;
+         owner[j] = i;
+      }
+   });
+   if (!tolerant) return partner;
+   const augment = (i: number, seen: Set<number>): boolean => {
+      for (let j = 0; j < actual.length; j++) {
+         if (seen.has(j) || !equal(expected[i], actual[j])) continue;
+         seen.add(j);
+         if (owner[j] < 0 || augment(owner[j], seen)) {
+            partner[i] = j;
+            owner[j] = i;
+            return true;
+         }
+      }
+      return false;
+   };
+   for (let i = 0; i < expected.length; i++) {
+      if (partner[i] < 0) augment(i, new Set());
+   }
+   return partner;
 }
 
 function normalizeKey(v: Cell): unknown {
@@ -341,13 +387,23 @@ export function showRow(row: Row): string {
 
 // ── CSV, for golden files ───────────────────────────────────────────────
 
-/** Parse a CSV with a header row into rows of text (RFC 4180 quoting). */
-export function parseCsv(text: string): { columns: string[]; rows: Row[] } {
-   const records: string[][] = [];
+/**
+ * Parse a CSV with a header row into rows of text (RFC 4180 quoting). An
+ * unquoted empty cell is null and a quoted one (`""`) the empty string, as
+ * {@link toCsv} writes them. A blank line is skipped, except under a
+ * one-column header, where it is the row whose one cell is null.
+ */
+export function parseCsv(text: string): {
+   columns: string[];
+   rows: Row[];
+} {
+   const records: (string | null)[][] = [];
    let field = "";
-   let record: string[] = [];
+   let record: (string | null)[] = [];
    let quoted = false;
+   let wasQuoted = false;
    let i = 0;
+   const cell = () => (field === "" && !wasQuoted ? null : field);
    const src = text.replace(/^\uFEFF/, "");
    while (i < src.length) {
       const ch = src[i];
@@ -368,40 +424,49 @@ export function parseCsv(text: string): { columns: string[]; rows: Row[] } {
       }
       if (ch === '"' && field === "") {
          quoted = true;
+         wasQuoted = true;
          i++;
       } else if (ch === ",") {
-         record.push(field);
+         record.push(cell());
          field = "";
+         wasQuoted = false;
          i++;
       } else if (ch === "\n" || ch === "\r") {
-         record.push(field);
+         record.push(cell());
          records.push(record);
          record = [];
          field = "";
+         wasQuoted = false;
          i += ch === "\r" && src[i + 1] === "\n" ? 2 : 1;
       } else {
          field += ch;
          i++;
       }
    }
-   if (field !== "" || record.length > 0) {
-      record.push(field);
+   if (field !== "" || wasQuoted || record.length > 0) {
+      record.push(cell());
       records.push(record);
    }
-   const nonEmpty = records.filter((r) => !(r.length === 1 && r[0] === ""));
-   const [header = [], ...body] = nonEmpty;
+   const blank = (r: (string | null)[]) => r.length === 1 && r[0] === null;
+   const firstLine = records.findIndex((r) => !blank(r));
+   if (firstLine < 0) return { columns: [], rows: [] };
+   const header = records[firstLine].map((h) => h ?? "");
+   const body = records
+      .slice(firstLine + 1)
+      .filter((r) => header.length === 1 || !blank(r));
    return {
       columns: header,
       rows: body.map((r) =>
-         Object.fromEntries(header.map((h, j) => [h, r[j] ?? ""])),
+         Object.fromEntries(header.map((h, j) => [h, r[j] ?? null])),
       ),
    };
 }
 
+/** A cell as CSV: null as nothing, the empty string as `""`. */
 function csvCell(v: Cell): string {
    if (v === null || v === undefined) return "";
    const s = v instanceof Date ? v.toISOString() : String(v);
-   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+   return s === "" || /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** Rows as CSV, with a header of `columns`. */
