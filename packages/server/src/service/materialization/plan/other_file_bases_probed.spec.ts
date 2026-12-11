@@ -16,12 +16,18 @@ import {
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { newCrossFileCompanions, otherFileBases } from "./materialize_compile";
+import {
+   newCrossFileCompanions,
+   otherFileBases,
+   tryCompileMaterializeCompanion,
+} from "./materialize_compile";
+import { GeneratedFiles } from "../text/generated_files";
+import { modelDefOf } from "../../governance/ir/compiled_model";
 import { collectPlanDiagnostics } from "./plan_diagnostics";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -104,7 +110,9 @@ describe("otherFileBases, when one file's build targets cannot be walked", () =>
       companions.set(
          "/pkg/bad.malloy",
          companion(async () => {
-            throw new Error("walk failed");
+            throw Object.assign(new Error("walk failed"), {
+               code: "walk_unavailable",
+            });
          }),
       );
       companions.set(
@@ -131,12 +139,14 @@ describe("otherFileBases, when one file's build targets cannot be walked", () =>
             code: d.code,
             level: d.level,
             parentFile: d.fields.parentFile,
+            cause: d.fields.code,
          })),
       ).toEqual([
          {
             code: "cross_file_parent_unplanned",
             level: "warn",
             parentFile: "bad.malloy",
+            cause: "walk_unavailable",
          },
       ]);
    });
@@ -165,9 +175,84 @@ describe("otherFileBases, when another file's companion cannot be compiled", () 
          diagnostics.map((d) => ({
             code: d.code,
             parentFile: d.fields.parentFile,
+            cause: d.fields.code,
          })),
       ).toEqual([
-         { code: "cross_file_parent_unplanned", parentFile: "a.malloy" },
+         {
+            code: "cross_file_parent_unplanned",
+            parentFile: "a.malloy",
+            cause: "runtime_unavailable",
+         },
       ]);
+   });
+});
+
+describe("a model's companion shared with later models, when its text cannot be read", () => {
+   it("records why, naming the file, and keeps its own plan", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "warm-read-"));
+      dirs.push(dir);
+      fs.writeFileSync(path.join(dir, "a.malloy"), A);
+      const duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
+      connections.push(duckdb);
+      const conns = new FixedConnectionMap(
+         new Map([["duckdb", duckdb]]),
+         "duckdb",
+      );
+      const { restore } = installSettings({ env: {} });
+      const spy = spyOn(GeneratedFiles.prototype, "read").mockImplementation(
+         async () => {
+            throw Object.assign(new Error("unreadable"), {
+               code: "text_unreadable",
+            });
+         },
+      );
+      try {
+         const base = pathToFileURL(dir + "/");
+         const runtime = new Runtime({
+            urlReader: reader(new Map()),
+            connections: conns,
+         });
+         const materializer = runtime.loadModel(new URL("a.malloy", base), {
+            importBaseURL: base,
+         });
+         const def = modelDefOf(await materializer.getModel());
+         const companions = newCrossFileCompanions();
+         const diagnostics: PlanDiagnostic[] = [];
+         const result = await collectPlanDiagnostics(diagnostics, async () => {
+            const out = await tryCompileMaterializeCompanion({
+               packagePath: dir,
+               modelPath: "a.malloy",
+               contents: (def.contents ?? {}) as Record<string, unknown>,
+               givens: (def.givens ?? {}) as Record<string, unknown>,
+               getRuntime: async (overlay) => ({
+                  runtime: new Runtime({
+                     urlReader: reader(overlay),
+                     connections: conns,
+                  }),
+                  importBaseURL: base,
+               }),
+               crossFileCompanions: companions,
+            });
+            await companions.get(path.join(dir, "a.malloy"));
+            return out;
+         });
+         expect(result.generated).toBeDefined();
+         expect(
+            diagnostics.map((d) => ({
+               code: d.code,
+               parentFile: d.fields.parentFile,
+               cause: d.fields.code,
+            })),
+         ).toEqual([
+            {
+               code: "cross_file_parent_unplanned",
+               parentFile: "a.malloy",
+               cause: "text_unreadable",
+            },
+         ]);
+      } finally {
+         spy.mockRestore();
+         restore();
+      }
    });
 });

@@ -41,58 +41,6 @@ import {
 /** The table name the proof renders an upstream's table under. */
 const PROOF_TABLE = "publisher_over_stored_proof_table";
 
-/** The proof's address of a source, over one digest for its connection. */
-function proofAddress(s: PersistSource): string {
-   return computeSourceEntityId(s, { [s.connectionName]: "proof" });
-}
-
-/** One base a `#(materialize)` variant re-roots, as the proof reads it. */
-interface ResolvedBase {
-   /** Its build source, presented as its planned table. */
-   buildSource: PersistSource;
-   address: string;
-   /** The key Malloy reads its table by. */
-   key: string;
-}
-
-/**
- * Each base `variant` re-roots, the first (`base`, or the planned one the
- * variant carries) and `alsoOver`, resolved; undefined when one has no
- * planned table or its build source is not at its planned address.
- */
-function resolvedBases(
-   variant: OverStoredBase,
-   base: PersistSource | undefined,
-   plannedOf: (sourceID: string) => PersistSource | undefined,
-): ResolvedBase[] | undefined {
-   if (!variant.baseBuildSource) return undefined;
-   const first = base ?? variant.plannedBaseSource;
-   if (!first) return undefined;
-   const bases = [
-      { buildSource: variant.baseBuildSource, planned: first },
-      ...(variant.alsoOver ?? []).map((b) => ({
-         buildSource: b.baseBuildSource,
-         planned: b.plannedSource ?? plannedOf(b.rerootedSourceID),
-      })),
-   ];
-   const resolved: ResolvedBase[] = [];
-   for (const b of bases) {
-      if (!b.planned) return undefined;
-      const buildSource = presentAs(b.buildSource, {
-         name: b.planned.name,
-         sourceID: b.planned.sourceID,
-      });
-      const address = proofAddress(b.planned);
-      if (proofAddress(buildSource) !== address) return undefined;
-      resolved.push({
-         buildSource,
-         address,
-         key: compilerBuildId(buildSource),
-      });
-   }
-   return resolved;
-}
-
 /**
  * Whether `variant`, `planned` compiled over its upstreams' stored tables,
  * builds `planned`'s table. `base` is the upstream a `#(materialize)`
@@ -100,8 +48,7 @@ function resolvedBases(
  * `#@ persist`-kept upstream. Each base the variant re-roots, the first and
  * `alsoOver`, must present its build source at its planned address, and the
  * variant's SQL must read the table of every one its query uses (at least
- * one), and contain nothing of one it does not. Bases at one address are
- * one table. `plannedOf` finds the planned
+ * one), and contain nothing of one it does not. `plannedOf` finds the planned
  * table source of an upstream `alsoOver` names, when the variant does not
  * carry it. Never throws: a check that cannot be made is false.
  */
@@ -112,53 +59,57 @@ export function overStoredProven(
    plannedOf: (sourceID: string) => PersistSource | undefined = () => undefined,
 ): boolean {
    try {
+      const address = (s: PersistSource) =>
+         computeSourceEntityId(s, { [s.connectionName]: "proof" });
       // Equal addresses are equal SQL: the same table, columns and all.
       if (!variant.baseBuildSource) {
-         return proofAddress(variant.source) === proofAddress(planned);
+         return address(variant.source) === address(planned);
       }
       if (!sameColumns(variant.source, planned)) return false;
-      const bases = resolvedBases(variant, base, plannedOf);
-      if (!bases) return false;
-      // One proof table per address, filed under the address and the key
-      // Malloy reads it by (they differ where the address folds in a
-      // `name=` or projection). Two bases at one address (`a` and `b`, both
-      // `raw -> { select: k, v }`) are one stored table, as Malloy reads
-      // them: one proof table each would file the second over the first's
-      // key, and the query would never read the first. Two at two addresses
-      // under one key cannot each be read from its own table: refused here,
-      // and by the finished plan, which knows the addresses tables are
-      // placed at (sameBuildStoredApart in build_plan.ts).
-      const each: {
-         table: string;
-         address: string;
-         keys: Set<string>;
-         ownSQL: string;
-      }[] = [];
-      for (const b of bases) {
-         const ownSQL = buildSQLOf(b.buildSource, new Manifest().buildManifest);
-         const same = each.find((t) => t.address === b.address);
-         if (same) {
-            // One address is one build: their SQL agrees.
-            if (same.ownSQL !== ownSQL) return false;
-            same.keys.add(b.key);
-            continue;
+      const first = base ?? variant.plannedBaseSource;
+      if (!first) return false;
+      const bases = [
+         { buildSource: variant.baseBuildSource, planned: first },
+         ...(variant.alsoOver ?? []).map((b) => ({
+            buildSource: b.baseBuildSource,
+            planned: b.plannedSource ?? plannedOf(b.rerootedSourceID),
+         })),
+      ];
+      const all = new Manifest();
+      const each: { table: string; manifest: Manifest; ownSQL: string }[] = [];
+      // One marker per physical table: two bases with one address (the same
+      // build SQL) are one table, read once.
+      const tableOfAddress = new Map<string, string>();
+      const tableOfKey = new Map<string, string>();
+      for (const [k, b] of bases.entries()) {
+         if (!b.planned) return false;
+         const buildSource = presentAs(b.buildSource, {
+            name: b.planned.name,
+            sourceID: b.planned.sourceID,
+         });
+         const baseAddress = address(b.planned);
+         if (address(buildSource) !== baseAddress) return false;
+         const table = tableOfAddress.get(baseAddress) ?? `${PROOF_TABLE}_${k}`;
+         tableOfAddress.set(baseAddress, table);
+         const key = compilerBuildId(buildSource);
+         // A compiler key that would have to select two physical tables
+         // cannot be proven.
+         if ((tableOfKey.get(key) ?? table) !== table) return false;
+         tableOfKey.set(key, table);
+         const manifest = new Manifest();
+         for (const m of [all, manifest]) {
+            m.update(baseAddress, { tableName: table });
+            // Also under the compiler's own key for the base, which differs
+            // from its address when the address folds in a `name=` or
+            // projection.
+            m.update(key, { tableName: table });
          }
-         if (each.some((t) => t.keys.has(b.key))) return false;
          each.push({
-            table: `${PROOF_TABLE}_${each.length}`,
-            address: b.address,
-            keys: new Set([b.address, b.key]),
-            ownSQL,
+            table,
+            manifest,
+            ownSQL: buildSQLOf(buildSource, new Manifest().buildManifest),
          });
       }
-      const manifestOf = (tables: typeof each) => {
-         const m = new Manifest();
-         for (const t of tables) {
-            for (const key of t.keys) m.update(key, { tableName: t.table });
-         }
-         return m;
-      };
-      const all = manifestOf(each);
       // Every base the query uses is read from its planned table, so none is
       // recomputed from the warehouse and no two snapshots of one upstream
       // mix. A base it does not use (a join no field of the query reads)
@@ -167,10 +118,7 @@ export function overStoredProven(
       const sql = buildSQLOf(variant.source, all.buildManifest);
       let used = 0;
       for (const b of each) {
-         const alone = buildSQLOf(
-            variant.source,
-            manifestOf([b]).buildManifest,
-         );
+         const alone = buildSQLOf(variant.source, b.manifest.buildManifest);
          if (alone === live) {
             if (live.includes(b.ownSQL.trim())) return false;
             continue;

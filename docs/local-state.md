@@ -75,6 +75,14 @@ it was written in, `server_id`, and `origin` (`local`). A query an MCP tool ran 
 `span_id`. The built-in `logs` environment serves the file through its `logs` connection, with the
 bundled `logs` package (`queries`, `tool_calls`, `builds` and `build_runs`) on top. Raw SQL on that
 connection is refused, and the environment cannot be created, changed or deleted through the API.
+
+The package also serves a page that shows what the server did, at
+`/environments/logs/packages/logs/index.html` on the REST port. It lists the MCP tool calls,
+newest first. Click one to see what it asked for (a `get_context` call's search targets and scopes,
+an `execute_query` call's Malloy and model) and the queries it ran, which are the `server.query` rows
+that share its `span_id`. A Summary page counts calls by tool and queries by source, and lists the
+slowest calls. The page only reads.
+
 An environment of your own named `logs` (in any case) keeps it: one `publisher.config.json`
 declares, or one created over the API before this release. The built-in environment is then off,
 nothing is stored, and a startup warning says so. Publisher tells its own directory from yours by

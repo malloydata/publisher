@@ -140,10 +140,6 @@
           {
             "name": "org_id",
             "type": "DOUBLE"
-          },
-          {
-            "name": "account_count",
-            "type": "BIGINT"
           }
         ],
         "zoneFreeRows": true
@@ -392,22 +388,6 @@
           },
           {
             "name": "restricted",
-            "type": "DOUBLE"
-          },
-          {
-            "name": "visible",
-            "type": "BOOLEAN"
-          },
-          {
-            "name": "visible_amount",
-            "type": "DOUBLE"
-          },
-          {
-            "name": "hidden",
-            "type": "BIGINT"
-          },
-          {
-            "name": "total_amount",
             "type": "DOUBLE"
           }
         ],

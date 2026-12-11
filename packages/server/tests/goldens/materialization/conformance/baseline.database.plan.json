@@ -73,14 +73,6 @@
           {
             "name": "n",
             "type": "BIGINT"
-          },
-          {
-            "name": "big",
-            "type": "BOOLEAN"
-          },
-          {
-            "name": "grand",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

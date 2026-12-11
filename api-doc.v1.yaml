@@ -8265,7 +8265,7 @@ components:
         - view
         - query
         - rollup
-      description: "What declared a stored source: `persist`, not produced for a source since 0.24.0, which reads `#@ persist`
+      description: "What declared a stored source: `persist`, not produced for a source since 0.25.0, which reads `#@ persist`
         on a source as `#(materialize)` (it remains for a query-shaped-source extract, below); `materialize`, a source
         carrying `#(materialize)` or `#@ persist`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
         server synthesized from `#(rollup)` annotations. An extract's entry reports
@@ -8358,7 +8358,7 @@ components:
         kind:
           $ref: "#/components/schemas/StoredKind"
           description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
-            `#@ persist` is read as `#(materialize)` since 0.24.0); `view` or `query`, a persisted view or named query;
+            `#@ persist` is read as `#(materialize)` since 0.25.0); `view` or `query`, a persisted view or named query;
             `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
             or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
             builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's

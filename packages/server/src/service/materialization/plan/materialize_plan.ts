@@ -55,7 +55,6 @@ import { declaredNotes } from "../../governance/ir/declared_notes";
 import { Annotations } from "@malloydata/malloy";
 import {
    routeOfNote,
-   routeDeletesKey,
    readRouteTag,
    routeGroup,
    writesPath,
@@ -96,7 +95,10 @@ import {
    type ChainMode,
    type StoredParent,
 } from "../domain/table_plans";
-import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
+import {
+   optsOutOwn,
+   UPSTREAM_TABLE_UNUSABLE_REASON,
+} from "./downstream_upstreams";
 import {
    currentTimeFields,
    givenReadingFields,
@@ -3005,23 +3007,6 @@ export function queryHopOptsOut(map: SourceMap, sourceID: string): boolean {
    return map.refinementChain(sourceID).some((id) => optsOutOwn(map, id));
 }
 
-/** Whether `id`'s own notes opt it out of a stored table (`#@ -persist`). */
-function optsOutOwn(map: SourceMap, id: string): boolean {
-   const { blockNotes = [], notes = [] } = ((
-      map.node(id)?.def as { annotations?: unknown } | undefined
-   )?.annotations ?? {}) as {
-      blockNotes?: { text?: unknown }[];
-      notes?: { text?: unknown }[];
-   };
-   return routeDeletesKey(
-      [...blockNotes, ...notes].flatMap((n) =>
-         typeof n?.text === "string" ? [n.text] : [],
-      ),
-      "@",
-      "persist",
-   );
-}
-
 /**
  * {@link ChainVerdict} for one extension and its stored parent. Linked
  * today: a pair whose build reads the parent's table in its own warehouse,
@@ -3374,6 +3359,9 @@ export function chainWithinFile(
    for (const sourceID of map.refinementChain(entrySourceID)) {
       const declaration = declarationOfID(sourceID);
       if (!declaration || declaration.url !== url) break;
+      // A source that opts out with `#@ -persist` keeps everything built on
+      // it on the warehouse: the walk never passes it to a stored parent.
+      if (optsOutOwn(map, sourceID)) break;
       out.push({ sourceID, declaration, path: [...below].reverse() });
       below.push(declaration);
    }

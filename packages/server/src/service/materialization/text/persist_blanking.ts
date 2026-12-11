@@ -24,6 +24,7 @@
 
 import { routeOfNote } from "../../annotation_reader";
 import { overlayKey } from "../../overlay_key";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import { lexAll } from "../../malloy_lexer_core";
 import { identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
@@ -208,7 +209,7 @@ export function exportListsWith(
       for (; close < tokens.length && tokens[close].text !== "}"; close++) {
          const name = tokens[close];
          if (name.kind === "word") listed.add(name.text);
-         else if (name.text.startsWith("`")) listed.add(name.text.slice(1, -1));
+         else if (name.text.startsWith("`")) listed.add(quotedName(name.text));
       }
       if (close >= tokens.length) return undefined;
       k = close;
@@ -236,7 +237,19 @@ export function exportsAddedTo(text: string): string[] {
       t.kind === "word" && t.text !== "export"
          ? [t.text]
          : t.text.startsWith("`")
-           ? [t.text.slice(1, -1)]
+           ? [quotedName(t.text)]
            : [],
    );
+}
+
+/**
+ * A backtick-quoted identifier's name, its escapes read as Malloy reads
+ * them (`` `\u006frders` `` is `orders`).
+ */
+function quotedName(quoted: string): string {
+   try {
+      return ParseUtil.parseString(quoted, "`");
+   } catch {
+      return quoted.slice(1, -1);
+   }
 }

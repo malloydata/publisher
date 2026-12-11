@@ -90,3 +90,50 @@ source: q is a -> { group_by: k }
       }
    });
 });
+
+describe("a model whose export list spells a stored source's name with an escape", () => {
+   it("plans the source: the escaped name is the same name, exported once", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+#(materialize) name="ex_orders"
+source: orders is duckdb.sql("SELECT 1 AS k") -> { select: k }
+export { \`\\u006frders\` }
+`,
+      });
+      expect(plannedAndRefused(c)).toEqual({
+         planned: ["orders"],
+         refused: [],
+      });
+   });
+});
+
+describe("a refused stored source a model keeps unexported", () => {
+   it("is not exported to the companion, so an importer that redefines its name builds", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+source: unlike is duckdb.sql("SELECT 1 AS id, 'x' AS region") extend {
+  dimension: LOUD is upper(region)
+  dimension: loud is lower(region)
+}
+#(materialize) name="ex_hidden"
+source: hidden is unlike extend { primary_key: id }
+#(materialize) name="ex_a"
+source: a is duckdb.sql("SELECT 1 AS k, 2 AS v") -> { select: k, v }
+export { a }
+`,
+         "m.malloy": `##! experimental { persistence }
+import "a.malloy"
+source: hidden is duckdb.sql("SELECT 2 AS k")
+#(materialize) name="ex_b"
+source: b is a extend { where: v > 0 }
+#(materialize) name="ex_q"
+source: q is a -> { group_by: k }
+`,
+      });
+      const { planned, refused } = plannedAndRefused(c);
+      expect(planned).toEqual(["a", "b", "q"]);
+      expect(refused.map(([name, reason]) => [name, reason])).toEqual([
+         ["hidden", "column_name_case_collision"],
+      ]);
+   });
+});

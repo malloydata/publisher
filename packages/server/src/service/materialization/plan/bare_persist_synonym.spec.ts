@@ -24,6 +24,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
+   Manifest,
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
@@ -47,6 +48,11 @@ import {
 } from "./build_plan";
 import { runLoadGateText } from "./build_plan_compile";
 import { materializeNotes, readNotes } from "./declaration";
+import {
+   buildSQLOf,
+   compilerBuildId,
+   computeSourceEntityId,
+} from "./addressing";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -356,7 +362,8 @@ source: pb is raw2 -> { group_by: id, e }
          const { c } = await packages.plan({
             "m.malloy": `${TWO(spelling)}source: r is pb extend {
   join_one: pa on pa.id = id
-  #(rollup) grain=["e"]
+  dimension: pc is pa.c
+  #(rollup) grain=["e", "pc"]
   measure: n is count()
 }
 `,
@@ -367,6 +374,35 @@ source: pb is raw2 -> { group_by: id, e }
             edges: ["pa", "pb"],
             refused: [],
          });
+         // Its grain reads a field of each upstream, and its build reads
+         // both stored tables.
+         const tableOf = (n: string) =>
+            Object.values(c.tables).find((t) => t.source.name === n)!;
+         const manifest = new Manifest();
+         for (const [n, table] of [
+            ["pa", "rt2_pa_table"],
+            ["pb", "rt2_pb_table"],
+         ] as const) {
+            const t = tableOf(n);
+            manifest.update(
+               computeSourceEntityId(t.source, c.connectionDigests),
+               {
+                  tableName: table,
+               },
+            );
+            manifest.update(compilerBuildId(t.source), { tableName: table });
+         }
+         const rollup = Object.values(c.tables).find((t) =>
+            /^r__rollup__/.test(t.source.name),
+         ) as
+            | { overStoredBase?: { source: Parameters<typeof buildSQLOf>[0] } }
+            | undefined;
+         const sql = buildSQLOf(
+            rollup!.overStoredBase!.source,
+            manifest.buildManifest,
+         );
+         expect(sql).toContain("rt2_pa_table");
+         expect(sql).toContain("rt2_pb_table");
       });
 
       it(`builds a rollup over a ${spelling} base declared in another file over its table`, async () => {
@@ -980,6 +1016,22 @@ source: x is fresh extend { where: amt > 0 }
          expect(dependsOf(c).x).toEqual([...reads]);
       });
 
+      it(`${label} (past a refused #(materialize) source, another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_mid" inline=["j"]
+source: mid is fresh extend { join_one: j is raw on j.cat = cat or j.amt = amt }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { mid } from "a.malloy"
+#(materialize) name="oo_x"
+source: x is mid extend { where: amt > 0 }
+`,
+         });
+         // mid is refused (an inlined join on an `or`), so x walks past it.
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
       it(`${label} (a local reader of a base in another file)`, async () => {
          const { c } = await packages.plan({
             "a.malloy": A,
@@ -1092,4 +1144,75 @@ source: leaf is mid extend { dimension: a3 is a + 2 }
          expect(p?.freshness).toMatchObject({ window });
       });
    }
+});
+
+/**
+ * A persisted view, a persisted named query and a rollup over a source that
+ * opts out with `#@ -persist` read no stored base beyond it, as the
+ * materialize leg's walk stops there: each builds from the warehouse.
+ */
+describe("a persisted result over a source that opts out with #@ -persist", () => {
+   const packages = planPackages();
+   const model = (optOut: string) => `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist name="oq_a"
+source: a is raw -> { select: cat, amt }
+${optOut}source: fresh is a extend {
+  dimension: c2 is cat
+  #(materialize) name="oq_v"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+#(materialize) name="oq_q"
+query: q is fresh -> { group_by: cat; aggregate: n is count() }
+`;
+   const stored = (c: Parameters<typeof derivePackagePlan>[0]) =>
+      Object.fromEntries(
+         Object.values(c.tables)
+            .filter((t) => t.kind === "view" || t.kind === "rollup")
+            .map((t) => [
+               t.kind === "rollup" ? "rollup" : t.source.name,
+               (
+                  t as { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               ).overStoredBase?.upstreamSourceIDs?.map(
+                  (id) => id.split("@")[0],
+               ) ?? null,
+            ]),
+      );
+   it("builds each from the warehouse with the opt-out", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("#@ -persist\n") });
+      expect(stored(c)).toEqual({
+         fresh__v__view: null,
+         q__query: null,
+         rollup: null,
+      });
+      expect(
+         Object.values(derivePackagePlan(c, null).plan?.refusedSources ?? {}),
+      ).toEqual([]);
+   });
+   it("builds each over a's table without it", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("") });
+      expect(stored(c)).toEqual({
+         fresh__v__view: ["a"],
+         q__query: ["a"],
+         rollup: ["a"],
+      });
+   });
+});
+
+describe("a #@ persist source's stored columns", () => {
+   const packages = planPackages();
+   it("leave out the dimensions its extend computes at read", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS id")
+#@ persist name="sc_s"
+source: s is raw -> { select: id } extend { dimension: doubled is id * 2 }
+`,
+      });
+      const plan = materializePlanNamed(c, "s");
+      expect(plan?.columns.map((col) => col.column)).toEqual(["id"]);
+      expect(plan?.storedColumns?.map((col) => col.name)).toEqual(["id"]);
+   });
 });

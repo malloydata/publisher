@@ -16,8 +16,15 @@ import {
    registerHealthEndpoints,
    type UnrecoverableProblem,
 } from "../health";
+import { frameAncestorsMiddleware } from "../frame_ancestors";
+import {
+   hostOriginGuard,
+   isIpLiteralHost,
+   isLoopbackHost,
+   normalizeAllowedHost,
+} from "../host_origin_guard";
 import { httpMetricsMiddleware } from "../instrumentation";
-import { loggerMiddleware } from "../logger";
+import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
 import { BadRequestError } from "../errors";
@@ -31,6 +38,24 @@ import {
 } from "./json_route";
 
 export const ADMIN_API_PREFIX = "/api/v0";
+
+/** An admin refusal answers its own status with `{code, message, reason}`, logged once. */
+function sendAdminRefusal(
+   req: express.Request,
+   res: express.Response,
+   error: CatalogAdminError,
+): void {
+   logRefusal(req, error)(error.status);
+   if (error.headers) res.set(error.headers);
+   res.status(error.status).json({
+      code: error.status,
+      message: redactSecrets(error.message, "operator"),
+      reason: error.reason,
+      ...(error.detail
+         ? { detail: redactSecretsDeep(error.detail, "operator") }
+         : {}),
+   });
+}
 
 /**
  * A JSON route: the handler's value is the body with `status`; an admin refusal
@@ -59,16 +84,7 @@ function adminRoute(
          if (!res.headersSent) res.status(status).json(result);
       } catch (error) {
          if (error instanceof CatalogAdminError) {
-            logRefusal(req, error)(error.status);
-            if (error.headers) res.set(error.headers);
-            res.status(error.status).json({
-               code: error.status,
-               message: redactSecrets(error.message, "operator"),
-               reason: error.reason,
-               ...(error.detail
-                  ? { detail: redactSecretsDeep(error.detail, "operator") }
-                  : {}),
-            });
+            sendAdminRefusal(req, res, error);
             return;
          }
          sendRouteError(res, error as Error, logRefusal(req, error as Error));
@@ -312,6 +328,26 @@ export function registerWatchModeRoutes(
    );
 }
 
+const ALLOWED_HOSTS_SETTING = "admin.allowedHosts";
+
+const PROBE_PATH = /^\/(health|metrics)(\/|$)/i;
+
+/** The allowed hosts, normalized: a bad entry fails startup here, before anything opens, and a listener off loopback with none listed warns once. */
+export function resolveAdminAllowedHosts(
+   bindHost: string,
+   allowedHosts: readonly string[],
+): readonly string[] {
+   const hosts = allowedHosts.map((entry) =>
+      normalizeAllowedHost(entry, ALLOWED_HOSTS_SETTING),
+   );
+   if (!isLoopbackHost(bindHost) && hosts.length === 0) {
+      logger.warn(
+         `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
+      );
+   }
+   return hosts;
+}
+
 /**
  * The admin app; `catalogs` is null when no catalog database is configured, and
  * `watchMode` is null with serving off, which loads no environments to watch.
@@ -319,20 +355,54 @@ export function registerWatchModeRoutes(
  * one; in-process, the main API already serves the same registry.
  * `loadProblems` is what strict readiness fails on, and `unrecoverable` what
  * strict liveness fails on; the standalone admin server loads no packages and
- * passes neither.
+ * passes neither. `allowedHosts` are the Host names beyond loopback it
+ * answers, as {@link resolveAdminAllowedHosts} returns them.
  */
 export function createAdminApp(
    catalogs: CatalogAdmin | null,
    watchMode: WatchModeController | null,
-   metrics?: express.RequestHandler,
-   loadProblems?: () => readonly LoadProblem[],
-   unrecoverable?: () => readonly UnrecoverableProblem[],
+   {
+      metrics,
+      loadProblems,
+      unrecoverable,
+      allowedHosts = [],
+   }: {
+      metrics?: express.RequestHandler;
+      loadProblems?: () => readonly LoadProblem[];
+      unrecoverable?: () => readonly UnrecoverableProblem[];
+      allowedHosts?: readonly string[];
+   } = {},
 ): express.Express {
    const adminApp = express();
+   adminApp.use(frameAncestorsMiddleware("'none'"));
+   const guard = hostOriginGuard(allowedHosts, (req, res, reason, message) =>
+      sendAdminRefusal(
+         req,
+         res,
+         new CatalogAdminError(
+            403,
+            reason,
+            reason === "HOST_NOT_ALLOWED"
+               ? `${message} Name it in ${ALLOWED_HOSTS_SETTING} (PUBLISHER_ADMIN_ALLOWED_HOSTS).`
+               : message,
+         ),
+      ),
+   );
+   // A probe or scrape by pod IP answers without browser headers; any other Host gets the full checks, since a rebinding page over plain http sends no Origin or Sec-Fetch-* on a same-origin GET.
+   // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it. Matched as Express routes: any case, whole segments.
+   adminApp.use((req, res, next) =>
+      PROBE_PATH.test(req.path) &&
+      (req.headers.origin !== undefined ||
+         req.headers["sec-fetch-site"] !== undefined ||
+         !isIpLiteralHost(req.headers.host))
+         ? guard(req, res, next)
+         : next(),
+   );
    registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);
+   adminApp.use(guard);
    adminApp.use(bodyParser.json({ limit: "1mb" }));
    registerAdminRoutes(adminApp, ADMIN_API_PREFIX, catalogs);
    if (watchMode)

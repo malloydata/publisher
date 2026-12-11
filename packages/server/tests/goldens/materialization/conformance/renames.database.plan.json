@@ -64,10 +64,6 @@
           {
             "name": "order_day",
             "type": "DATE"
-          },
-          {
-            "name": "grand",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

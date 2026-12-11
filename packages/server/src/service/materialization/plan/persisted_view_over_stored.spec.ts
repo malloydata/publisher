@@ -47,6 +47,12 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
          });
          const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
+         const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+         const manifest = new Manifest();
+         manifest.update(aAddress, { tableName: "os_a_table" });
+         manifest.update(compilerBuildId(a.source), {
+            tableName: "os_a_table",
+         });
          for (const name of ["s__by_cat__view", "q__query"]) {
             const table = Object.values(c.tables).find(
                (t) => t.source.name === name,
@@ -55,6 +61,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             const variant = (
                table as {
                   overStoredBase?: {
+                     source: Parameters<typeof buildSQLOf>[0];
                      baseBuildSource?: unknown;
                      upstreamSourceIDs: string[];
                   };
@@ -62,6 +69,14 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             ).overStoredBase!;
             expect(variant.baseBuildSource).toBeDefined();
             expect(variant.upstreamSourceIDs).toEqual([a.source.sourceID]);
+            // The variant reads a's stored table; the planned source, built
+            // from its definition, never does.
+            expect(
+               buildSQLOf(variant.source, manifest.buildManifest),
+            ).toContain("os_a_table");
+            expect(
+               buildSQLOf(table.source, manifest.buildManifest, table.target),
+            ).not.toContain("os_a_table");
          }
       });
    }
@@ -385,4 +400,30 @@ source: jm is a extend { join_one: b on b.cat = cat }
          );
       });
    }
+});
+
+describe("a persisted view over two stored sources that share one table", () => {
+   // `a` and `b` have one build SQL and no `name=`: one physical table.
+   it("is proven over that table once, never refused", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
+#(materialize)
+source: a is raw -> { select: k, v }
+#(materialize)
+source: b is raw -> { select: k, v } extend { primary_key: k }
+source: j is a extend {
+  join_one: b with k
+  #(materialize) name="sh_v1"
+  view: v1 is { group_by: k; aggregate: t is b.v.sum() }
+}
+`,
+      });
+      const v1 = Object.values(c.tables).find(
+         (t) => t.source.name === "j__v1__view",
+      ) as { overStoredBase?: { upstreamSourceIDs?: string[] } } | undefined;
+      expect(
+         v1?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a", "b"]);
+   });
 });

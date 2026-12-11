@@ -118,10 +118,6 @@
           {
             "name": "num_orders",
             "type": "BIGINT"
-          },
-          {
-            "name": "avg_order_value",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true

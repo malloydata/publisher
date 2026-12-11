@@ -82,10 +82,6 @@
           {
             "name": "n",
             "type": "BIGINT"
-          },
-          {
-            "name": "grand",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
