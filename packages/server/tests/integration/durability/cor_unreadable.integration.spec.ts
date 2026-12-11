@@ -45,6 +45,51 @@ const pkgFiles = (name: string, n: number) => ({
    "model.malloy": `source: base is duckdb.sql("SELECT ${n} as n")\n`,
 });
 
+/** The header DuckDB writes before a WAL's first entry. */
+const WAL_HEADER_BYTES = 8;
+
+/**
+ * The entries of a DuckDB WAL: after its header, each is a `uint64` payload
+ * size, a `uint64` checksum of the payload, then the payload. Throws when
+ * the file does not read as that chain end to end, so a change to DuckDB's
+ * format fails here rather than damaging something else.
+ */
+function walEntries(
+   file: string,
+): { start: number; payload: number; size: number }[] {
+   const data = fs.readFileSync(file);
+   const entries: { start: number; payload: number; size: number }[] = [];
+   let at = WAL_HEADER_BYTES;
+   while (at < data.length) {
+      if (at + 16 > data.length) {
+         throw new Error(`${file}: a partial entry header at ${at}`);
+      }
+      const size = Number(data.readBigUInt64LE(at));
+      if (size === 0 || at + 16 + size > data.length) {
+         throw new Error(
+            `${file}: an entry at ${at} of ${size} bytes overruns the file`,
+         );
+      }
+      entries.push({ start: at, payload: at + 16, size });
+      at += 16 + size;
+   }
+   return entries;
+}
+
+/** The WAL entry nearest the middle of the file whose payload holds 32 bytes or more. */
+function middleEntry(file: string): {
+   start: number;
+   payload: number;
+   size: number;
+} {
+   const middle = fs.statSync(file).size / 2;
+   const candidates = walEntries(file).filter((e) => e.size >= 32);
+   if (candidates.length === 0) throw new Error(`${file}: no entry to damage`);
+   return candidates.reduce((best, e) =>
+      Math.abs(e.start - middle) < Math.abs(best.start - middle) ? e : best,
+   );
+}
+
 /** XOR `length` bytes of `file` at `offset`, so the bytes certainly change. */
 function flip(file: string, offset: number, length = 32): void {
    const fd = fs.openSync(file, "r+");
@@ -96,8 +141,15 @@ const DAMAGES: Damage[] = [
    {
       name: "the WAL flipped mid-entry",
       reason: /Failure while replaying WAL file .*Corrupt WAL file/s,
-      apply: (db) =>
-         flip(wal(db), Math.floor(fs.statSync(wal(db)).size / 2), 64),
+      // Inside an entry's payload, which its checksum covers. Not at a fixed
+      // offset: one that lands on an entry's size field reads as a WAL torn
+      // there, which DuckDB replays up to and serves (the torn-WAL case
+      // above, not this one), and where the middle of the file falls moves
+      // with every byte the store writes, its paths included.
+      apply: (db) => {
+         const entry = middleEntry(wal(db));
+         flip(wal(db), entry.payload, 32);
+      },
    },
 ];
 
