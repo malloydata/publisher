@@ -122,11 +122,7 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
-import {
-   inMetadataLane,
-   withSessionScope,
-   withSessionScopeSync,
-} from "../service/sessions/scope";
+import { inMetadataLane, withSessionScope } from "../service/sessions/scope";
 import {
    loadDispatchHandle,
    loadPhaseSetter,
@@ -1000,11 +996,7 @@ export class PackageLoadPool {
    private spawnWorker(): PoolWorker {
       // Outside any load and its signal too: the worker's messages arrive in
       // the context it was made in, and it outlives the load that made it.
-      return outsideAnyLoad(() =>
-         withSessionScopeSync({ signal: undefined }, () =>
-            withMetrics(() => this.spawnWorkerMetered()),
-         ),
-      );
+      return outsideAnyLoad(() => withMetrics(() => this.spawnWorkerMetered()));
    }
 
    /** {@link spawnWorker}'s work. */

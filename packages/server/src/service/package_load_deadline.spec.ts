@@ -13,6 +13,10 @@ import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { isTransientDatabaseError } from "../transient_database_errors";
 import { codesOfLines } from "./annotation_reader";
 import {
+   setTransientRetryPolicyForTesting,
+   TransientRetries,
+} from "./transient_retry";
+import {
    commitLoad,
    enterLoadPhase,
    loadDispatchHandle,
@@ -298,5 +302,88 @@ describe("logLoadFailure", () => {
          spy.mockRestore();
       }
       expect(levels).toEqual(["error"]);
+   });
+});
+
+describe("work a load schedules for later", () => {
+   let restore: () => void;
+   beforeEach(() => {
+      ({ restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "200" },
+      }));
+      setTransientRetryPolicyForTesting({ firstDelayMs: 300, maxDelayMs: 300 });
+   });
+   afterEach(() => {
+      setTransientRetryPolicyForTesting(undefined);
+      restore();
+   });
+
+   it("runs a first load's transient retry past the failed load's deadline under a fresh one, not killed at once", async () => {
+      const retries = new TransientRetries((s) => s);
+      let retried!: (seen: {
+         inherited: AbortSignal | undefined;
+         sessionSignal: AbortSignal | undefined;
+         deadlineAt: number | undefined;
+         result: unknown;
+      }) => void;
+      const retry = new Promise<Parameters<typeof retried>[0]>(
+         (r) => (retried = r),
+      );
+      let failedLoad: AbortSignal | undefined;
+      // The first load fails transiently within its 200 ms; the retry runs
+      // 300 ms later, past that deadline.
+      await withPackageLoadDeadline(
+         "pkg",
+         async () => {
+            failedLoad = packageLoadSignal();
+            retries.failed("load:pkg", new Error("53300"), () => {
+               const inherited = packageLoadSignal();
+               const sessionSignal = currentSessionScope()?.signal;
+               let deadlineAt: number | undefined;
+               void withPackageLoadDeadline("pkg", async () => {
+                  deadlineAt = loadDispatchHandle()!();
+                  await sleep(50);
+                  enterLoadPhase("discovering reports");
+                  return "loaded";
+               }).then(
+                  (result) =>
+                     retried({ inherited, sessionSignal, deadlineAt, result }),
+                  (result) =>
+                     retried({ inherited, sessionSignal, deadlineAt, result }),
+               );
+            });
+            throw new Error("53300");
+         },
+         { startedAt: performance.now() },
+      ).catch(() => undefined);
+      const seen = await retry;
+      retries.close();
+      expect(seen.inherited).toBeUndefined();
+      expect(seen.sessionSignal).toBeUndefined();
+      expect(seen.result).toBe("loaded");
+      expect(seen.deadlineAt!).toBeGreaterThan(performance.now() + 50);
+      expect(failedLoad).toBeDefined();
+   });
+
+   it("does not hand a cancelled load's signal to a timer it set", async () => {
+      let seen: { load?: AbortSignal; session?: AbortSignal } | undefined;
+      await withPackageLoadDeadline(
+         "pkg",
+         async () => {
+            setTimeout(() => {
+               seen = {
+                  load: packageLoadSignal(),
+                  session: currentSessionScope()?.signal,
+               };
+            }, 300);
+            await sleep(250);
+            enterLoadPhase("compiling");
+         },
+         { startedAt: performance.now() },
+      ).catch(() => undefined);
+      await sleep(100);
+      // The load has ended: its deadline and phase checks no longer apply.
+      expect(seen).toBeDefined();
+      expect(seen!.load).toBeUndefined();
    });
 });

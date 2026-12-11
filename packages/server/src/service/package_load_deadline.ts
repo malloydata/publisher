@@ -29,7 +29,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { PackageLoadTimeoutError } from "../errors";
 import { logger } from "../logger";
 import { settings } from "../settings";
-import { withSessionScope } from "./sessions/scope";
+import { withSessionScope, withSessionScopeSync } from "./sessions/scope";
 
 /** One load's deadline, shared by every entry nested in it. */
 interface LoadDeadline {
@@ -46,16 +46,21 @@ interface LoadDeadline {
    phase: string;
    /** Set by {@link commitLoad}: the deadline no longer applies. */
    committed: boolean;
+   /**
+    * Set once its entry has returned or thrown: work the load scheduled and
+    * that runs later (a background retry's timer) is not part of it.
+    */
+   settled: boolean;
    /** Stops the deadline's timer and the disconnect listener. */
    disarm(): void;
 }
 
 const frames = new AsyncLocalStorage<LoadDeadline>();
 
-/** The load the current call runs in, while it has not committed. */
+/** The load the current call runs in, while it has neither committed nor ended. */
 function activeLoad(): LoadDeadline | undefined {
    const load = frames.getStore();
-   return load && !load.committed ? load : undefined;
+   return load && !load.committed && !load.settled ? load : undefined;
 }
 
 /** The signal of the load the current call runs in, if any. */
@@ -133,6 +138,7 @@ export async function withPackageLoadDeadline<T>(
       },
       phase: "starting",
       committed: false,
+      settled: false,
       disarm: () => {
          disarmed = true;
          clearTimeout(timer);
@@ -157,6 +163,7 @@ export async function withPackageLoadDeadline<T>(
       }
       throw error;
    } finally {
+      load.settled = true;
       load.disarm();
    }
 }
@@ -228,9 +235,13 @@ export async function waitUnlessAborted<T>(
    }
 }
 
-/** `fn` outside any load: for work a load starts that outlives it (a worker). */
+/**
+ * `fn`, synchronously, outside any load and its session signal: for work a
+ * load starts that outlives it (a worker, a background retry's timer), which
+ * the load's deadline or cancellation must not reach.
+ */
 export function outsideAnyLoad<T>(fn: () => T): T {
-   return frames.exit(fn);
+   return frames.exit(() => withSessionScopeSync({ signal: undefined }, fn));
 }
 
 /**
