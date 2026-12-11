@@ -129,7 +129,7 @@ It clears, and readiness passes again, when back-pressure clears, RSS falls, or 
 core dump, say), or `PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS=0` to turn the rule off. Neither does
 anything while `PUBLISHER_MEMORY_MAX_BYTES` is unset. A restart is the cure for a symptom: set
 `PUBLISHER_DUCKDB_MEMORY_LIMIT` so the DuckDB instances together fit under the governor's ceiling
-([performance.md](performance.md#duckdb-memory-the-limit-and-the-process)), and alert on `publisher_memory_stuck`.
+([performance.md](performance.md#duckdb-memory-the-limit-and-the-process)), and alert on `publisher_memory_stuck`. `publisher_duckdb_memory_bytes` says how much of `publisher_memory_native_bytes` the DuckDB instances hold.
 
 ### `serving` does not mean everything loaded
 
