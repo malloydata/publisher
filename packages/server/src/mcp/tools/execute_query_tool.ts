@@ -3,7 +3,11 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
-import { InvalidQueryRequestError, modelNotQueryable } from "../../errors";
+import {
+   InvalidArgumentError,
+   InvalidQueryRequestError,
+   modelNotQueryable,
+} from "../../errors";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
@@ -205,10 +209,22 @@ export function registerExecuteQueryTool(
          try {
             timeoutMs = requestTimeoutMs(params.timeoutMs);
          } catch (error) {
-            throw new McpError(
-               ErrorCode.InvalidParams,
-               (error as Error).message,
+            const message = (error as Error).message;
+            // An argument the handler refuses still writes its access record
+            // (docs/access-record.md), as a bad request.
+            await queryUseCase.recordRefusal(
+               {
+                  environmentName,
+                  packageName,
+                  modelPath,
+                  sourceName,
+                  queryName,
+                  query,
+                  identity: accessIdentityOf(extra?.requestInfo?.headers),
+               },
+               new InvalidArgumentError(message),
             );
+            throw new McpError(ErrorCode.InvalidParams, message);
          }
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
