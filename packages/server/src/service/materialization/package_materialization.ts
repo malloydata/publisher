@@ -325,20 +325,20 @@ export class PackageMaterialization {
          declaredSource: (sourceID: string) => this.declaredSource(sourceID),
          storesNothing: this.plan.storesNothing(),
       };
-      const fromWorker = workerRootReaches(computed, inputs);
-      if (dimensions.length > 0) {
-         const roots = new Set(
-            dimensions.map((d) => rootReachKey(d.modelPath, d.sourceName)),
-         );
-         logger.info("Package index reaches recorded", {
-            packageName: this.owner.packageName(),
-            indexedSources: roots.size,
-            // Sources the worker's reach did not cover, walked on this thread.
-            walkedOnMainThread: [...roots].filter((k) => !fromWorker?.has(k))
-               .length,
-         });
-      }
       try {
+         const fromWorker = workerRootReaches(computed, inputs);
+         if (dimensions.length > 0) {
+            const roots = new Set(
+               dimensions.map((d) => rootReachKey(d.modelPath, d.sourceName)),
+            );
+            logger.info("Package index reaches recorded", {
+               packageName: this.owner.packageName(),
+               indexedSources: roots.size,
+               // Sources the worker's reach did not cover, walked on this thread.
+               walkedOnMainThread: [...roots].filter((k) => !fromWorker?.has(k))
+                  .length,
+            });
+         }
          this.indexEntries = await indexReachesYielding(
             dimensions,
             inputs,

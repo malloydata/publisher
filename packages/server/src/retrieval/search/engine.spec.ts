@@ -35,6 +35,7 @@ import {
 import { ServiceUnavailableError } from "../../errors";
 import { pollFor, pollUntil } from "../../test_helpers/poll";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
+import { loadedRetrievalConfig, setRetrievalConfig } from "../config";
 import { inScope } from "./authorize";
 import { unresolvedWarnings } from "./engine";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
@@ -1003,6 +1004,24 @@ describe("a bind that serves new data", () => {
          fcj: { ...retrieval.fcj, values: false },
       });
       refreshValuesAfterBind(args, () => true);
+      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+   });
+
+   it("does nothing when the operator turned value search off", async () => {
+      const { pkg, generation, reads, args } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      const before = fcjStateOf(harness.registry, pkg as Package);
+      generation.now = "g2";
+      let asked = false;
+      const config = loadedRetrievalConfig();
+      setRetrievalConfig({ ...config, dimensionValues: { enabled: false } });
+      try {
+         refreshValuesAfterBind(args, () => (asked = true));
+      } finally {
+         setRetrievalConfig(config);
+      }
+      expect(asked).toBe(false);
       expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
       expect(reads).toEqual({ cities: 1, flights: 1 });
    });
