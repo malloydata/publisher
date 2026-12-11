@@ -1,0 +1,676 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it } from "bun:test";
+import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
+import type { Request as TdsRequest } from "tedious";
+import { settings } from "../../settings";
+import { EnvironmentSQLServerConnection } from "../sqlserver_connection";
+import { type BrokerLimits, SessionBroker } from "./broker";
+import { sessionBroker } from "./instance";
+import { METADATA_LOCK_TIMEOUT_MS } from "./postgres_sessions";
+import { type Lane, withSessionScope } from "./scope";
+import {
+   BrokeredSqlServerPool,
+   contextInfo,
+   isRefusedSqlServerLogin,
+   laneRequestTimeoutMs,
+   laneSettingsBatch,
+   retireSqlServerGroupKey,
+   sqlserverDatabaseKey,
+   sqlserverGroupKey,
+   sqlserverGroupKeyCount,
+   sqlserverSessionDriver,
+   type SqlServerSession,
+   type TdsConnection,
+} from "./sqlserver_sessions";
+
+/** A tedious connection that answers every batch at once, unless told to hang. */
+class FakeTds extends EventEmitter implements TdsConnection {
+   static made: FakeTds[] = [];
+   config = { options: { requestTimeout: 600_000 as number | undefined } };
+   closed = false;
+   hasError = false;
+   batches: string[] = [];
+   resets = 0;
+   cancels = 0;
+   hangBatches = false;
+   hangResets = false;
+   current?: TdsRequest;
+   timeouts: (number | undefined)[] = [];
+
+   constructor() {
+      super();
+      FakeTds.made.push(this);
+   }
+
+   execSqlBatch(request: TdsRequest): void {
+      this.makeRequest(request);
+   }
+
+   execSql(request: TdsRequest): void {
+      this.makeRequest(request);
+   }
+
+   makeRequest(request: TdsRequest): void {
+      const r = request as unknown as {
+         sqlTextOrProcedure: string;
+         callback: (err?: Error, rowCount?: number, rows?: unknown[]) => void;
+      };
+      this.current = request;
+      this.batches.push(r.sqlTextOrProcedure);
+      this.timeouts.push(this.config.options.requestTimeout);
+      if (
+         this.hangBatches &&
+         !r.sqlTextOrProcedure.startsWith("SET CONTEXT_INFO")
+      )
+         return;
+      setImmediate(() => {
+         if (this.current === request) this.current = undefined;
+         r.callback(undefined, 0, []);
+      });
+   }
+
+   reset(callback: (err?: Error | null) => void): void {
+      this.resets++;
+      if (this.hangResets) return;
+      setImmediate(() => callback(null));
+   }
+
+   cancel(): boolean {
+      const request = this.current;
+      if (!request) return false;
+      this.cancels++;
+      request.cancel();
+      setImmediate(() => {
+         this.current = undefined;
+         (
+            request as unknown as {
+               callback: (err?: Error) => void;
+            }
+         ).callback(Object.assign(new Error("Canceled."), { code: "ECANCEL" }));
+      });
+      return true;
+   }
+
+   close(): void {
+      if (this.closed) return;
+      this.closed = true;
+      this.emit("end");
+   }
+}
+
+function limits(overrides: Partial<BrokerLimits> = {}): () => BrokerLimits {
+   const l: BrokerLimits = {
+      perDatabase: 5,
+      total: 64,
+      waitMs: 2_000,
+      queueMax: 100,
+      idleMs: 10_000,
+      maxLifetimeMs: 0,
+      loginsPerSecond: 1_000,
+      loginBurst: 1_000,
+      statementsPerDatabase: undefined,
+      breaker: true,
+      ...overrides,
+   };
+   return () => l;
+}
+
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+
+function brokerWith(
+   connect: (observe: (c: TdsConnection) => void) => Promise<TdsConnection>,
+   overrides: Partial<BrokerLimits> = {},
+   timings: {
+      loginMs?: number;
+      roundTripMs?: number;
+      breakerCooldownMs?: number;
+   } = {},
+) {
+   const broker = new SessionBroker(
+      limits(overrides),
+      "throw",
+      undefined,
+      timings,
+   );
+   const member = broker.register<SqlServerSession>({
+      databaseKey: "sqlserver:fake:1433/db",
+      groupKey: "g",
+      connectionName: "mssql",
+      reuse: true,
+      driver: sqlserverSessionDriver({ connect, requestTimeoutMs: 600_000 }),
+   });
+   return { broker, member };
+}
+
+/** A statement through `member`: lent, run as one batch, given back. */
+async function statement(
+   member: ReturnType<typeof brokerWith>["member"],
+   lane: Lane,
+   sql = "SELECT 1",
+): Promise<FakeTds> {
+   const lease = await member.acquire(lane, "spec");
+   const connection = lease.session.connection as FakeTds;
+   connection.batches.push(sql);
+   lease.release();
+   return connection;
+}
+
+afterEach(() => {
+   FakeTds.made = [];
+});
+
+describe("the database a SQL Server connection reaches", () => {
+   it("is its server, port and database, or its instance in place of the port", () => {
+      expect(
+         sqlserverDatabaseKey({
+            server: "DB.Example.com",
+            port: 1433,
+            database: "Sales",
+         }),
+      ).toBe("sqlserver:db.example.com:1433/Sales");
+      expect(
+         sqlserverDatabaseKey({
+            server: "db.example.com",
+            port: 1433,
+            database: "Sales",
+            options: { instanceName: "REPORTING" },
+         }),
+      ).toBe("sqlserver:db.example.com\\reporting/Sales");
+   });
+
+   it("is read from the connector's config, `host,port` and `host\\instance` included", () => {
+      const key = (config: object) =>
+         sqlserverDatabaseKey(
+            new BrokeredSqlServerPool({ connectionName: "c", config }).config,
+         );
+      expect(key({ server: "h,1500", database: "d", user: "u" })).toBe(
+         "sqlserver:h:1500/d",
+      );
+      expect(key({ server: "h", instanceName: "i", database: "d" })).toBe(
+         "sqlserver:h\\i/d",
+      );
+      expect(key({ server: "h\\i", database: "d" })).toBe("sqlserver:h\\i/d");
+   });
+});
+
+describe("a SQL Server session group's key", () => {
+   it("is one login's, and forgotten once its group retires", () => {
+      const before = sqlserverGroupKeyCount();
+      const a = sqlserverGroupKey(
+         { server: "h", user: "u", password: "p1" },
+         "none",
+      );
+      expect(
+         sqlserverGroupKey({ server: "h", user: "u", password: "p1" }, "none"),
+      ).toBe(a);
+      const b = sqlserverGroupKey(
+         { server: "h", user: "u", password: "p2" },
+         "none",
+      );
+      expect(b).not.toBe(a);
+      expect(sqlserverGroupKeyCount()).toBe(before + 2);
+      retireSqlServerGroupKey(a);
+      retireSqlServerGroupKey(b);
+      expect(sqlserverGroupKeyCount()).toBe(before);
+   });
+});
+
+describe("a SQL Server lane's settings", () => {
+   it("name the lane and path in CONTEXT_INFO, and hold a catalog read's lock wait", () => {
+      expect(laneSettingsBatch("query", "query")).toBe(
+         `SET CONTEXT_INFO ${contextInfo("query", "query")};`,
+      );
+      expect(laneSettingsBatch("metadata", "collation")).toBe(
+         `SET CONTEXT_INFO ${contextInfo("metadata", "collation")}; SET LOCK_TIMEOUT ${METADATA_LOCK_TIMEOUT_MS};`,
+      );
+      expect(
+         Buffer.from(
+            contextInfo("metadata", "a b'c").slice(2),
+            "hex",
+         ).toString(),
+      ).toBe("malloy-publisher/metadata/a_b_c");
+      expect(contextInfo("query", "x".repeat(400)).length).toBe(2 + 2 * 128);
+   });
+
+   it("time a request out at the lower of the lane's and the connection's own", () => {
+      const query = settings.get("sessions.queryStatementTimeoutMs");
+      const metadata = settings.get("sessions.metadataStatementTimeoutMs");
+      expect(laneRequestTimeoutMs("query", 600_000)).toBe(
+         Math.min(query, 600_000),
+      );
+      expect(laneRequestTimeoutMs("metadata", 600_000)).toBe(metadata);
+      expect(laneRequestTimeoutMs("metadata", 1_000)).toBe(1_000);
+      // A build runs as long as the connection lets it.
+      expect(laneRequestTimeoutMs("build", 600_000)).toBe(600_000);
+   });
+});
+
+describe("a refused SQL Server login", () => {
+   it("is one of the resource and connection-limit errors, by number or by message", () => {
+      const numbered = Object.assign(new Error("Login failed."), {
+         code: "ELOGIN",
+         number: 10928,
+      });
+      expect(isRefusedSqlServerLogin(numbered)).toBe(true);
+      expect(
+         isRefusedSqlServerLogin(
+            new Error(
+               "Resource ID : 2. The session limit for the database is 300 and has been reached.",
+            ),
+         ),
+      ).toBe(true);
+      expect(
+         isRefusedSqlServerLogin({
+            message: "outer",
+            originalError: new Error(
+               "Could not connect because the maximum number of '8' user connections has already been reached.",
+            ),
+         }),
+      ).toBe(true);
+      expect(
+         isRefusedSqlServerLogin(
+            Object.assign(new Error("Login failed for user 'u'."), {
+               code: "ELOGIN",
+               number: 18456,
+            }),
+         ),
+      ).toBe(false);
+   });
+
+   it("is a hang-up during the login only once the connection has logged in before", () => {
+      const hangUp = Object.assign(
+         new Error("Connection lost - socket hang up"),
+         {
+            code: "ESOCKET",
+         },
+      );
+      expect(isRefusedSqlServerLogin(hangUp, false)).toBe(false);
+      expect(isRefusedSqlServerLogin(hangUp, true)).toBe(true);
+      const unreachable = Object.assign(
+         new Error("Failed to connect to h:1433 - connect ECONNREFUSED"),
+         { code: "ESOCKET" },
+      );
+      expect(isRefusedSqlServerLogin(unreachable, true)).toBe(false);
+   });
+
+   it("opens the breaker, with the number the server sent during the login", async () => {
+      let refuse = false;
+      const { broker, member } = brokerWith(
+         async (observe) => {
+            const c = new FakeTds();
+            observe(c);
+            if (refuse) {
+               c.emit("errorMessage", { number: 10928 });
+               throw Object.assign(new Error("Login failed."), {
+                  code: "ELOGIN",
+               });
+            }
+            return c;
+         },
+         { perDatabase: 3, waitMs: 200 },
+         { breakerCooldownMs: 10_000 },
+      );
+      const held = await member.acquire("query", "spec");
+      refuse = true;
+      const err = await member.acquire("query", "spec").catch((e: Error) => e);
+      expect((err as Error).name).toBe("ConnectionPoolExhaustedError");
+      expect((err as { pool?: { cause?: string } }).pool?.cause).toBe(
+         "breaker",
+      );
+      const [status] = broker.status();
+      expect(status.breaker).toBe("open");
+      expect(status.capEffective).toBe(1);
+      held.release();
+      await member.close();
+   });
+
+   it("is reported as it is when not a refusal, and spends its token", async () => {
+      const { member } = brokerWith(async () => {
+         throw Object.assign(new Error("Login failed for user 'u'."), {
+            code: "ELOGIN",
+         });
+      });
+      const err = await member.acquire("query", "spec").catch((e: Error) => e);
+      expect((err as Error).message).toBe("Login failed for user 'u'.");
+      await member.close();
+   });
+});
+
+describe("a brokered SQL Server session", () => {
+   it("is reused, reset between callers, and lent with its lane's settings", async () => {
+      const { member } = brokerWith(async () => new FakeTds());
+      const first = await statement(member, "query");
+      await tick();
+      const second = await statement(member, "metadata");
+      await tick();
+      expect(second).toBe(first);
+      expect(FakeTds.made.length).toBe(1);
+      expect(first.resets).toBe(2);
+      expect(
+         first.batches.filter((b) => b.startsWith("SET CONTEXT_INFO")),
+      ).toEqual([
+         laneSettingsBatch("query", "spec"),
+         laneSettingsBatch("metadata", "spec"),
+      ]);
+      // The metadata lane's timeout, set as it was lent.
+      expect(first.config.options.requestTimeout).toBe(
+         laneRequestTimeoutMs("metadata", 600_000),
+      );
+      await member.close();
+   });
+
+   it("gives up on a login that never answers, and closes it if it answers late", async () => {
+      let late: FakeTds | undefined;
+      let answer: (() => void) | undefined;
+      const { member } = brokerWith(
+         () =>
+            new Promise<TdsConnection>((resolve) => {
+               answer = () => {
+                  late = new FakeTds();
+                  resolve(late);
+               };
+            }),
+         { waitMs: 1_000 },
+         { loginMs: 50 },
+      );
+      const err = await member.acquire("query", "spec").catch((e: Error) => e);
+      expect((err as Error).name).toBe("SessionRoundTripTimeout");
+      answer?.();
+      await tick();
+      expect(late?.closed).toBe(true);
+      await member.close();
+   });
+
+   it("is destroyed when its reset never answers, and a caller gets another", async () => {
+      const { broker, member } = brokerWith(
+         async () => new FakeTds(),
+         {},
+         {
+            roundTripMs: 50,
+         },
+      );
+      const lease = await member.acquire("query", "spec");
+      const first = lease.session.connection as FakeTds;
+      first.hangResets = true;
+      lease.release();
+      await tick(100);
+      expect(first.closed).toBe(true);
+      const second = await statement(member, "query");
+      expect(second).not.toBe(first);
+      expect(broker.status()[0].open).toBe(1);
+      await member.close();
+   });
+
+   it("is destroyed when its lane settings never answer, and the caller asks again", async () => {
+      let n = 0;
+      const { member } = brokerWith(
+         async () => {
+            const c = new FakeTds();
+            if (++n === 1) {
+               c.execSqlBatch = () => undefined; // the lend batch hangs
+            }
+            return c;
+         },
+         {},
+         { roundTripMs: 50 },
+      );
+      const lease = await member.acquire("query", "spec");
+      expect(FakeTds.made[0].closed).toBe(true);
+      expect(lease.session.connection).toBe(FakeTds.made[1]);
+      lease.release();
+      await member.close();
+   });
+
+   it("cancels its statement on the server when its scope aborts, and is destroyed", async () => {
+      const { member } = brokerWith(async () => new FakeTds());
+      const controller = new AbortController();
+      const lease = await withSessionScope({ signal: controller.signal }, () =>
+         member.acquire("query", "spec"),
+      );
+      const connection = lease.session.connection as FakeTds;
+      connection.hangBatches = true;
+      // A statement in flight, as mssql sends it.
+      const { Request } = createRequire(import.meta.url)("tedious") as {
+         Request: new (sql: string, cb: (err?: Error) => void) => TdsRequest;
+      };
+      const ran = new Promise<Error | undefined>((resolve) =>
+         connection.execSqlBatch(new Request("WAITFOR DELAY '00:01'", resolve)),
+      );
+      controller.abort();
+      const err = await ran;
+      expect((err as { code?: string }).code).toBe("ECANCEL");
+      expect(connection.cancels).toBe(1);
+      await tick();
+      expect(lease.cancelled).toBe(true);
+      expect(connection.closed).toBe(true);
+      lease.release();
+      await member.close();
+   });
+});
+
+describe("Malloy's SQL Server connection over the broker", () => {
+   // The connector reaches the pool through a private field; this fails if
+   // it stops reading it, which would leave SQL Server outside the broker.
+   it("sends every batch through the broker's session, which goes back reset", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const connection = new EnvironmentSQLServerConnection("mssql_spec", {
+         server: "seam.example.com",
+         database: "seam",
+         user: "u",
+         password: "p",
+      });
+      try {
+         await connection.runRawSQL("SELECT 1 AS one");
+         await connection.test();
+         await tick();
+         expect(FakeTds.made.length).toBe(1);
+         const fake = FakeTds.made[0];
+         const sent = fake.batches;
+         expect(sent[0]).toBe(laneSettingsBatch("query", "query"));
+         expect(sent[1]).toContain("SELECT 1 AS one");
+         expect(sent[2]).toBe(laneSettingsBatch("metadata", "test"));
+         expect(fake.resets).toBe(2);
+         const status = sessionBroker()
+            .status()
+            .find((d) => d.connections.includes("mssql_spec"));
+         expect(status).toMatchObject({ open: 1, inUse: 0 });
+         // Malloy's own cancel (a stream it stops reading) destroys it.
+         fake.hangBatches = true;
+         const controller = new AbortController();
+         const stream = connection.runSQLStream("SELECT 2", {
+            abortSignal: controller.signal,
+         });
+         const next = stream.next().catch((e: Error) => e);
+         await tick();
+         controller.abort();
+         await next;
+         await tick();
+         expect(fake.cancels).toBe(1);
+         expect(fake.closed).toBe(true);
+      } finally {
+         await connection.close();
+         original._poolCreate = saved;
+      }
+      expect(
+         sessionBroker()
+            .status()
+            .some((d) => d.connections.includes("mssql_spec")),
+      ).toBe(false);
+   });
+
+   it("uses the one mssql the connector does, so its types are the pool's", () => {
+      const fromServer = createRequire(import.meta.url).resolve("mssql");
+      const connector = createRequire(
+         createRequire(import.meta.url).resolve("@malloydata/db-sqlserver"),
+      ).resolve("mssql");
+      expect(fromServer).toBe(connector);
+   });
+});
+
+/**
+ * A real SQL Server: `sqlserver://user:password@host:port`, a login that may
+ * read `sys.dm_exec_sessions` (VIEW SERVER STATE). Opt-in; CI has no SQL
+ * Server service, so it runs where the variable is set:
+ *
+ *   docker run -d --platform linux/amd64 -e ACCEPT_EULA=Y \
+ *     -e 'MSSQL_SA_PASSWORD=Publisher_Sessions1!' -p 127.0.0.1:55833:1433 \
+ *     mcr.microsoft.com/mssql/server:2022-latest
+ *   PUBLISHER_TEST_SQLSERVER_URL='sqlserver://sa:Publisher_Sessions1!@127.0.0.1:55833'
+ */
+const sqlserverUrl = process.env.PUBLISHER_TEST_SQLSERVER_URL;
+
+function realConnection(name: string): EnvironmentSQLServerConnection {
+   const url = new URL(sqlserverUrl!);
+   return new EnvironmentSQLServerConnection(name, {
+      server: url.hostname,
+      port: Number(url.port || 1433),
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+      database: "master",
+      trustServerCertificate: true,
+   });
+}
+
+describe.skipIf(!sqlserverUrl)(
+   "a brokered session on a real SQL Server",
+   () => {
+      it("is reused, reset between callers, and lent with its lane's settings", async () => {
+         const connection = realConnection("mssql_real_reset");
+         try {
+            // A caller leaves a temporary table, an open transaction and
+            // session settings behind: one batch, as mssql's `batch()` sends it
+            // (`query()` runs through sp_executesql, which refuses to leave a
+            // transaction open).
+            const pool = connection.brokeredPool();
+            const lent = await (
+               pool as unknown as {
+                  acquire: (r: unknown) => Promise<TdsConnection>;
+               }
+            ).acquire(undefined);
+            const { Request } = createRequire(import.meta.url)("tedious") as {
+               Request: new (
+                  sql: string,
+                  cb: (err?: Error) => void,
+               ) => TdsRequest;
+            };
+            const spid = await new Promise<number>((resolve, reject) => {
+               let value: unknown;
+               const request = new Request(
+                  "CREATE TABLE #left_behind (a int); BEGIN TRAN; INSERT #left_behind VALUES (1); SET LOCK_TIMEOUT 1234; SET CONTEXT_INFO 0x01; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT @@SPID AS spid",
+                  (err) => (err ? reject(err) : resolve(Number(value))),
+               );
+               request.on("row", (columns: { value: unknown }[]) => {
+                  value = columns[0].value;
+               });
+               lent.execSqlBatch(request);
+            });
+            pool.release(lent);
+            const first = { spid };
+            const [next] = (
+               await withSessionScope({ lane: "metadata", path: "spec" }, () =>
+                  connection.runRawSQL(
+                     `SELECT @@SPID AS spid, @@TRANCOUNT AS trancount,
+                     OBJECT_ID('tempdb..#left_behind') AS left_behind,
+                     @@LOCK_TIMEOUT AS lock_timeout,
+                     CAST(CONTEXT_INFO() AS varchar(128)) AS context,
+                     s.transaction_isolation_level AS isolation,
+                     s.program_name AS program
+                   FROM sys.dm_exec_sessions s WHERE s.session_id = @@SPID`,
+                  ),
+               )
+            ).rows as Record<string, unknown>[];
+            expect(next.spid).toBe(first.spid);
+            expect(next.trancount).toBe(0);
+            expect(next.left_behind).toBeNull();
+            expect(next.lock_timeout).toBe(METADATA_LOCK_TIMEOUT_MS);
+            expect(String(next.context).replace(/\0+$/, "")).toBe(
+               "malloy-publisher/metadata/spec",
+            );
+            expect(next.isolation).toBe(2); // READ COMMITTED
+            expect(next.program).toBe("malloy-publisher");
+            // A query lane's session holds no lock timeout.
+            const [query] = (
+               await connection.runRawSQL(
+                  "SELECT @@LOCK_TIMEOUT AS lock_timeout",
+               )
+            ).rows as { lock_timeout: number }[];
+            expect(query.lock_timeout).toBe(-1);
+         } finally {
+            await connection.close();
+         }
+      });
+
+      it("cancels a statement on the server when its scope aborts, and closes the session", async () => {
+         const connection = realConnection("mssql_real_cancel");
+         const watcher = realConnection("mssql_real_cancel_watch");
+         try {
+            const [{ spid }] = (
+               await connection.runRawSQL("SELECT @@SPID AS spid")
+            ).rows as { spid: number }[];
+            const controller = new AbortController();
+            const started = Date.now();
+            const waiting = withSessionScope(
+               { signal: controller.signal },
+               () => connection.runRawSQL("WAITFOR DELAY '00:00:30'"),
+            ).catch((err: Error) => err);
+            await tick(500);
+            controller.abort();
+            const err = await waiting;
+            expect(err).toBeInstanceOf(Error);
+            expect(Date.now() - started).toBeLessThan(10_000);
+            await tick(500);
+            const [after] = (
+               await watcher.runRawSQL(
+                  `SELECT COUNT(*) AS sessions FROM sys.dm_exec_sessions WHERE session_id = ${Number(spid)} AND program_name = 'malloy-publisher' AND login_time < DATEADD(second, -1, SYSDATETIME())`,
+               )
+            ).rows as { sessions: number }[];
+            // The cancelled session was closed, not handed on.
+            expect(after.sessions).toBe(0);
+         } finally {
+            await connection.close();
+            await watcher.close();
+         }
+      });
+
+      it("ends a statement past its lane's timeout on the server, and closes the session", async () => {
+         const connection = realConnection("mssql_real_timeout");
+         const pool = connection.brokeredPool();
+         try {
+            // A session lent to the metadata lane times its requests out at
+            // the lane's; shortened here on the lent connection itself.
+            const lease = await (
+               pool as unknown as {
+                  acquire: (r: unknown) => Promise<TdsConnection>;
+               }
+            ).acquire(undefined);
+            lease.config.options.requestTimeout = 300;
+            const { Request } = createRequire(import.meta.url)("tedious") as {
+               Request: new (
+                  sql: string,
+                  cb: (err?: Error) => void,
+               ) => TdsRequest;
+            };
+            const started = Date.now();
+            const err = await new Promise<Error | undefined>((resolve) =>
+               lease.execSqlBatch(
+                  new Request("WAITFOR DELAY '00:00:30'", resolve),
+               ),
+            );
+            expect((err as { code?: string }).code).toBe("ETIMEOUT");
+            expect(Date.now() - started).toBeLessThan(5_000);
+            pool.release(lease);
+            await tick(100);
+            expect(lease.closed).toBe(true);
+         } finally {
+            await connection.close();
+         }
+      });
+   },
+);

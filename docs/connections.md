@@ -76,11 +76,25 @@ A database holds schemas, `dbo` by default, and a table is addressed `schema.tab
 `warehouse_mssql.table('dbo.orders')`. The schema browser lists the schemas that own a table or a
 view.
 
+Every session Publisher opens on a SQL Server database comes from the same per-database session
+budget as Postgres ([sizing the session budget](#sizing-the-session-budget)): `sessions.perDatabase`
+(default 5) across every connection and environment that names the database, and a connection's
+`sessionLimit` lowers it. This replaces the driver's own pool of up to 4 per connection, so three
+connections to one database that could hold 12 sessions now share 5. A session is reused, reset
+with `sp_reset_connection` between callers, and lent with its lane's settings: a request timeout
+(`sessions.queryStatementTimeoutMs` for a query, `sessions.metadataStatementTimeoutMs` for a catalog
+read, the lower when the connection's own is lower), after which the batch is cancelled on the
+server; `SET LOCK_TIMEOUT 5000` for a catalog read; and the lane and path in `CONTEXT_INFO`
+(`malloy-publisher/metadata/schema`, say), since the program name, `malloy-publisher`, is fixed at
+login. A cancelled statement's session is closed, not reused. `pooler: "transaction"` turns reuse
+off, one session per statement.
+
 A login the server refuses answers as rejected credentials (424, `CONNECTION_AUTH_FAILED`), and a
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:
 
 - The driver reports every login refusal the same way and drops the server's error number, so a
-  transient refusal also answers 424 once the driver's own retries are spent. On Azure SQL that
+  transient refusal also answers 424. The driver does not retry a refused login itself: the session
+  broker paces logins, and a refusal for lack of room (above) lowers the database's cap instead. On Azure SQL that
   includes a serverless database that is paused or resuming (errors 40613, 40501, 40197): if
   credentials that worked before start answering 424, check the database's state before the
   password.
@@ -742,8 +756,9 @@ fail at once.
 
 ### Sizing the session budget
 
-Publisher keeps one budget of sessions per Postgres **database** (host, port and database name;
-behind an SSH tunnel, the database at the far end), shared by every connection and environment
+Publisher keeps one budget of sessions per Postgres or SQL Server **database** (host, port and
+database name; for SQL Server, the instance name in place of the port when one is set; behind an
+SSH tunnel, the database at the far end), shared by every connection and environment
 that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
 The design is [database-sessions.md](database-sessions.md).
@@ -758,8 +773,10 @@ session per write on the admin catalog's database).
   across all of them. A connection's `sessionLimit` can only lower the cap for its database, never
   raise it, and when several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
   of `sessions.perDatabase`: it now applies per database, not per connection.
-- **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
-  the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
+- **Reuse.** A session goes back to the pool after each statement, reset (Postgres: `ROLLBACK`,
+  `DISCARD ALL`, the connection's setup again; SQL Server: `sp_reset_connection`, which rolls back
+  an open transaction and drops temporary tables and session settings), and closes after 10 s idle
+  (`sessions.idleMs`) or 30 min of life
   (`sessions.maxLifetimeMs`). A connection behind a transaction-mode pooler (PgBouncer in
   transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
   per-session setting off.
@@ -776,8 +793,9 @@ session per write on the admin catalog's database).
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
   lane, the cap, the sessions in use and waiting, the wait and its cause.
-- **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
-  `CONNECTION LIMIT` included, or a pooler's refusal), the cap drops to the sessions open less one,
+- **Refusals.** When the database refuses a login for lack of connections (Postgres `53300`, a
+  role's `CONNECTION LIMIT` included, or a pooler's refusal; SQL Server 17809 for its `user
+  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), the cap drops to the sessions open less one,
   at least one, and climbs back by one with each login that succeeds (`sessions.breaker`).
 
 `GET /api/v0/status` reports each database under `databases`, and the `publisher_db_session*`

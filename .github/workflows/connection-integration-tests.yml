@@ -12,6 +12,9 @@ on:
       - "packages/server/src/service/ducklake_init_race.spec.ts"
       - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/postgres_sessions.spec.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.spec.ts"
+      - "packages/server/src/service/sqlserver_connection.ts"
       - "packages/server/src/service/duckdb_lockdown.ts"
       - "packages/server/src/service/duckdb_instance_sharing.ts"
       - "packages/server/src/service/ducklake_catalog_unavailable.ts"
@@ -123,6 +126,9 @@ on:
       - "packages/server/src/service/ducklake_init_race.spec.ts"
       - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/postgres_sessions.spec.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.spec.ts"
+      - "packages/server/src/service/sqlserver_connection.ts"
       - "packages/server/src/service/duckdb_lockdown.ts"
       - "packages/server/src/service/duckdb_instance_sharing.ts"
       - "packages/server/src/service/ducklake_catalog_unavailable.ts"
@@ -259,7 +265,7 @@ jobs:
     name: Connections and warehouses
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Every connection spec that needs a real Postgres, MySQL, Trino or BigQuery,
+    # Every connection spec that needs a real Postgres, MySQL, SQL Server, Trino or BigQuery,
     # except the admin catalogs and the other Postgres-gated specs, which have
     # jobs of their own below.
     # Skip on fork PRs: pull_request runs from a fork don't have access
@@ -297,6 +303,20 @@ jobs:
           --health-retries 24
         ports:
           - 3306:3306
+      # A SQL Server for the session broker's reset, cancel and timeout specs
+      # (sqlserver_sessions.spec.ts).
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Publisher_Sessions1!"
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Publisher_Sessions1!' -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+        ports:
+          - 1433:1433
       # Trino's coordinator takes tens of seconds to accept queries; its image
       # ships the health check. Bounded: about three minutes, then the job
       # fails rather than waits.
@@ -494,6 +514,16 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 100000 ./tests/conformance/mysql.conformance.spec.ts ./tests/conformance/trino.conformance.spec.ts
+
+      # A SQL Server session handed from one caller to the next is reset
+      # (sp_reset_connection), lent with its lane's settings, and a statement
+      # cancelled or timed out stops on the server and closes its session.
+      - name: Run SQL Server session tests
+        env:
+          PUBLISHER_TEST_SQLSERVER_URL: "sqlserver://sa:Publisher_Sessions1!@127.0.0.1:1433"
+        run: |
+          cd packages/server
+          bun test --timeout 120000 ./src/service/sessions/sqlserver_sessions.spec.ts
 
       # A MySQL connection reads string literals as written on a server whose
       # default sql_mode is NO_BACKSLASH_ESCAPES. The spec sets that global

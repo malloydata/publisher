@@ -70,7 +70,7 @@ export interface PostgresSessionSpec {
 export const CONNECT_TIMEOUT_MS = 30_000;
 
 /** The `statement_timeout` a lane gets from settings; 0 sets none. */
-function laneStatementTimeoutMs(lane: Lane): number {
+export function laneStatementTimeoutMs(lane: Lane): number {
    switch (lane) {
       case "query":
          return settings.get("sessions.queryStatementTimeoutMs");
@@ -83,7 +83,7 @@ function laneStatementTimeoutMs(lane: Lane): number {
 }
 
 /** The lower of two timeouts where 0 or undefined is none. */
-function lowerTimeout(a: number, b: number | undefined): number {
+export function lowerTimeout(a: number, b: number | undefined): number {
    if (!b || b <= 0) return a;
    if (a <= 0) return b;
    return Math.min(a, b);

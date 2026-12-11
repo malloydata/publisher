@@ -11108,7 +11108,8 @@ components:
             database (host, port and database name; behind an SSH tunnel, the
             database at the far end), shared by every connection, in any
             environment, that names it: when several set one, the lowest wins.
-            Applies to Postgres connections; other types ignore it for now.
+            Applies to Postgres and SQL Server connections; other types ignore it
+            for now.
         pooler:
           type: string
           enum: [none, transaction]
@@ -11121,8 +11122,8 @@ components:
             own, closed after it, and no per-session setting (a lane's
             statement timeout, read-only, application name) is applied, since
             the pooler may run the next statement on another server session.
-            `none`, the default, reuses sessions. Applies to Postgres
-            connections; other types ignore it for now.
+            `none`, the default, reuses sessions. Applies to Postgres and SQL
+            Server connections; other types ignore it for now.
         queryMetadata:
           $ref: "#/components/schemas/QueryMetadata"
           description: >-
