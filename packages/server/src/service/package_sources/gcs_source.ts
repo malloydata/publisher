@@ -60,12 +60,15 @@ export class GcsPackageSource implements PackageSource {
             await Promise.all(
                files
                   .filter((file) => !file.name.endsWith("/"))
-                  .map(async (file) =>
-                     fs.promises.writeFile(
+                  .map(async (file) => {
+                     // Not started once cancelled: only a download already
+                     // running is left to finish unwaited.
+                     signal?.throwIfAborted();
+                     return fs.promises.writeFile(
                         archivePath,
                         await unlessAborted(file.download(), signal),
-                     ),
-                  ),
+                     );
+                  }),
             );
          });
          logger.info(
@@ -95,6 +98,9 @@ export class GcsPackageSource implements PackageSource {
             await fs.promises.mkdir(path.dirname(absoluteFilePath), {
                recursive: true,
             });
+            // Not started once cancelled: only a download already running is
+            // left to finish unwaited.
+            signal?.throwIfAborted();
             return fs.promises.writeFile(
                absoluteFilePath,
                await unlessAborted(file.download(), signal),
