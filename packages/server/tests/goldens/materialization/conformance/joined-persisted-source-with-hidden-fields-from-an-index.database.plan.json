@@ -98,14 +98,6 @@
           {
             "name": "home_region",
             "type": "VARCHAR"
-          },
-          {
-            "name": "west_rows",
-            "type": "BIGINT"
-          },
-          {
-            "name": "west_n",
-            "type": "BIGINT"
           }
         ],
         "zoneFreeRows": true

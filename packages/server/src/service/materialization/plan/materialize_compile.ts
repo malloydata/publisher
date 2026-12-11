@@ -680,11 +680,19 @@ function withStoredColumns(
             | { fields?: unknown[]; dialect?: unknown }
             | undefined;
          if (!def?.fields) return plan;
+         const storedColumns = storedColumnsOfOutput(def.fields, {
+            nested: capabilitiesOf(def.dialect).nestedColumns,
+         });
+         // A `#@ persist` synonym's build source is the source itself: its
+         // fields include the dimensions its `extend` computes at read,
+         // which the build does not write. Only the planned columns are
+         // stored.
+         const written = new Set(plan.columns.map((c) => c.column));
          return {
             ...plan,
-            storedColumns: storedColumnsOfOutput(def.fields, {
-               nested: capabilitiesOf(def.dialect).nestedColumns,
-            }),
+            storedColumns: plan.persistSynonym
+               ? storedColumns.filter((c) => written.has(c.name))
+               : storedColumns,
          };
       }),
    };

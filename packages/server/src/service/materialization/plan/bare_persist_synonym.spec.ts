@@ -1164,3 +1164,19 @@ query: q is fresh -> { group_by: cat; aggregate: n is count() }
       });
    });
 });
+
+describe("a #@ persist source's stored columns", () => {
+   const packages = planPackages();
+   it("leave out the dimensions its extend computes at read", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS id")
+#@ persist name="sc_s"
+source: s is raw -> { select: id } extend { dimension: doubled is id * 2 }
+`,
+      });
+      const plan = materializePlanNamed(c, "s");
+      expect(plan?.columns.map((col) => col.column)).toEqual(["id"]);
+      expect(plan?.storedColumns?.map((col) => col.name)).toEqual(["id"]);
+   });
+});

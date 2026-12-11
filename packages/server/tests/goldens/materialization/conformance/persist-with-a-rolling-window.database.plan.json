@@ -87,10 +87,6 @@
           {
             "name": "created_at",
             "type": "TIMESTAMP"
-          },
-          {
-            "name": "total",
-            "type": "DOUBLE"
           }
         ],
         "zoneFreeRows": true
@@ -159,10 +155,6 @@
           {
             "name": "created_at",
             "type": "TIMESTAMP"
-          },
-          {
-            "name": "total",
-            "type": "DOUBLE"
           }
         ]
       }
