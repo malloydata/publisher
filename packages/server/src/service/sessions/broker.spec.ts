@@ -489,6 +489,122 @@ describe("SessionBroker", () => {
       m.close();
    });
 
+   it("closes as many idle sessions as a login is over a lowered cap", async () => {
+      const f = fakeDriver();
+      let pending = 0;
+      const slow: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () => {
+            pending += 1;
+            return new Promise<never>(() => undefined);
+         },
+      };
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const a = member(broker, f.driver, { group: "a" });
+      const b = member(broker, slow, { group: "b" });
+      // Three idle sessions of one group, two logins of another under way.
+      const held = await Promise.all(
+         [1, 2, 3].map(() => a.acquire("query", "q")),
+      );
+      for (const l of held) l.release();
+      await tick();
+      const waiting = [b.acquire("query", "q"), b.acquire("query", "q")].map(
+         (p) => p.catch(() => undefined),
+      );
+      await tick();
+      // A connection with a sessionLimit of 4 lowers the cap to 4: open and
+      // logging in, five already.
+      const limited = member(broker, f.driver, {
+         group: "a",
+         name: "pg_limited",
+         sessionLimit: 4,
+      });
+      const third = b.acquire("query", "q").catch(() => undefined);
+      await tick();
+      // The third login runs only by closing two idle sessions: open and
+      // logging in, back within the cap of 4.
+      expect(pending).toBe(3);
+      expect(f.open() + pending).toBeLessThanOrEqual(4);
+      await Promise.all([...waiting, third]);
+      await limited.close();
+      await a.close();
+      await b.close();
+   });
+
+   it("stops reporting a refused attach once the cap has room for it", async () => {
+      let cap = 4;
+      const f = fakeDriver();
+      const broker = new SessionBroker(() => ({
+         ...limits({ waitMs: 50 })(),
+         perDatabase: cap,
+      }));
+      const attachOf = (name: string) =>
+         broker.register<FakeSession>({
+            databaseKey: "db1",
+            groupKey: "duckdb-attach",
+            connectionName: name,
+            reuse: false,
+            driver: f.driver,
+            longLivedAttach: true,
+         });
+      const first = attachOf("duck1");
+      const release = await first.reserve("query", 1, "attach");
+      await attachOf("duck2")
+         .reserve("query", 1, "attach")
+         .catch(() => undefined);
+      expect(broker.status()[0].findings).toHaveLength(1);
+      // Raised to 6: two attaches fit above the floor.
+      cap = 6;
+      expect(broker.status()[0].findings ?? []).toEqual([]);
+      release();
+      await first.close();
+   });
+
+   it("forgets a database whose last member left while its login failed", async () => {
+      const f = fakeDriver();
+      let fail: (e: Error) => void = () => undefined;
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () => new Promise<never>((_, reject) => (fail = reject)),
+      };
+      const broker = new SessionBroker(limits({ waitMs: 1_000 }));
+      const m = member(broker, driver, { db: "db_gone" });
+      const pending = m.acquire("query", "q").catch(() => undefined);
+      await tick();
+      await m.close();
+      fail(new Error("connect ECONNREFUSED"));
+      await pending;
+      await tick();
+      expect(broker.status().map((d) => d.name)).not.toContain("pg");
+   });
+
+   it("refuses a caller sent back to a full queue, as on arrival", async () => {
+      const f = fakeDriver();
+      let failReset: () => void = () => undefined;
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         reset: () =>
+            new Promise<void>((_, reject) => {
+               failReset = () => reject(new Error("reset failed"));
+            }),
+      };
+      const broker = new SessionBroker(
+         limits({ perDatabase: 1, queueMax: 0, waitMs: 2_000 }),
+      );
+      const m = member(broker, driver);
+      const first = await m.acquire("query", "q");
+      first.release();
+      // It claims the session being reset; the reset fails and sends it back.
+      const second = m.acquire("query", "q").catch((e) => e);
+      await tick();
+      const started = performance.now();
+      failReset();
+      const err = (await second) as ConnectionPoolExhaustedError;
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(err.pool?.cause).toBe("queue_full");
+      await m.close();
+   });
+
    it("closes no idle session for a reservation that could not fit anyway", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
