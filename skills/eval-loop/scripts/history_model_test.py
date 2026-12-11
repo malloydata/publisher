@@ -232,7 +232,7 @@ class BeforeAndAfter(unittest.TestCase):
                       " from {x} order by check_n")
         self.assertEqual(out.splitlines(), [
             "1,true,true,false,1.5,\"2, 1\",4.0,1.5,0.0,Before any change,q-t_2612100000-1a",
-            "2,true,false,true,3.5,\"4, 3\",4.0,3.0,0.5,After change 1,q-t_2612100000-2a",
+            "2,true,false,true,3.5,\"4, 3\",4.0,3.0,0.5,After Quality try 1,q-t_2612100000-2a",
             "3,false,false,false,1.0,\"1, 1\",4.0,1.0,0.0,Not kept: Quality try 2,q-t_2612100000-3a"])
         # Each try adds up to its answers.
         out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + wrong_answers"
@@ -249,7 +249,7 @@ class BeforeAndAfter(unittest.TestCase):
         self.assertEqual(out.splitlines(), [
             f"l-{wf}-1,true,true,false,709.0,Before any change",
             f"l-{wf}-2,false,false,false,242.0,Not kept: Latency try 1",
-            f"l-{wf}-3,true,false,true,26.0,After change 1"])
+            f"l-{wf}-3,true,false,true,26.0,After Latency try 2"])
         out = run_sql(self.d, "kept_changes", "select change_n, candidate_id, measured_run_id from {x}")
         self.assertEqual(out, f"1,{wf}_c2,l-{wf}-3")
 

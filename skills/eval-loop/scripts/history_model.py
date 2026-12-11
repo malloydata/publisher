@@ -958,10 +958,12 @@ KEPT_CHANGES = """with k as (
     left join m on m.candidate_id = c.candidate_id
     where s.status in ({kept})"""
 
-# Which model a measurement measured, in words, from the kept changes: the
-# newest change kept before it started, or, for a kept candidate's own
-# check or replay, that change. `{alias}` is the measurement; `in_use` its
-# column saying it measured the model people use.
+# Which model a measurement measured, from the kept changes: the newest
+# change kept before it started, or, for a kept candidate's own check or
+# replay, that change. `{alias}` is the measurement; `in_use` its column
+# saying it measured the model people use. In words (STATE_LABEL, joined to
+# that change as `x`): "Before any change", "After Quality try 2" (the
+# change's name as the app gives it, CANDIDATE_TITLE), or "Not kept: ...".
 STATE_N = """(case when {alias}.in_use and {alias}.candidate_id in (select candidate_id from ({kept_changes}))
             then (select max(change_n) from ({kept_changes}) x where x.candidate_id = {alias}.candidate_id)
            when {alias}.in_use
@@ -970,7 +972,8 @@ STATE_N = """(case when {alias}.in_use and {alias}.candidate_id in (select candi
 STATE_LABEL = """(case when not {alias}.in_use
             then 'Not kept: ' || coalesce(regexp_extract({alias}.candidate_name, '^[^:]*'), 'a change')
            when {alias}.state_n is null then 'Before any change'
-           else 'After change ' || {alias}.state_n end)"""
+           else 'After ' || coalesce(nullif(regexp_extract(x.candidate_name, '^[^:]*'), ''),
+                                     'change ' || {alias}.state_n) end)"""
 
 # One row per try of a full quality measurement: every question of the set,
 # not a rerun of chosen questions, not focus questions, run to the end. A
@@ -1007,7 +1010,7 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
 # `is_first` and `is_latest`: the target's first and latest such
 # measurement: "before" and "after". `measured_again`: the same model as the
 # point before it, measured again (a new run's baseline). `state_n` and `state_label` say which
-# model it measured ("Before any change", "After change 2"); `open_run_id` is
+# model it measured ("Before any change", "After Quality try 1"); `open_run_id` is
 # the page a click on it opens (its first try).
 QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
     c as (select t.check_key, max(t.target) as target, max(t.workflow_run_id) as workflow_run_id,
