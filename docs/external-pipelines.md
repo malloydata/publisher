@@ -29,8 +29,10 @@ included, is new in this design or carried from the ingest design's sketch, and 
   pipeline children under this one contract. A third kind would join it, not add its own.
 - **Always out of process.** A pipeline tool never runs in Publisher's own process, standalone or
   hosted.
-- **Hosted, only in a per-build runner.** Behind a host, a pipeline child runs only inside a
-  [build runner](build-runner.md), never on a serving worker ([§5](#5-where-a-child-runs)).
+- **Hosted dbt, only in a per-build runner.** Behind a host, a dbt child runs only inside a
+  [build runner](build-runner.md), never on a serving worker ([§5](#5-where-a-child-runs)). Whether
+  a dlt child does too stays open
+  ([build runner, Decision 4](build-runner.md#9-open-decisions)).
 
 ## 2. The child contract
 
@@ -78,8 +80,9 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
 - **Standalone.** Publisher forks the child on the same machine, under its own user ID
   ([§2](#2-the-child-contract)), and with the kind's image variant installed.
-- **Hosted** (relayed, to confirm with Kyle). Only in a per-build
-  [build runner](build-runner.md#6-isolation), never on a serving worker. The child holds only the
+- **Hosted** (relayed, to confirm with Kyle). A dbt child runs only in a per-build
+  [build runner](build-runner.md#6-isolation), never on a serving worker; for a dlt child that is
+  open ([build runner, Decision 4](build-runner.md#9-open-decisions)). The child holds only the
   credential for its own target connection; its egress reaches its origins and destinations only,
   including the endpoints those need beyond the query host (authentication, certificate-status
   checks, staging and result-download endpoints). Each kind's page says which hosts those are. The runner's

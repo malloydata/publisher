@@ -228,7 +228,7 @@ down takes the earlier time. Options:
 Decided: (a), `dataAsOf` is the run's start, never a later time. A run of the
 [dbt child](dbt.md#4-plan-run-and-manifest) uses the time Publisher started the child process. The
 external route uses `metadata.invocation_started_at` from `run_results.json`
-([schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)), or a run start the caller sends;
+([schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)), or a run start the caller sends (`runStartedAt`, name pending: Kyle);
 with neither (dbt-core 1.9's artifact has no `invocation_started_at`, and its `elapsed_time` starts
 after dbt initializes, so `generated_at` less `elapsed_time` is later than the start), the route
 refuses the call rather than take a later time. S6 is updated to match.

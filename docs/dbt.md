@@ -18,7 +18,7 @@ it.
 
 | Path | Who runs dbt | How Publisher learns of it |
 | --- | --- | --- |
-| **The dbt child** | Publisher, as a [pipeline child](external-pipelines.md) in a build, started by an on-demand run, the [standalone scheduler](materialization.md#the-standalone-scheduler) or a host's control plane | the child's own `run_results.json` ([§4](#4-plan-run-and-manifest)) |
+| **The dbt child** | Publisher, as a [pipeline child](external-pipelines.md) in a build, started by an on-demand run, the [standalone scheduler](materialization.md#the-standalone-scheduler) or a host's control plane | the results of the child's own dbt steps ([§4](#4-plan-run-and-manifest)) |
 | **An external run** | dbt Cloud, Airflow, Dagster, a cron job, a developer's laptop | the run-finished hook, [S6](dbt-roadmap.md#the-open-source-primitives)'s `table-changes` route, as the roadmap describes it |
 
 A `publisher.json` key chooses the path, with the values `child` and `external`. Its name is
@@ -79,31 +79,44 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   ([node selection methods](https://docs.getdbt.com/reference/node-selection/methods)), so the
   wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and selects on the
   command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …
-  --exclude "resource_type:snapshot" --indirect-selection eager`. The indirect-selection mode is
-  set on the command line, which overrides a `flags.indirect_selection` in the project, because
-  the test gate ([§5](#5-tests)) needs every test of a selected node to run. It writes no
+  --exclude "resource_type:snapshot"` (decided). Refinement, relayed, to confirm with Kyle: the
+  wrapper adds `--indirect-selection eager` on the command line, which overrides a
+  `flags.indirect_selection` in the project, because the test gate ([§5](#5-tests)) needs every
+  test of a selected node to run. It writes no
   selector file, since a generated `selectors.yml` would replace the customer's own (a
   `default: true` selector included), and dbt has no flag that names another file. What the
   selection covers:
   - **Each injection point with its parents** (`+`), so in place a mart is never rebuilt over
     parents the run did not refresh. The plan decides injection points only; the selection is a
     superset of it ([§4](#4-plan-run-and-manifest) says what a parent outside the plan reports).
-  - **Not ancestor snapshots.** `--exclude "resource_type:snapshot"` keeps a snapshot's cadence its
-    own ([§6](#6-snapshots)). A snapshot the plan names (an injection point over a snapshot) runs in
-    the same run, as its own `dbt snapshot --select "fqn:<dotted fqn>"` step before the build, since
-    the build's exclusion would drop it. Ancestor seeds are rebuilt with every run, from the
-    committed CSV.
-  - **Tests the exclusion would drop.** In eager mode dbt drops a test when any of its parents is
-    excluded, so a test over a selected model and an excluded snapshot would never run. The
-    wrapper finds those tests in the committed manifest and runs them by name, `dbt test --select
-    "fqn:<test fqn>"`, after the build and before anything binds; their outcomes count as the
-    build's own ([§5](#5-tests)).
+  - **Not ancestor snapshots** (decided). `--exclude "resource_type:snapshot"` keeps a snapshot's
+    cadence its own ([§6](#6-snapshots)). Ancestor seeds are rebuilt with every run, from the
+    committed CSV (decided).
+  - **A planned snapshot** (refinement, relayed, to confirm with Kyle). A snapshot the plan names
+    (an injection point over a snapshot) runs in the same run, as its own `dbt snapshot --select
+    "fqn:<dotted fqn>"` step, since the build's exclusion would drop it. It runs **before** the
+    build, so it captures the state of any model it reads as of before this run's rebuild of that
+    model; a snapshot meant to capture the rebuilt state needs its own later run.
+  - **Tests the exclusion would drop** (refinement, relayed, to confirm with Kyle). dbt drops a
+    test whenever any of its parents is excluded, in every indirect-selection mode, so a test over
+    a selected model and an excluded snapshot would never run. The wrapper finds those tests in
+    the committed manifest and runs them by name, `dbt test --select "fqn:<test fqn>"`, after the
+    build and before anything binds; their outcomes count as the build's own, and a failure there
+    fails the tested model's built descendants too ([§5](#5-tests)). An alternative to probe:
+    `--exclude-resource-type snapshot` (dbt 1.8 and later) in place of the `--exclude`, which may
+    keep such tests in the build itself.
   - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
     leave out has no injection point, and a run builds it only as a parent.
 
-  In place, the child passes no `state:` selection and no `--defer`: its selection is generated,
-  so a customer's own selectors and deferral apply to the customer's own invocations (an external
-  run), not to the child. In generations mode ([§3](#3-where-the-data-lands)), Publisher owns both.
+  In place, the child passes no `state:` selection and no `--defer` (this follows from Kyle's
+  selection decision, since the selection is generated): a customer's own selectors and deferral
+  apply to the customer's own invocations (an external run), not to the child. In generations mode
+  ([§3](#3-where-the-data-lands)), Publisher owns both (relayed, to confirm with Kyle).
+- **One result set per run** (refinement, relayed, to confirm with Kyle). Each dbt invocation in a
+  run (a planned snapshot step, the build, the follow-up tests, a clone) overwrites
+  `target/run_results.json`. The wrapper collects each step's results as it finishes, from
+  `dbtRunner`'s result object or a target path of its own per step, and merges them into the one
+  result set [§4](#4-plan-run-and-manifest) maps to outcomes.
 - **Hosted, the child needs runner isolation,** the same as dlt ([§9](#9-hosted)).
 
 **Relayed, to confirm with Kyle:**
@@ -122,6 +135,8 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   `depends_on` and `config`. It excludes what the target decides (`database`, `schema`,
   `relation_name`) and what every invocation changes (`generated_at`, `invocation_id`), since the
   generated profile's target need not match the one the committed manifest was parsed with.
+  [§4](#4-plan-run-and-manifest)'s cloned-node relations and [§10](#10-ownership)'s run-target
+  check rest on this parse, so they are relayed with it.
 
 
 ## 3. Where the data lands
@@ -202,8 +217,9 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   through a provider, but the relation it wrote is still named in `changed[]`, so a reader
   elsewhere that reads it by table path (another package's plain relation) is told.
 - **Run status and manifest entries come from `run_results.json`, per node**
-  ([run results, schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)). The child's own
-  file is read when the run ends. Each status maps to an outcome:
+  ([run results, schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)). When the run
+  ends, the merged results of every dbt step the run took ([§2](#2-the-dbt-child)) are read, not
+  one `target/run_results.json`, which each step overwrites. Each status maps to an outcome:
 
   | `run_results.json` status | Outcome |
   | --- | --- |
@@ -253,7 +269,10 @@ What an error-severity failure holds depends on where the data lands:
   [testing design's D8](testing-design.md#decided): the previous generation keeps serving.
 - **In place,** dbt has already written the tested relation, so live readers see the new data. The
   run names the node in `failed[]`, the stored tables over it are not rebuilt and keep serving,
-  and dbt skips the node's dependents. An in-place run is outside D8's guarantee for live readers.
+  and dbt skips the node's dependents. A failure in a follow-up `dbt test` step
+  ([§2](#2-the-dbt-child)) comes after the build has already built those dependents, so the
+  wrapper marks the tested model's built descendants failed too, out of `changed[]`, as an
+  in-build failure would have left them. An in-place run is outside D8's guarantee for live readers.
 - **dbt unit tests** run before the model is written, so a failing unit test holds in both modes.
 
 ## 6. Snapshots
@@ -327,23 +346,30 @@ stale a dependent's answer may be.
   it. Other packages read it as an input, with no provider of their own.
 - **What counts as a clash.** Two packages clash when their dbt children would write overlapping
   relations: the `relation_name`s their nodes resolve to **under each package's run target**
-  intersect. A project's name and schemas alone do not decide it. Publish does not parse, so the
-  run-target names come from each run's own parse, made before the child writes anything
-  ([§2](#2-the-dbt-child)): Publisher records them for the package and checks them against the
-  names recorded for every earlier-published package before the build starts. A run whose names
-  overlap an earlier-published package's stops there, writing nothing. Until a package has run
-  once, its names are the ones in its committed manifest; a target-sensitive schema macro can make
-  those differ from the run target's, and that gap closes at the package's first run.
+  intersect. A project's name and schemas alone do not decide it.
 - **Two versions of one package are one package.** They never clash with each other.
 - **Scope and persistence.** Ownership is decided per environment (per server, standalone) and
   recorded where Publisher keeps the version's other records (`publisher.db` standalone, the host's
   store behind a host), so it survives a restart and never depends on the order packages load at
-  boot. The package published first owns the overlapping relations.
-- **What the second package gets.** It loads and serves, but its dbt runs do not start (or stop
-  at the check above, before writing), and it carries a warning naming the owner (code name
-  pending: Kyle). The load is never refused, since
+  boot. The package published first owns the overlapping relations: "published first" is the
+  publish time of each package's first version, not of its latest.
+- **What the second package gets.** It loads and serves, but its dbt runs do not start, and it
+  carries a warning naming the owner (code name pending: Kyle). The load is never refused, since
   dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
   refuses it.
+- **Refinement, relayed, to confirm with Kyle: checking at run time.** Publish does not parse, so
+  at publish the names compared are those in each committed manifest. Each run's own parse, made
+  before the child writes anything ([§2](#2-the-dbt-child)), resolves the run-target names;
+  Publisher records them for the package and checks them against the names recorded for every
+  earlier-published package before the build starts. A run whose names overlap stops there,
+  writing nothing. A clash found only this way puts the warning on the second package from that
+  run on: it is reported in the package's status and on its next load, and its later runs are not
+  started. **The window, plainly:** until a package has run once, its recorded names are its
+  committed manifest's. If the owner has not yet run and a target-sensitive schema macro makes its
+  real names differ, a later-published package's run can pass the check and write the overlapping
+  relations; and the owner's own later run is checked only against earlier-published packages, so
+  it does not catch that either. The window closes for a pair once both have run under their real
+  targets.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
   overlap (or switched to `external`); the second package's runs then start.
 
