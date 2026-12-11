@@ -23,7 +23,7 @@ creates your package, starts Publisher and opens the pages. You reconnect `/mcp`
 | | |
 |---|---|
 | [labs.md](labs.md) | The steps: setup, then what happens in each, which skills the agent uses, where to look |
-| `board/` | The board: a page that shows Publisher's pages beside the chat. Copied into your package's `public/` at setup |
+| `board/` | The board: a page that shows Publisher's pages beside the chat, with a short summary and what to do now, plus pages of its own: how the app is built, a query beside its SQL, how an agent found an answer, and an overview of every step. Copied into your package's `public/` at setup |
 | `work/` | Your workspace and package, created at setup and never committed |
 
 The agent follows the guide in `skills/intro-to-publisher`. The finished model, which the agent
