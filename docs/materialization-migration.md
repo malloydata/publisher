@@ -77,9 +77,10 @@ and answered live, with the same answers. The source keeps its address.
   imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table.
 - **A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`**,
-  when the two do not write two different `name=`s: both bare, a keyed source with a bare extension, or one `name=` on both: both were refused; now the source builds, its `where:` applied at read, and only
-  the extension is refused (`inherited_where_with_given`). With a different `name=` on each, the
-  source kept its table and keeps its address.
+  when the two do not write two different `name=`s (both bare, a keyed source with a bare
+  extension, or one `name=` on both): both were refused; now the source builds, its `where:`
+  applied at read, and only the extension is refused (`inherited_where_with_given`). With a
+  different `name=` on each, the source kept its table and keeps its address.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 

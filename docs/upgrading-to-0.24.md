@@ -52,5 +52,5 @@ has the detail.
 - **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
   a bound table keeps serving, also when a source sharing its build is refused (#2395). A source
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
-  shapes listed in section 1) is built for the first time on the next run. Moving a line to `#(materialize)` rebuilds that
-  source once.
+  shapes listed in section 1) is built for the first time on the next run. Moving a line to
+  `#(materialize)` rebuilds that source once.
