@@ -592,7 +592,7 @@ function pairChart(body, cands, pairRows, replays) {
     put(body, h('p', { class: 'trend-key', title: list.length > 1 ? BEFORE_LINE : null, text: 'Before is the model without a change’s tables, after is with them. A pair replayed in different server sessions says so. Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer.' }),
       h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
         h('p', { class: 'lpair__head' }, h('span', { class: 'lpair__at', text: when(p.at) }), link('candidate', p.id, p.title), ' ', tone(p.label, p.kept ? 'good' : 'bad')),
-        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p), p.status) || cap(p.label) }),
+        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p), p.status, p) || cap(p.label) }),
         p.sameServer ? null : h('p', { class: 'missing', text: baselineLine('earlier') }),
         table(p)))),
       waiting ? h('p', { class: 'missing', text: `${plural(waiting, 'more candidate')} ${waiting === 1 ? 'has' : 'have'} no replay with its tables yet.` }) : null)
@@ -1279,9 +1279,10 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
         },
       }),
       block({
-        kicker: 'The rules', span: 12, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.options, Q.domains],
-        what: 'What a candidate must do to be kept, with the values the newest simulation used.',
-        draw: ([opts, doms], body) => put(body, h('ul', { class: 'story' }, latencyRules(arr(opts)[0], doms).map((t) => h('li', { text: t })))),
+        kicker: 'The rules', span: 12, period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.options, Q.domains, Q.candidates],
+        what: 'What a candidate must do to be kept, with the values the newest simulation and the newest replay of a change used.',
+        // The noise allowance is the newest latency candidate's replay's, as record.py stored it (the defaults before).
+        draw: ([opts, doms, cands], body) => put(body, h('ul', { class: 'story' }, latencyRules(arr(opts)[0], doms, arr(cands).find((c) => c.kind === 'latency' && c.latency_band != null)).map((t) => h('li', { text: t })))),
       }),
       candidateCards('latency'),
 ))

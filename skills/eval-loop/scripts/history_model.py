@@ -478,6 +478,8 @@ CANDIDATE_STATUS = """with ro as (
                as baseline_basis,
              c.test_package_words as confirm_test_package_words,
              c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
+             -- the thresholds the confirm replay compared with (record.py stores them from its summary.json)
+             c.latency_band as confirm_latency_band, c.min_delta_ms as confirm_min_delta_ms,
              b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
            from lc join ({measurement_counted}) c on c.run_id = lc.confirm_run_id
            left join ({candidate_run}) bc on bc.candidate_id = lc.candidate_id and bc.role = 'beside_confirm'
@@ -497,6 +499,7 @@ CANDIDATE_STATUS = """with ro as (
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
                          baseline_total_ms, baseline_p50_ms, baseline_p95_ms),
             lv.confirm_run_id, lv.side_baseline_run_id, lv.baseline_basis, lv.confirm_test_package_words,
+            lv.confirm_latency_band, lv.confirm_min_delta_ms,
             case when c.kind = 'latency' then lv.lv_confirm_total_ms else r.confirm_total_ms end as confirm_total_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p50_ms else r.confirm_p50_ms end as confirm_p50_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p95_ms else r.confirm_p95_ms end as confirm_p95_ms,
@@ -536,6 +539,8 @@ CANDIDATE_STATUS = """with ro as (
       baseline_total_ms, candidate_total_ms, confirm_total_ms,
       baseline_p50_ms, baseline_p95_ms, confirm_p50_ms, confirm_p95_ms,
       confirm_run_id, side_baseline_run_id, baseline_basis, confirm_test_package_words,
+      -- a latency change's noise allowance, as its confirm replay recorded it; empty on an older row
+      confirm_latency_band as latency_band, confirm_min_delta_ms as min_delta_ms,
       effect_kind,
       screened_on_focus,
       case when effect_kind = 'measured' and confirmed_on_draft then 'confirm_check'
@@ -2738,6 +2743,7 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
       candidate_status.confirm_test_package_words, candidate_status.confirm_run_id,
       candidate_status.side_baseline_run_id, candidate_status.baseline_basis,
+      candidate_status.latency_band, candidate_status.min_delta_ms,
       candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
       candidate_status.token_change, candidate_status.token_rise_large
     order_by: last_event_at desc, candidate_id desc

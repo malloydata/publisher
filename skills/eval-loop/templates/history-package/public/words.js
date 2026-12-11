@@ -968,9 +968,11 @@ export function cadenceWords(perDay) {
 export const hoursWords = (ms) => (Number(ms) % 3600000 === 0 ? plural(Number(ms) / 3600000, 'hour') : dur(Number(ms) / 1000))
 /**
  * The latency rules, one line each, with the values the recorded run used. `o` is a simulated option (its budget,
- * refresh rate and slow-query line); `domains` the per-source targets. A line whose value was not recorded is left out.
+ * refresh rate and slow-query line); `domains` the per-source targets; `row` a latency candidate whose replay recorded
+ * its noise allowance (the defaults without one). A line whose value was not recorded is left out.
  */
-export function latencyRules(o, domains = []) {
+export function latencyRules(o, domains = [], row = null) {
+  const { band, minDelta } = noiseAllowance(row)
   const slow = o?.slow_query_ms != null ? secs(o.slow_query_ms).replace(/^1\.00 s$/, '1 second') : '1 second'
   const cadence = cadenceWords(o?.refreshes_per_day)
   const fresh = [...new Set((domains || []).map((d) => d.freshness_hours).filter((v) => v != null).map(Number))]
@@ -978,7 +980,7 @@ export function latencyRules(o, domains = []) {
   return [
     `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(LATENCY_BAND * 100)}% and ${MIN_DELTA_MS} ms. Nothing requires a query to get faster.`,
+    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms. Nothing requires a query to get faster.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,
@@ -1186,6 +1188,7 @@ export function latencyPairs(cands, pairs = []) {
       : c.status === 'rejected' ? 'tried, not kept' : 'tried, not decided yet'
     return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, status: c.status, reason: kept ? null : lines[0] || null,
       sameServer: c.baseline_basis === 'same_run' || c.baseline_basis === 'beside',
+      latency_band: c.latency_band, min_delta_ms: c.min_delta_ms,
       before: { p50: num(c.baseline_p50_ms), p95: num(c.baseline_p95_ms) }, after: { p50: num(c.confirm_p50_ms), p95: num(c.confirm_p95_ms) } }
   })
   return { list, waiting: lat.length - measured.length }
@@ -1321,13 +1324,14 @@ export function refusalCause(error) {
 }
 /**
  * One plain sentence for a latency candidate that was not kept: which query was refused or changed, and why. `pairs`
- * are its query_pairs rows; `later` the name of a later kept try of the same kind, if any.
+ * are its query_pairs rows; `later` the name of a later kept try of the same kind, if any; `row` the candidate (or its
+ * latencyPairs entry), whose noise allowance decides which query was slower.
  */
-export function notKeptSentence(pairs, later = null, status = null) {
+export function notKeptSentence(pairs, later = null, status = null, row = null) {
   // The reason the keep rule recorded comes first (audit N-17): a change refused as slower is said as slower, its
   // worst query named, even when another query's rows also differed.
   if (status === 'slower') {
-    const slower = (pairs || []).filter((p) => !p.candidate_error && p.base_ms != null && p.candidate_ms != null && movedBy(Number(p.base_ms), Number(p.candidate_ms)) === 'slower')
+    const slower = (pairs || []).filter((p) => !p.candidate_error && p.base_ms != null && p.candidate_ms != null && movedBy(Number(p.base_ms), Number(p.candidate_ms), row) === 'slower')
       .sort((x, y) => Number(y.candidate_ms) / Number(y.base_ms) - Number(x.candidate_ms) / Number(x.base_ms))
     if (slower.length) {
       const w = slower[0]
@@ -1392,17 +1396,28 @@ export function qualitySentence(c, what = null) {
 /**
  * How much a time must move to count as faster or slower, not noise: the loop's own defaults (query_replay.py
  * `compare`: `latency_band` 0.2 in eval.toml, `--min-delta-ms` 10). A time moved when it changed by more than a fifth
- * AND by more than 10 ms. The keep rule for a latency change reads the same test, query by query.
+ * AND by more than 10 ms. The keep rule for a latency change reads the same test, query by query. A candidate row
+ * carries the values its confirm replay used (`latency_band`, `min_delta_ms`); these defaults are for a row recorded
+ * before they were stored.
  */
 export const LATENCY_BAND = 0.2
 export const MIN_DELTA_MS = 10
 /** @deprecated the band as a ratio; read LATENCY_BAND. */
 export const MOVED_RATIO = 1 + LATENCY_BAND
-/** "faster", "slower" or "same": whether a time moved by more than the band and by more than MIN_DELTA_MS. */
-export function movedBy(beforeMs, afterMs) {
+/** The noise allowance a row recorded (`latency_band`, `min_delta_ms`), each else its default. */
+export function noiseAllowance(row) {
+  const n = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+  return { band: n(row?.latency_band) ?? LATENCY_BAND, minDelta: n(row?.min_delta_ms) ?? MIN_DELTA_MS }
+}
+/**
+ * "faster", "slower" or "same": whether a time moved by more than the band and by more than the floor. `row` is the
+ * candidate (or latency pair) whose replay recorded the allowance; with none, the defaults.
+ */
+export function movedBy(beforeMs, afterMs, row = null) {
   if (beforeMs == null || afterMs == null || beforeMs <= 0 || afterMs < 0) return 'same'
+  const { band, minDelta } = noiseAllowance(row)
   const delta = afterMs - beforeMs
-  if (Math.abs(delta) <= MIN_DELTA_MS || Math.abs(afterMs / beforeMs - 1) <= LATENCY_BAND) return 'same'
+  if (Math.abs(delta) <= minDelta || Math.abs(afterMs / beforeMs - 1) <= band) return 'same'
   return delta < 0 ? 'faster' : 'slower'
 }
 /** The time a query asked to be made fast must be under at a run's end. */
@@ -1431,7 +1446,7 @@ export function latencySentence(p) {
   const typical = to(p.before.p50, p.after.p50)
   const hasSlow = p.before.p95 != null && p.after.p95 != null
   const slow = hasSlow ? `, slowest 5% ${to(p.before.p95, p.after.p95)}` : ''
-  const typMove = movedBy(p.before.p50, p.after.p50), slowMove = hasSlow ? movedBy(p.before.p95, p.after.p95) : 'same'
+  const typMove = movedBy(p.before.p50, p.after.p50, p), slowMove = hasSlow ? movedBy(p.before.p95, p.after.p95, p) : 'same'
   const noFaster = (sameShown(p.before.p50, p.after.p50) || typMove === 'same') && (!hasSlow || sameShown(p.before.p95, p.after.p95) || slowMove === 'same')
   if (p.kept && noFaster) return `Stored tables kept the same answers, and query times did not change: typical ${typical}${slow}.`
   // Say faster only of a measure that moved: one that moved by less than MOVED_RATIO is "about the same".
@@ -1971,7 +1986,7 @@ export function changeLead(c, { edit = null, built = null, r = null } = {}) {
  */
 export function latencyMoves(c, r = null) {
   const m = [['the typical query', c?.baseline_p50_ms, c?.confirm_p50_ms], ['the slowest 5%', c?.baseline_p95_ms, c?.confirm_p95_ms]]
-    .filter(([, b, a]) => b != null && a != null).map(([name, b, a]) => ({ name, b: Number(b), a: Number(a), move: movedBy(Number(b), Number(a)) }))
+    .filter(([, b, a]) => b != null && a != null).map(([name, b, a]) => ({ name, b: Number(b), a: Number(a), move: movedBy(Number(b), Number(a), c) }))
   if (!m.length) return null
   const to = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} to ${t[1]}` }
   const arrow = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} → ${t[1]}` }

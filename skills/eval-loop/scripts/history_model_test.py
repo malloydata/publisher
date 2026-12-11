@@ -260,6 +260,20 @@ class LatencyBase(unittest.TestCase):
         out = run_sql(d, "query_pairs", "select distinct base_kind from {x}")
         self.assertEqual(out, "same_run")
 
+    def test_a_candidate_carries_the_noise_allowance_its_confirm_replay_used(self):
+        """plan D1: the app assumed the default band and floor for every replay."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        latency_run(d)
+        wf = "t_2612100000"
+        write(d, "measurement", [{"run_id": f"l-{wf}-3", "workflow_run_id": wf, "kind": "latency", "role": "confirm",
+                                  "candidate_id": f"{wf}_c2", "selection": "all", "status": "complete",
+                                  "started_at": "2026-12-10T03:00:00+00:00", "latency_band": 0.3, "min_delta_ms": 50}])
+        out = run_sql(d, "candidate_status", "select candidate_id, latency_band, min_delta_ms from {x} order by 1")
+        self.assertEqual(out.splitlines(), [f"{wf}_c1,NULL,NULL", f"{wf}_c2,0.3,50.0"])
+
 
 class Timeline(unittest.TestCase):
     def test_a_keep_a_later_check_overturned_says_so(self):

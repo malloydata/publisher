@@ -462,6 +462,14 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Change tried, not kept')
   assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Change not measured: its run was voided')
 })
+test('a latency candidate is read with the noise allowance its replay recorded, else the defaults', async () => {
+  const { movedBy, latencyRules } = await import('./words.js')
+  assert.equal(movedBy(100, 125), 'slower')                                          // the defaults: 20% and 10 ms
+  assert.equal(movedBy(100, 125, { latency_band: 0.3, min_delta_ms: 10 }), 'same')   // inside this replay's 30%
+  assert.equal(movedBy(100, 160, { latency_band: '0.3', min_delta_ms: '80' }), 'same') // under its 80 ms floor
+  assert.equal(movedBy(100, 125, { latency_band: null, min_delta_ms: '' }), 'slower') // an old row: the defaults
+  assert.match(latencyRules(null, [], { latency_band: 0.3, min_delta_ms: 50 })[2], /slower by more than 30% and 50 ms/)
+})
 test('a voided measurement says why it does not count, and who set it aside', async () => {
   const { voidedWords } = await import('./words.js')
   assert.equal(voidedWords({ voided: 'true', void_why: 'ran on the wrong model', voided_by: 'james' }),
