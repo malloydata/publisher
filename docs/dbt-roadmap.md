@@ -386,7 +386,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   `dbt.naming.prefix`, `dbt.naming.overrides`, `dbt.engine` (e.g. `"dbt-core@1.12"`, not `version`,
   which already means the package's semver), and `dbt.schemaMode` (S10). An unknown key warns
   `dbt-unknown-key`.
-- **In the model:** `#(dbt)` carries one key, `unique_id="…"`, which names a binding's dbt node as a
+- **In the model:** `#(dbt)` carries one key, `unique_id="…"`, which names the injection point's dbt node as a
   logical reference. It always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a `conn.table()::T` source from P2 ([interop decision 10](semantic-interop.md#12-decided-and-open)), and
   a `conn.virtual('<unique_id>')::T` source in the virtual form. The handle follows
@@ -842,7 +842,7 @@ example does not.
 
 **Later:** S10 (its own design item, and the precondition for per-version isolation), then S12
 (eject to dbt), and SV3. `malloy-pub test`'s fixture and data runs (the testing design's T1 and
-T2) are hermetic over plain `conn.table()` sources: a fixture is a binding for the handle, compiled
+T2) are hermetic over `conn.table()::T` sources: a fixture is a binding for the handle, compiled
 through the contract-backed connection ([inputs](inputs.md#the-resolution-order)). A fixture of
 another dialect than the source's depends on the dialect-rebind probe, inputs' I15. Only literal `virtual()` handles, in the offline compile against
 [declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and in the testing

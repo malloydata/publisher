@@ -163,11 +163,12 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   inputs and the #2447 proposal; the dbt roadmap's `orders_shape` spelling goes. Two relations
   with one name in different schemas of one connection prefix the schema (`StagingOrdersT`,
   `MartsOrdersT`); a collision that still remains stops the import (exit 2), with
-  `dbt-name-collision` for a dbt import, which the roadmap fixes among its could-not-check codes.
+  `dbt-name-collision` for a dbt import, which the roadmap fixes among its could-not-check codes,
+  and `import-name-collision` (name pending: Kyle) for the other front ends.
 - **The importer's block.** An importer owns a marked region of a contracts file, a comment pair
   naming the front end and the upstream document's hash (name pending: Kyle), so a
   re-import rewrites only its own types. A hand-written type for a relation the importer also
-  reads is a finding, not an overwrite.
+  reads is a finding, `import-type-hand-written` (name pending: Kyle), not an overwrite.
 - **A type two importers share.** One table gets one type ([decision 9](#12-decided-and-open)),
   declared by the importer that reads it first; a later importer that reads the same table reuses
   that type. How a shared type is kept current when either import changes is open
@@ -316,12 +317,12 @@ diff is shown only on a fixture run or a local run, to the caller who started it
 harness's `reconcile/` directory and SV2's backend become those tests and the step that captures
 their expected values. There is no separate reconcile tool.
 
-**What is generated** ([decision 13](#12-decided-and-open)). For each imported metric: one test at the total (no
-grouping), one by its time grain, and one per dimension of a capped sample of the dimensions of the
-upstream object it belongs to. The slices left untested are reported as a finding. The cap's form
-is designed with testing T7. Every metric the coverage report
-marks approximated gets its tests too: an approximation that reconciles on the example data is
-still worth knowing about, and one that does not is the finding that matters.
+**What is generated** ([decision 13](#12-decided-and-open)). For each imported metric: one test at
+the total (no grouping), one by its time grain, and one per dimension of a capped sample of the
+dimensions of the upstream object it belongs to. The slices left untested are reported as a finding,
+`import-slices-untested` (name pending: Kyle). The cap's form is designed with testing T7. Every
+metric the coverage report marks approximated gets its tests too: an approximation that reconciles
+on the example data is still worth knowing about, and one that does not is the finding that matters.
 
 **Where the expected value comes from.** The testing design's expectations are literal rows
 (`expect.rows`) or a reviewed golden file (`expect.file`). Upstream engines split into two kinds:
@@ -754,13 +755,16 @@ Open:
    over. (b) Once a second importer reads the table, the type moves out of every importer's block
    into the hand-written part of the contracts file; importers then only check it, instead of
    reporting it as a hand-written type (the §3 rule for a relation an importer also reads), each
-   reporting a finding of its own (code name pending: Kyle) naming the columns to add. **Recommend
-   (b):** the author owns a type that several imports and hand-written sources depend on, so neither
-   the union nor an orphan needs a rule of its own, and the check gets its own code.
+   reporting a finding of its own, `import-type-shared-stale` (name pending: Kyle), naming the
+   columns to add. **Recommend (b):** the author owns a type that several imports and hand-written
+   sources depend on, so neither the union nor an orphan needs a rule of its own, and the check gets
+   its own code.
 
 Names still pending: `expect.sql=`, the per-run expected-directory flag, the annotations file's name
 and format, the importer's marked-block spelling in a contracts file, the dbt fixture-migration
-finding's code (a `dbt-*` code), the `malloy-pub import` and `malloy-pub export` commands, and the
+finding's code (a `dbt-*` code), the finding codes `import-name-collision`,
+`import-type-hand-written`, `import-slices-untested` and, under open item 1 (b),
+`import-type-shared-stale`, the `malloy-pub import` and `malloy-pub export` commands, and the
 MV1–MV3 labels, each marked (name pending: Kyle) where it appears. SV3 chooses between DDL and an
 Ossie document in its own design ([section 7](#7-export)).
 

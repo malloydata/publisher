@@ -89,3 +89,8 @@ materialized item in the text output only, saying whether it is built and how it
 serve time,** so it never blocks serving on its own. Load-time binding drift (`load-*`) is not
 the same: a bound table that no longer satisfies its contract refuses the sources it breaks, as
 [inputs §5](inputs.md#5-serving-and-refusal) says (proposed).
+
+**Semantic-layer import findings (`import-*`) follow the same rule as `dbt-*`:** an `error` in a
+check and a `warn` as a package warning at serve time, never blocking serving on their own
+(proposed, [semantic-interop](semantic-interop.md#2-one-neutral-model-many-front-ends)). The family
+is `import-metric-approximated`, `import-metric-skipped` and `import-generated-stale`.
