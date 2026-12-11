@@ -363,7 +363,6 @@ function nearPick(svg, marks, onPick, idOf, lines) {
   const nodes = marks.nodes()
   if (!onPick || !nodes.length) return
   const data = marks.data()
-  const at = nodes.map((n) => [Number(n.getAttribute('cx')), Number(n.getAttribute('cy'))])
   let lit = null
   const light = (k) => {
     if (lit === k) return
@@ -375,6 +374,9 @@ function nearPick(svg, marks, onPick, idOf, lines) {
     const [px, py] = d3.pointer(ev, svg.node())
     let best = null
     let bd = NEAR * NEAR
+    // Where each point is drawn now, read at each move: a redraw slides the points from their old places (morph), and
+    // the click must pick the point under the pointer, not the one that will end up there.
+    const at = nodes.map((n) => [Number(n.getAttribute('cx')), Number(n.getAttribute('cy'))])
     at.forEach(([x, y], k) => { const d = (x - px) ** 2 + (y - py) ** 2; if (d <= bd) { bd = d; best = k } })
     return best
   }
