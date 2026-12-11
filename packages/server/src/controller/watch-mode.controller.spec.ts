@@ -200,6 +200,7 @@ describe("live reload of what a package's workflows serve", () => {
       removed = [];
       fs.mkdirSync(path.join(envDir, "pkg", SET, "skill"), { recursive: true });
       fs.mkdirSync(path.join(envDir, "pkg", "scripts"), { recursive: true });
+      fs.mkdirSync(path.join(envDir, "pkg", "data"), { recursive: true });
       before(path.join(envDir, "pkg"));
       const watched = [SET, "wf/instructions.md"];
       const reloaded: string[] = [];
@@ -218,6 +219,9 @@ describe("live reload of what a package's workflows serve", () => {
             {
                getPackageName: () => "pkg",
                workflowPaths: () => watched,
+               extractHashedFiles: () => ["data/orders.csv"],
+               extractReadsFile: (relative: string) =>
+                  /^data\/orders.*\.csv$/.test(relative),
             },
          ],
          getPackage: async (name: string, reload: boolean) => {
@@ -378,6 +382,19 @@ describe("live reload of what a package's workflows serve", () => {
       await save(sentinel, "source: s is duckdb.sql('select 1')");
       await save(inSet, "print(1)");
       expectSaves({ reloaded, announced }, [sentinel, inSet]);
+   }, 10_000);
+
+   it("recompiles the package for a data file its extracts read, added or edited, and not for another data file", async () => {
+      const { reloaded, announced, save } = await watchPackage();
+      const other = path.join(envDir, "pkg", "data", "other.csv");
+      const hashed = path.join(envDir, "pkg", "data", "orders.csv");
+      const added = path.join(envDir, "pkg", "data", "orders-2.csv");
+      fs.writeFileSync(other, "id\n1\n");
+      await save(hashed, "id\n1\n");
+      await save(added, "id\n2\n");
+      // A model save always recompiles, so its announcement closes the window in which `other` would have shown up.
+      const sentinel = await sentinelSaved(save);
+      expectSaves({ reloaded, announced }, [hashed, added, sentinel]);
    }, 10_000);
 
    it("names each change by its path in the package, which the live-reload event carries", async () => {
