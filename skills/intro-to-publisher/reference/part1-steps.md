@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT
 
 Each part below is one page shown on the tour bar and one message in the chat. Each message
 gives the person a numbered list, one click or one thing to type per item, ending with "Type
-*skip this* in Claude Code to move on." Name the place for anything typed: "In Claude Code,
-type *done*.", never "Say *done*". Write the same list to `show.do` and up to two lines to
+*skip this* in Claude Code to move on." Anything the person can do in Publisher is a click,
+with typing in Claude Code as the alternative; typing is the main instruction only when there is
+nothing to click (SKILL.md, "Click first, typing second"). Write the same list to `show.do` and up to two lines to
 `show.summary` (see `tour-bar.md`). The addresses are for a package named `feederwatch` in the
 `default` environment, on port 4000. Use the names your model and `get_context` return in place
 of the ones below; they are examples, and step 2 says which to build.
@@ -133,11 +134,12 @@ The names below are the ones you wrote in `modeling-notes.md`.
 - The list:
   1. Under **Views**, click `<the nested view>` to run it.
   2. On the open view, click the **<>** (Malloy) button, then **SQL**.
-  3. In Claude Code, type *show me the file*, and I open the whole model file.
+  3. Click `feederwatch` in the path at the top, then under **Models** click the model file, or
+     in Claude Code type *next* and I'll open it.
 - If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
   in the chat instead.
-- On *show me the file*, show
-  http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code , with the list: "1.
+- On the model file (clicked, or on *next*, show
+  http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code), give the list: "1.
   Find `<the computed dimension>`, `<the ratio measure>` and `<the join>`. 2. Read the `#(doc)`
   line above each."
 

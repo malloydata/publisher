@@ -77,8 +77,13 @@ built, in four or five lines, ending on the app opened as two different people s
   item, naming each button or link exactly as the page shows it, in bold, and each file or field
   in code. For example: "1. Under **Views**, click `by_state` to run it. 2. Click the **<>**
   (Malloy) button. 3. Click **SQL**." End with: "Type *skip this* in Claude Code to move on."
-  Write the same list, at most three items, to the tour bar's `show.do` (see "Update the tour bar"). Never describe an
-  action in a sentence ("have a look at the model page") instead.
+  Write the same list, at most three items, to the tour bar's `show.do` (see "Update the tour
+  bar"). Never describe an action in a sentence ("have a look at the model page") instead.
+- **Click first, typing second.** Anything the person can do in Publisher is a click, with
+  typing in Claude Code as the alternative: "Click **Code** (top right) to see the whole file, or
+  in Claude Code type *next* and I'll open it." Make typing the main instruction only when there
+  is nothing to click, such as "In Claude Code, type *build it*" or "type *skip this*". Name the
+  place for anything typed ("In Claude Code, type *done*."), never "Say *done*".
 - **Short turns.** One part of a step, in at most about three minutes of work, then hand back:
   what changed, and where to look.
 - **The person decides; you do all the writing.** They work only in Claude Code, with no editor,

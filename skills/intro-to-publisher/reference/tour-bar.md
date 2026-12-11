@@ -23,7 +23,7 @@ each time. Every field is optional, and the tour bar ignores a field it does not
     "do": [
       "Under **Views**, click `top_species_by_state` to run it.",
       "On the open view, click the **<>** (Malloy) button, then **SQL**.",
-      "In Claude Code, type *show me the file*, and I open the whole model file."
+      "Click `feederwatch` at the top, then the model file under **Models**, or type *next* in Claude Code."
     ],
     "rev": 2
   }
