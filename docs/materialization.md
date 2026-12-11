@@ -1202,10 +1202,11 @@ imports it) but does not read its table, with `reasons`:
   (`#(access_filter)`) declared on a source the re-root replaces: its queries are declined and answered live, under that gate, and no
   stored table answers them. Declare the gate on the stored source itself to serve it from its table;
 - `through_base` alone when no warning names one because the source is left as written by design:
-  declared by refinement alone, it reads the re-rooted source it refines by name, so that source's
-  table answers its queries and its own table is unread (see the v1 rule under
-  [what the served copy re-roots](#legacy-v1-persist-re-root)). Not a defect; declare it as a query
-  to serve it from its own table, or drop its persist;
+  declared by refinement alone (`x is base extend { … }`, not a query) over a base chain that
+  applies a `where:` or a gate, its table holds its root's rows, so the served copy does not
+  re-root it on that table. It reads the re-rooted source it refines by name, so that source's
+  table answers its queries and its own table is unread. Not a defect; declare it as
+  a query to serve it from its own table, or drop its persist;
 - `not_rerooted` alone when no warning names one and none of the above applies. Every
   case an author can fix has a reason of its own, so `not_rerooted` means a Publisher defect: each such source is counted in
   `publisher_materialization_not_rerooted_total` and logged once at WARN, with `environmentName`,
