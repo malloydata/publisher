@@ -2244,7 +2244,9 @@ describe("connection integration tests", () => {
                   await connection.runSQL("SELECT 1");
                   const status = sessionBroker()
                      .status()
-                     .find((d) => d.connections.includes("pg_pooled"));
+                     .find((d) =>
+                        d.connections.some((c) => c.connection === "pg_pooled"),
+                     );
                   expect(status?.cap).toBe(3);
                } finally {
                   await config.releaseConnections();
@@ -2293,8 +2295,11 @@ describe("connection integration tests", () => {
                   expect(
                      sessionBroker()
                         .status()
-                        .find((d) => d.connections.includes("pg_pooled"))
-                        ?.inUse ?? 0,
+                        .find((d) =>
+                           d.connections.some(
+                              (c) => c.connection === "pg_pooled",
+                           ),
+                        )?.inUse ?? 0,
                   ).toBe(0);
                   const result = await connection.runSQL(
                      "SELECT row_to_json(t) AS row FROM (SELECT 42 AS answer) t",
@@ -2446,8 +2451,11 @@ describe("connection integration tests", () => {
                   const inUse = () =>
                      sessionBroker()
                         .status()
-                        .find((d) => d.connections.includes("pg_sql_schema"))
-                        ?.inUse ?? 0;
+                        .find((d) =>
+                           d.connections.some(
+                              (c) => c.connection === "pg_sql_schema",
+                           ),
+                        )?.inUse ?? 0;
                   // A free pool: the read takes one of its sessions and gives
                   // it back after.
                   const read = await connection.fetchSchemaForSQLStruct(
@@ -4317,7 +4325,9 @@ describe("environment connection lookup for a proxied Postgres connection", () =
          // Keyed by the far end, not the tunnel's local endpoint.
          const entry = sessionBroker()
             .status()
-            .find((d) => d.connections.includes("pg_tunneled"));
+            .find((d) =>
+               d.connections.some((c) => c.connection === "pg_tunneled"),
+            );
          expect(entry).toMatchObject({ cap: 5, open: 0 });
       } finally {
          await config.releaseConnections();
@@ -5443,7 +5453,9 @@ describe("a connection test", () => {
          const capNow = () =>
             sessionBroker()
                .status()
-               .find((d) => d.connections.includes("pg_live"))?.cap;
+               .find((d) =>
+                  d.connections.some((c) => c.connection === "pg_live"),
+               )?.cap;
          const before = capNow();
          const testing = testConnectionConfig({
             name: "pg_probe",
@@ -5483,7 +5495,9 @@ describe("a closed Postgres connection", () => {
       const members = () =>
          sessionBroker()
             .status()
-            .filter((d) => d.connections.includes("pg_closed")).length;
+            .filter((d) =>
+               d.connections.some((c) => c.connection === "pg_closed"),
+            ).length;
       expect(members()).toBe(0);
       await expect(connection.getPool()).rejects.toThrow(
          "Connection 'pg_closed' was closed",

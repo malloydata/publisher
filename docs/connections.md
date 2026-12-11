@@ -826,8 +826,12 @@ catalog's database), and each admin catalog read running at once (one session ea
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
   `application_name` naming its lane and path.
 
-`GET /api/v0/status` reports each database under `databases`, and the `publisher_db_session*`
-metrics carry the same numbers per connection and lane.
+`GET /api/v0/status` reports each physical database under `databases`, one entry per database
+(the cap is per database), its `connections` listing every environment and connection that reaches
+it as `{ environment, connection }`: two environments' `warehouse` connections to different
+databases are two entries, each naming its environment, and two connections to one database are
+one entry listing both. The `publisher_db_session*` metrics carry the same numbers per connection
+and lane; their `connection` label is the first connection that reached the database, unchanged.
 
 **Size it against the database.** Sizing is the host's job; Publisher does not check it. For one
 database, every server's cap, every build runner's, the uncounted sessions above, and room for the

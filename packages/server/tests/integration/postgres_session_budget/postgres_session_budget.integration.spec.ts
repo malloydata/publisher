@@ -451,11 +451,18 @@ describe.skipIf(!enabled && !required)(
             const status = (await (
                await fetch(`${server.baseUrl}/api/v0/status`)
             ).json()) as {
-               databases?: { connections: string[]; cap: number }[];
+               databases?: {
+                  connections: { environment?: string; connection: string }[];
+                  cap: number;
+               }[];
             };
+            // Both environments' `pg`, in one entry: the cap is per database.
             expect(status.databases).toEqual([
                expect.objectContaining({
-                  connections: ["pg"],
+                  connections: [
+                     { environment: "e1", connection: "pg" },
+                     { environment: "e2", connection: "pg" },
+                  ],
                   cap: BUDGET.cap,
                }),
             ]);

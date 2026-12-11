@@ -110,6 +110,8 @@ export interface MemberSpec<S> {
    groupKey: string;
    /** The connection's name: in messages and metrics. */
    connectionName: string;
+   /** The environment that names the connection, for /status. */
+   environment?: string;
    /** The connection's `sessionLimit`, if it sets one. */
    sessionLimit?: number;
    /** false (`pooler: "transaction"`, a connection test): one session per statement, no lane settings. */
@@ -174,11 +176,19 @@ export class NestedSessionLeaseError extends Error {
 }
 
 /** `/status`'s `databases` entry for one database. */
+/** A connection that reaches a database, by the environment that names it. */
+export interface DatabaseConnectionRef {
+   /** Absent for a session no environment's connection owns (a connection test's, a build's own attach). */
+   environment?: string;
+   connection: string;
+}
+
 export interface DatabaseStatus {
-   /** The name its metrics carry: the first connection that reached it. */
-   name: string;
-   /** Every connection that reaches it now. */
-   connections: string[];
+   /**
+    * Every connection that reaches this physical database now, with its
+    * environment: the cap is per database, shared by all of them.
+    */
+   connections: DatabaseConnectionRef[];
    open: number;
    inUse: number;
    waiting: number;
@@ -519,10 +529,7 @@ export class SessionBroker {
    /** `/status`'s `databases` block. */
    status(): DatabaseStatus[] {
       return [...this.databases.values()].map((db) => ({
-         name: db.label,
-         connections: [
-            ...new Set([...db.members].map((m) => m.connectionName)),
-         ].sort(),
+         connections: connectionRefs(db.members),
          open: db.open,
          inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
          waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
@@ -1526,4 +1533,24 @@ export class SessionBroker {
          if (this.databases.get(db.key) === db) this.databases.delete(db.key);
       }
    }
+}
+
+/** Each environment and connection of `members`, once, in a stable order. */
+function connectionRefs(
+   members: Iterable<{
+      connectionName: string;
+      spec: { environment?: string };
+   }>,
+): DatabaseConnectionRef[] {
+   const byKey = new Map<string, DatabaseConnectionRef>();
+   for (const m of members) {
+      const environment = m.spec.environment;
+      byKey.set(`${environment ?? ""}\u0000${m.connectionName}`, {
+         ...(environment !== undefined ? { environment } : {}),
+         connection: m.connectionName,
+      });
+   }
+   return [...byKey.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, ref]) => ref);
 }

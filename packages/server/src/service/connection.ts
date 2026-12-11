@@ -109,7 +109,10 @@ import {
 } from "./postgres_conninfo";
 import { secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
-import { releaseAttachReservations } from "./sessions/duckdb_attach";
+import {
+   noteAttachEnvironment,
+   releaseAttachReservations,
+} from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
@@ -1396,6 +1399,8 @@ export interface PostgresSessionOptions {
    buildStatementTimeoutMs?: number;
    /** A connection test's: a group of its own, every session a fresh login, closed after use. */
    probe?: boolean;
+   /** The environment that names the connection, for /status. */
+   environment?: string;
 }
 
 /**
@@ -1664,6 +1669,9 @@ function postgresSessionOptions(
          : {}),
       ...(timeout !== undefined ? { statementTimeoutMs: timeout } : {}),
       ...(metadata.probe ? { probe: true } : {}),
+      ...(metadata.environmentName !== undefined
+         ? { environment: metadata.environmentName }
+         : {}),
    };
 }
 
@@ -1907,6 +1915,7 @@ export function buildEnvironmentMalloyConfig(
       sessionsPerDestination,
       destinations = [],
       probe = false,
+      environmentName,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1926,6 +1935,8 @@ export function buildEnvironmentMalloyConfig(
       destinations?: readonly ApiConnection[];
       /** A connection test's: every session logs in fresh (`probe`). */
       probe?: boolean;
+      /** The environment the connections belong to, as /status names them. */
+      environmentName?: string;
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
@@ -1937,9 +1948,10 @@ export function buildEnvironmentMalloyConfig(
       environmentPath,
       origin,
    );
-   if (probe) {
-      for (const metadata of assembled.metadata.values()) {
-         metadata.probe = true;
+   for (const metadata of assembled.metadata.values()) {
+      if (probe) metadata.probe = true;
+      if (environmentName !== undefined) {
+         metadata.environmentName = environmentName;
       }
    }
    // Orders this build's attachments against other builds' on a shared
@@ -2083,6 +2095,10 @@ export function buildEnvironmentMalloyConfig(
 
       let attachPromise = attachPromises.get(connection);
       if (!attachPromise) {
+         // The environment its attaches are reported under in /status.
+         if (metadata.environmentName !== undefined) {
+            noteAttachEnvironment(connection, metadata.environmentName);
+         }
          // One ATTACH run per connection object per config generation.
          attachPromise = attachDatabasesToDuckDB(
             connection,

@@ -57,6 +57,8 @@ export type EnvironmentConnectionMetadata = {
     * credentials it was given.
     */
    probe?: boolean;
+   /** The environment the connection belongs to, as /status names it. */
+   environmentName?: string;
 };
 
 export type AssembledEnvironmentConnections = {
