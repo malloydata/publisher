@@ -304,7 +304,13 @@ describe("SessionBroker", () => {
    });
 
    it("spends a token per login, refused ones included", async () => {
-      const f = fakeDriver({ failOpen: () => true });
+      let attempts = 0;
+      const f = fakeDriver({
+         failOpen: () => {
+            attempts += 1;
+            return true;
+         },
+      });
       const m = member(
          new SessionBroker(
             limits({ loginsPerSecond: 20, loginBurst: 2, perDatabase: 10 }),
@@ -319,14 +325,26 @@ describe("SessionBroker", () => {
       );
       // Two from the burst at once, two more at 20 a second: at least ~100 ms.
       expect(performance.now() - started).toBeGreaterThanOrEqual(80);
-      expect(results.every((r) => r instanceof Error)).toBe(true);
+      // Every one reached the database and failed there, none in the queue.
+      expect(attempts).toBe(4);
+      for (const r of results) {
+         expect((r as Error).message).toBe("password authentication failed");
+      }
       m.close();
    });
 
    it("lowers the cap on a refused login and raises it as logins succeed", async () => {
       let refuse = false;
+      let clock = 0;
       const f = fakeDriver({ refuse: () => refuse });
-      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 30 }));
+      // A clock the test moves: the cool-down's timers (10 s) never fire, so
+      // only a login that succeeds can raise the cap.
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 30 }),
+         "throw",
+         () => clock,
+         { breakerCooldownMs: 10_000 },
+      );
       const m = member(broker, f.driver);
       const held = await Promise.all([
          m.acquire("query", "q"),
@@ -346,8 +364,18 @@ describe("SessionBroker", () => {
       refuse = false;
       for (const l of held) l.release();
       await tick();
-      // Two kept, one closed as over the cap; a login that succeeds raises it.
+      // Two kept, one closed as over the cap.
       expect(f.open()).toBe(2);
+      // Past the cool-down's hold, with the idle sessions broken, a caller
+      // logs in; the login succeeds and raises the cap by one.
+      clock += 10_001;
+      for (const idle of f.opened) idle.broken = true;
+      const fresh = await m.acquire("query", "q");
+      expect(broker.status()[0]).toMatchObject({
+         capEffective: 3,
+         breaker: "open",
+      });
+      fresh.release();
       m.close();
    });
 
@@ -382,6 +410,10 @@ describe("SessionBroker", () => {
       again.release();
       const third = await m.acquire("query", "q");
       expect(third.session.id).not.toBe(first.session.id);
+      // Not only set aside: closed on the database.
+      expect(f.opened.find((o) => o.id === first.session.id)?.closed).toBe(
+         true,
+      );
       third.release();
       m.close();
    });
@@ -826,7 +858,7 @@ describe("SessionBroker", () => {
          limits({ perDatabase: 3, waitMs: 50 }),
          "throw",
          undefined,
-         { breakerCooldownMs: 20 },
+         { breakerCooldownMs: 200 },
       );
       const m = member(broker, f.driver);
       const held = [await m.acquire("query", "q")];
@@ -836,7 +868,13 @@ describe("SessionBroker", () => {
          breaker: "open",
          capEffective: 1,
       });
-      await new Promise((r) => setTimeout(r, 80));
+      // One step per cool-down, never all at once.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(broker.status()[0]).toMatchObject({
+         breaker: "open",
+         capEffective: 2,
+      });
+      await new Promise((r) => setTimeout(r, 200));
       expect(broker.status()[0]).toMatchObject({
          breaker: "closed",
          capEffective: 3,
@@ -1191,7 +1229,13 @@ describe("SessionBroker", () => {
    });
 
    it("fails a caller that needs a login during the cool-down at once", async () => {
-      const f = fakeDriver({ refuse: () => true });
+      let attempts = 0;
+      const f = fakeDriver({
+         refuse: () => {
+            attempts += 1;
+            return true;
+         },
+      });
       const broker = new SessionBroker(
          limits({ perDatabase: 5, waitMs: 5_000 }),
          "throw",
@@ -1216,8 +1260,8 @@ describe("SessionBroker", () => {
          expect(answer.status).toBe(503);
          expect(answer.headers?.["Retry-After"]).toBe("3");
       }
-      // And no login was tried for the second.
-      expect(f.opened).toHaveLength(0);
+      // One login, the first's: none was tried for the second.
+      expect(attempts).toBe(1);
       await m.close();
    });
 
