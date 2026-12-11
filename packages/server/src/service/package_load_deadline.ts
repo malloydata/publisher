@@ -291,3 +291,23 @@ export function logLoadFailure(
    }
    logger.error(summary, fields);
 }
+
+/**
+ * `fn` holding `mutex`, whose wait ends when the current load is cancelled
+ * ({@link waitUnlessAborted}): a lock granted after that is released at once,
+ * never held. Outside a load, the wait is as long as it takes.
+ */
+export async function runExclusiveUnlessAborted<T>(
+   mutex: { acquire(): Promise<() => void> },
+   phase: string,
+   fn: () => Promise<T>,
+): Promise<T> {
+   const release = await waitUnlessAborted(phase, mutex.acquire(), (late) =>
+      late(),
+   );
+   try {
+      return await fn();
+   } finally {
+      release();
+   }
+}

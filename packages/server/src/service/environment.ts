@@ -178,8 +178,8 @@ import {
    enterLoadPhase,
    logLoadFailure,
    outsideLoadSignal,
+   runExclusiveUnlessAborted,
    throwIfLoadAborted,
-   waitUnlessAborted,
    withPackageLoadDeadline,
 } from "./package_load_deadline";
 import {
@@ -2045,19 +2045,12 @@ export class Environment {
       fn: () => Promise<T>,
    ): Promise<T> {
       assertSafePackageName(packageName);
-      const mutex = this.getOrCreatePackageMutex(packageName);
-      // Inside a package load, the wait ends when the load is cancelled: a
-      // lock acquired after that is released at once, never held.
-      const release = await waitUnlessAborted(
+      // Inside a package load, the wait ends when the load is cancelled.
+      return runExclusiveUnlessAborted(
+         this.getOrCreatePackageMutex(packageName),
          "waiting for the package lock",
-         mutex.acquire(),
-         (late) => late(),
+         fn,
       );
-      try {
-         return await fn();
-      } finally {
-         release();
-      }
    }
 
    /** Every copy of the package in memory: its single slot and its versions. */

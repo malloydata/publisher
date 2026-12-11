@@ -4,6 +4,7 @@
 import {
    commitLoad,
    outsideLoadSignal,
+   runExclusiveUnlessAborted,
    withPackageLoadDeadline,
 } from "../package_load_deadline";
 import { Mutex } from "async-mutex";
@@ -1556,10 +1557,15 @@ export class VersionService<P = unknown> {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return lockFor(
-         this.versionLocks,
-         `${packageName}@${versionSpellingKey(versionId)}`,
-      ).runExclusive(fn);
+      // Inside a package load (a publish), the wait ends when it is cancelled.
+      return runExclusiveUnlessAborted(
+         lockFor(
+            this.versionLocks,
+            `${packageName}@${versionSpellingKey(versionId)}`,
+         ),
+         "waiting for the version's lock",
+         fn,
+      );
    }
 
    /**
@@ -1593,10 +1599,11 @@ export class VersionService<P = unknown> {
       dirName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return lockFor(
-         this.filesLocks,
-         `${packageName}@${dirName.toLowerCase()}`,
-      ).runExclusive(fn);
+      return runExclusiveUnlessAborted(
+         lockFor(this.filesLocks, `${packageName}@${dirName.toLowerCase()}`),
+         "waiting for the version's files",
+         fn,
+      );
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */
