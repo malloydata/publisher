@@ -2218,6 +2218,9 @@ async function collectGeneratedTables(
                keyCheckCompilers,
                crossFileCompanions,
                only: file.sourceIDs,
+               ...(args.boundTableContract
+                  ? { boundTableContract: args.boundTableContract }
+                  : {}),
             });
          });
          recordLegOutcome(parts, dotMat, file.modelPath);
