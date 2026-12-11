@@ -4969,8 +4969,6 @@ class SchemaTest(unittest.TestCase):
     def test_every_column_reaches_the_model(self):
         model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
         for t, (_, cols) in record.SCHEMA.items():
-            if t == "measurement_void":
-                continue  # R void writes it; history_model.py does not read it yet (plan B5, readers)
             for c, _, _ in cols:
                 self.assertIn(f'"{c}"', model, f"{t}.{c} is not read by the model")
         self.assertIn(f"where \"target\" = '{TARGET}'", model)

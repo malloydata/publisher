@@ -2238,7 +2238,8 @@ def truthy(v) -> bool:
 RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
                  "golden": "goldens", "log_sample": "log_samples", "option": "options",
-                 "check_run": "check_runs", "candidate_target": "candidate_targets"}
+                 "check_run": "check_runs", "candidate_target": "candidate_targets",
+                 "measurement_void": "measurement_voids"}
 
 
 def print_resume_queries(wf: str) -> int:
