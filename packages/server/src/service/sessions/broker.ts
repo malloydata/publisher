@@ -25,12 +25,14 @@
 
 import { ConnectionPoolExhaustedError } from "../../errors";
 import { logger } from "../../logger";
-import { laneAdmits, laneLimits, METADATA_STATEMENT_LIMIT } from "./lanes";
 import {
-   LONG_LIVED_ATTACH_MINIMUM_CAP,
-   SESSIONS_CAP_TOO_SMALL,
-   sessionCapMessage,
-} from "./cap_messages";
+   capForLongLivedAttaches,
+   laneAdmits,
+   laneLimits,
+   longLivedAttachesAllowed,
+   METADATA_STATEMENT_LIMIT,
+} from "./lanes";
+import { SESSIONS_CAP_TOO_SMALL, sessionCapMessage } from "./cap_messages";
 import {
    type CloseReason,
    type DatabaseGaugeReading,
@@ -44,6 +46,7 @@ import {
    currentSessionScope,
    isHolding,
    type Lane,
+   type ReservationGrant,
    LANES,
    withSessionScope,
 } from "./scope";
@@ -207,6 +210,8 @@ interface Waiter<S> {
    path: string;
    k: number;
    reservation: boolean;
+   /** The reservation of this database the caller's build holds, if any. */
+   grant?: ReservationGrant;
    enqueuedAt: number;
    blockedOn: ExhaustionCause;
    /** Whether the caller was answered already. */
@@ -255,6 +260,10 @@ interface Database<S> {
     */
    breakerCap?: number;
    breakerTimer?: ReturnType<typeof setTimeout>;
+   /** Sessions long-lived attaches hold, within `reserved`. */
+   longLived: number;
+   /** Connections whose long-lived attach found no room, to the attaches then declared. */
+   refusedAttaches: Map<string, number>;
    /** After a refused login, no other is tried before this (the cool-down). */
    loginsHeldUntil?: number;
 }
@@ -284,6 +293,19 @@ export class SessionRoundTripTimeout extends Error {
    constructor(what: string, ms: number) {
       super(`The database did not answer ${what} within ${ms / 1000} s`);
       this.name = "SessionRoundTripTimeout";
+   }
+}
+
+/**
+ * A long-lived DuckDB attach on a database whose cap has no room for it
+ * above the query floor (`sessions-cap-too-small`): refused at once, never
+ * waited for, so the attach fails at load with its message.
+ */
+export class SessionsCapTooSmallError extends Error {
+   readonly code = SESSIONS_CAP_TOO_SMALL;
+   constructor(message: string) {
+      super(message);
+      this.name = "SessionsCapTooSmallError";
    }
 }
 
@@ -345,6 +367,8 @@ export class SessionBroker {
             open: 0,
             opening: 0,
             reserved: 0,
+            longLived: 0,
+            refusedAttaches: new Map(),
             inUse: { query: 0, metadata: 0, build: 0 },
             statements: 0,
             metadataStatements: 0,
@@ -477,24 +501,26 @@ export class SessionBroker {
    }
 
    private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
-      const cap = Math.min(this.configuredCap(db), this.limits().total);
-      if (cap >= LONG_LIVED_ATTACH_MINIMUM_CAP) return {};
-      const attaching = [
-         ...new Set(
-            [...db.members]
-               .filter((m) => m.spec.longLivedAttach)
-               .map((m) => m.connectionName),
-         ),
-      ].sort();
-      if (attaching.length === 0) return {};
+      if (db.refusedAttaches.size === 0) return {};
+      const cap = this.attachCap(db);
       return {
-         findings: attaching.map((connection) => ({
-            code: SESSIONS_CAP_TOO_SMALL,
-            connection,
-            cap,
-            message: sessionCapMessage(connection, cap),
-         })),
+         findings: [...db.refusedAttaches]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([connection, attaches]) => {
+               const needed = capForLongLivedAttaches(attaches);
+               return {
+                  code: SESSIONS_CAP_TOO_SMALL,
+                  connection,
+                  cap,
+                  message: sessionCapMessage(connection, cap, attaches, needed),
+               };
+            }),
       };
+   }
+
+   /** The cap long-lived attaches are measured against: the database's, or the server's where lower. */
+   private attachCap<S>(db: Database<S>): number {
+      return Math.min(this.configuredCap(db), this.limits().total);
    }
 
    /**
@@ -621,6 +647,33 @@ export class SessionBroker {
             reject(abortError(signal));
             return;
          }
+         if (reservation && member.spec.longLivedAttach) {
+            // Only the query sessions above the floor: never waited for.
+            const attaches = db.longLived + k;
+            const cap = this.attachCap(db);
+            if (attaches > longLivedAttachesAllowed(cap)) {
+               db.refusedAttaches.set(member.connectionName, attaches);
+               const needed = capForLongLivedAttaches(attaches);
+               const message = sessionCapMessage(
+                  member.connectionName,
+                  cap,
+                  attaches,
+                  needed,
+               );
+               logger.warn(
+                  "Database session cap too small for a long-lived attach",
+                  {
+                     code: SESSIONS_CAP_TOO_SMALL,
+                     connection: member.connectionName,
+                     cap,
+                     attaches,
+                     needed,
+                  },
+               );
+               reject(new SessionsCapTooSmallError(message));
+               return;
+            }
+         }
          const queue = db.queues[lane];
          const wait: { timer?: ReturnType<typeof setTimeout> } = {};
          let onAbort: (() => void) | undefined;
@@ -637,6 +690,9 @@ export class SessionBroker {
             blockedOn: "cap",
             serving: false,
             done: () => settled,
+            ...(!reservation && scope?.reservations?.has(db.key)
+               ? { grant: scope.reservations.get(db.key)! }
+               : {}),
             signal,
             observer: scope?.observer,
             settle: (outcome) => {
@@ -697,9 +753,12 @@ export class SessionBroker {
    private exhausted<S>(
       waiter: Waiter<S>,
       cause: ExhaustionCause,
+      options: { immediate?: boolean; retryAfterSeconds?: number } = {},
    ): ConnectionPoolExhaustedError {
       const db = waiter.db;
-      const waitedMs = Math.round(this.now() - waiter.enqueuedAt);
+      const waitedMs = options.immediate
+         ? 0
+         : Math.round(this.now() - waiter.enqueuedAt);
       recordSessionWait(db.label, waiter.lane, waitedMs);
       recordSessionExhausted(db.label, waiter.lane, cause);
       const detail = {
@@ -712,7 +771,10 @@ export class SessionBroker {
          cause,
       };
       logger.warn("Database sessions exhausted", detail);
-      return ConnectionPoolExhaustedError.forSessions(detail);
+      return ConnectionPoolExhaustedError.forSessions(
+         detail,
+         options.retryAfterSeconds,
+      );
    }
 
    private pumpAll(): void {
@@ -740,7 +802,20 @@ export class SessionBroker {
       const db = waiter.db;
       const cap = this.effectiveCap(db);
       const { lane, k } = waiter;
-      if (!laneAdmits(lane, k, cap, db.inUse)) {
+      if (waiter.grant) {
+         // A build's own statement on a database it holds a reservation on:
+         // admitted under the reservation, as many at once as it reserved,
+         // whatever its lane's ceiling; a real session, so still under the
+         // cap.
+         if (waiter.grant.active >= waiter.grant.k) return "lane";
+      } else if (!laneAdmits(lane, k, cap, db.inUse)) {
+         if (
+            !waiter.reservation &&
+            this.loginsHeld(db) &&
+            this.failFastDuringCooldown(waiter)
+         ) {
+            return "served";
+         }
          const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
          if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
             return cap < this.configuredCap(db) ? "breaker" : "cap";
@@ -758,6 +833,10 @@ export class SessionBroker {
          }
          db.open += k;
          db.reserved += k;
+         if (waiter.member.spec.longLivedAttach) {
+            db.longLived += k;
+            db.refusedAttaches.delete(waiter.member.connectionName);
+         }
          this.totalOpen += k;
          db.inUse[lane] += k;
          this.served(waiter);
@@ -765,7 +844,7 @@ export class SessionBroker {
          if (!waiter.settle({ lease })) lease.release();
          return "served";
       }
-      if (!this.statementRoom(waiter)) return "statements";
+      if (!waiter.grant && !this.statementRoom(waiter)) return "statements";
       let idle = waiter.group.idle.pop();
       // One the database ended while it sat idle is closed, never lent.
       while (idle && waiter.group.driver.broken(idle.session)) {
@@ -787,6 +866,10 @@ export class SessionBroker {
          resetting.claimedBy = waiter;
          return "served";
       }
+      // A refused login holds the next one back for the cool-down.
+      if (this.loginsHeld(db)) {
+         return this.failFastDuringCooldown(waiter) ? "served" : "breaker";
+      }
       // Room for a login: under the caps, or by closing an idle session,
       // checked first and closed only once the login may run, so a login
       // the token bucket holds back closes nothing.
@@ -805,13 +888,10 @@ export class SessionBroker {
       ) {
          return "total";
       }
-      // A refused login holds the next one back for the cool-down: callers
-      // wait for a session to come free rather than ask the database again.
-      if (db.loginsHeldUntil !== undefined) {
-         if (this.now() < db.loginsHeldUntil) return "breaker";
-         db.loginsHeldUntil = undefined;
-      }
-      if (!this.takeToken(db)) return "login_rate";
+      // A connection behind a transaction-mode pooler logs in to the pooler,
+      // once per statement: the login rate would cap its statements, so it
+      // skips the bucket. The cap and the breaker still hold.
+      if (waiter.group.reuse && !this.takeToken(db)) return "login_rate";
       if (overCap) this.evictIdle(db, waiter.group);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
          this.evictIdleAnywhere(db);
@@ -822,19 +902,51 @@ export class SessionBroker {
       return "served";
    }
 
+   /** Whether a refused login's cool-down holds logins back now. */
+   private loginsHeld<S>(db: Database<S>): boolean {
+      if (db.loginsHeldUntil === undefined) return false;
+      if (this.now() < db.loginsHeldUntil) return true;
+      db.loginsHeldUntil = undefined;
+      return false;
+   }
+
+   /**
+    * During the cool-down, a caller that only a new login could serve, its
+    * group holding no session that could come free, is told at once
+    * (CONNECTION_POOL_EXHAUSTED, cause breaker, Retry-After the cool-down
+    * left). One whose group holds sessions waits for one to come free.
+    * True when it was told.
+    */
+   private failFastDuringCooldown<S>(waiter: Waiter<S>): boolean {
+      const db = waiter.db;
+      if (waiter.group.open > 0) return false;
+      const left = (db.loginsHeldUntil ?? 0) - this.now();
+      this.served(waiter);
+      waiter.settle({
+         error: this.exhausted(waiter, "breaker", {
+            immediate: true,
+            retryAfterSeconds: Math.max(1, Math.ceil(left / 1000)),
+         }),
+      });
+      return true;
+   }
+
    /** Count a statement waiter's slot as taken. */
    private take<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
       db.inUse[waiter.lane]++;
       db.statements++;
       if (waiter.lane === "metadata") db.metadataStatements++;
+      if (waiter.grant) waiter.grant.active++;
    }
 
    /** Give back a statement's slot. */
-   private untake<S>(db: Database<S>, lane: Lane): void {
-      db.inUse[lane]--;
+   private untake<S>(waiter: Waiter<S>): void {
+      const db = waiter.db;
+      db.inUse[waiter.lane]--;
       db.statements--;
-      if (lane === "metadata") db.metadataStatements--;
+      if (waiter.lane === "metadata") db.metadataStatements--;
+      if (waiter.grant) waiter.grant.active--;
    }
 
    private served<S>(waiter: Waiter<S>): void {
@@ -905,7 +1017,7 @@ export class SessionBroker {
             waiter.blockedOn = this.limits().breaker ? "breaker" : "cap";
             this.requeue(waiter, err);
          } else {
-            this.untake(db, waiter.lane);
+            this.untake(waiter);
             waiter.settle({ error: err });
          }
          this.pumpAll();
@@ -941,7 +1053,7 @@ export class SessionBroker {
                // Its connection went under it: the waiter asks again.
                this.requeue(waiter, err);
             } else {
-               this.untake(db, waiter.lane);
+               this.untake(waiter);
                waiter.settle({ error: err });
             }
             this.closeEntry(db, entry, "error");
@@ -990,7 +1102,7 @@ export class SessionBroker {
             if (released) return;
             released = true;
             signal?.removeEventListener("abort", onAbort);
-            this.untake(db, waiter.lane);
+            this.untake(waiter);
             this.giveBack(db, entry, destroy, cancelled);
             this.leaseBack(waiter.member);
          },
@@ -1011,6 +1123,7 @@ export class SessionBroker {
             db.inUse[waiter.lane] -= waiter.k;
             db.open -= waiter.k;
             db.reserved -= waiter.k;
+            if (waiter.member.spec.longLivedAttach) db.longLived -= waiter.k;
             this.totalOpen -= waiter.k;
             this.forget(db);
             this.leaseBack(waiter.member);
@@ -1119,7 +1232,7 @@ export class SessionBroker {
 
    /** A waiter whose claimed session failed: first in its lane's queue again. */
    private requeue<S>(waiter: Waiter<S>, error?: unknown): void {
-      this.untake(waiter.db, waiter.lane);
+      this.untake(waiter);
       if (waiter.member.closed) {
          // Its connection closed meanwhile: nothing to ask again on.
          waiter.settle({ error: error ?? closedError(waiter.member) });

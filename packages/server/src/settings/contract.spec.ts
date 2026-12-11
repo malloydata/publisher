@@ -1410,6 +1410,17 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(3),
       },
       {
+         // Deployments set this today: it must read as exactly 10 per database.
+         name: "the deprecated postgres.poolMax: 10 in the file",
+         file: { postgres: { poolMax: 10 } },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX=10",
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "10" },
+         expect: value(10),
+      },
+      {
          name: "blank",
          env: { PUBLISHER_SESSIONS_PER_DATABASE: "" },
          expect: value(5),

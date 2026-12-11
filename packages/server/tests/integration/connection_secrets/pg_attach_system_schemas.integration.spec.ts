@@ -110,6 +110,9 @@ describe.skipIf(!PG_URL)(
             return { name, location: source.dir };
          });
          server = await spawnServer({
+            // Several connections attach the one test database: room for
+            // each long-lived attach above the query floor.
+            env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
             config: {
                frozenConfig: false,
                environments: [

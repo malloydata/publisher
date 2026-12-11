@@ -28,7 +28,9 @@ What changes for an operator:
   `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
   `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs` and
   `sessions.metadataStatementTimeoutMs`. A database that refuses a login for lack of connections
-  lowers its cap until logins succeed again (`sessions.breaker`).
+  opens a breaker (`sessions.breaker`): its cap drops, no login is tried for a 5 s cool-down, and a
+  statement that would need one fails at once with `503 CONNECTION_POOL_EXHAUSTED`, its
+  `Retry-After` the cool-down left.
 - **New connection fields:** `sessionLimit`, and `pooler: "transaction"` for a connection behind a
   transaction-mode pooler such as PgBouncer, which turns session reuse off.
 - **Each lent session carries its lane's settings:** a `statement_timeout` (a connection's own
@@ -38,8 +40,11 @@ What changes for an operator:
   the database, not only stopped being waited on.
 - **DuckDB's own Postgres attaches are capped** at one session each (two for a build's or an
   extract's), with `pg_pool_acquire_mode = 'wait'`, and an attached Postgres database or a build's
-  attach counts against its database's cap. A long-lived attach on a database whose cap is below 2
-  is reported as `sessions-cap-too-small` on the environment's packages and in `/status`.
+  attach counts against its database's cap. A connection's attached Postgres database takes a query
+  session from those above the query floor only (one attach per database at the default cap of 5);
+  one past that room is refused at load and reported as `sessions-cap-too-small`, with the cap that
+  would hold it, on the environment's packages, in `/status` and in the log. A DuckLake catalog in
+  Postgres is capped at 2 DuckDB sessions.
 - **`GET /api/v0/status` gains `databases`**, and the `publisher_db_session*` metrics report sessions
   open, in use and waiting, wait time, exhaustions, logins, closes and the effective cap.
 

@@ -42,6 +42,39 @@ import {
 import { snowflakeServerError } from "./test_helpers/fake_snowflake";
 
 describe("internalErrorToHttpError", () => {
+   // The control plane that routes to this server matches a
+   // CONNECTION_POOL_EXHAUSTED message on "has no free database session"
+   // (after the connection's name). Changing the wording breaks it: every
+   // cause keeps the prefix.
+   it("words every session-broker refusal from the prefix a control plane matches on", () => {
+      for (const cause of [
+         "queue_full",
+         "cap",
+         "breaker",
+         "lane",
+         "statements",
+         "login_rate",
+         "total",
+      ] as const) {
+         for (const waitedMs of [0, 10_000]) {
+            const message = noFreeDatabaseSessionMessage({
+               connection: "pg",
+               lane: "query",
+               cap: 5,
+               inUse: 5,
+               waiting: 1,
+               waitedMs,
+               cause,
+            });
+            expect(
+               message.startsWith(
+                  "Connection 'pg' has no free database session",
+               ),
+            ).toBe(true);
+         }
+      }
+   });
+
    it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
       const pool = {
          connection: "pg",

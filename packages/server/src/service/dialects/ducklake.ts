@@ -49,9 +49,23 @@ import {
 } from "../gcs_s3_utils";
 import {
    buildPgConnectionString,
+   capPostgresAttachPool,
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
+
+/**
+ * The sessions DuckDB may open to a DuckLake catalog kept in Postgres
+ * (docs/database-sessions.md §3): 2, not 1, since DuckLake holds a catalog
+ * session through a transaction while it reads the catalog again
+ * (`postgres_query` on its metadata catalog), which waits on itself at 1.
+ */
+export const DUCKLAKE_CATALOG_SESSIONS = 2;
+
+/** The Postgres catalog DuckLake attaches its metadata under, for `dbName`. */
+export function ducklakeMetadataCatalog(dbName: string): string {
+   return `__ducklake_metadata_${dbName}`;
+}
 import {
    managedReadableSchemas,
    managedReadSchemas,
@@ -417,6 +431,11 @@ async function preflightDuckLakeCatalogFormat(
       await connection.runSQL(
          `ATTACH '${escapeSQL(catalog.path)}' AS ${tempDbRef} (TYPE postgres, READ_ONLY${catalog.secret ? `, SECRET ${catalog.secret}` : ""});`,
       );
+      await capPostgresAttachPool(
+         connection,
+         tempDb,
+         DUCKLAKE_CATALOG_SESSIONS,
+      );
       if (metadataSchema !== undefined) {
          const found = await runSQLBounded(
             connection,
@@ -712,6 +731,11 @@ async function attachDuckLakeWithMode(
          dbName,
          attachCommand,
          creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
+      );
+      await capPostgresAttachPool(
+         connection,
+         ducklakeMetadataCatalog(dbName),
+         DUCKLAKE_CATALOG_SESSIONS,
       );
       // Origin and instance tell apart two attaches logged in one
       // millisecond: a connection's and a destination's, or two on one

@@ -24,28 +24,41 @@ const duck = {
    },
 };
 
+const duck2 = { ...duck, name: "duck2" };
+
 describe("sessions-cap-too-small", () => {
-   it("warns at a cap of 1, naming the connection, its cap and the minimum", () => {
+   it("names the second long-lived attach on one database at cap 5, and the cap that holds both", () => {
+      const [finding, ...rest] = sessionCapFindings([
+         duck as never,
+         duck2 as never,
+      ]);
+      expect(rest).toEqual([]);
+      expect(finding).toMatchObject({
+         code: "sessions-cap-too-small",
+         connection: "duck2",
+         cap: 5,
+         attaches: 2,
+         needed: 6,
+      });
+      expect(finding.message).toContain("Connection 'duck2'");
+      expect(finding.message).toContain("sessions.perDatabase");
+      expect(finding.message).toContain("at least 6");
+   });
+
+   it("is quiet for one attach at cap 5", () => {
+      expect(sessionCapFindings([duck as never])).toEqual([]);
+   });
+
+   it("names the one attach at a cap of 1, with no room above the floor", () => {
       const { restore } = installSettings({
          env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
       });
       try {
-         const [finding, ...rest] = sessionCapFindings([duck as never]);
-         expect(rest).toEqual([]);
-         expect(finding).toMatchObject({
-            code: "sessions-cap-too-small",
-            connection: "duck",
-            cap: 1,
-         });
-         expect(finding.message).toContain("Connection 'duck'");
-         expect(finding.message).toContain("session cap is 1");
-         expect(finding.message).toContain("minimum of 2");
+         expect(sessionCapFindings([duck as never])).toEqual([
+            expect.objectContaining({ connection: "duck", cap: 1, needed: 4 }),
+         ]);
       } finally {
          restore();
       }
-   });
-
-   it("is quiet at a cap of 2 or more", () => {
-      expect(sessionCapFindings([duck as never])).toEqual([]);
    });
 });

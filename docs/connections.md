@@ -763,10 +763,13 @@ that names it, and by every kind of work: queries, schema and catalog reads, con
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
 The design is [database-sessions.md](database-sessions.md).
 
-Not counted against the cap yet, so budget them beside it: a build's or an extract's DuckDB attach
-of a Postgres source (capped at 2 sessions each, at most the build lane's ceiling), a DuckLake
-catalog kept in Postgres (DuckDB's own pool for it), and the admin API's DuckLake table lock (one
-session per write on the admin catalog's database).
+A build's or an extract's DuckDB attach of a Postgres source reserves its sessions (2, at most the
+build lane's ceiling) from the build lane for as long as the build holds it, and the build's own
+statements on that database run under that reservation, so a build never waits behind its own
+attach. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
+reads its catalog again waits on itself), and the admin API's DuckLake table lock (one session per
+write on the admin catalog's database).
 
 - **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
   sessions one Publisher process opens on one database; `sessions.total` (default 64) the most
@@ -781,22 +784,49 @@ session per write on the admin catalog's database).
   transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
   per-session setting off.
 - **Logins** go through a token bucket per database: 5 a second, a burst of 5
-  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token.
+  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
+  connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
+  bucket; the cap and the breaker still apply to it.
 - **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
   collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
   so loads reading the catalog cannot take every session from queries. A DuckDB connection's
-  attached Postgres database holds one `query` session for as long as it is attached; on a
-  database whose cap (or `sessions.total`) is below 2 the environment's packages carry a
-  `sessions-cap-too-small` warning.
+  attached Postgres database holds one `query` session for as long as it is attached, from those
+  above the query floor only, so direct queries keep their floor: at a cap of 4 or 5 one such
+  attach fits per database, at 6 or 7 two, and in general the cap less one less the query floor
+  (at caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
+  environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
+  connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
+  connections' `sessionLimit`).
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
-  lane, the cap, the sessions in use and waiting, the wait and its cause.
+  lane, the cap, the sessions in use and waiting, the wait and its cause. `pool.cause` is a stable
+  value to act on: `breaker` (the database refused a login and no other is tried until the
+  `Retry-After`; another server would meet the same database, so answer rather than retry
+  elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
+  too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
+  cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
+  database). The message always starts `Connection '<name>' has no free database session`.
 - **Refusals.** When the database refuses a login for lack of connections (Postgres `53300`, a
   role's `CONNECTION LIMIT` included, or a pooler's refusal; SQL Server 17809 for its `user
-  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), the cap drops to the sessions open less one,
-  at least one, and climbs back by one with each login that succeeds (`sessions.breaker`).
+  connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), the breaker opens (`sessions.breaker`): the
+  cap on statement sessions drops to those open less one, at least one, and no other login is
+  tried for a cool-down of 5 s. During it, a statement that can take a session of its connection
+  that is idle or comes free gets one; one that would need a new login fails at once with `503
+  CONNECTION_POOL_EXHAUSTED` (cause `breaker`), its `Retry-After` the cool-down left. The cap climbs
+  back by one after each cool-down and with each login that succeeds.
+- **Fixed timings and per-session settings.** A login gives up after 30 s from connect to ready (and
+  is abandoned after 35 s with its setup); a session's reset or its lane settings after 10 s, the
+  session then destroyed and its slot freed. A lent session gets `statement_timeout` by lane:
+  `sessions.queryStatementTimeoutMs` (the query timeout) for queries,
+  `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, none for builds, and a
+  connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
+  the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
+  `application_name` naming its lane and path.
+  A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
+  login gives up after 15 s, its lane's timeout is a request timeout, its catalog reads get `SET
+  LOCK_TIMEOUT 5000`, and its lane and path go in `CONTEXT_INFO`.
 
 `GET /api/v0/status` reports each database under `databases`, and the `publisher_db_session*`
 metrics carry the same numbers per connection and lane.

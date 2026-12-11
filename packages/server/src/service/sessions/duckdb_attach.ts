@@ -12,6 +12,7 @@ import { attachReservation } from "./lanes";
 import { sessionBroker } from "./instance";
 import { postgresDatabaseKey, postgresTarget } from "./postgres_sessions";
 import type { SessionDriver } from "./broker";
+import { currentSessionScope, type ReservationGrant } from "./scope";
 
 /** A group no statement is lent from: an attach opens its sessions itself. */
 const ATTACH_GROUP = "duckdb-attach";
@@ -37,9 +38,10 @@ export interface AttachReservation {
 /**
  * Reserve what one attach of `kind` to the Postgres database at `target`
  * (behind a tunnel, its far end) may open, for `connectionName`: a
- * long-lived one 1 from `query` ({@link attachReservation}), waiting like any
- * other borrower, then answering `CONNECTION_POOL_EXHAUSTED`. A build's or
- * an extract's is sized from the `build` lane but not yet held (see below).
+ * long-lived one 1 from `query`, a build's or an extract's up to 2 from
+ * `build` ({@link attachReservation}), waiting like any other borrower, then
+ * answering `CONNECTION_POOL_EXHAUSTED`. A build's own statements on the
+ * database then run under its reservation.
  */
 export async function reservePostgresAttach(args: {
    connectionName: string;
@@ -63,19 +65,6 @@ export async function reservePostgresAttach(args: {
          connectionString: args.target.connectionString,
       }),
    );
-   if (args.kind === "build") {
-      // Sized, not yet reserved: the build's own statements on this database
-      // go in the build lane too, and at a cap of 5 its ceiling of 1 would
-      // leave them waiting behind the build's own attach. DuckDB's pool for
-      // the attach is still capped at this size.
-      return {
-         sessions: attachReservation(
-            "build",
-            sessionBroker().capOf(databaseKey),
-         ).k,
-         release: () => undefined,
-      };
-   }
    const member = sessionBroker().register<never>({
       databaseKey,
       groupKey: ATTACH_GROUP,
@@ -95,12 +84,22 @@ export async function reservePostgresAttach(args: {
       void member.close();
       throw err;
    }
+   // A build's reservation: its own statements on this database run under
+   // it (the broker reads the grant from the build's scope), so the build
+   // never waits behind its own attach.
+   const reservations =
+      args.kind === "build" ? currentSessionScope()?.reservations : undefined;
+   const grant: ReservationGrant = { k, active: 0 };
+   reservations?.set(databaseKey, grant);
    let released = false;
    return {
       sessions: k,
       release: () => {
          if (released) return;
          released = true;
+         if (reservations?.get(databaseKey) === grant) {
+            reservations.delete(databaseKey);
+         }
          release();
          void member.close();
       },

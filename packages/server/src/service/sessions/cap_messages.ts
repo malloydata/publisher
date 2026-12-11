@@ -1,28 +1,40 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-/** The words of `sessions-cap-too-small` (`cap_findings.ts`), shared with the broker's status. */
+/** The words of `sessions-cap-too-small` (`cap_findings.ts`), shared with the broker. */
 
 export const SESSIONS_CAP_TOO_SMALL = "sessions-cap-too-small";
 
-/** The fewest sessions a database with a long-lived attach on it needs. */
-export const LONG_LIVED_ATTACH_MINIMUM_CAP = 2;
-
 export interface SessionCapFinding {
    code: typeof SESSIONS_CAP_TOO_SMALL;
-   /** The connection that attaches the database. */
+   /** The connection whose attach does not fit. */
    connection: string;
+   /** The database's cap now. */
    cap: number;
+   /** The long-lived attaches the database's connections declare. */
+   attaches: number;
+   /** The cap they need. */
+   needed: number;
    message: string;
 }
 
-/** What a finding says, for the connection `connection` at `cap`. */
-export function sessionCapMessage(connection: string, cap: number): string {
+/**
+ * What a finding says: `connection`'s attach is one of `attaches` long-lived
+ * attaches on a database whose cap is `cap`, which has room for fewer, and
+ * a cap of `needed` would hold them all.
+ */
+export function sessionCapMessage(
+   connection: string,
+   cap: number,
+   attaches: number,
+   needed: number,
+): string {
    return (
-      `Connection '${connection}' attaches a Postgres database through DuckDB, and the attach holds one of that ` +
-      `database's sessions for as long as it lasts, but the database's session cap is ${cap}, below the minimum of ` +
-      `${LONG_LIVED_ATTACH_MINIMUM_CAP} a long-lived attach needs: queries on that database wait behind it. ` +
-      `Raise sessions.perDatabase (PUBLISHER_SESSIONS_PER_DATABASE), the sessionLimit of the connections that reach ` +
-      `that database, and sessions.total where it is lower, to at least ${LONG_LIVED_ATTACH_MINIMUM_CAP}.`
+      `Connection '${connection}' attaches a Postgres database through DuckDB, and an attach holds one of that ` +
+      `database's query sessions for as long as it lasts, from those above the floor kept for direct queries. ` +
+      `At a session cap of ${cap} there is no room for ${attaches === 1 ? "it" : `${attaches} such attaches`}, so it is not attached. ` +
+      `A cap of ${needed} holds ${attaches === 1 ? "it" : "them all"}: raise sessions.perDatabase ` +
+      `(PUBLISHER_SESSIONS_PER_DATABASE), the sessionLimit of the connections that reach that database, and ` +
+      `sessions.total where it is lower, to at least ${needed}.`
    );
 }

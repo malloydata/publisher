@@ -4,6 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import {
    attachReservation,
+   capForLongLivedAttaches,
+   longLivedAttachesAllowed,
    laneAdmits,
    laneLimits,
    type PerLane,
@@ -102,5 +104,28 @@ describe("the lane rule", () => {
       expect(
          laneAdmits("query", 1, 3, { query: 0, metadata: 1, build: 1 }),
       ).toBe(true);
+   });
+
+   it("leaves long-lived attaches only the query sessions above the floor", () => {
+      expect(
+         [1, 2, 3, 4, 5, 6, 7, 8, 10].map(longLivedAttachesAllowed),
+      ).toEqual([0, 1, 0, 1, 1, 2, 2, 3, 4]);
+      expect(capForLongLivedAttaches(1)).toBe(4);
+      expect(capForLongLivedAttaches(2)).toBe(6);
+      for (const n of [1, 2, 3, 5]) {
+         expect(
+            longLivedAttachesAllowed(capForLongLivedAttaches(n)),
+         ).toBeGreaterThanOrEqual(n);
+      }
+   });
+
+   // A deployment that sets the deprecated postgres.poolMax: 10 (the file
+   // key, or PUBLISHER_POSTGRES_POOL_MAX=10) runs sessions.perDatabase 10, so
+   // these lanes (the alias itself is pinned in settings/contract.spec.ts).
+   it("at cap 10: query 5 to 9, metadata 1 to 4 (2 catalog statements at once), build 0 to 3", () => {
+      expect(laneLimits(10)).toEqual({
+         floor: { query: 5, metadata: 1, build: 0 },
+         ceiling: { query: 9, metadata: 4, build: 3 },
+      });
    });
 });

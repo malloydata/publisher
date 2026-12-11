@@ -1478,19 +1478,31 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    /** The session broker's account of the wait, the body's `pool`. */
    readonly pool?: SessionPoolExhaustion;
 
-   constructor(message: string, pool?: SessionPoolExhaustion) {
+   /** Seconds a caller should wait before retrying, sent as Retry-After. */
+   readonly retryAfterSeconds: number = 5;
+
+   constructor(
+      message: string,
+      pool?: SessionPoolExhaustion,
+      retryAfterSeconds?: number,
+   ) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
       if (pool) this.pool = pool;
+      if (retryAfterSeconds !== undefined) {
+         this.retryAfterSeconds = retryAfterSeconds;
+      }
    }
 
    /** The session broker's refusal, worded from its account of the wait. */
    static forSessions(
       pool: SessionPoolExhaustion,
+      retryAfterSeconds?: number,
    ): ConnectionPoolExhaustedError {
       return new ConnectionPoolExhaustedError(
          noFreeDatabaseSessionMessage(pool),
          pool,
+         retryAfterSeconds,
       );
    }
 }
@@ -1654,7 +1666,9 @@ export function noFreeDatabaseSessionMessage(
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
-         : `none came free within ${pool.waitedMs / 1000} s`;
+         : pool.cause === "breaker" && pool.waitedMs === 0
+           ? "the database refused this server's last login for lack of connections, so no other is tried until its cool-down ends"
+           : `none came free within ${pool.waitedMs / 1000} s`;
    if (pool.cause === "total") {
       // Other databases hold this server's sessions: fewer statements on
       // this one would not help.
@@ -4095,7 +4109,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...CONNECTION,
       status: 503,
       reason: "CONNECTION_POOL_EXHAUSTED",
-      headers: () => ADMISSION_RETRY_AFTER,
+      // The breaker's refusal names the cool-down left; the rest, 5 s.
+      headers: (error: ConnectionPoolExhaustedError) => ({
+         "Retry-After": String(error.retryAfterSeconds),
+      }),
       mcp: {
          advice: "fixed",
          suggestions: [

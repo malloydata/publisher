@@ -109,3 +109,23 @@ export function attachReservation(
    if (kind === "long-lived") return { lane: "query", k: 1 };
    return { lane: "build", k: Math.min(2, laneLimits(cap).ceiling.build) };
 }
+
+/**
+ * The long-lived DuckDB attaches a database's cap has room for: only the
+ * `query` sessions above `query`'s floor, so direct queries keep their
+ * floor. At 3 or more that is the query ceiling less its floor (1 at a cap
+ * of 4 or 5, 2 at 6); at 1 or 2, where there are no floors, the cap less
+ * one, so a query always has a session.
+ */
+export function longLivedAttachesAllowed(cap: number): number {
+   if (cap < 3) return Math.max(0, cap - 1);
+   const { floor, ceiling } = laneLimits(cap);
+   return Math.max(0, ceiling.query - floor.query);
+}
+
+/** The smallest cap at or above which `attaches` long-lived attaches fit. */
+export function capForLongLivedAttaches(attaches: number): number {
+   if (attaches <= 0) return 1;
+   // Room grows with the cap from 4 on; below it, 2 holds one and 3 none.
+   return Math.max(4, 2 * attaches + 2);
+}

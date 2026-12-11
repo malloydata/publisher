@@ -666,11 +666,22 @@ describe.skipIf(!enabled && !required)(
                console.log(
                   `[session budget] busy load answered ${busy.status} in ${Date.now() - startedAt} ms`,
                );
-               // A busy database answers 503 `database_busy`, not a compile error.
+               // A busy database answers 503 `database_busy`, not a compile error,
+               // and at once: the refused login's cool-down fails the read
+               // fast rather than waiting out sessions.waitMs.
                expect(busy.status).toBe(503);
+               expect(Date.now() - startedAt).toBeLessThan(5_000);
                for (const c of holders.splice(0)) await c.end();
-               // The refused add registered nothing, so the package is added again.
-               const freed = await add("p1");
+               expect(busy.headers.get("retry-after")).not.toBeNull();
+               // The refused add registered nothing, so the package is added
+               // again, as a client would: after the Retry-After it was given
+               // (the breaker's cool-down), until the database answers.
+               let freed = await add("p1");
+               for (let i = 0; freed.status === 503 && i < 10; i++) {
+                  const after = Number(freed.headers.get("retry-after") ?? "1");
+                  await new Promise((r) => setTimeout(r, after * 1000));
+                  freed = await add("p1");
+               }
                expect(freed.status).toBe(200);
             },
             { busy: true },
