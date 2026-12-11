@@ -13074,10 +13074,12 @@ components:
               - type: string
               - type: number
               - type: boolean
+              - type: "null"
           description: >-
             Givens for the run, over the package's `publisher.json`
-            `tests.givens`. A `#(secure)` given applies only to a test that
-            runs as the caller.
+            `tests.givens`. A null given overrides the package's default
+            with null. A `#(secure)` given applies only to a test that runs
+            as the caller.
         seed:
           type: integer
           minimum: 1

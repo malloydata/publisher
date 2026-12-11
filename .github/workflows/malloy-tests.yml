@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run; any other event keeps a
+# group of its own, as in build.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   BUN_VERSION: 1.4.4
 

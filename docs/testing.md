@@ -341,7 +341,9 @@ The survivor above is real: no fixture order has a total of exactly 0, so
 nothing tells `< 0` from `<= 0` in `negative_totals`. The access lines are
 always among the mutants: whether the tests would notice a gate removed is
 the question a governed package most needs answered. A mutant that does not
-compile is not counted (the compiler caught it, not a test). Mutants are
+compile is not counted (the compiler caught it, not a test). A mutant the run
+could not judge is an error, not a catch, and a run that judged none prints
+`score=none`. Mutants are
 chosen by the run's seed. The run reports only; its exit code is the tests'.
 
 ## In CI
@@ -483,7 +485,10 @@ incremental extract's delta is gated on the table it leaves, inside its
 transaction. An incremental stored table's delta writes onto the table that
 serves in one script, so its rows are gated before it runs, on the checks one
 row answers (`not_null`, `accepted_values`, `range`); a key, a row count and
-recency are a data run's questions there.
+recency are a data run's questions there. A delta's failing rows all land in
+the table, so a delta with more than `max_failures` is refused; whether the
+table's total stays within a nonzero allowance across deltas is a data run's
+question too.
 
 A stored table built from a query holds the query's output columns, which no
 field declares. Test them on the source: `#(test) not_null=["id", "amt"]`
@@ -493,8 +498,8 @@ same name in another model.
 
 ## Result records
 
-`--check-tests-json` writes one record per test, the shape `GET …/test-results`
-serves:
+`GET …/test-results` serves one record per test, the version's latest
+result:
 
 ```json
 {
@@ -509,10 +514,21 @@ serves:
   "description": null,
   "audience": "readers",
   "runAs": "system",
+  "settings": [],
+  "expected": "0",
+  "actual": "1",
   "affects": ["orders.by_region (view)"],
-  "runId": "…"
+  "runId": "…",
+  "ranAt": "…",
+  "durationMs": 41
 }
 ```
+
+`--check-tests-json` writes a document of its own: a `run` (its id, `on`,
+seed, duration, whether it passed and the count per status), the run's
+`problems`, and `results`, one record per test. A CLI record carries the
+fields above except `settings`, `expected`, `actual` and `ranAt`, and adds
+`on`, `tags`, `environment`, `package` and `fixtureSet`.
 
 ## Codes
 

@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import { Box, ButtonBase, Collapse, Stack, Typography } from "@mui/material";
+import {
+   Alert,
+   Box,
+   Button,
+   ButtonBase,
+   Collapse,
+   Stack,
+   Typography,
+} from "@mui/material";
 import { useState } from "react";
 import type { TestResultRecord } from "../../client";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
@@ -15,8 +23,14 @@ import { MONO_FONT_FAMILY } from "../styles";
  * The tests written on a package's model (`#(test)` notes), as its last data
  * run left them: one row per test with a status dot, failing first, each row
  * opening to what failed, what it means, where it is written and what it
- * affects. Shown only once a run has recorded results.
+ * affects. Shown only once a run has recorded results, and read again each
+ * minute while the page is open, so a run that finishes meanwhile shows. The
+ * package's test warnings are left to this section (PackageProblems), so a
+ * results read that fails says so here instead of showing nothing.
  */
+
+/** How often an open package page reads its tests' results again. */
+const RESULTS_REFRESH_MS = 60_000;
 export function PackageTests({ resourceUri }: { resourceUri: string }) {
    const { apiClients } = useServer();
    const { environmentName, packageName, versionId } =
@@ -33,10 +47,32 @@ export function PackageTests({ resourceUri }: { resourceUri: string }) {
             { signal },
          ),
       enabled: Boolean(packageName),
+      refetchInterval: RESULTS_REFRESH_MS,
+      refetchIntervalInBackground: false,
    });
 
    const results = resultsQuery.data?.data?.results ?? [];
-   if (results.length === 0) return null;
+   if (results.length === 0) {
+      if (!resultsQuery.isError) return null;
+      return (
+         <PackageSection title="Tests">
+            <Alert
+               severity="warning"
+               action={
+                  <Button
+                     size="small"
+                     color="inherit"
+                     onClick={() => void resultsQuery.refetch()}
+                  >
+                     Retry
+                  </Button>
+               }
+            >
+               The tests&apos; results could not be read.
+            </Alert>
+         </PackageSection>
+      );
+   }
 
    const sorted = [...results].sort(
       (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name),
@@ -159,6 +195,9 @@ function TestRow({
                      ))}
                      <Detail label="Expected">{r.expected}</Detail>
                      <Detail label="Actual">{r.actual}</Detail>
+                     {(r.status === "xpassed" || r.status === "xfailed") && (
+                        <Detail label="Result">{outcome(r)}</Detail>
+                     )}
                   </>
                ) : (
                   <Detail label="Result">{outcome(r)}</Detail>
