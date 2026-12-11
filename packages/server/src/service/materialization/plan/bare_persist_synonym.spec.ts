@@ -1041,3 +1041,32 @@ source: s is p extend { dimension: x is id + 1 }
       });
    });
 });
+
+/**
+ * A source served through a `#@ persist` base's table votes its own
+ * freshness into that table's, unless a source between them opts out with
+ * `#@ -persist`: then it reads no stored table, and casts no vote.
+ */
+describe("freshness served through a #@ persist base, past an opt-out", () => {
+   const packages = planPackages();
+   const model = (optOut: string) => `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#@ persist name="fo_p" freshness.window="24h"
+source: p is raw -> { select: a }
+${optOut}source: mid is p extend { dimension: a2 is a + 1 }
+#@ freshness.window="1h"
+source: leaf is mid extend { dimension: a3 is a + 2 }
+`;
+   for (const [label, optOut, window] of [
+      ["keeps the base's own window past the opt-out", "#@ -persist\n", "24h"],
+      ["takes the reader's tighter window without it", "", "1h"],
+   ] as const) {
+      it(label, async () => {
+         const { c } = await packages.plan({ "m.malloy": model(optOut) });
+         const p = Object.values(
+            derivePackagePlan(c, null).plan?.sources ?? {},
+         ).find((s) => s.name === "p");
+         expect(p?.freshness).toMatchObject({ window });
+      });
+   }
+});
