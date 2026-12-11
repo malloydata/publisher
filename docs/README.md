@@ -74,6 +74,7 @@ there for the primitive, then follow the application you need.
 | [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
 | [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
 | [inputs.md](inputs.md)                             | Proposed: how a source's data is supplied. Interfaces, providers (fixtures, dbt, ingest, extracts, environment bindings) and one resolution order. |
+| [ingest.md](ingest.md)                             | Proposed: pull dlt streams into a package with `#(ingest)`, built as the generations of an incremental extract by a dlt child Publisher starts. |
 
 ## Deploy & operate
 
