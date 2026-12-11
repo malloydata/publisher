@@ -166,9 +166,10 @@ busy, at its next return, so a failover or a credential rotation is picked up.
   budget; it does not add to it);
 - every place DuckDB opens Postgres sessions itself ([§2](#2-today)): a `TYPE postgres` attach, a
   DuckLake catalog's Postgres metadata, the DuckLake catalog read attach, the admin API's
-  `admin_pg` attach and storage-destination attaches. Each reserves `k` sessions from the broker:
-  1 for a long-lived attach, 2 for each build or extract attach, released when the attach ends. The
-  attach is capped at `k` with `postgres_configure_pool(catalog_name, max_connections)` (or
+  `admin_pg` attach and storage-destination attaches. Each reserves `k` sessions from the broker,
+  released when the attach ends: 1 for a long-lived attach (one that serves federated queries),
+  drawn from the `query` lane; `min(2, build ceiling)` for each build or extract attach, drawn from
+  the `build` lane (§5). The attach is capped at `k` with `postgres_configure_pool(catalog_name, max_connections)` (or
   `pg_pool_max_connections`), not the deprecated `pg_connection_limit`, and
   `pg_pool_acquire_mode = 'wait'`, so a scan that wants more waits instead of opening one. Parallel
   scans are bounded (DuckDB's threads, or the extension's scan parallelism) so the pool cannot
@@ -193,21 +194,34 @@ out, the host's control plane does it, by how it rolls out.
 **Decided.** Every statement is admitted before it gets a session.
 
 **Lanes.** Each lane has a floor and a ceiling. The floor is held for that lane: other lanes may not
-take it. The ceiling is the most that lane may use, and never more than the cap less the other
-lanes' floors. So queries keep running while metadata reads saturate, and a burst of loads cannot
-take every session from users. The rule:
+take it. The ceiling is the most that lane may use. So queries keep running while metadata reads
+saturate, and a burst of loads cannot take every session from users. The rule:
 
-- **A cap of 3 or more:** the `query` floor is half the cap, rounded up; the `metadata` floor is 1;
-  the `build` floor is 0. The ceilings: `query` the whole cap less the other floors, `metadata` 4,
-  `build` 3. For a cap of 10: `query` floor 5, ceiling 9; `metadata` floor 1, ceiling 4; `build`
-  floor 0, ceiling 3. For the default cap of 5: `query` floor 3, ceiling 4; `metadata` floor 1,
-  ceiling 2; `build` floor 0, ceiling 1.
+- **Floors, at a cap of 3 or more:** `query` half the cap, rounded up; `metadata` 1; `build` 0.
+- **Ceilings:** `query` the cap less the `metadata` floor; `metadata` 4, and no more than the cap
+  less the `query` floor. At a cap of 2 or more, `build` is `max(1, cap - the other lanes'
+  floors)`. A build is always allowed one session: where the floors fill the cap, that slot comes
+  out of `query`'s room, never out of `metadata`'s floor.
 - **A cap of 1 or 2:** no floors. A free session goes by priority: `query`, then `metadata`, then
-  `build`.
+  `build`. At a cap of 2 the `build` ceiling is 1. At a cap of 1 the one session goes by the same
+  priority and the `build` ceiling is 1: a build may take it when nothing ahead of it waits.
 
-**Reservations draw from a lane.** A DuckDB attach's reservation draws from the `build` lane, and
-the DuckLake advisory lock's from `metadata`. A reservation that would exceed its lane's ceiling
-waits, then answers `503` like any other borrower.
+| Cap | `query` | `metadata` | `build` | A build or extract attach reserves |
+| --- | --- | --- | --- | --- |
+| 10 | 5–9 | 1–4 | 0–4 | 2 |
+| 5 (default) | 3–4 | 1–2 | 0–1 | 1 |
+| 3 | 2 | 1 | 0–1 | 1 |
+| 2 | 0–2 | 0–2 | 0–1 | 1 |
+| 1 | 0–1 | 0–1 | 0–1 | 1 |
+
+Each range is the floor and the ceiling. At a cap of 3 the floors fill the cap, so a running build's
+one session is taken from `query`'s room.
+
+**Reservations draw from a lane.** A long-lived DuckDB attach, which serves federated queries,
+reserves its 1 from the `query` lane. A build or extract attach reserves `min(2, build ceiling)`
+from the `build` lane. The DuckLake advisory lock reserves from `metadata`. A reservation that
+would exceed its lane's ceiling waits, then answers `503` like any other borrower. At a cap of 1 a
+long-lived attach, while open, holds the database's only session.
 
 **Three lanes, for now.** Builds keep running in serving workers for the next releases, so a
 serving worker has all three lanes. The `build` lane's ceiling is also the per-database cap on
@@ -412,7 +426,8 @@ Decided:
 13. **No replica hint and no `max_connections` check.** The sizing formula is documented (§9);
     sizing is the host's job.
 14. **The DuckDB attach reservation:** every attach DuckDB makes to Postgres reserves `k` from the
-    broker, 1 for a long-lived attach and 2 for each build or extract attach. It is capped per
+    broker: 1 from the `query` lane for a long-lived attach that serves federated queries, and
+    `min(2, build ceiling)` from the `build` lane for each build or extract attach. It is capped per
     catalog at `max_connections = k` with `pg_pool_acquire_mode = 'wait'`, parallel scans are
     bounded so the pool cannot overshoot, and the pool's connection cache stays on.
 15. **Three lanes now.** Builds keep running in serving workers for the next releases, and the
@@ -430,9 +445,11 @@ Decided:
     host's control plane does it.
 20. **The lane rule.** At a cap of 3 or more, the `query` floor is half the cap rounded up, the
     `metadata` floor 1 and the `build` floor 0; at a cap of 1 or 2 there are no floors and a free
-    session goes by priority, `query`, `metadata`, then `build`. DuckDB attach reservations draw
-    from `build` and the DuckLake lock from `metadata`; a reservation past its lane's ceiling waits,
-    then answers `503`.
+    session goes by priority, `query`, `metadata`, then `build`. At a cap of 2 or more the `build`
+    ceiling is `max(1, cap - the other lanes' floors)`, the extra slot coming out of `query`'s room,
+    never `metadata`'s floor; at a cap of 1 or 2 it is 1. A long-lived DuckDB attach reserves from
+    `query`, a build or extract attach from `build`, and the DuckLake lock from `metadata`; a
+    reservation past its lane's ceiling waits, then answers `503`. The worked examples are in §5.
 21. **Names:** `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`,
     `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`,
     `sessions.runnerPerDatabase`, `sessions.queryStatementTimeoutMs` and
@@ -472,7 +489,8 @@ Connection fields, both optional and additive to the API:
 | `pooler` | `"none"` | `"transaction"` declares a transaction-mode pooler and turns off session reuse and session-state features |
 
 Fixed, not settings: the `metadata` lane's limit of 2 catalog statements per database, the lane
-floors and ceilings (§5), and the DuckDB attach reservations (1, or 2 per build or extract).
+floors and ceilings (§5), and the DuckDB attach reservations (1 from `query` for a long-lived
+attach; `min(2, build ceiling)` from `build` per build or extract attach).
 
 `GET /api/v0/status` gains a `databases` block (§10).
 
