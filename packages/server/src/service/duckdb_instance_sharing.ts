@@ -84,17 +84,40 @@ import {
    removeInstanceSecretDirectory,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
-import { refuseSetupLeftTransactionOpen } from "./duckdb_open_transaction";
+import {
+   refuseSetupLeftTransactionOpen,
+   rollBackFailedSetup,
+} from "./duckdb_open_transaction";
 import { sqlString } from "./quoting";
 
 /** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
 async function refuseOpenSetupTransaction(
    connection: DuckDBConnectionInternals,
 ): Promise<void> {
-   if ((connection.normalized.setupSQL ?? "").trim() === "") return;
+   if (!hasSetupSQL(connection)) return;
    await refuseSetupLeftTransactionOpen(connection.name, (sql) =>
       connection.runDuckDBQuery(sql),
    );
+}
+
+const hasSetupSQL = (connection: DuckDBConnectionInternals): boolean =>
+   (connection.normalized.setupSQL ?? "").trim() !== "";
+
+/** Run `setup`, which runs the connection's setupSQL; when it fails, roll back whatever transaction the setupSQL began before rethrowing. */
+async function rollingBackFailedSetup(
+   connection: DuckDBConnectionInternals,
+   setup: () => Promise<void>,
+): Promise<void> {
+   try {
+      await setup();
+   } catch (error) {
+      if (hasSetupSQL(connection) && connection.connection !== null) {
+         await rollBackFailedSetup(connection.name, (sql) =>
+            connection.runDuckDBQuery(sql),
+         );
+      }
+      throw error;
+   }
 }
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
@@ -585,12 +608,14 @@ export function installDuckDBInstanceSharing(): void {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            for (const statement of setupSQL
-               .split(";\n")
-               .map((part) => part.trim())
-               .filter((part) => part !== "")) {
-               await this.runDuckDBQuery(statement);
-            }
+            await rollingBackFailedSetup(this, async () => {
+               for (const statement of setupSQL
+                  .split(";\n")
+                  .map((part) => part.trim())
+                  .filter((part) => part !== "")) {
+                  await this.runDuckDBQuery(statement);
+               }
+            });
             await refuseOpenSetupTransaction(this);
          });
          this.connectionSetupRan = true;
@@ -598,8 +623,13 @@ export function installDuckDBInstanceSharing(): void {
       }
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
+      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL, so there is nothing to check, and a transaction open then is the caller's.
+      const reattachOnly =
+         this.normalized.effectiveShareable === true &&
+         this.connectionSetupRan === true;
       await runAsOperatorSetup(async () => {
-         await setupOnce.call(this);
+         if (reattachOnly) return setupOnce.call(this);
+         await rollingBackFailedSetup(this, () => setupOnce.call(this));
          // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
          if (this.normalized.lockConfiguration === true)
             markInstanceLocked(this);

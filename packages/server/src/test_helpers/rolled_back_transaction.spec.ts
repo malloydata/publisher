@@ -65,7 +65,7 @@ describe("withRolledBackTransaction", () => {
  * Each count may only go down; lower it here when a file sheds one.
  */
 const BARE_BEGIN =
-   /\.(?:run|runSQL|runAndReadAll)\(\s*["'`](?:BEGIN|BEGIN TRANSACTION|START TRANSACTION)["'`]\s*\)/g;
+   /(?:\.(?:run|runSQL|runAndReadAll|query|exec)|\brun)\(\s*["'`](?:begin(?: transaction)?|start transaction);?["'`]\s*\)/gi;
 
 const KNOWN: Record<string, number> = {
    // Build sessions, whose dispose() rolls back first.
@@ -79,6 +79,9 @@ const KNOWN: Record<string, number> = {
    "src/service/connection.spec.ts": 1,
    "src/service/duckdb_hard_close.spec.ts": 1,
    "src/service/extracts/extract_malloy_sql.spec.ts": 1,
+   "src/service/materialization/run/extract_build.spec.ts": 2,
+   // A node-postgres client holding a lock: Postgres, not DuckDB.
+   "src/service/extracts/describe_extract_postgres.spec.ts": 1,
    "src/service/extracts/storage_rewrite_binding.spec.ts": 2,
    "src/service/materialization/domain/extract_snapshots.spec.ts": 1,
    "src/service/materialization/run/destination_session_lockdown.spec.ts": 2,
@@ -86,12 +89,15 @@ const KNOWN: Record<string, number> = {
 };
 
 const SERVER = path.resolve(import.meta.dir, "../..");
+/** The helper's own BEGIN is the sanctioned one. */
+const HELPER = path.join(import.meta.dir, "rolled_back_transaction.ts");
 
 function scanned(dir: string, out: string[] = []): string[] {
    for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === "node_modules") continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) scanned(full, out);
+      else if (full === HELPER) continue;
       else if (
          entry.name.endsWith(".spec.ts") ||
          (full.includes(`${path.sep}test_helpers${path.sep}`) &&

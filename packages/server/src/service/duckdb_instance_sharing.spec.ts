@@ -793,6 +793,72 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
       }
    });
 
+   /** Whether `connection`'s own native connection has a transaction open: a BEGIN inside one fails. */
+   const transactionOpen = (connection: DuckDBConnection) =>
+      (
+         connection as unknown as {
+            connection: { run(sql: string): Promise<unknown> };
+         }
+      ).connection
+         .run("BEGIN; ROLLBACK")
+         .then(
+            () => false,
+            () => true,
+         );
+
+   it("rolls back a setupSQL that fails after its own BEGIN, on the connection's own instance and on a locked one", async () => {
+      const failing = "BEGIN TRANSACTION;\nSELECT * FROM no_such_table";
+      const own = open({
+         databasePath: path.join(dir, "failed-setup.duckdb"),
+         setupSQL: failing,
+      });
+      await expect(own.runSQL("SELECT 1")).rejects.toThrow(/no_such_table/);
+      expect(await transactionOpen(own)).toBe(false);
+
+      const env = await Environment.create("testEnv", envPath, [
+         duck("SELECT 1"),
+      ]);
+      try {
+         await (
+            (await env.getMalloyConnection(
+               "duck",
+            )) as unknown as DuckDBConnection
+         ).runSQL("SELECT 1");
+         await env.update({
+            name: "testEnv",
+            connections: [duck(failing)],
+         } as never);
+         const joiner = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         await expect(joiner.runSQL("SELECT 1")).rejects.toThrow(
+            /no_such_table/,
+         );
+         expect(await transactionOpen(joiner)).toBe(false);
+      } finally {
+         await env.closeAllConnections();
+      }
+   });
+
+   it("does not probe for a transaction on a shareable connection's idle re-attach, which runs no setupSQL", async () => {
+      const connection = open({
+         databasePath: path.join(dir, "shareable.duckdb"),
+         shareable: true,
+         setupSQL: "SELECT 1",
+      });
+      const probes = () =>
+         ran.mock.calls.filter(([sql]) => sql === "BEGIN; ROLLBACK").length;
+      const ran = spyOn(
+         connection as unknown as { runDuckDBQuery(sql: string): unknown },
+         "runDuckDBQuery",
+      );
+      await connection.runSQL("SELECT 1");
+      expect(probes()).toBe(1);
+      await connection.idle();
+      await connection.runSQL("SELECT 1");
+      expect(probes()).toBe(1);
+   });
+
    it("refuses a setupSQL that leaves a transaction open on a connection's own instance", async () => {
       const connection = open({
          databasePath: path.join(dir, "open-txn.duckdb"),

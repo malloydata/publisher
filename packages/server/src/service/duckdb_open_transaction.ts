@@ -62,3 +62,30 @@ export async function refuseSetupLeftTransactionOpen(
       );
    }
 }
+
+/** DuckDB's answer to a ROLLBACK with no transaction open. */
+const NO_TRANSACTION = /no transaction is active/i;
+
+/**
+ * Best-effort ROLLBACK after a connection's setup failed: a setupSQL that
+ * failed after its own BEGIN leaves that transaction open, aborted, on a
+ * connection that is then closed. Never throws; logs only the error code.
+ */
+export async function rollBackFailedSetup(
+   connectionName: string,
+   run: (sql: string) => Promise<unknown>,
+): Promise<void> {
+   try {
+      await run("ROLLBACK");
+   } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (NO_TRANSACTION.test(message)) return;
+      logger.warn(
+         "Could not roll back after a DuckDB connection's setup failed",
+         {
+            connectionName,
+            code: errorCodeOf(error),
+         },
+      );
+   }
+}
