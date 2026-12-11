@@ -26,7 +26,7 @@ import {
    installDuckDBInstanceSharing,
    withInstanceMemoryBounds,
 } from "./duckdb_instance_sharing";
-import { sandboxedDuckDBOptions } from "./duckdb_lockdown";
+import { runInternalSQL, sandboxedDuckDBOptions } from "./duckdb_lockdown";
 
 const GiB = 2 ** 30;
 const MiB = 2 ** 20;
@@ -132,7 +132,10 @@ describe("a package sandbox, locked as it opens", () => {
          ...sandboxedDuckDBOptions(root),
       });
       try {
-         const result = await sandbox.runSQL(
+         // Internal: once the statement gate is installed (by any spec in the
+         // same process), a locked sandbox refuses current_setting from callers.
+         const result = await runInternalSQL(
+            sandbox,
             "SELECT current_setting('memory_limit') AS m, current_setting('allocator_bulk_deallocation_flush_threshold') AS t, current_setting('lock_configuration') AS locked",
          );
          // DuckDB's own rendering: 512MiB, and 64MB (61.0 MiB), where its
