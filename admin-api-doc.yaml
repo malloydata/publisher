@@ -469,7 +469,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the table exists and carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`, `detail.owner` the package); nothing was written, so write another table or drop it first. Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -732,7 +732,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the table carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`, `detail.owner` the package); nothing was written. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -1754,7 +1754,8 @@ components:
             SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
-            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
+            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
+            TABLE_OWNED_ELSEWHERE.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
@@ -1774,7 +1775,17 @@ components:
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
-            environment that failed to load refuse nothing. `LOAD_BUSY` (503): the write was refused as busy and nothing
+            environment that failed to load refuse nothing.
+            `TABLE_OWNED_ELSEWHERE` (409): a table PUT that would replace a table,
+            or a load into one, finds the ownership mark a database-tier
+            materialization build writes on its table (a comment, in any schema,
+            on any listener); `detail.owner` is the `<environment>/<package>`
+            that built it, and nothing was written. Write another table, or
+            drop this one first with a table DELETE, which is not refused.
+            It does not cover an extract's generation tables, which carry no
+            mark, a build whose mark write failed, or a compaction or a schema
+            DELETE. A build that replaces the table at the moment the write
+            starts can still be overwritten. `LOAD_BUSY` (503): the write was refused as busy and nothing
             was written, so retry; `detail` is a `LoadBusyDetail` whose `cause` says what was busy.
             `LOAD_IN_PROGRESS` (409, with `Retry-After: 10`): the request's `Idempotency-Key`
             is held by a write that has not ended, past the 30-second wait, or an earlier write of the

@@ -588,6 +588,19 @@ A schema DELETE is refused there too, since it would drop every build table. A l
 itself, with `400 SCHEMA_RESERVED`: every managed connection reads `main`, and a destination with no
 `destinationSchema` builds there.
 
+A table a build wrote is refused whatever its schema: a table PUT that would replace a table, or a load into
+one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership mark a database-tier build
+writes as its comment ([whose table it is](materialization.md#whose-table-it-is)), and `detail.owner` is the
+`<environment>/<package>` that built it. This holds on an admin-only listener too, because it reads the mark
+from the catalog, not from the loaded environments. Write another table, or drop this one first with a table
+DELETE, which this check does not refuse. A table PUT that creates a table, and a table PUT or load into a table whose
+comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not affected. Not covered:
+an extract's generation tables, which carry no mark, so on an admin-only listener nothing protects them; a
+table whose build could not write its mark (the mark is best-effort); and a compaction or a schema DELETE, which
+only `SCHEMA_IS_DESTINATION` refuses. A build that replaces the table in the instant between the check and the
+write's own transaction is not caught; a build that commits after the transaction began fails the write with
+`409 LOAD_CONFLICT`.
+
 The target is that the check no longer depends on which process answers: a destination records its claim
 on its schema in the catalog itself, in a marker the build writes, and every writer of the catalog checks
 the marker. Until then the check is only as complete as the memory of the process that receives the write.

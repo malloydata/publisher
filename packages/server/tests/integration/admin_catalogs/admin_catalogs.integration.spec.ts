@@ -32,6 +32,7 @@ import {
    recordedSchemaPaths,
 } from "../../../src/service/dialects/ducklake_catalog";
 import { listStorageTables } from "../../../src/service/materialization/run/storage_admin";
+import { ownedTableComment } from "../../../src/service/materialization/run/table_ownership";
 import type { components } from "../../../src/api";
 
 const SUPERUSER = process.env.PUBLISHER_TEST_ADMIN_SUPERUSER;
@@ -673,6 +674,175 @@ describe.skipIf(!SUPERUSER)(
             await admin.deleteTable("ds_standalone", "main", "early");
          }
          expect(await admin.listTables("ds_standalone", "main")).toEqual([]);
+      });
+
+      describe("a table a build marked as its own", () => {
+         const rows = async (table: string) => {
+            const w = await writtenEncrypted("ds_standalone", table);
+            return w.rows + w.inlined;
+         };
+         const csv = (name: string, body: string) => {
+            const uri = join(root, "ds_standalone", `${name}.csv`);
+            writeFileSync(uri, body);
+            return { uri, format: "csv" };
+         };
+         /** A table of two rows, as a build leaves it: written, then commented. */
+         const marked = async (table: string, comment: string) => {
+            await admin.putTable(
+               "ds_standalone",
+               "stage",
+               table,
+               { source: csv(`${table}_seed`, "id,amount\n1,10\n2,20\n") },
+               true,
+            );
+            await rawSql("ds_standalone", [
+               `COMMENT ON TABLE ds_standalone.stage.${table} IS '${comment.replace(/'/g, "''")}'`,
+            ]);
+         };
+         const parquet = async (name: string) => {
+            const file = join(
+               root,
+               "ds_standalone",
+               "staging",
+               `${name}.parquet`,
+            );
+            mkdirSync(join(root, "ds_standalone", "staging"), {
+               recursive: true,
+            });
+            const c = new DuckDBConnection(
+               "pq",
+               ":memory:",
+               mkdtempSync(join(tmpdir(), "pq-")),
+            );
+            try {
+               await c.runSQL(
+                  `COPY (SELECT 3 AS id, 30 AS amount) TO '${file}' (FORMAT parquet)`,
+               );
+            } finally {
+               await c.close();
+            }
+            return file;
+         };
+         const writes = (table: string, body: string, objects: string[]) => [
+            () =>
+               admin.putTable(
+                  "ds_standalone",
+                  "stage",
+                  table,
+                  { source: csv(`${table}_copy`, body) },
+                  false,
+               ),
+            () =>
+               admin.loadTable("ds_standalone", "stage", table, {
+                  mode: "merge",
+                  key: ["id"],
+                  objects,
+               }),
+         ];
+
+         it("refuses a copy and a load into it, and leaves its rows", async () => {
+            await marked(
+               "owned",
+               ownedTableComment("env/pkg", "db.stage.owned"),
+            );
+            try {
+               for (const attempt of writes("owned", "id,amount\n9,90\n", [
+                  await parquet("owned"),
+               ])) {
+                  const error = await refusal(attempt());
+                  expect([error.status, error.reason]).toEqual([
+                     409,
+                     "TABLE_OWNED_ELSEWHERE",
+                  ]);
+                  expect(error.detail).toEqual({ owner: "env/pkg" });
+                  expect(error.message).toContain("env/pkg");
+               }
+               expect(await rows("owned")).toBe(2);
+            } finally {
+               await admin.deleteTable("ds_standalone", "stage", "owned");
+            }
+         });
+
+         it("refuses a folded-case name too", async () => {
+            await marked("owned_case", ownedTableComment("env/pkg"));
+            try {
+               const error = await refusal(
+                  admin.putTable(
+                     "ds_standalone",
+                     "stage",
+                     "OWNED_Case",
+                     { source: csv("owned_case_copy", "id,amount\n9,90\n") },
+                     false,
+                  ),
+               );
+               expect([error.status, error.reason]).toEqual([
+                  409,
+                  "TABLE_OWNED_ELSEWHERE",
+               ]);
+               expect(await rows("owned_case")).toBe(2);
+            } finally {
+               await admin.deleteTable("ds_standalone", "stage", "owned_case");
+            }
+         });
+
+         it("writes the table again once it is dropped", async () => {
+            await marked("owned_drop", ownedTableComment("env/pkg"));
+            try {
+               await admin.deleteTable("ds_standalone", "stage", "owned_drop");
+               const put = await admin.putTable(
+                  "ds_standalone",
+                  "stage",
+                  "owned_drop",
+                  { source: csv("owned_drop_copy", "id,amount\n9,90\n") },
+                  true,
+               );
+               expect(put.created).toBe(true);
+               expect(await rows("owned_drop")).toBe(1);
+            } finally {
+               await admin.deleteTable("ds_standalone", "stage", "owned_drop");
+            }
+         });
+
+         it("writes a table whose mark another comment replaced, and an extract's", async () => {
+            for (const [table, comment] of [
+               ["owned_replaced", "just a note"],
+               ["owned_extract", "extract a1b2c3 g4"],
+            ]) {
+               await marked(table, ownedTableComment("env/pkg"));
+               await rawSql("ds_standalone", [
+                  `COMMENT ON TABLE ds_standalone.stage.${table} IS '${comment}'`,
+               ]);
+               try {
+                  for (const attempt of writes(table, "id,amount\n9,90\n", [
+                     await parquet(table),
+                  ])) {
+                     await attempt();
+                  }
+                  expect(await rows(table)).toBeGreaterThan(0);
+               } finally {
+                  await admin.deleteTable("ds_standalone", "stage", table);
+               }
+            }
+         });
+
+         it("still creates a table that is absent", async () => {
+            const put = await admin.putTable(
+               "ds_standalone",
+               "stage",
+               "owned_absent",
+               { source: csv("owned_absent_copy", "id,amount\n9,90\n") },
+               true,
+            );
+            try {
+               expect(put.created).toBe(true);
+            } finally {
+               await admin.deleteTable(
+                  "ds_standalone",
+                  "stage",
+                  "owned_absent",
+               );
+            }
+         });
       });
 
       it("refuses a key the source's shape does not have", async () => {
