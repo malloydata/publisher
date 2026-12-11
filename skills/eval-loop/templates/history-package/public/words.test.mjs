@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP } from './words.js'
+  repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -982,60 +982,6 @@ test('the Quality cards say two numbers and one sentence', () => {
   for (const c of [questionsCard(0), scoreCard(0), failuresCard(null), candidatesCard(0)]) { assert.deepEqual(c.numbers, []); assert.match(c.say, /\.$/) }
 })
 
-// ---- Over time: synthetic rows, three measurements of two tries each and one key repair ----
-const check = (workflow_run_id, check_n, role, at, extra = {}) => ({ workflow_run_id, check_n, role, at, verdict: 'VALID', run_a: `${workflow_run_id}-${check_n}a`, ...extra })
-const split = (workflow_run_id, check_n, side, s, passed, scored) => ({ workflow_run_id, check_n, side, split: s, passed, scored })
-const CHECKS = [check('r1', 1, 'baseline', '2026-12-01T05:00:00Z'), check('r1', 2, 'candidate', '2026-12-01T07:00:00Z', { candidate_id: 'c1' }),
-  check('r1', 3, 'candidate', '2026-12-01T08:00:00Z', { candidate_id: 'c2' }), check('r1', 4, 'baseline', '2026-12-01T09:00:00Z', { verdict: 'INVALID' }),
-  check('r2', 1, 'baseline', '2026-12-03T05:00:00Z')]
-const SPLITS = [split('r1', 1, 'a', 'dev', 20, 30), split('r1', 1, 'b', 'dev', 22, 30), split('r1', 1, 'a', 'holdout', 8, 10), split('r1', 1, 'b', 'holdout', 8, 10),
-  split('r1', 2, 'a', 'dev', 25, 30), split('r1', 2, 'b', 'dev', 26, 30), split('r1', 2, 'a', 'holdout', 9, 10), split('r1', 2, 'b', 'holdout', 8, 10),
-  split('r1', 3, 'a', 'dev', 1, 30), split('r2', 1, 'a', 'dev', 27, 30), split('r2', 1, 'b', 'dev', 27, 30), split('r2', 1, 'a', 'holdout', 10, 10), split('r2', 1, 'b', 'holdout', 9, 10)]
-test('quality over time: a point per valid check of the model in use or a kept edit, each a band over its tries', () => {
-  const pts = qualityOverTime(CHECKS, SPLITS, new Set(['c1']))
-  assert.deepEqual(pts.map((p) => `${p.workflow_run_id}/${p.check_n}`), ['r1/1', 'r1/2', 'r2/1'])
-  assert.deepEqual(pts[0].dev, { lo: 20 / 30, hi: 22 / 30, mid: 21 / 30, text: '20–22 of 30' })
-  assert.equal(pts[1].holdout.text, '8–9 of 10')
-  assert.equal(pts[2].dev.text, '27 of 30')
-  assert.equal(pts[2].dev.lo, pts[2].dev.hi)
-  assert.equal(pts[0].run_id, 'r1-1a')
-  assert.deepEqual(pts.map(pointLabel), ['baseline', 'after a kept candidate', 'baseline'])
-  assert.equal(qualityTrendLine(pts), 'Answers right went from 20–22 of 30 to 27 of 30, from the first measurement to the latest.')
-  assert.equal(qualityTrendLine(pts.slice(0, 1)), 'Answers right: 20–22 of 30, at the only measurement so far.')
-  assert.equal(qualityTrendLine([]), null)
-  assert.deepEqual(triesBand([null, 3, 5]), { lo: 3, hi: 5, mid: 4 })
-  assert.equal(triesBand([]), null)
-})
-test('a key repair is its own mark, so a score that moved because a key changed says so', () => {
-  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-02', workflow_run_id: 'r2', n: 2 }, { what: 'added', on_day: '2026-12-02', n: 5 }, { what: 'key_revised', on_day: '2026-12-02', workflow_run_id: 'r2', n: 1 }])
-  assert.deepEqual(m, [{ at: '2026-12-02', after: true, kind: 'repair', n: 3, workflow_run_id: 'r2', text: '3 keys repaired' }])
-  assert.equal(repairMarks([{ what: 'key_revised', on_day: '2026-12-02', n: 1 }])[0].text, '1 key repaired')
-  const pts = qualityOverTime(CHECKS, SPLITS, new Set(['c1']))
-  assert.deepEqual(marksOn(pts.map((p) => p.at), m).map((x) => x.index), [2])
-  assert.equal(shortLabel('Document species totals so search finds them', 28), 'Document species totals so…')
-  assert.equal(shortLabel('species totals doc'), 'species totals doc')
-})
-test('latency over time: a point per usable replay, with the dashboard tiles when they are tagged', () => {
-  const reps = [{ run_id: 'l2', started_at: '2026-12-10T06:17:00Z', usable_replay: true, p50_ms: 26, p95_ms: 2020 }, { run_id: 'l1', started_at: '2026-12-10T05:43:00Z', usable_replay: 'true', p50_ms: 709, p95_ms: 11562 },
-    { run_id: 'lx', started_at: '2026-12-10T05:50:00Z', usable_replay: false, p50_ms: 1 }]
-  const tags = [{ run_id: 'l1', query_id: 'a', median_ms: 11477, tags: 'dashboard' }, { run_id: 'l1', query_id: 'b', median_ms: 5000, tags: '' }, { run_id: 'l2', query_id: 'a', median_ms: 51, tags: 'dashboard' }]
-  const pts = latencyOverTime(reps, tags)
-  assert.deepEqual(pts.map((p) => p.run_id), ['l1', 'l2'])
-  assert.deepEqual(pts.map((p) => p.tiles?.mid), [11477, 51])
-  assert.equal(latencyOverTime(reps, [])[0].tiles, null)
-  assert.equal(latencyTrendLine(pts), 'The typical query went from 0.71 s to 0.03 s, from the first replay to the latest.')
-  assert.equal(firstLatest(pts, 'p95').latest.mid, 2020)
-})
-test('the Overview compares the first measurement with the latest, and reads as one step with one step', () => {
-  const q = qualityOverTime(CHECKS, SPLITS, new Set(['c1']))
-  const l = latencyOverTime([{ run_id: 'l1', started_at: '2026-12-10T05:43:00Z', usable_replay: true, p50_ms: 709 }, { run_id: 'l2', started_at: '2026-12-10T06:17:00Z', usable_replay: true, p50_ms: 26 }])
-  assert.equal(overviewTrendSentence(q, l), 'Answers right went from 20–22 of 30 to 27 of 30, and the typical query from 0.71 s to 0.03 s, from the first measurement to the latest.')
-  assert.equal(overviewTrendSentence([], l), 'The typical query went from 0.71 s to 0.03 s, from the first measurement to the latest.')
-  assert.equal(overviewTrendSentence([], []), 'Nothing has been measured yet.')
-  assert.equal(sparkPoints([1, 2, 3], 80, 22), '2,20 40,11 78,2')
-  assert.equal(sparkPoints([5], 80, 22), '40,11')
-  assert.equal(sparkPoints([]), null)
-})
 test('a set of tables is never "set of tabless"', () => {
   assert.equal(plural(21, 'set of tables', 'sets of tables'), '21 sets of tables')
   assert.equal(plural(1, 'set of tables', 'sets of tables'), '1 set of tables')
@@ -1044,16 +990,7 @@ test('a set of tables is never "set of tabless"', () => {
 test('a repair is marked at its own run, and never on the first point, which every score already used', () => {
   const pts = [{ at: '2026-12-10T05:46:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T07:00:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T15:29:00Z', workflow_run_id: 'r2' }, { at: '2026-12-10T16:00:00Z', workflow_run_id: 'r2' }]
   const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r2', n: 2 }, { what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r1', n: 1 }, { what: 'key_revised', on_day: '2026-12-09', n: 1 }])
-  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '2 keys repaired']])
-})
-
-test('a rate axis starts near the lowest score, so 84% to 98% is not a flat line', () => {
-  assert.equal(rateFloor([0.84, 0.98]), 0.7)
-  assert.equal(rateFloor([0.05, 0.5]), 0)
-  assert.deepEqual(rateTicks(0.7), [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1])
-  assert.deepEqual(rateTicks(0), [0, 0.25, 0.5, 0.75, 1])
-  assert.deepEqual([0, 1, 2].map((i) => xAnchor(i, 3)), ['start', 'middle', 'end'])
-  assert.equal(xAnchor(0, 1), 'middle')
+  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '2 right answers corrected']])
 })
 
 test('a latency line says faster only of a measure that moved', async () => {
@@ -1078,7 +1015,7 @@ test('repairs with no run on the chart each go on the first point on or after th
   const pts = [{ at: '2026-12-10T12:00:00Z' }, { at: '2026-12-12T12:00:00Z' }, { at: '2026-12-14T12:00:00Z' }]
   // Newest first, the order set_events.by_day gives them.
   const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-20', n: 1 }, { what: 'key_revised', on_day: '2026-12-13', n: 1 }, { what: 'key_revised', on_day: '2026-12-11', n: 2 }])
-  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '1 key repaired'], [1, '2 keys repaired']])
+  assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '1 right answer corrected'], [1, '2 right answers corrected']])
 })
 test('two rollups: each built table is said from its own annotation', () => {
   const diff = ['diff --git a/m.malloy b/m.malloy', '--- a/m.malloy', '+++ b/m.malloy', '@@ -1,6 +1,8 @@ source: observations is base extend {', '   measure:',

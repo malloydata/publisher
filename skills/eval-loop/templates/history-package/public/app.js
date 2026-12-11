@@ -616,7 +616,7 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
       notKept.length ? { name: 'Slowest 5%, with a change not kept', values: on(false, (p) => log(p.p95_ms)), color: '--text-soft', line: false, hollow: true, r: 4 } : null]
   const kept = markers.filter((m) => m.kind === kind).map((m) => ({ m, p: points.find((p) => Number(p.state_n) === Number(m.change_n)) })).filter((x) => x.p)
   const refs = kept.map(({ m, p }) => ({ x: labelOf(p), label: `${changeShort(m.candidate_name)} kept`, tip: [m.title || m.candidate_name, `Kept ${when(m.kept_at)}.`, 'It opens the change: what it changed, and why it was kept.'], onPick: () => store.open('candidate', m.candidate_id) }))
-  for (const r of repairs) if (points[r.index]) refs.push({ x: labelOf(points[r.index]), label: `${plural(r.n, 'right answer')} corrected`, tip: [`${plural(r.n, 'right answer')} corrected at the start of this run.`, 'Scores on either side of this line were scored against different right answers, so they are not exactly comparable.', 'It opens the run.'], onPick: r.workflow_run_id ? () => store.open('run', r.workflow_run_id) : undefined })
+  for (const r of repairs) if (points[r.index]) refs.push({ x: labelOf(points[r.index]), label: r.text, tip: [`${cap(r.text)} at the start of this run.`, 'Scores on either side of this line were scored against different right answers, so they are not exactly comparable.', 'It opens the run.'], onPick: r.workflow_run_id ? () => store.open('run', r.workflow_run_id) : undefined })
   // The ceiling: every answer right.
   if (quality && n) refs.push({ y: Number(n), label: `All ${n} right` })
   const tip = (i) => { const x = all[i]; return x.kept ? (quality ? qualityPointTip(x.p) : latencyPointTip(x.p))

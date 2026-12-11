@@ -1644,36 +1644,6 @@ export function candidatesCard(tried, kept) {
 }
 
 // ---- Over time: every measurement, in run order ----
-/** The tries of one measurement as a band: { lo, hi, mid } of their values, or null when none was recorded. */
-export function triesBand(values) {
-  const v = (values || []).map(num).filter((x) => x !== null && Number.isFinite(x))
-  return v.length ? { lo: Math.min(...v), hi: Math.max(...v), mid: v.reduce((n, x) => n + x, 0) / v.length } : null
-}
-/**
- * Quality over time: one point per valid check, oldest first. A check of the model in use counts (a baseline, a
- * confirm, a later measurement); a candidate's own check counts only when the candidate was kept, since it is the
- * model after that edit. `checks` are checks.by_check rows, `splits` check_splits.by_check_split rows (one per try,
- * `side` a or b, and split), `kept` the kept quality candidates' ids. Each point carries a band over its tries for
- * the working (dev) and holdout questions and for every question, with the counts as text ("33–35 of 40").
- */
-export function qualityOverTime(checks, splits, kept = new Set()) {
-  const t = (x) => new Date(x).getTime() || 0
-  return (checks || []).filter((k) => k.verdict === 'VALID' && (k.role !== 'candidate' || kept.has(k.candidate_id)))
-    .sort((x, y) => t(x.at) - t(y.at) || Number(x.check_n) - Number(y.check_n))
-    .map((k) => {
-      const of = (split) => {
-        const rs = (splits || []).filter((r) => r.workflow_run_id === k.workflow_run_id && Number(r.check_n) === Number(k.check_n) && r.split === split && num(r.scored) > 0)
-          .sort((x, y) => String(x.side).localeCompare(String(y.side)))
-        const band = triesBand(rs.map((r) => num(r.passed) / num(r.scored)))
-        return band && { ...band, text: `${triesRange(num(rs[0].passed), rs[1] ? num(rs[1].passed) : null)} of ${num(rs[0].scored)}` }
-      }
-      return { at: k.at, workflow_run_id: k.workflow_run_id, check_n: k.check_n, role: k.role, candidate_id: k.candidate_id || null, run_id: k.first_run || String(k.run_a || '').split(',')[0] || null,
-        dev: of('dev'), holdout: of('holdout'), all: of('all') }
-    }).filter((p) => p.dev || p.holdout || p.all)
-}
-/** A point's short label under the chart: what was measured. */
-export const ROLE_LABEL = { baseline: 'baseline', candidate: 'after a kept candidate', confirm: 'after', measure: 'measured' }
-export const pointLabel = (p) => ROLE_LABEL[p.role] || p.role || 'measured'
 /**
  * The answer-key repairs, as marks on a quality chart: "2 keys repaired", at the first measurement after them. A
  * score can move because a key changed rather than the model, and the chart says so. `events` are set_events.by_day.
@@ -1685,7 +1655,7 @@ export function repairMarks(events) {
     const k = `${e.on_day}|${e.workflow_run_id || ''}`
     by.set(k, { at: e.on_day, after: true, kind: 'repair', n: (by.get(k)?.n || 0) + (num(e.n) ?? 1), workflow_run_id: e.workflow_run_id || null })
   }
-  return [...by.values()].map((m) => ({ ...m, text: `${plural(m.n, 'key')} repaired` }))
+  return [...by.values()].map((m) => ({ ...m, text: `${plural(m.n, 'right answer')} corrected` }))
 }
 /**
  * Where each repair mark goes on a quality chart: the first point of the workflow run the repair was made in, else
@@ -1699,86 +1669,6 @@ export function placeRepairs(points, marks) {
   const byDay = (m) => (m.at && !Number.isNaN(t(m.at)) ? points.findIndex((p) => t(p.at) >= t(m.at)) : -1)
   return marks.map((m) => ({ ...m, index: byRun(m) >= 0 ? byRun(m) : byDay(m) }))
     .filter((m) => m.index > 0).map(({ at, after, ...m }) => m)
-}
-/**
- * The bottom of a rate chart's axis: a tenth below the lowest value, rounded down to a tenth, and never below 0. A
- * score between 84% and 98% would be a flat line on a 0 to 100% axis. The axis says where it starts, so the cut is
- * visible.
- */
-export const rateFloor = (vals) => Math.max(0, Math.floor((Math.min(...vals) - 0.1) * 10) / 10)
-/** Rate ticks from the floor to 100%: steps of 5% when the axis spans at most 30%, else 10%, else 25%. */
-export function rateTicks(lo) {
-  const span = 1 - lo + 1e-9, step = span <= 0.3 + 2e-9 ? 0.05 : span <= 0.6 + 2e-9 ? 0.1 : 0.25
-  const out = []
-  for (let v = 1; v >= lo - 1e-9; v = Math.round((v - step) * 100) / 100) out.unshift(Math.max(v, 0))
-  return out
-}
-/** An x label's anchor: the first reads rightward and the last leftward, so neither is cut at the chart's edge. */
-export const xAnchor = (i, n) => (n > 1 && i === 0 ? 'start' : n > 1 && i === n - 1 ? 'end' : 'middle')
-/** A short mark label: the first few words of a title, never more than `max` characters. */
-export function shortLabel(text, max = 28) {
-  const t = String(text ?? '').replace(/\s+/g, ' ').trim()
-  if (t.length <= max) return t
-  const cut = t.slice(0, max - 1)
-  return `${cut.slice(0, cut.lastIndexOf(' ') > 8 ? cut.lastIndexOf(' ') : cut.length)}…`
-}
-/**
- * Latency over time: one point per usable replay, oldest first, with the typical query (p50), the slowest 5% (p95)
- * and, when the timing rows mark the dashboard's tiles (isTile), the tiles added up. `replays` are
- * measurements.latency_trend rows; `timings` rows of run_id, query_id, median_ms and tags.
- */
-export function latencyOverTime(replays, timings = []) {
-  const t = (x) => new Date(x).getTime() || 0
-  const one = (v) => (num(v) === null ? null : { lo: num(v), hi: num(v), mid: num(v) })
-  return (replays || []).filter((m) => isTrue(m.usable_replay)).sort((x, y) => t(x.started_at) - t(y.started_at)).map((m) => {
-    const tiles = (timings || []).filter((r) => r.run_id === m.run_id && isTile(r.tags) && num(r.median_ms) !== null)
-    return { at: m.started_at, run_id: m.run_id, workflow_run_id: m.workflow_run_id || null, label: m.label || null, p50: one(m.p50_ms), p95: one(m.p95_ms),
-      tiles: tiles.length ? one(tiles.reduce((n, r) => n + num(r.median_ms), 0)) : null }
-  })
-}
-/** The points' first and latest values of one line (`key`), skipping points without it; null with fewer than one. */
-export function firstLatest(points, key) {
-  const have = (points || []).filter((p) => p[key])
-  return have.length ? { first: have[0][key], latest: have.at(-1)[key], n: have.length } : null
-}
-/** "Answers right went from 33–35 to 37 of 40, from the first measurement to the latest." Null with none. */
-export function qualityTrendLine(points) {
-  const key = (points || []).some((p) => p.all) ? 'all' : 'dev'
-  const f = firstLatest(points, key)
-  if (!f) return null
-  if (f.n === 1) return `Answers right: ${f.latest.text}, at the only measurement so far.`
-  return `Answers right went from ${f.first.text} to ${f.latest.text}, from the first measurement to the latest.`
-}
-/** "The typical query went from 0.71 s to 0.03 s, from the first replay to the latest." Null with none. */
-export function latencyTrendLine(points) {
-  const f = firstLatest(points, 'p50')
-  if (!f) return null
-  if (f.n === 1) return `The typical query takes ${secs(f.latest.mid)}, at the only replay so far.`
-  const t = timesShown(f.first.mid, f.latest.mid)
-  return t[0] === t[1] ? `The typical query stayed at ${t[0]}, from the first replay to the latest.` : `The typical query went from ${t[0]} to ${t[1]}, from the first replay to the latest.`
-}
-/**
- * The Overview's headline, first measurement to latest: "Answers right went from 33–35 to 37 of 40, and the typical
- * query from 0.71 s to 0.03 s." With one improve step it reads as that step's before and after.
- */
-export function overviewTrendSentence(qPoints, lPoints) {
-  const qk = (qPoints || []).some((p) => p.all) ? 'all' : 'dev'
-  const q = firstLatest(qPoints, qk), l = firstLatest(lPoints, 'p50')
-  const qs = q ? (q.n > 1 ? `answers right went from ${q.first.text} to ${q.latest.text}` : `answers right are ${q.latest.text}`) : null
-  const lt = l ? timesShown(l.first.mid, l.latest.mid) : null
-  const ls = !l ? null : l.n === 1 ? `the typical query takes ${lt[1]}` : lt[0] === lt[1] ? `the typical query stayed at ${lt[0]}` : `the typical query ${qs ? 'from' : 'went from'} ${lt[0]} to ${lt[1]}`
-  if (!qs && !ls) return 'Nothing has been measured yet.'
-  return `${cap1([qs, ls].filter(Boolean).join(', and '))}${q?.n > 1 || l?.n > 1 ? ', from the first measurement to the latest' : ''}.`
-}
-/** The positions of a sparkline's points in a `w` by `h` box: "x,y x,y …", low values at the bottom. Null with none. */
-export function sparkPoints(values, w = 80, h = 22, { log = false } = {}) {
-  const v = (values || []).map(num).filter((x) => x !== null && Number.isFinite(x) && (!log || x > 0))
-  if (!v.length) return null
-  const f = (x) => (log ? Math.log10(x) : x)
-  const lo = Math.min(...v.map(f)), hi = Math.max(...v.map(f))
-  const y = (x) => (hi === lo ? h / 2 : h - 2 - ((f(x) - lo) / (hi - lo)) * (h - 4))
-  const x = (i) => (v.length === 1 ? w / 2 : 2 + (i * (w - 4)) / (v.length - 1))
-  return v.map((p, i) => `${Math.round(x(i) * 10) / 10},${Math.round(y(p) * 10) / 10}`).join(' ')
 }
 
 // ---- One measurement, said plainly ----
