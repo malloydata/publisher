@@ -414,13 +414,22 @@ were too few, not that the edit was wrong.
 Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 **proposed**: its annotations are written, with its prediction, and a person
 decides. Then `pr_opened` → `merged` → `published`, or straight to
-`published` where a person publishes the draft; then `confirmed` (a confirm
-replay over the built tables returned the same rows) or
-`answers_changed` (it did not, on the same data: refused), `slower` (the same
-rows, but a query slower beyond the band: refused too), or `undecided`
-(the replay failed, no stored table answered it, or its data moved). Each
-confirm replay records one of these four, and the latest is the
-candidate's status. On a direct connection a local server builds the
+`published` where a person publishes the draft. Then a confirm replay over
+the built tables records one of four outcomes:
+
+- `answers_changed`, refused: on the same data, a query returned other
+  rows or failed with the tables, a query is missing from the replay, a
+  result was cut off so its rows cannot be checked, or nothing was compared.
+- `slower`, refused too: the same rows, but at least one query slower by
+  more than the band (20%) and more than 10 ms.
+- `undecided`, neither kept nor refused: the replay failed on every call,
+  ran under simulated materialization, no stored table answered it, its
+  sources' data moved, or its comparison file could not be read.
+- `confirmed`: none of the above. When no query got faster by more than
+  the band, `R` asks for a written reason before it records the change as
+  kept.
+
+The latest confirm replay's outcome is the candidate's status. On a direct connection a local server builds the
 candidate's tables, so its confirm replay can run before anyone publishes
 it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only
 after it is published.

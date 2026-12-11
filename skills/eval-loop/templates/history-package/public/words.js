@@ -14,7 +14,7 @@ export const GLOSSARY = [
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
   { term: 'Change', match: ['candidate', 'candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). The app numbers them: Quality change 2, Latency change 1.' },
-  { term: 'Keep rule', plain: 'A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance: 20% and 10 ms.' },
+  { term: 'Keep rule', plain: 'A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance (20% and 10 ms); when no query got faster by more than that, it too needs a written reason.' },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
   { term: 'Before', plain: 'On the Overview, Quality and Latency pages: the first measurement in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
@@ -82,7 +82,7 @@ export const LATENCY_LOOP = [
   { say: 'Pick results worth storing as tables', page: ['latency-options'], more: 'A simulator forecasts which results, stored ahead of time as tables, would save the most time, within a budget for building them.' },
   { say: 'Build the tables', page: ['latency-tables'], more: 'Publisher builds each chosen table, from a line in the model that asks for it.' },
   { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', more: 'The workload runs again, with and without the tables, on the same server, three times each.' },
-  { say: 'Keep only if faster and every answer is the same', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when queries got faster and every query returned the same rows as before. Otherwise they are removed.' },
+  { say: 'Keep only if every answer is the same and nothing is slower', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when every query returned the same rows as before and no query got slower. If no query got faster either, the agent running the loop must write why the tables are worth keeping. Otherwise they are removed.' },
 ]
 
 /** Under each ring, before a reader has touched it. One wording for a mouse, a keyboard and a touch screen. */
@@ -772,7 +772,7 @@ export function markWords(c) {
   const s = c?.status
   if (c?.kind === 'latency') {
     if (['confirmed', 'published', 'merged'].includes(s)) return 'Faster tables kept: same answers, faster'
-    if (s === 'answers_changed') return 'Faster tables tried, not kept: a query was refused with them'
+    if (s === 'answers_changed') return 'Faster tables tried, not kept: with them a query failed, or an answer changed or could not be checked'
     if (s === 'slower') return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
     if (s === 'rejected') return 'Faster tables tried, not kept'
@@ -977,7 +977,8 @@ export function latencyRules(o, domains = []) {
   const tails = [...new Set((domains || []).map((d) => d.tail_ms).filter((v) => v != null).map(Number))]
   return [
     `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
-    'Answers must not change: a change that alters any query’s rows is not kept.',
+    'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
+    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(LATENCY_BAND * 100)}% and ${MIN_DELTA_MS} ms. One that makes no query faster by that much is kept only with a written reason.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,
@@ -1175,9 +1176,12 @@ export function latencyPairs(cands, pairs = []) {
     const kept = KEPT_STATUSES.includes(c.status)
     const mine = (pairs || []).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))
     const refused = mine.find((p) => p.candidate_error && !p.base_error)
+    const changed = mine.some((p) => p.same_rows === false || p.same_rows === 'false')
     const lines = refusalLines(mine)
+    // answers_changed also covers a query missing from the replay, a result cut off, and nothing compared: no pair
+    // shows those, so they are said as an answer that could not be checked.
     const label = kept ? 'kept: same answers, faster'
-      : c.status === 'answers_changed' ? `not kept: ${refused ? 'a query was refused' : 'an answer changed'}`
+      : c.status === 'answers_changed' ? `not kept: ${refused ? 'a query was refused' : changed ? 'an answer changed' : 'an answer could not be checked'}`
       : c.status === 'slower' ? 'not kept: a query was slower'
       : c.status === 'rejected' ? 'tried, not kept' : 'tried, not decided yet'
     return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, status: c.status, reason: kept ? null : lines[0] || null,
@@ -1402,7 +1406,7 @@ export function movedBy(beforeMs, afterMs) {
   return delta < 0 ? 'faster' : 'slower'
 }
 /** The keep rule for a latency change, as the loop applies it (record.py confirm_outcome). */
-export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower only when its time grows by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise. A query whose rows vary from one run to the next on their own is not compared.`
+export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower, or faster, only when its time moves by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise. A change that makes no query faster is kept only with a written reason from the agent running the loop. A query whose rows vary from one run to the next on their own is not compared.`
 export function latencySentence(p) {
   if (!p) return null
   const to = (b, a) => { const t = timesShown(b, a); return t ? `${t[0]} to ${t[1]}` : `${secs(b)} to ${secs(a)}` }
@@ -1423,7 +1427,7 @@ export function latencySentence(p) {
   }
   // The reason comes from the pair's label (latencyPairs): each decided status has its own, and only a candidate with
   // no decision is "not decided yet".
-  const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : /slower/.test(p.label) ? 'a query was slower'
+  const why = /refused/.test(p.label) ? 'a query was refused' : /changed/.test(p.label) ? 'an answer changed' : /could not be checked/.test(p.label) ? 'an answer could not be checked' : /slower/.test(p.label) ? 'a query was slower'
     : /not kept/.test(p.label) ? null : 'it is not decided yet'
   return why ? `Not kept because ${why}, though the typical query went from ${typical}.` : `Not kept, though the typical query went from ${typical}.`
 }
@@ -1921,10 +1925,12 @@ export function changeLead(c, { edit = null, built = null, r = null } = {}) {
     const after = averageOfTries(c.cand_a, c.cand_b)
     return before !== null && after !== null ? `${what} and took answers right from ${before} to ${after}${c.out_of != null ? ` of ${c.out_of}` : ''}.` : `${what}.`
   }
-  if (c.status === 'answers_changed') return 'With its tables, a query failed or returned different rows, so it was not kept: a faster wrong answer is never kept.'
-  if (c.status === 'slower' && r?.total) {
-    const lost = r.lost?.length ? `, because ${plural(r.lost.length, 'query', 'queries')} that a stored table answered before ran live with it` : ''
-    return `It made ${r.total.of === 'tiles' ? `the dashboard’s ${plural(r.total.n, 'tile')}` : 'the workload'} slower, ${secsChange(r.total.before, r.total.after)}${lost}, so it was not kept.`
+  if (c.status === 'answers_changed') return 'It was not kept: with its tables a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
+  if (c.status === 'slower') {
+    // The status means at least one query was slower beyond the band; the total is said apart, since it can go either way.
+    const lost = r?.lost?.length ? `, because ${plural(r.lost.length, 'query', 'queries')} that a stored table answered before ran live with it` : ''
+    const total = r?.total ? ` In total, ${r.total.of === 'tiles' ? `the dashboard’s ${plural(r.total.n, 'tile')}` : 'the workload'} went ${secsChange(r.total.before, r.total.after)}${lost}.` : ''
+    return `It was not kept: with its tables, at least one query got slower by more than the noise allowance.${total}`
   }
   if (KEPT_STATUSES.includes(c.status)) { const said = latencyMoves(c, r); if (said) return said }
   const tables = built ? `It built ${plural(built, 'stored table')}` : 'It stored tables'

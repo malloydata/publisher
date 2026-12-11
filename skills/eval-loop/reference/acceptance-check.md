@@ -105,8 +105,12 @@ needs more runs and 5 when it is inconclusive.
   flip-count bar in Measurement.
 - **Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
   on a view or named query, made only after the user approves each one) accept on a query replay instead of an answer run: build,
-  replay every stored query that reads the changed source, no rows change, the
-  targeted queries are faster than the latency band and none is slower.
+  replay every stored query that reads the changed source. The edit is
+  refused when any row changes or a query fails, goes missing or is cut off,
+  and when any one query is slower by more than the latency band (and 10 ms).
+  It is kept only with a written reason when no query got faster by more
+  than the band. Check the path report too: the queries it was made for
+  should be answered by the new table.
   `query-performance.md` has the steps. A speed edit that also renames a field
   or changes a doc is two edits, and the second takes the rules above.
 - A definition you probed and found wrong, then corrected, still takes the

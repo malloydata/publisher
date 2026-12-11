@@ -201,8 +201,14 @@ effect is measured by a confirm replay over the built tables.
       `malloy-pub materialize --url <model server> --environment <env>
       --package <target> --wait`. It prints each table as `built; served
       from its table`, or why not. Then `R measure --confirm <candidate>`
-      replays the workload over them and records `confirmed`, or
-      `answers_changed` when any query's rows changed or it broke. A dry
+      replays the workload over them and records one outcome
+      (`concepts.md`, "Candidate states"): `answers_changed` when a query's
+      rows changed, it failed, it is missing or its result was cut off;
+      `slower` when any one query is slower beyond the band; `undecided`
+      when the replay measured nothing it can trust, or its comparison
+      could not be read; otherwise `confirmed`. When no query got faster
+      beyond the band, `R` asks for a written reason before it keeps the
+      change. A dry
       run does not run the workload over a bound table, so only this replay
       finds a query the router refuses once the table exists. Each build's
       time is in the replay's summary.
