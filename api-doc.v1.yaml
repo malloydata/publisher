@@ -8360,7 +8360,9 @@ components:
           description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
             `#@ persist` is read as `#(materialize)` since 0.24.0); `view` or `query`, a persisted view or named query;
             `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
-            or `persist`, a query-shaped-source extract (see `StoredKind`); all build alike."
+            or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+            builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
+            instructions."
         tableName:
           type: string
           description: The table name the annotation's `name=` declares, as written (it may carry a dialect container path such as
