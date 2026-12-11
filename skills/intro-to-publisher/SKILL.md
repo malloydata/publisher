@@ -247,6 +247,11 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   address) and say once: "The bar along the top of Publisher says which step you're on and what
   to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
   Publisher: FeederWatch"; say to ignore it.
+- **Where the session started.** Compare the working directory your session started in with the
+  clone's root (`git rev-parse --show-toplevel`). A session finds the repository's skills and its
+  `malloy` connection only when it starts in the clone's root. If it started elsewhere, say so in
+  one line, and give the one fix that applies from the table in `AGENTS.md`, section 2 ("Connect
+  your agent"). Keep the reconnect below for a session that started in the clone.
 - **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
   Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
   Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the

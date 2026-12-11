@@ -59,6 +59,10 @@ it. It never changes your own work.
 git clone --depth 1 https://github.com/malloydata/publisher ~/publisher-tour && cd ~/publisher-tour && claude
 ```
 
+Start Claude Code in the clone's folder, as this command does. A session started anywhere else
+does not find the tour or the agent's Malloy tools. Then type "Run the intro to Publisher." If
+Claude Code does not recognize it, type "Read skills/intro-to-publisher/SKILL.md and follow it."
+
 The clone goes to `~/publisher-tour` wherever you run it. `--depth 1` downloads only the latest version of the files, not the repository's
 history, which is much faster.
 
