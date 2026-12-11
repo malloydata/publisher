@@ -60,7 +60,9 @@ git clone --depth 1 https://github.com/malloydata/publisher ~/publisher-tour && 
 ```
 
 Start Claude Code in the clone's folder, as this command does. A session started anywhere else
-does not find the tour or the agent's Malloy tools. Then type "Run the intro to Publisher." If
+does not find the tour or the agent's Malloy tools, so the agent checks this before anything
+else: if you started somewhere else, it stops and gives you the two commands to start again in
+the clone's folder. Then type "Run the intro to Publisher." If
 Claude Code does not recognize it, type "Read skills/intro-to-publisher/SKILL.md and follow it."
 
 The clone goes to `~/publisher-tour` wherever you run it. `--depth 1` downloads only the latest version of the files, not the repository's

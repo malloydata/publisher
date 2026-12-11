@@ -21,8 +21,19 @@ skill and follow it; do not improvise around it. If a skill is wrong, or is miss
 step needs, say so to the person, note it, and carry on as the skill says rather than working
 around it.
 
-If this checkout has no `examples/intro-to-publisher/labs.md`, stop and say the tour needs a
-clone of the Publisher repository, started with `claude` in its root.
+**First, before any download or setup: check where the session started.** A session finds this
+skill and its `malloy` connection only when Claude Code starts in the clone's root, and nothing
+fixes that later short of starting again. Compare the directory the session started in with
+`git rev-parse --show-toplevel`. If they differ, stop there. Say so in one or two sentences, and
+give the two commands with the clone's real path:
+
+1. Quit Claude Code: type `/exit`.
+2. In the terminal, run `cd <the clone's root> && claude`, then type "Run the intro to
+   Publisher." again.
+
+Do nothing else until the person has started again in the right folder. If this checkout has no
+`examples/intro-to-publisher/labs.md`, it is not a clone of the Publisher repository: stop and
+say the tour needs one, started with `claude` in its root.
 
 The steps are the plan, so do not enter plan mode, even where a modeling skill suggests it.
 
@@ -247,19 +258,13 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   address) and say once: "The bar along the top of Publisher says which step you're on and what
   to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
   Publisher: FeederWatch"; say to ignore it.
-- **Where the session started.** Compare the working directory your session started in with the
-  clone's root (`git rev-parse --show-toplevel`). A session finds the repository's skills and its
-  `malloy` connection only when it starts in the clone's root. If it started elsewhere, say so in
-  one line, and give the one fix that applies from the table in `AGENTS.md`, section 2 ("Connect
-  your agent"). Keep the reconnect below for a session that started in the clone.
 - **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
   Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
-  Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the
-  list, the project's MCP servers were declined or are turned off for this folder, or the session
-  started somewhere else. Give the one fix: run
+  Publisher was running. Wait until `list_packages` answers. The session started in the clone's
+  root (checked before anything else), so if they say `malloy` is not in the list, the project's
+  MCP servers were declined or are turned off for this folder. Give the one fix: run
   `claude mcp add --transport http malloy http://localhost:4040/mcp` from this folder, then
-  `/mcp` and Reconnect. If the session started in another folder, say to start `claude` again
-  here.
+  `/mcp` and Reconnect.
 
 ## Steps 2 to 6
 
