@@ -99,6 +99,7 @@ function filterMenu(menu, s) {
   const fields = S.config.filters.filter((f) => !f.hidden)
   const q = h('input', { class: 'menu__search', type: 'search', placeholder: 'Filter by…', 'aria-label': 'Find a field' })
   const list = h('div', { class: 'menu__list' })
+  delete menu.dataset.keep
   menu.replaceChildren(q, list)
   const paint = () => list.replaceChildren(...fields.filter((f) => f.label.toLowerCase().includes(q.value.toLowerCase())).map((f) => {
     const n = (S.known[f.key] || []).length
@@ -126,6 +127,9 @@ function valuesMenu(menu, s, f) {
       b.setAttribute('aria-checked', String(picked.has(String(v))))
       store.setFilter(f.key, values.filter((x) => picked.has(String(x))))
     }, { box: true })))
+  // Each tick applies at once and draws the page again: the menu stays open through that (renderControls), so a
+  // reader can tick several values, and the keyboard keeps its place.
+  menu.dataset.keep = '1'
   menu.replaceChildren(back, q, list, h('div', { class: 'menu__actions' }, h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear', onclick: () => (close(true), store.setFilter(f.key, [])) }), h('button', { type: 'button', class: 'ghost ghost--small ghost--accent', text: 'Done', onclick: () => close(true) })))
   q.oninput = paint
   paint()
@@ -136,7 +140,9 @@ const chev = () => h('span', { class: 'pick__chev', 'aria-hidden': 'true' })
 
 /** Draw the controls for the state. */
 export function renderControls(el, s) {
-  close()
+  // A values menu stays open while its ticks redraw the page; it moves to the new Filter button below.
+  const keep = open?.menu.dataset.keep ? open : null
+  if (!keep) close()
   const page = S.pageOf(s)
   const out = []
   if (S.dated() && page.period !== false) {
@@ -159,6 +165,11 @@ export function renderControls(el, s) {
     h('button', { type: 'button', class: 'tok__x', 'aria-label': `Remove ${f.label} ${v}`, text: '×', onclick: () => store.setFilter(f.key, s.filters[f.key].filter((x) => String(x) !== String(v))) })))))
   const filterBtn = h('button', { type: 'button', class: 'ghost', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('filter'), 'Filter')
   filterBtn.onclick = () => menuAt(filterBtn, (m) => filterMenu(m, store.state))
+  const showFilter = page.filters !== false && S.config.filters.some((f) => !f.hidden)
+  if (keep && showFilter) {
+    keep.btn = filterBtn
+    filterBtn.setAttribute('aria-expanded', 'true')
+  } else if (keep) close()
   const copy = h('button', { type: 'button', class: 'ghost' }, icon('link'), h('span', { text: 'Copy link' }))
   // The clipboard exists only on a secure page (https or localhost): without it, say so rather than "Copied".
   copy.onclick = () => (navigator.clipboard?.writeText ? navigator.clipboard.writeText(location.href) : Promise.reject(new Error('no clipboard'))).then(() => flash('Copied'), () => flash('Copy the address bar'))
@@ -166,7 +177,7 @@ export function renderControls(el, s) {
     copy.lastChild.textContent = t
     setTimeout(() => (copy.lastChild.textContent = 'Copy link'), 1800)
   }
-  out.push(h('div', { class: 'ctl__end' }, ...tokens, tokens.length > 1 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear all', onclick: store.clearFilters }), page.filters !== false && S.config.filters.some((f) => !f.hidden) && filterBtn, copy))
+  out.push(h('div', { class: 'ctl__end' }, ...tokens, tokens.length > 1 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear all', onclick: store.clearFilters }), showFilter && filterBtn, copy))
   el.replaceChildren(...out)
 }
 

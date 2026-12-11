@@ -288,8 +288,9 @@ what it is compared with) and `period: false` when its queries ignore the period
 `store.toggleFilter(key, value)` and `store.setPeriod(...)`.
 
 **Every card that shows data is a block**, so its info mark shows each query's Malloy and, a click away, the SQL
-Publisher ran for it: with the givens and the source's access filter, read from the query's own full result, never
-compiled again. Never draw a card from `query()` yourself: it would have no info mark, and no Malloy or SQL behind it.
+Publisher ran for it: with the givens and the source's access filter, read from the full result of the same query,
+run again when a reader first asks for it, never compiled on its own. If a stored table was built or dropped between
+the two runs, so the second was answered from somewhere else, the back says this SQL is not what produced the rows. Never draw a card from `query()` yourself: it would have no info mark, and no Malloy or SQL behind it.
 A block that runs more than one query names each on its back: return `{ label, q }` in place of the query text
 (`queries: (s) => [{ label: 'This period', q: … }, { label: 'The comparison period', q: … }]`). Without labels they
 read "Query 1 of 2" and so on. The entity page's head (`entityHead`) shows its own queries the same way, under it.
