@@ -118,10 +118,10 @@ checkpoint and the choice of the next step come in a message of their own after 
 - **Show it first, explain after.** Step 2's build does not stop to ask: take the skills'
   recommended default for each business choice and record each as a choice in the field's
   description. The one question in step 2 comes after the build, when the person defines one
-  term of their own (`reference/part1-steps.md`, 2e). Of
-  malloy-modeling's workflow, step 2 needs only discover, build base sources, build joined
-  sources (malloy-model, malloy-document, malloy-gotchas-modeling) and a published
-  `index.malloy`; curating comes in step 6, and review at the wrap-up. Read
+  term of their own (`reference/part1-steps.md`, 2e). Of malloy-modeling's workflow, step 2 needs
+  only discover, build base sources, build joined sources (malloy-model, malloy-document,
+  malloy-gotchas-modeling) and a published `index.malloy`. Hiding the raw columns is part of the
+  build; who sees which rows comes in step 6, and review at the wrap-up. Read
   malloy-gotchas-modeling and malloy-queries before your first query of the data: its columns
   include reserved words such as `Year`, `Month` and `Day`.
 - **Save in an order where every save compiles.** The server recompiles on each save, and a save
@@ -327,25 +327,34 @@ naming a report. And run one tile of each report with the givens set, as the app
 whose `reason` is `INHERITED_FILTER_UNVERIFIED` means a base source is still missing from the
 import.
 
+For the exact location, make the fields `private` on the published source: the raw `LATITUDE`
+and `LONGITUDE`, every dimension built on them, and any reached through a join, such as the
+sites table's. `private` rather than `internal`, because a source that extends this one, such as
+one a report declares, can still read an `internal` field.
+
 When the rules are written, keep the message short, in this shape (intent, not wording):
 
 1. One sentence on what changed, such as "analysts now see only their own state's rows".
-2. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
+2. The exact location, refused, in front of them. Query one site's latitude and longitude
+   yourself, with givens that pass the source's rules, and quote what comes back: a 400 whose
+   problem reads `'latitude' is private`. Say in one sentence why: the field is not published,
+   so no query, report or agent can reach it. A search does not list it either.
+3. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
    change. No test table and no list of addresses; offer more only if the person asks.
    Say, before they find it, that the step-3 report now reads "Access denied" in Publisher's own
    page, and that this is the rule working: a secure given is set by the login system in front
    of Publisher, there is none on a laptop, and the report page has no control for one. The
    app's menu stands in for that login system. Never send the person to the report in this
    step.
-3. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
+4. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
    source), quoted in the chat, with a phrase saying what `#(secure)` marks, and one line saying
    the menu is testing this rule, and the rule lives in the model, so every app, report and agent
    gets it.
-4. Two short lines of caveat, in your own words: on a laptop anyone can pick any role. Served for
+5. Two short lines of caveat, in your own words: on a laptop anyone can pick any role. Served for
    real, the caller never sets these values: the login system in front of Publisher sets the
    givens from the person's verified account, replacing anything the app or agent sent, and it
    must be the only way to reach Publisher.
-5. Stop: "In Claude Code, type *done* when you've looked." The break comes in a separate
+6. Stop: "In Claude Code, type *done* when you've looked." The break comes in a separate
    message after that.
 
 ## The break between the labs

@@ -206,6 +206,9 @@ builds it in several minutes, and tells you when it is done.
    - **Views** are saved queries. A nested one puts a small table or chart inside each row, such
      as the top species inside each state.
 
+   The model publishes only these named, described fields. The raw columns under them stay out
+   of sight, so nobody, person or agent, picks `HOW_MANY` in place of birds counted.
+
    Every field has a description. Publisher shows it on the model page, and it is what an
    agent's search reads to find the right field when you ask a question in plain words (step 4).
 4. **Look at it.** On the model page, you run the nested view and see its few lines of Malloy
@@ -295,6 +298,8 @@ The steps:
   participant's exact home location. **You decide** with one question. Choose "Let me choose" to
   set each part yourself.
 - The agent writes the rules and says in one sentence what changed.
+- The agent asks Publisher for one site's exact location in front of you, and you see it
+  refused. The field is not published, so no query, report or agent can reach it.
 - You see it in your app: its **Viewing as** menu picks who you are. Pick an analyst role, and
   the rows change to that state's. The app is the same for everyone; the rows differ because the
   rule is in the model.

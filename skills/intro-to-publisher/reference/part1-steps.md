@@ -70,6 +70,14 @@ these kinds of things:
   impossible counts, such as 266,666,666 House Finches. Put `where: VALID = 1` on the base
   source, as `examples/feederwatch/observations_base.malloy` does, never in each measure or view,
   and say it in the source's `#(doc)`. 2d shows it in the SQL.
+- **Only the named fields are published.** Each modeled field sits beside the raw column it
+  reads, and a person or an agent could pick the raw one by mistake: `HOW_MANY` beside
+  `birds_counted`, `PROJ_PERIOD_ID` (which names a season by the year it ends) beside `season`,
+  `SUBNATIONAL1_CODE` beside `state_province`. Hide every raw column and publish the named,
+  described fields, as `examples/feederwatch/` does: `##! experimental.access_modifiers`, then
+  `include { internal: * }` before the `extend` (`observations_base.malloy`), with a `public:`
+  list for a raw column worth publishing as it is (`sites.malloy`). An internal column still
+  works inside the model, so the fields built on it keep working. 2d shows the result.
 - **A count of species counts full species only.** The species table holds more than species:
   "this or that" pairs (a slash in the name), "sp." entries, hybrids, and subspecies groups
   that belong to a parent species. Counting every code gives 472 where 394 are full species.
@@ -142,11 +150,14 @@ The names below are the ones you wrote in `modeling-notes.md`.
 - `show.summary`, for example: "Dimensions slice, measures total, joins connect tables, views
   are saved queries." and "Each field's description is what a search reads to find it."
 - The list:
-  1. Under **Views**, click `<the nested view>` to run it.
-  2. On the open view, click the **<>** (Malloy) button, then **SQL**.
+  1. Read down **Dimensions**: only the named fields, none of the raw codes from the file.
+  2. Under **Views**, click `<the nested view>`, then on the open view **<>** (Malloy) and **SQL**.
   3. In the SQL, find the `WHERE` line on `VALID`. Then, in Claude Code, type *done*.
 - If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
   in the chat instead, with the SQL's line that keeps valid rows.
+- **What the model leaves out.** Say in a sentence which raw columns are hidden, such as
+  `HOW_MANY` and `PROJ_PERIOD_ID`, and why: nobody, person or agent, can pick the raw count in
+  place of the measure, or a season named the other way.
 - **The rule the model remembers.** Make this a moment of its own: the view's Malloy never
   mentions valid rows, yet its SQL keeps only them. The point, in your own words: a rule written
   once in the model is applied to every query, by people and agents alike, so nobody has to
@@ -300,7 +311,8 @@ As in SKILL.md, "Step 6: who sees what", and `labs.md`. Curate first: `index.mal
 only the sources people should use. Then the access rules (`#(authorize)`, `#(access_filter)`,
 with givens). Then fix every report's import and check each report, as SKILL.md says
 under "Step 6: who sees what": a report that imports only the source is denied on every query
-once the source has an access rule. Then show the app, with this list:
+once the source has an access rule. Then show the exact location refused (SKILL.md, item 2 of
+the message), and show the app, with this list:
 
 1. In the app's **Viewing as** menu, pick an analyst role.
 2. Watch the rows change: only that state's.
