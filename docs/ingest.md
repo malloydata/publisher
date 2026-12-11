@@ -585,7 +585,7 @@ account check can't fire for it.
 
 | Edge | Failure | Handling |
 |---|---|---|
-| Package load | a declaration finding, a sync the environment lacks, or a landing that is not a managed connection with a destination | the load fails (Appendix C) |
+| Package load | a declaration finding, a sync the environment lacks, or a landing that is not a managed connection with a destination and a valid `destinationSchema` | the load fails (Appendix C) |
 | Package load, a check | the bound generation fails the type | `load-type-field-*`; the handle is refused (Appendix C) |
 | Run start | the sync was deleted after the package loaded | `ingest-sync-unknown`; the run fails for that ingest |
 | Host, before a build | its origin fails the contract: the chain's copy, or a type without the stream's key or cursor | the build fails before it reads; the serving generation keeps serving ([inputs §4](inputs.md#4-the-binding-check)) |
