@@ -129,6 +129,10 @@ export type ErrorReason =
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
+   // 503 (no Retry-After): the package's #(extract) declarations could not be
+   // read, so a managed connection's routes are refused; a retry fails the
+   // same way until the package reloads.
+   | "EXTRACT_DECLARATIONS_UNREADABLE"
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
@@ -2852,6 +2856,23 @@ export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
    }
 }
 
+/**
+ * A route on a managed connection was refused because the package's
+ * `#(extract)` declarations could not be read: unread is never "none", so
+ * nothing is admitted. A 503 with no Retry-After: a retry fails the same
+ * way until the package reloads.
+ */
+export class ExtractDeclarationsUnreadableError extends ServiceUnavailableError {
+   override get kind(): "extract_declarations_unreadable" {
+      return "extract_declarations_unreadable";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ExtractDeclarationsUnreadableError";
+   }
+}
+
 /** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 export function isRaisedRefusal(
    error: unknown,
@@ -3309,6 +3330,7 @@ type ServiceUnavailableKind =
    | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
+   | "extract_declarations_unreadable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -3400,6 +3422,7 @@ interface ErrorByKind {
    duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
+   extract_declarations_unreadable: ExtractDeclarationsUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -3523,6 +3546,7 @@ const ERROR_CLASSES: {
    duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
+   extract_declarations_unreadable: ExtractDeclarationsUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -4362,6 +4386,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   extract_declarations_unreadable: {
+      status: 503,
+      reason: "EXTRACT_DECLARATIONS_UNREADABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package.",
          ],
       },
       mcpSetup: "resource",

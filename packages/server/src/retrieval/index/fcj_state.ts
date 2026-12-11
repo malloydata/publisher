@@ -24,6 +24,12 @@ export type FcjState =
         progress?: VectorProgress;
         /** When a vector this build keeps was last written. */
         lastSyncedAt?: number;
+        /**
+         * A bind served new data an `#(index)` dimension reads while this
+         * build ran, so the values it read may be the older ones: build again
+         * behind it once it lands (engine_state.ts refreshValuesAfterBind).
+         */
+        rebound?: boolean;
      }
    | {
         status: "ready";
@@ -47,6 +53,8 @@ export type FcjState =
         rebuildFailures?: number;
         /** A rebuild for failed value reads is queued; this index serves until it lands. */
         rebuilding?: boolean;
+        /** See the building state's `rebound`: set on a rebuild that is running. */
+        rebound?: boolean;
         /**
          * Set while a rebuild for a key that arrived embeds: how far it has
          * got. This index, with no vectors, serves lexically meanwhile.

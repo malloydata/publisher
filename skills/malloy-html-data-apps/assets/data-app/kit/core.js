@@ -35,6 +35,16 @@ export const prose = (parts) =>
   !parts ? [] : typeof parts === 'string' ? [parts] : parts.map((p) => (p && typeof p === 'object' ? h('strong', { text: String(p.b ?? '') }) : String(p ?? '')))
 export const asText = (parts) => (Array.isArray(parts) ? parts.map((p) => (p && typeof p === 'object' ? p.b : p)).join('') : String(parts ?? ''))
 
+/** The control in `root` that stands where `was` stood before a redraw replaced it: the same data-focus key, else the
+ *  same tag and label. Null when there is none or it is disabled. A redraw that removes the focused button calls this
+ *  to give the focus back, so a keyboard user is not sent to the top of the page. */
+export function sameControl(root, was) {
+  const label = (n) => n.dataset?.focus ?? n.getAttribute('aria-label') ?? n.textContent.trim()
+  const want = label(was)
+  const hit = [...root.querySelectorAll(was.tagName)].find((n) => label(n) === want)
+  return hit && !hit.disabled ? hit : null
+}
+
 /** What a failed query says: the server's reason when it gave one. */
 export const reason = (err) => err?.response?.message ?? err?.message ?? String(err)
 
@@ -55,8 +65,9 @@ export function modelDocs() {
         if (!m) return null
         const docs = new Map()
         const infos = (m?.sourceInfos || []).map((raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw))
-        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #".
-        const DOC = /^#\|?(?:[([{<]doc[)\]}>]|")(?:\s+|$)/
+        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #". Also the legacy
+        // #(doc)Orders and #"Orders, glued to their text, which Publisher's doc readers have always read.
+        const DOC = /^#(?:\|?[([{<]doc[)\]}>](?:\s+|$)|\(doc\)(?=\S)|"(?:\s+|$|(?=[^\s"])))/
         const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => DOC.test(v)).map((v) => v.replace(DOC, ''))
         // A doc can run over several #(doc) lines. A source that extends another lists the parent's lines first, and
         // nothing marks them: drop a leading run equal to another source's whole doc (or the same field's in another
@@ -159,8 +170,10 @@ export function query(q) {
   if (!cache.has(key)) {
     const p = new Promise((resolve, reject) => {
       const meta = {}
+      // Called inside then(), so a call that throws (no Publisher runtime on the page) rejects this query and frees
+      // its slot, rather than holding the slot and leaving every later query waiting.
       queue.push(() =>
-        Publisher.query(config.model, q, givens ? { meta, givens } : { meta }).then((rows) => {
+        Promise.resolve().then(() => Publisher.query(config.model, q, givens ? { meta, givens } : { meta })).then((rows) => {
           // A runtime older than `meta` leaves it empty: then nothing is known about where the answer came from.
           if (Object.keys(meta).length) answered.set(key, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
           resolve(rows)

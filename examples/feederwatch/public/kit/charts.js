@@ -344,7 +344,10 @@ function pickable(node, id, onPick, name, pressed = false, keyboard = true, focu
 function restoreFocus(root) {
   if (!refocus) return
   const now = document.activeElement
-  if (Date.now() - refocus.at > 4000 || (now && now !== document.body && !root.contains(now))) { refocus = null; return }
+  if (Date.now() - refocus.at > 4000) { refocus = null; return }
+  // Focus held elsewhere is left alone, but the pick is kept: another chart drawn first, while the picked mark still
+  // has the focus, must not cancel giving it back to the chart that holds the mark.
+  if (now && now !== document.body && !root.contains(now)) return
   if (root.__fx !== refocus.form) return
   const back = [...root.querySelectorAll('[data-key][tabindex]')].find((n) => n.dataset.key === refocus.key)
   if (back) { back.focus({ preventScroll: true }); refocus = null }
@@ -508,7 +511,13 @@ function refLine(svg, { x, y, x0, x1, y0, y1, label, color = '--text-muted', top
   // A vertical line's label goes on whichever side has room for it, the right first.
   const room = (x1 ?? right) - x - 10
   const left = room < textW(label, 11.5) && x - (x0 ?? 0) - 10 > room
-  put(boxes, g, left ? x - 4 : x + 4, top ? y0 - 6 : y1 - 6, fit(label, (left ? x - (x0 ?? 0) : (x1 ?? right) - x) - 10, 11.5), { cls: 'fx-note', anchor: left ? 'end' : undefined })
+  // A label that would overlap one already placed moves up a row at a time (down, for a label at the top), so two
+  // lines close together both keep their words.
+  const text = fit(label, (left ? x - (x0 ?? 0) : (x1 ?? right) - x) - 10, 11.5)
+  for (let k = 0; k < 8; k++) {
+    const yy = top ? y0 - 6 + k * 14 : y1 - 6 - k * 14
+    if ((top ? yy > y1 : yy < y0 + 10) || put(boxes, g, left ? x - 4 : x + 4, yy, text, { cls: 'fx-note', anchor: left ? 'end' : undefined })) break
+  }
 }
 
 /** The shaded selected period on a category axis, labelled at its foot. */
@@ -565,10 +574,14 @@ function dateTicks(labels, max, tickFormat) {
  * opts: format, endLabels (default: on when there are two or more series), band ({ from, to, label }: x labels),
  * refs ([{ y, label } | { x, label }]), beginAtZero (default true), points ([{ series, index, text }]: notes beside
  * points), corners ({ tl, tr, bl, br }), onPick(label), onBrush(fromLabel, toLabel) (drag to choose a period),
- * markers ([{ series, indexes, label, color }]: dots on chosen points, with a key), maxTicks, height, label, tickFormat(label) (axis text; ISO date labels get calendar ticks shown as years or months).
+ * markers ([{ series, indexes, label, color }]: dots on chosen points, with a key), maxTicks, height, label, tickFormat(label) (axis text; ISO date labels get calendar ticks shown as years or months),
+ * A series may set join (one line across its missing points), line: false (dots only), gaps: false (its missing
+ * points are not counted in the "not drawn" note), hollow, r, dashed, width.
+ * tip(index) -> the tooltip's lines under the point's label (default: each series' value), pickHint (the tooltip's
+ * last line with onPick). An x ref may carry onPick() and tip (lines): it is then clickable on its own.
  */
 export function lines(el, labels, series, opts = {}) {
-  const { format = fmt, onPick, onBrush, maxTicks = 8, band, refs = [], beginAtZero = true, points = [], corners = {}, height = 280, label = 'Line chart', tickFormat, markers = [] } = opts
+  const { format = fmt, onPick, onBrush, maxTicks = 8, band, refs = [], beginAtZero = true, points = [], corners = {}, height = 280, label = 'Line chart', tickFormat, markers = [], tip, pickHint = 'Click to choose this period.' } = opts
   const all = series.flatMap((s) => s.values.filter(num))
   if (!labels.length || !all.length) return nothing(el)
   const endLabels = opts.endLabels ?? series.length > 1
@@ -596,8 +609,10 @@ export function lines(el, labels, series, opts = {}) {
     for (const s of series) {
       const pts = labels.map((l, i) => [l, s.values[i]])
       const g = svg.append('g').attr('class', 'fx-series')
-      g.append('path').attr('d', line(pts)).style('fill', 'none').style('stroke', paint(s.color)).style('stroke-width', s.width || 2).style('stroke-dasharray', s.dashed ? '5 4' : null)
-      if (few && s.dots !== false) g.selectAll('circle').data(pts.filter((p) => num(p[1]))).join('circle').attr('cx', (p) => x(p[0])).attr('cy', (p) => y(p[1])).attr('r', s.hollow ? 3 : 2.5).style('fill', s.hollow ? paint('--surface') : paint(s.color)).style('stroke', s.hollow ? paint(s.color) : null).style('stroke-width', s.hollow ? 1.5 : null)
+      // `join`: one line across a series' missing points, for a series measured at only some of the labels;
+      // `line: false`: dots only, for points that are not a sequence.
+      if (s.line !== false) g.append('path').attr('d', line(s.join ? pts.filter((p) => num(p[1])) : pts)).style('fill', 'none').style('stroke', paint(s.color)).style('stroke-width', s.width || 2).style('stroke-dasharray', s.dashed ? '5 4' : null)
+      if ((few || s.line === false) && s.dots !== false) g.selectAll('circle').data(pts.filter((p) => num(p[1]))).join('circle').attr('cx', (p) => x(p[0])).attr('cy', (p) => y(p[1])).attr('r', s.r || (s.hollow ? 3 : 2.5)).style('fill', s.hollow ? paint('--surface') : paint(s.color)).style('stroke', s.hollow ? paint(s.color) : null).style('stroke-width', s.hollow ? 1.5 : null)
     }
     if (endLabels) {
       const ends = series.map((s) => { let k = s.values.length - 1; while (k >= 0 && !num(s.values[k])) k--; return k < 0 ? null : { s, y: y(s.values[k]) } }).filter(Boolean)
@@ -631,14 +646,46 @@ export function lines(el, labels, series, opts = {}) {
     const dots = svg.append('g').style('pointer-events', 'none')
     const nearest = (px) => labels[Math.max(0, Math.min(labels.length - 1, Math.round((px - x.range()[0]) / x.step())))]
     const surface = onBrush ? brushAcross(svg, x, m.t, height - m.b, labels, band, onBrush).select('.overlay') : svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', w - m.l - m.r).attr('height', height - m.t - m.b).style('fill', 'transparent')
-    surface.on('mousemove.tip', (ev) => {
-      const l = nearest(d3.pointer(ev, svg.node())[0])
+    // The rule, the dots and the tooltip at one label: from the pointer, or from the keyboard on that label's button.
+    const showAt = (ev, l) => {
       const i = labels.indexOf(l)
       rule.attr('x1', x(l)).attr('x2', x(l)).style('opacity', 1)
       dots.selectAll('circle').data(series.filter((s) => num(s.values[i]))).join('circle').attr('cx', x(l)).attr('cy', (s) => y(s.values[i])).attr('r', 4).style('fill', (s) => paint(s.color))
-      tipShow(ev, [l, ...series.filter((s) => s.tip !== false).map((s) => `${s.name}: ${num(s.values[i]) ? format(s.values[i]) : num(series.find((t) => t.tip === false && t.color === s.color)?.values[i]) ? `${format(series.find((t) => t.tip === false && t.color === s.color).values[i])} (partial)` : 'no value'}`), onPick ? 'Click to choose this period.' : onBrush ? 'Drag to zoom to a period.' : ''])
-    }).on('mouseleave.tip', () => { rule.style('opacity', 0); dots.selectAll('*').remove(); tipHide() })
-    if (onPick && !onBrush) surface.style('cursor', 'pointer').on('click', (ev) => onPick(nearest(d3.pointer(ev, svg.node())[0])))
+      tipShow(ev, [l, ...(tip ? tip(i) : series.filter((s) => s.tip !== false).map((s) => `${s.name}: ${num(s.values[i]) ? format(s.values[i]) : num(series.find((t) => t.tip === false && t.color === s.color)?.values[i]) ? `${format(series.find((t) => t.tip === false && t.color === s.color).values[i])} (partial)` : 'no value'}`)), onPick ? pickHint : onBrush ? 'Drag to zoom to a period.' : ''])
+    }
+    const hideAt = () => { rule.style('opacity', 0); dots.selectAll('*').remove(); tipHide() }
+    surface.on('mousemove.tip', (ev) => showAt(ev, nearest(d3.pointer(ev, svg.node())[0]))).on('mouseleave.tip', hideAt)
+    if (onPick && !onBrush) {
+      surface.style('cursor', 'pointer').on('click', (ev) => onPick(nearest(d3.pointer(ev, svg.node())[0])))
+      // The same picks for a keyboard: a named button per label, a column the pointer passes through to the surface.
+      if (labels.length <= 60) {
+        const keys = svg.append('g').attr('class', 'fx-keys').style('pointer-events', 'none')
+        labels.forEach((l, i) => {
+          const r = keys.append('rect').attr('x', x(l) - 6).attr('y', m.t).attr('width', 12).attr('height', height - m.t - m.b).style('fill', 'transparent')
+          const said = series.filter((s) => s.tip !== false && num(s.values[i])).map((s) => `${s.name}: ${format(s.values[i])}`)
+          pickable(r.node(), l, onPick, [l, ...said].join(', ')).removeAttribute('data-link') // never lit by linked hover
+          r.on('focus.tip', (ev) => showAt(ev, l)).on('blur.tip', hideAt)
+        })
+      }
+    }
+    // A reference line with its own onPick ({ x, label, tip, onPick }) is a link of its own: a wide strip over the
+    // surface, darker on hover, with its label and tip lines in the tooltip.
+    // A point of the chart's own under the strip still picks that point: within 8px of it the strip hands the
+    // pointer to the surface.
+    const surfaceTip = surface.on('mousemove.tip')
+    for (const ref of xr.filter((r) => r.onPick && x(r.x) !== undefined)) {
+      const lineEl = svg.selectAll('.fx-ref line').filter(function () { return Number(this.getAttribute('x1')) === x(ref.x) })
+      const at = labels.indexOf(ref.x)
+      const onDot = (ev) => onPick && !onBrush && at >= 0 && series.some((s) => num(s.values[at]) && Math.abs(y(s.values[at]) - d3.pointer(ev, svg.node())[1]) <= 8)
+      const dark = (on) => lineEl.style('stroke', paint(on ? '--text-strong' : '--text-muted')).style('stroke-width', on ? 2 : null)
+      svg.append('rect').attr('class', 'fx-ref-hit').attr('x', x(ref.x) - 5).attr('y', m.t).attr('width', 10).attr('height', height - m.t - m.b)
+        .style('fill', 'transparent').style('cursor', 'pointer').attr('role', 'link').attr('tabindex', 0).attr('aria-label', ref.label)
+        .on('mousemove', (ev) => {
+          if (onDot(ev)) { dark(false); surfaceTip.call(surface.node(), ev) } else { dark(true); tipShow(ev, [ref.label, ...(ref.tip || []), 'Click to open it.']) }
+        })
+        .on('mouseleave', () => { dark(false); rule.style('opacity', 0); dots.selectAll('*').remove(); tipHide() })
+        .on('click', (ev) => (onDot(ev) ? onPick(ref.x) : ref.onPick())).on('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ref.onPick() } })
+    }
     const off = xr.filter((r) => x(r.x) === undefined).map((r) => r.label || r.x)
     return [svg.node(), notes(gaps(labels, series), unsaid(refs.filter((r) => !yr.includes(r) && !xr.includes(r))), off.length ? `Not on this axis, so not drawn: ${off.join(', ')}.` : '', offBand(x, band), repeats(labels))]
   })
@@ -787,11 +834,12 @@ export function dumbbell(el, rows, opts = {}) {
     g.append('rect').attr('class', 'fx-row').attr('x', 0).attr('y', -step / 2).attr('width', w).attr('height', step).classed('is-on', (r) => id(r) === selected)
       .each(function (r) { pickable(this, id(r), onPick, `${r.label}: ${aName} ${format(r.a)}, ${bName} ${format(r.b)}`, id(r) === selected) })
     hover(g.select('rect'), (r) => [r.label, `${aName}: ${format(r.a)}`, `${bName}: ${format(r.b)}`, say(r)])
-    g.append('text').attr('class', 'fx-lab').attr('x', m.l - 10).attr('dy', '0.35em').attr('text-anchor', 'end').text((r) => fit(r.label, m.l - 12, 12))
+    g.append('text').attr('class', 'fx-lab').style('pointer-events', 'none').attr('x', m.l - 10).attr('dy', '0.35em').attr('text-anchor', 'end').text((r) => fit(r.label, m.l - 12, 12))
     g.filter(both).append('line').attr('class', 'fx-join').style('pointer-events', 'none').attr('x1', (r) => x(r.a)).attr('x2', (r) => x(r.b))
-    g.filter((r) => num(r.a)).append('circle').attr('cx', (r) => x(r.a)).attr('r', 5).style('fill', paint(aColor))
-    g.filter((r) => num(r.b)).append('circle').attr('cx', (r) => x(r.b)).attr('r', 5.5).style('fill', paint(bColor))
-    g.append('text').attr('class', 'fx-num').attr('x', w - m.r + 8).attr('dy', '0.35em').text(say)
+    // The dots and words sit over the row: they let the pointer through, so a click on a dot picks its row.
+    g.filter((r) => num(r.a)).append('circle').style('pointer-events', 'none').attr('cx', (r) => x(r.a)).attr('r', 5).style('fill', paint(aColor))
+    g.filter((r) => num(r.b)).append('circle').style('pointer-events', 'none').attr('cx', (r) => x(r.b)).attr('r', 5.5).style('fill', paint(bColor))
+    g.append('text').attr('class', 'fx-num').style('pointer-events', 'none').attr('x', w - m.r + 8).attr('dy', '0.35em').text(say)
     let lx = m.l
     for (const [c, t] of [[aColor, aName], [bColor, bName]]) {
       svg.append('circle').attr('cx', lx + 5).attr('cy', 12).attr('r', 5).style('fill', paint(c))

@@ -61,6 +61,11 @@ class Warehouses(unittest.TestCase):
         self.assertEqual(usd, 0.0)
         self.assertIn("fixed-cost", how)
 
+    def test_billing_by_bytes_with_no_byte_price_is_not_priced(self):
+        usd, how = cm.warehouse_usd({"warehouse_billing": "bytes"}, [q(10, 500, gb=1.0)], [], 1)
+        self.assertIsNone(usd)
+        self.assertIn("no per-byte price", how)
+
     def test_an_unknown_billing_says_what_is_allowed(self):
         with self.assertRaises(SystemExit) as e:
             cm.billing({"warehouse_billing": "credits"})
