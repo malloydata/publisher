@@ -453,6 +453,28 @@ describe("SessionBroker", () => {
       m.close();
    });
 
+   it("closes no idle session for a reservation that could not fit anyway", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 10, total: 6, waitMs: 50 }),
+      );
+      const m = member(broker, f.driver);
+      const held = await Promise.all(
+         Array.from({ length: 6 }, () => m.acquire("query", "q")),
+      );
+      held.pop()!.release();
+      await tick();
+      // Two more than the total's room, even with the idle one closed.
+      const refused = await m.reserve("query", 2, "attach").catch((e) => e);
+      expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // The idle session is still there for a statement to reuse.
+      const reused = await m.acquire("query", "q");
+      expect(f.opened).toHaveLength(6);
+      reused.release();
+      for (const l of held) l.release();
+      await m.close();
+   });
+
    it("counts a reservation against the cap until it is released", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(limits({ perDatabase: 10, waitMs: 30 }));

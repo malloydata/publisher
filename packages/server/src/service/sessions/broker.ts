@@ -899,6 +899,17 @@ export class SessionBroker {
       const limits = this.limits();
       if (waiter.reservation) {
          // Sessions the attach opens itself: room for k under the caps.
+         // Checked before any idle session is closed, so one that cannot
+         // make room closes nothing a statement could have reused.
+         const idleHere = this.idleCount(db);
+         const idleAll = [...this.databases.values()].reduce(
+            (sum, d) => sum + this.idleCount(d as Database<unknown>),
+            0,
+         );
+         if (db.open + db.opening + k - idleHere > cap) return "cap";
+         if (this.totalOpen + this.totalOpening + k - idleAll > limits.total) {
+            return "total";
+         }
          while (db.open + db.opening + k > cap) {
             if (!this.evictIdle(db)) return "cap";
          }
@@ -1427,6 +1438,12 @@ export class SessionBroker {
    }
 
    /** Whether `db` holds an idle session that could be closed to make room. */
+   private idleCount<S>(db: Database<S>): number {
+      let n = 0;
+      for (const group of db.groups.values()) n += group.idle.length;
+      return n;
+   }
+
    private idleIn<S>(db: Database<S>): boolean {
       for (const group of db.groups.values()) {
          if (group.idle.length > 0) return true;
