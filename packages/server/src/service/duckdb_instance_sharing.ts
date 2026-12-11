@@ -84,7 +84,18 @@ import {
    removeInstanceSecretDirectory,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import { refuseSetupLeftTransactionOpen } from "./duckdb_open_transaction";
 import { sqlString } from "./quoting";
+
+/** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
+async function refuseOpenSetupTransaction(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if ((connection.normalized.setupSQL ?? "").trim() === "") return;
+   await refuseSetupLeftTransactionOpen(connection.name, (sql) =>
+      connection.runDuckDBQuery(sql),
+   );
+}
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
 interface NormalizedDuckDBConfig {
@@ -580,13 +591,17 @@ export function installDuckDBInstanceSharing(): void {
                .filter((part) => part !== "")) {
                await this.runDuckDBQuery(statement);
             }
+            await refuseOpenSetupTransaction(this);
          });
          this.connectionSetupRan = true;
          return;
       }
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
-      await runAsOperatorSetup(() => setupOnce.call(this));
+      await runAsOperatorSetup(async () => {
+         await setupOnce.call(this);
+         await refuseOpenSetupTransaction(this);
+      });
       if (this.normalized.lockConfiguration === true) markInstanceLocked(this);
    };
 

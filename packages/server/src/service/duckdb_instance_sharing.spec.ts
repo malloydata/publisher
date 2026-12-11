@@ -34,6 +34,7 @@ import {
 } from "./duckdb_instance_sharing";
 import { attachmentDigest } from "./connection";
 import {
+   ConnectionError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    ServiceUnavailableError,
@@ -725,6 +726,54 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
       } finally {
          await env.closeAllConnections();
       }
+   });
+
+   // A transaction setupSQL leaves open would be closed open (duckdb_open_transaction.ts).
+   it("refuses a setupSQL that leaves a transaction open, and keeps one that ends it", async () => {
+      const env = await Environment.create("testEnv", envPath, [
+         duck("BEGIN TRANSACTION;\nCREATE TABLE t AS SELECT 1 AS v;\nCOMMIT"),
+      ]);
+      try {
+         const ended = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         expect((await ended.runSQL("SELECT v FROM t")).rows).toEqual([
+            { v: 1 },
+         ]);
+
+         // On the same locked instance, the path a joining connection takes.
+         await env.update({
+            name: "testEnv",
+            connections: [duck("BEGIN TRANSACTION;\nSELECT 1")],
+         } as never);
+         const refused = (async () =>
+            (
+               (await env.getMalloyConnection(
+                  "duck",
+               )) as unknown as DuckDBConnection
+            ).runSQL("SELECT v FROM t"))();
+         const error = await refused.then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBeInstanceOf(ConnectionError);
+         expect((error as ConnectionError).callerSafe).toBe(true);
+         expect((error as Error).message).toBe(
+            'The setupSQL of DuckDB connection "duck" leaves a transaction open. End every transaction it begins with COMMIT or ROLLBACK.',
+         );
+      } finally {
+         await env.closeAllConnections();
+      }
+   });
+
+   it("refuses a setupSQL that leaves a transaction open on a connection's own instance", async () => {
+      const connection = open({
+         databasePath: path.join(dir, "open-txn.duckdb"),
+         setupSQL: "BEGIN TRANSACTION",
+      });
+      await expect(connection.runSQL("SELECT 1")).rejects.toThrow(
+         /leaves a transaction open/,
+      );
    });
 
    /** A connection whose attached bucket is keyed `key`: an edit changes its setup. */
