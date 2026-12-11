@@ -1,0 +1,32 @@
+{
+ "qid": "feederwatch-woodpecker-share-2023",
+ "truthQuery": "run: t_observations extend { join_one: sp is t_species on SPECIES_CODE = sp.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is HOW_MANY.sum() { where: sp.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes) ' or sp.scientific_name = 'Picidae sp.' } / HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: woodpecker_birds is HOW_MANY.sum() { where: s.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes)( |$)' or s.scientific_name = 'Picidae sp.' }, total_birds is HOW_MANY.sum() } -> { select: value is woodpecker_birds / total_birds }",
+ "independent": {
+  "query": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: woodpecker_birds is HOW_MANY.sum() { where: s.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes)( |$)' or s.scientific_name = 'Picidae sp.' }, total_birds is HOW_MANY.sum() } -> { select: woodpecker_birds, total_birds, share is woodpecker_birds / total_birds }",
+  "rows": [
+   {
+    "share": 0.05722610671932688,
+    "total_birds": 8739298,
+    "woodpecker_birds": 500116
+   }
+  ],
+  "saw": [
+   "question",
+   "tables"
+  ]
+ },
+ "truthRows": [
+  {
+   "share": 0.05722610671932688,
+   "total_birds": 8739298,
+   "woodpecker_birds": 500116
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on woodpecker_birds, total_birds and share"
+ },
+ "derivedAt": "2026-12-10",
+ "truthPackage": "feederwatch-truth"
+}
