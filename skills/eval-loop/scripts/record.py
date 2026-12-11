@@ -2341,10 +2341,13 @@ def resume(a) -> int:
     # folder of rows that holds the table says so.
     voided = {r["run_id"] for r in read_rows(rows_dir, "measurement_void", workflow_run_id=wf)}
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
+        if r.get("kind") == "latency":
+            # A voided replay still holds its number: counting it keeps the
+            # next replay from taking that run id again.
+            st["replay_n"] += 1
         if r["run_id"] in voided:
             continue
         if r.get("kind") == "latency":
-            st["replay_n"] += 1
             if r.get("role") == "baseline":
                 st["baseline_replay"] = r["run_id"]
             continue

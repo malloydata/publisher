@@ -2499,6 +2499,19 @@ class ResumeTest(Base):
         self.R("decide")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
 
+    def test_resume_never_reuses_a_voided_replays_number(self):
+        """Replays 1 and 2, replay 1 voided: a resume counted only replay 2,
+        so the next replay was numbered 2 again."""
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure"), self.R("measure")
+        self.assertEqual(self.R("void", "--run", f"l-{wf}-1", "--why", "wrong host")[0], 0)
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        self.R("measure")
+        runs = sorted(r["run_id"] for r in self.rows("opt_measurement__"))
+        self.assertEqual(runs, [f"l-{wf}-1", f"l-{wf}-2", f"l-{wf}-3"])
+
     def test_a_run_that_is_gone_refuses_with_fix(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
