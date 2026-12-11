@@ -157,7 +157,7 @@ describe("declaredParentID", () => {
       // Each order on its own text, so neither leans on the other's cache.
       const workingFirst = `source: w1 is base extend { }\n`;
       const unavailableFirst = `source: u1 is base extend { }\n`;
-      const parent = { name: "base", hop: "extend", arguments: false };
+      const parent = { name: "base", hop: "extend" as const, arguments: false };
       try {
          expect(parsedParentOf(workingFirst, URL_, "w1")).toEqual(parent);
          setMalloyParserModuleForTest(unavailable);
