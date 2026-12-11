@@ -865,6 +865,15 @@ names none is read once. A read is also redone when a connection is pointed at a
 account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from
 those of a package the config no longer lists.
 
+**A run's new data is read again.** A dimension that reads a stored table or an extract (the tables the
+build plan's `indexes` lists for it) keeps its read only while the same build of each is bound. When a
+run binds new data for one (a new extract generation, a rebuilt table), the index is built again in the
+background once the bind commits, with no reload, reading only the dimensions whose bound tables
+changed, while the old index keeps answering. A dimension the plan lists as `null` or does not list, or
+any dimension while the served plan cannot be read (during an extract-plan refresh), is keyed on every
+bound table: it is read again after any such bind, and once after upgrading if the package has bound
+tables.
+
 **Access.** A value is data, and a gate applies to it as it does to `execute_query`.
 
 - **A source whose only gate splits rows by a given** is indexed for the values of that given you list
@@ -1063,7 +1072,7 @@ Under the same `publisher` meter, with bounded labels.
 
 | Metric                                                                           | Type               | What it counts                                                                                                                         |
 | -------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `malloy_model_query_duration{malloy.model.query.status,…}`                       | Histogram          | Every model query. `status` is `success`, `error` (it compiled and failed), or `rejected` (malformed before anything compiled). The other labels are `malloy.model.path`, `malloy.package`, `malloy.environment`, `malloy.model.query.connection`, `malloy.model.query.served_from` and `malloy.materialization.mode`, and `malloy_model_query_scanned_bytes` carries the same set. The query or view name and the source name are on the `publisher.query` span (`malloy.model.query.name`, `malloy.model.query.source`), not on the metrics. |
+| `malloy_model_query_duration{malloy.model.query.status,…}`                       | Histogram          | Every model query. `status` is `success`, `error` (it compiled and failed), or `rejected` (malformed before anything compiled: on REST and MCP alike, a request whose shape the one ad-hoc rule refuses, counted only once the surface check and `#(authorize)` admit the request, so a path that names no served model, a file off the surface or a source whose `#(authorize)` denies the caller adds no `rejected` sample; a row-level `#(access_filter)` is decided after it). The other labels are `malloy.model.path`, `malloy.package`, `malloy.environment`, `malloy.model.query.connection`, `malloy.model.query.served_from` and `malloy.materialization.mode`, and `malloy_model_query_scanned_bytes` carries the same set. The query or view name and the source name are on the `publisher.query` span (`malloy.model.query.name`, `malloy.model.query.source`), not on the metrics. |
 | `publisher_mcp_tool_calls_total{tool,outcome}`, `publisher_mcp_tool_duration_ms` | Counter, histogram | Every MCP tool call: `ok`, `error` (`isError`), `exception` (threw), or `cancelled` (the client cancelled).                            |
 | `publisher_compiles_total{scope,outcome}`, `publisher_compile_duration_ms`       | Counter, histogram | Compile requests from REST and MCP alike: `success`, `error` (answered with error problems), or `refused` (threw).                     |
 | `publisher_packages{state}`                                                      | Gauge              | Packages `serving`, `failed` to load, or `stale` (serving the model from before a reload that failed), summed over environments.       |

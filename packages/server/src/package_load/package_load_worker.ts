@@ -1764,7 +1764,13 @@ async function loadPackage(
          refused,
       };
    }
-   const indexReach = workerIndexReach(job.packagePath, models, buildPlan);
+   const indexReach = workerIndexReach(
+      job.packagePath,
+      models,
+      buildPlan,
+      // A file the load bound an extract in: the package declares one.
+      (job.extractBound?.length ?? 0) > 0,
+   );
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
@@ -1799,7 +1805,8 @@ async function loadPackage(
  * The reach of each source an `#(index)` dimension of this load's entities
  * plans is on, walked here so the main thread only matches and renders it
  * (`LoadPackageResult.indexReach`), against the plan this load derived
- * (none: no digest, and not known to store nothing). Undefined when no
+ * (none: no digest, and not known to store nothing), the extracts the
+ * package declares (`holdsExtract`) counted. Undefined when no
  * model planned an indexed dimension. Never throws: a reach that could not
  * be read is unknown, and a failure here leaves the walk to the main thread.
  */
@@ -1807,6 +1814,7 @@ function workerIndexReach(
    packagePath: string,
    models: readonly SerializedModel[],
    buildPlan: WorkerBuildPlan | undefined,
+   holdsExtract: boolean,
 ): WorkerIndexReach | undefined {
    try {
       const indexed: { modelPath: string; sourceName: string }[] = [];
@@ -1838,6 +1846,7 @@ function workerIndexReach(
                     .filter(([, table]) => "rollup" in table && table.rollup)
                     .map(([sourceID]) => [sourceID, null]),
               ),
+              holdsExtract,
            )
          : false;
       return {

@@ -4,24 +4,32 @@
 import { useMemo } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { logReportEvent } from "../../../utils/consoleTelemetry";
+import { codeViewHref, codeViewRead } from "../../common/codeView";
 import { documentPath } from "../../common/documentRoutes";
 import { LATEST_SEGMENT, packagePath } from "../../common/packageRoute";
 import { usePackageLinkNavigate } from "../../common/usePackageLinkNavigate";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import {
    encodeResourceUri,
+   Loading,
    Package,
    useRouterClickHandler,
 } from "@malloy-publisher/sdk";
 
 function PackagePage() {
+   const route = usePackageRoute({ always: true });
    const {
       environmentName,
       packageName,
       versionSegment,
       versionId,
       versioned,
-   } = usePackageRoute({ always: true });
+   } = route;
+   // The Models list names the files the package hides only where the Code
+   // view would show them, and a hidden file opens there.
+   const watched = useWatchedEnvironment(environmentName, true);
+   const hiddenFiles = codeViewRead({ ...route, watched });
    const { search } = useLocation();
    const routerNavigate = useRouterClickHandler();
    const replaceNavigate = useNavigate();
@@ -66,6 +74,8 @@ function PackagePage() {
          />
       );
    }
+   // Waits for the rule, so the Models list does not grow under the reader.
+   if (!hiddenFiles.ready) return <Loading text="Loading package..." />;
    const resourceUri = encodeResourceUri({
       environmentName,
       packageName,
@@ -74,6 +84,20 @@ function PackagePage() {
    return (
       <Package
          onClickPackageFile={navigate}
+         includeHiddenFilesAndSources={hiddenFiles.includeHiddenFilesAndSources}
+         onOpenModel={({ path, isHidden }, event) =>
+            isHidden
+               ? routerNavigate(
+                    codeViewHref(
+                       environmentName,
+                       packageName,
+                       versionSegment,
+                       path,
+                    ),
+                    event,
+                 )
+               : navigate(`/${environmentName}/${packageName}/${path}`, event)
+         }
          // The Console decides where reading and editing live: the
          // report's path route, and the builder at that route with `?edit`.
          onOpenDocument={({ path, mode }, event) =>
