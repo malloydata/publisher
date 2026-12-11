@@ -64,7 +64,7 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 
 | Configured | 0.23.x | 0.24.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `managed: true` on a connection whose `type` is not `ducklake` | Loaded; raw SQL on it ran only as a single `SELECT`, while builds treated it as unmanaged | The connection is refused when its configuration loads, naming it and its type: the environment's load fails (`/status` `loadErrors`), and an API create or update is refused | Remove `managed`, or set it to `false` | #2423 |
+| `managed: true` on a connection whose `type` is not `ducklake` | Loaded; raw SQL on it ran only as a single `SELECT`, while builds treated it as unmanaged | The connection is refused when its configuration loads, naming it and its type: the environment's load fails (`/status` `loadErrors`), and an API create or update is refused | Remove `managed`, or set it to `false`. If you relied on the single-`SELECT` rule for raw SQL there, restrict the connection's database role first: nothing in Publisher replaces it | #2423 |
 
 ### Table names Publisher writes
 
