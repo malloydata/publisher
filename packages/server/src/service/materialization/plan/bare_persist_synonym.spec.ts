@@ -904,3 +904,53 @@ source: c is a extend { join_one: q with k }
       });
    }
 });
+
+/**
+ * `#@ -persist` on a source a query reads opts it, and every source built
+ * on it, out of the stored table: a query over it recomputes from the
+ * warehouse and never reads a `#@ persist` parent beyond it.
+ */
+describe("a query over a source that opts out with #@ -persist", () => {
+   const packages = planPackages();
+   const A = `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist name="oo_a"
+source: a is raw -> { select: cat, amt }
+`;
+   const dependsOf = (c: Parameters<typeof derivePackagePlan>[0]) =>
+      Object.fromEntries(
+         (c.builds ?? []).flatMap((b) =>
+            Object.entries(b.dependsOn).map(([id, deps]) => [
+               id.split("@")[0],
+               deps.map((d) => d.split("@")[0]),
+            ]),
+         ),
+      );
+   for (const [label, optOut, reads] of [
+      ["recomputes from the warehouse with the opt-out", "#@ -persist\n", []],
+      ["reads a's table without it", "", ["a"]],
+   ] as const) {
+      it(`${label} (same file)`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_n"
+source: n is fresh -> { aggregate: k is count() }
+`,
+         });
+         expect(dependsOf(c).n).toEqual([...reads]);
+      });
+
+      it(`${label} (another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { fresh } from "a.malloy"
+#(materialize) name="oo_n"
+source: n is fresh -> { aggregate: k is count() }
+`,
+         });
+         expect(dependsOf(c).n).toEqual([...reads]);
+      });
+   }
+});

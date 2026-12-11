@@ -55,6 +55,7 @@ import {
 } from "./build_file_generator";
 import {
    chainVerdict,
+   queryHopOptsOut,
    storedParentOf,
    extensionRefusal,
    chainReachesPersisted,
@@ -2064,7 +2065,11 @@ async function crossFileParents(
    const parents = new Map<string, CrossFileParent>();
    const chained = new Map<string, MaterializePlan>();
    const refused: MaterializeRefusal[] = [];
+   const authorMap = SourceMap.of({ contents: args.contents });
    for (const { plan, entry, path: below, queryHop } of candidates) {
+      // A query over a source that opts out with `#@ -persist` recomputes
+      // from the warehouse: no stored parent beyond it is read.
+      if (queryHop && queryHopOptsOut(authorMap, entry.sourceID)) continue;
       // The chain enters `file` at `entryID`. A file that plans no parent on
       // it and declares no `#(materialize)` there is passed through: the
       // walk goes on into the file it is built on, each companion compiled

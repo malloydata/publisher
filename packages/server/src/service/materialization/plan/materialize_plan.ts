@@ -55,6 +55,7 @@ import { declaredNotes } from "../../governance/ir/declared_notes";
 import { Annotations } from "@malloydata/malloy";
 import {
    routeOfNote,
+   routeDeletesKey,
    readRouteTag,
    routeGroup,
    writesPath,
@@ -2980,6 +2981,7 @@ function queryOverSynonym(
    if (!base || base.hop !== "query" || base.sourceID === undefined) {
       return undefined;
    }
+   if (queryHopOptsOut(map, base.sourceID)) return undefined;
    for (const id of map.refinementChain(base.sourceID)) {
       const planned = byID.get(id);
       if (!planned) continue;
@@ -2988,6 +2990,30 @@ function queryOverSynonym(
          : undefined;
    }
    return undefined;
+}
+
+/**
+ * Whether a source on the chain a query reads, from `sourceID` up, opts out
+ * of its stored table with its own `#@ -persist`: the query, and every
+ * source built on that one, recomputes from the warehouse, never reading a
+ * stored parent beyond it.
+ */
+export function queryHopOptsOut(map: SourceMap, sourceID: string): boolean {
+   return map.refinementChain(sourceID).some((id) => {
+      const { blockNotes = [], notes = [] } = ((
+         map.node(id)?.def as { annotations?: unknown } | undefined
+      )?.annotations ?? {}) as {
+         blockNotes?: { text?: unknown }[];
+         notes?: { text?: unknown }[];
+      };
+      return routeDeletesKey(
+         [...blockNotes, ...notes].flatMap((n) =>
+            typeof n?.text === "string" ? [n.text] : [],
+         ),
+         "@",
+         "persist",
+      );
+   });
 }
 
 /**
