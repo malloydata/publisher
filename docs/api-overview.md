@@ -157,7 +157,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   within `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, or its compile ran past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`.
   It was cancelled (its git clone or S3 request, its worker job, its Postgres statements; a GCS download is
   only no longer waited on) and nothing was committed, so the package serves what it served before. The message names the phase it was in and the
-  setting. No `Retry-After`: a retry meets the same deadline.
+  setting. No `Retry-After`: do not retry at once in a loop, since the same load usually meets the same bound; a
+  retry later can succeed when the time went to waiting (another operation held the package, a database was slow).
 - **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
   message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
   connection down. Report it to the operator with the request.
