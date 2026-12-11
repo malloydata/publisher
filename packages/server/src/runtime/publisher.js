@@ -79,11 +79,7 @@
 // listener, the bind's givens and each givens.set, which is still answered "unhandled", wait in a seed, merged in arrival
 // order and kept across a link replacement; the first listener applies the seed at once, and the host hears the store, only
 // if that differs from what it was told, and then the handles.
-// The host holds what the page last reported, plus its own givens.set sends the page has not answered yet (a report the
-// page posts while a send is unanswered includes it or predates it); until the page reports, the bind's givens stand for
-// its report, and until it takes givens.set, held is the sends merged. A givens.set that fails or times out stays held
-// until the next rebuild: the page's next report, or its successful answer to another givens.set. What a page reported
-// before it took givens.set is held from the moment it does; the page never reports a store it did not set.
+// What the host holds, and puts in every bind, is described at rebuildHeld; the page never reports a store it did not set.
 // An unknown event is ignored; an unknown request gets error "unhandled".
 //
 // When loaded inside an iframe served from /environments/<env>/packages/<pkg>/...,
@@ -1459,7 +1455,7 @@
       // The host's end of each hello's channel, by hello number, until its proof arrives.
       var candidates = new Map();
       // The page's link: the port of the proof that was adopted, the newest hello it has seen, whether it takes givens (its
-      // handles have ever listed givens.set), and the last givens it reported, or the bind's until it does.
+      // handles have ever listed givens.set), and its report (see rebuildHeld).
       var link = null;
       // What the host holds for the page, and puts in every bind (see rebuildHeld). It outlives the document.
       var heldGivens = Object.create(null);
@@ -1511,12 +1507,15 @@
          heldGivens = next;
       }
 
-      // Held is the link's last report with the patches of the sends it has not answered over it, in send order: those posted
-      // to this link or not posted yet, since an earlier document's bind carried the rest. Until the page reports, the bind's
-      // givens stand in for the report (the page reports only what differs from them), and sends merged before the bind are part
-      // of them. The page posts its report before its reply, so a report that arrives while a send is unanswered includes it or
+      // What the host holds for the page: the link's last report with the `givens.set` sends still pending over it, in send
+      // order (posted to this link or not posted yet; an earlier document's bind carried the rest). Until the page first
+      // reports on a link, the givens that link's bind carried stand in for its report, and sends merged before that bind are
+      // part of them. It is rebuilt when the page reports, when it answers a `givens.set` successfully, and when the link
+      // starts taking `givens.set`; until the link takes it a rebuild changes nothing, so held then moves only by the host's
+      // own sends, and an error, an `unhandled` reply or a timeout does not rebuild, so a failed send stays held until the next
+      // rebuild. The page posts its report before its reply, so a report that arrives while a send is unanswered includes it or
       // predates it: the patch over it keeps the send's keys, and holds its value over a key the page's listener reset until the
-      // reply. Until the link takes givens, held is only what send merged.
+      // reply.
       function rebuildHeld() {
          if (!link.takes || !link.report) return;
          heldGivens = link.report;

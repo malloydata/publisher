@@ -3768,7 +3768,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             const hostPage = bootHost();
             const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const host = mountHost(hostPage, link, { getToken: () => "tok" });
-            const heard: unknown[] = []; // what each document's listener was handed, before it resets
+            const heard: unknown[] = []; // every value each document's listener is handed, a reset's included
             const document = async () => {
                const page = pageIn(link, host.src);
                page.Publisher.onGivensChange((g: Json) => {
