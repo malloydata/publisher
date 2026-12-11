@@ -310,9 +310,21 @@ export async function tryCompileMaterializeCompanion(args: {
                   modelFile,
                   modelDef,
                }))
-               .catch(() => ({
-                  unplanned: "its model text could not be read",
-               })),
+               .catch((error: unknown) => {
+                  // Said once, where the failure is cached: a later model's
+                  // downstreams lose this file's bases, and say why.
+                  reportPlanDiagnostic(
+                     "warn",
+                     "cross_file_parent_unplanned",
+                     "A stored base's model text could not be read for another model's downstreams; its stored sources are unavailable to downstream planning, and each downstream reports its own outcome",
+                     {
+                        modelPath: args.modelPath,
+                        parentFile: path.relative(args.packagePath, modelFile),
+                        code: errorCodeOf(error),
+                     },
+                  );
+                  return { unplanned: "its model text could not be read" };
+               }),
          );
       }
       return round.generated
