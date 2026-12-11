@@ -827,6 +827,10 @@ describe.skipIf(!SUPERUSER)(
                   for (const attempt of writes(table, "id,amount\n9,90\n", [
                      await parquet(table),
                   ])) {
+                     // The copy replaces the table and its comment, so each write meets the comment again.
+                     await rawSql("ds_standalone", [
+                        `COMMENT ON TABLE ds_standalone.stage.${table} IS '${comment}'`,
+                     ]);
                      await attempt();
                   }
                   expect(await rows(table)).toBeGreaterThan(0);
