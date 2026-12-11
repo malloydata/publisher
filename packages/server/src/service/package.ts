@@ -4682,7 +4682,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
          await this.rereadWithdrawnUpstreams();
-         commit();
+         // A reread can find an unread upstream changed and withdraw its
+         // stored tables; a rebind cancelled here holds that, as a reload does.
+         try {
+            commit();
+         } catch (error) {
+            this.holdWithdrawnOfUninstalledReload();
+            throw error;
+         }
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,

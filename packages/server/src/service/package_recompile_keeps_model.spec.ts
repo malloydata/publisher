@@ -278,6 +278,47 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          expect(plan.holdingWithdrawn).toBe(true);
       });
 
+      it("keeps a withdrawal held when a rebind without a recompile is cancelled after its reread withdrew", async () => {
+         type Plan = {
+            withdraw(ids: readonly string[], unread?: readonly string[]): void;
+            withdrawnUnread: ReadonlySet<string>;
+            holdingWithdrawn: boolean;
+            servingPlan(): { sources: Record<string, unknown> } | null;
+         };
+         const plan = (pkg as unknown as { mz: { plan: Plan } }).mz.plan;
+         // Compiled for these entries, with one upstream withdrawn as unread:
+         // the rebind skips the recompile and reads that upstream again.
+         await pkg.reloadAllModels({});
+         const [id] = Object.keys(plan.servingPlan()!.sources);
+         plan.withdraw([], [id]);
+         expect(plan.holdingWithdrawn).toBe(false);
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         // The reread finds the upstream changed; then the client goes.
+         const rereads = spyOn(
+            Object.getPrototypeOf(pkg) as {
+               rereadWithdrawnUpstreams: () => Promise<void>;
+            },
+            "rereadWithdrawnUpstreams",
+         ).mockImplementation(async () => {
+            plan.withdraw([id]);
+            disconnect.abort(gone);
+         });
+         try {
+            await expect(
+               withPackageLoadDeadline(
+                  "pkg",
+                  () => pkg.reloadAllModels({}, { ifChanged: true }),
+                  { disconnect: disconnect.signal },
+               ),
+            ).rejects.toBe(gone);
+            expect(rereads).toHaveBeenCalled();
+         } finally {
+            rereads.mockRestore();
+         }
+         expect(plan.holdingWithdrawn).toBe(true);
+      });
+
       it("rethrows the refusal when a file a kept model read changed since it compiled, so the caller answers it", async () => {
          await fs.writeFile(
             path.join(pkg.getPackagePath(), "m.malloy"),
