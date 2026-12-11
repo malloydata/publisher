@@ -19,7 +19,7 @@
  *   when its origin still cannot be reached or described. A host's manifest
  *   keeps naming the generation; a standalone run of every source that
  *   does not build it writes no entry for it, so it is refused once that
- *   run commits while a load still finds the finding, while one of named sources carries its entry forward
+ *   manifest binds while a load still finds the finding, while one of named sources carries its entry forward
  *   unless it builds it. Only a prediction's refusal makes it a build
  *   plan `refusedSources` entry.
  *
