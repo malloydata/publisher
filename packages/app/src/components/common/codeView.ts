@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { reportRoutePath } from "@malloy-publisher/sdk";
 import { packagePath } from "./packageRoute";
 
 /**
@@ -67,4 +68,19 @@ export function codeViewHref(
 ): string {
    const path = modelPath.split("/").map(encodeURIComponent).join("/");
    return `${packagePath(environmentName, packageName, versionSegment)}/${path}${withCodeView("")}`;
+}
+
+/**
+ * The way back from a report's file to the report: its route on the version
+ * on screen, which is the file's path without `.malloy` (`reportRoutePath`).
+ * The Code view's `source` and given values stay behind: the report reads
+ * its givens from its own controls, and "View code" carried none over.
+ */
+export function reportPageHref(
+   environmentName: string,
+   packageName: string,
+   versionSegment: string | undefined,
+   reportPath: string,
+): string {
+   return `${packagePath(environmentName, packageName, versionSegment)}/${reportRoutePath(reportPath)}`;
 }
