@@ -75,25 +75,50 @@ function loadPackage(preferredModel) {
   return promise
 }
 
-// ---- compile and run ----
+// ---- run ----
 
 const modelApi = (model) => `${pkgApi}/models/${encodePath(model)}`
 
-/** The SQL Publisher writes for `malloy`, or the problems that stopped it. */
-async function compile(model, malloy) {
-  const r = await postJson(`${modelApi(model)}/compile`, { source: malloy, includeSql: true })
-  const problems = (r.body?.problems || []).filter((p) => p.severity === 'error').map((p) => p.message)
-  if (r.ok && r.body?.status !== 'error' && !problems.length && typeof r.body?.sql === 'string') return { sql: r.body.sql }
-  if (problems.length) return { problems }
-  return { problems: [r.body?.message || (r.status ? `Publisher answered ${r.status}.` : 'Publisher did not answer.')] }
+/** One Malloy result cell as a plain value; a record by its schema's field names. */
+function cellValue(c, type) {
+  switch (c?.kind) {
+    case 'string_cell': return c.string_value
+    case 'number_cell': return c.number_value ?? Number(c.string_value)
+    case 'boolean_cell': return c.boolean_value
+    case 'date_cell': return c.date_value
+    case 'timestamp_cell': return c.timestamp_value
+    case 'json_cell': return c.json_value
+    case 'sql_native_cell': return c.sql_native_value
+    case 'record_cell': return recordValue(c, type?.fields || [])
+    case 'array_cell': return (c.array_value || []).map((v) => cellValue(v, type?.element_type))
+    default: return null
+  }
+}
+function recordValue(c, fields) {
+  const row = {}
+  ;(c.record_value || []).forEach((v, i) => { row[fields[i]?.name ?? `column ${i + 1}`] = cellValue(v, fields[i]?.type) })
+  return row
 }
 
-/** The rows `malloy` answers, or why not. */
+/**
+ * Runs `malloy` once and answers the SQL it ran and its rows, or the problems that stopped it.
+ * The SQL is the run's own, read from its full result (a compact one carries none): it has the
+ * source's access rules in it, which the compile route's SQL leaves out, so it is the query the
+ * data actually answered.
+ */
 async function run(model, malloy) {
-  const r = await postJson(`${modelApi(model)}/query`, { query: malloy, compactJson: true })
+  const r = await postJson(`${modelApi(model)}/query`, { query: malloy })
   if (r.ok && typeof r.body?.result === 'string') {
-    try { return { rows: JSON.parse(r.body.result) } } catch { return { error: 'The answer could not be read.' } }
+    let result
+    try { result = JSON.parse(r.body.result) } catch { return { error: 'The answer could not be read.' } }
+    const fields = result?.schema?.fields || []
+    const data = result?.data
+    const rows = data?.kind === 'array_cell' ? data.array_value.map((c) => recordValue(c, fields))
+      : data?.kind === 'record_cell' ? [recordValue(data, fields)] : []
+    return { sql: typeof result?.sql === 'string' ? result.sql.trim() : '', rows }
   }
+  const problems = (r.body?.problems || []).filter((p) => p?.severity === 'error').map((p) => p.message)
+  if (problems.length) return { problems }
   return { error: r.body?.message || (r.status ? `Publisher answered ${r.status}.` : 'Publisher did not answer.') }
 }
 
@@ -244,22 +269,24 @@ export async function renderQuery(progress, { force = false } = {}) {
     const malloy = editor.value
     qs.malloy = malloy
     problems.replaceChildren()
-    sqlPane.textContent = 'Writing the SQL…'
-    answerPane.replaceChildren(h('p', { class: 'mute', text: 'Waiting for the SQL…' }))
-    const c = await compile(qs.model, malloy)
+    sqlPane.textContent = 'Running it on the data…'
+    answerPane.replaceChildren(h('p', { class: 'mute', text: 'Running it on the data…' }))
+    const r = await run(qs.model, malloy)
     if (id !== qs.runId) return
-    if (c.problems) {
-      problems.replaceChildren(problemsBox(c.problems))
+    if (r.problems) {
+      problems.replaceChildren(problemsBox(r.problems))
       sqlPane.textContent = 'No SQL: fix the Malloy first.'
       answerPane.replaceChildren(h('p', { class: 'mute', text: 'No answer: the query did not compile.' }))
       return
     }
-    sqlPane.textContent = c.sql.trim()
-    answerPane.replaceChildren(h('p', { class: 'mute', text: 'Running it on the data…' }))
-    const r = await run(qs.model, malloy)
-    if (id !== qs.runId) return
-    answerPane.replaceChildren(r.rows ? table(r.rows)
-      : h('div', { class: 'problems', role: 'alert' }, h('strong', { text: 'The query did not run:' }), h('p', { text: r.error })))
+    if (r.error) {
+      sqlPane.textContent = 'No SQL: the query did not run.'
+      answerPane.replaceChildren(h('div', { class: 'problems', role: 'alert' },
+        h('strong', { text: 'The query did not run:' }), h('p', { text: r.error })))
+      return
+    }
+    sqlPane.textContent = r.sql || 'Publisher sent no SQL for this query.'
+    answerPane.replaceChildren(table(r.rows))
   }
   editor.addEventListener('input', () => { reset.hidden = editor.value === qs.original })
   editor.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go() } })
@@ -318,7 +345,7 @@ export async function renderTrace(progress, { replay = false } = {}) {
   const model = str(t.model) || str(progress?.query?.model) || (await loadPackage(null)).model || 'index.malloy'
   const targets = Array.isArray(t.targets) ? t.targets : []
   const matches = Array.isArray(t.matches) ? t.matches : []
-  const sqlPane = h('pre', { class: 'sql', text: str(t.malloy) ? 'Writing the SQL…' : 'No query was recorded.' })
+  const sqlPane = h('pre', { class: 'sql', text: str(t.malloy) ? 'Running it on the data…' : 'No query was recorded.' })
   const rowsSlot = h('div', {})
 
   const step = (title, ...body) => h('li', { class: 'tstep' }, h('h3', { text: title }), ...body)
@@ -343,7 +370,7 @@ export async function renderTrace(progress, { replay = false } = {}) {
       }))
       : h('p', { class: 'mute', text: 'Not recorded.' })),
     step('The query it wrote, in Malloy', h('pre', { class: 'malloy-read', text: str(t.malloy) || 'Not recorded.' })),
-    step('The SQL Publisher wrote from it', sqlPane),
+    step('The SQL Publisher ran for it', sqlPane),
     step('The answer', str(t.answer) ? h('p', { class: 'answer-line', text: t.answer }) : null, rowsSlot),
   ]
   root.replaceChildren(
@@ -362,13 +389,16 @@ export async function renderTrace(progress, { replay = false } = {}) {
   revealTimer = setInterval(reveal, 900)
 
   if (str(t.malloy)) {
-    const c = await compile(model, t.malloy)
-    if (key !== traceKey) return
-    if (c.problems) { sqlPane.replaceWith(problemsBox(c.problems)); return }
-    sqlPane.textContent = c.sql.trim()
     const r = await run(model, t.malloy)
     if (key !== traceKey) return
-    rowsSlot.replaceChildren(r.rows ? table(r.rows) : h('p', { class: 'mute', text: `The query did not run here: ${r.error}` }))
+    if (r.problems) { sqlPane.replaceWith(problemsBox(r.problems)); return }
+    if (r.error) {
+      sqlPane.textContent = 'No SQL: the query did not run here.'
+      rowsSlot.replaceChildren(h('p', { class: 'mute', text: `The query did not run here: ${r.error}` }))
+      return
+    }
+    sqlPane.textContent = r.sql || 'Publisher sent no SQL for this query.'
+    rowsSlot.replaceChildren(table(r.rows))
   }
 }
 

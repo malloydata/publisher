@@ -60,13 +60,14 @@ Use the names your model and `get_context` return in place of the `<...>` ones.
   cut down. `show.do`: one line, what the person does now. Write both every time you show a page.
   The board puts them in its header, under the step bar.
 - `show.rev`: bump it to reload the frame after a save changes the page.
-- `query`: the board's query page. It shows the Malloy as written, the SQL Publisher compiles it
-  to, and the answer, and the person can edit the Malloy and press Run. `model` is a path in the
-  person's package, usually `index.malloy`. The board compiles and runs the query itself, with no
-  givens, so first check it compiles and runs against that model with `execute_query`. Bump
-  `query.rev` to make the board run it again, for example after a model change.
+- `query`: the board's query page. It shows the Malloy as written, the SQL Publisher ran for it
+  (with the source's access rules in it), and the answer, and the person can edit the Malloy and
+  press Run. `model` is a path in the person's package, usually `index.malloy`. The board runs
+  the query itself, with no givens, so first check it compiles and runs against that model with
+  `execute_query`. Bump `query.rev` to make the board run it again, for example after a model
+  change.
 - `trace`: the board's "How an agent answers" page: the question, the search targets, what
-  matched in the model, the query, its SQL (the board compiles it) and the answer. `targets` are
+  matched in the model, the query, the SQL it ran (the board runs it) and the answer. `targets` are
   the targets you sent to `get_context`: `type` is its `target_type`, `text` its `search_text`,
   `values` its `example_values`. `matches` are the entities you used from the reply: `kind` is
   the entity type, with `doc` (its description) or `value` (the value it matched). Bump
