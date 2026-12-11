@@ -12,10 +12,15 @@ import { describe, expect, it } from "bun:test";
 import {
    DECLARED_PARENT_RULES,
    DECLARED_PARENT_TOKENS,
+   declaredParentOf as parsedParentOf,
    declaredParentsWire,
    recordDeclaredParents,
 } from "../../malloy_adapter/declared_parents";
-import { malloyRuleNames, parseFile } from "../../malloy_adapter/parse_tree";
+import {
+   malloyRuleNames,
+   parseFile,
+   setMalloyParserModuleForTest,
+} from "../../malloy_adapter/parse_tree";
 import { declaredParentID, declaredParentOf } from "./declared_parent";
 import { testFileURL, testSourceID } from "../../../test_helpers/test_file_url";
 
@@ -143,5 +148,26 @@ describe("declaredParentID", () => {
       expect(
          declaredParentsWire("source: a is base include {", URL_),
       ).toBeUndefined();
+   });
+
+   it("reads a file again after the parser is swapped, in either order", () => {
+      const unavailable = () => {
+         throw new Error("Cannot find module './lang/run-malloy-parser'");
+      };
+      // Each order on its own text, so neither leans on the other's cache.
+      const workingFirst = `source: w1 is base extend { }\n`;
+      const unavailableFirst = `source: u1 is base extend { }\n`;
+      const parent = { name: "base", hop: "extend", arguments: false };
+      try {
+         expect(parsedParentOf(workingFirst, URL_, "w1")).toEqual(parent);
+         setMalloyParserModuleForTest(unavailable);
+         expect(parsedParentOf(workingFirst, URL_, "w1")).toBeUndefined();
+
+         expect(parsedParentOf(unavailableFirst, URL_, "u1")).toBeUndefined();
+         setMalloyParserModuleForTest();
+         expect(parsedParentOf(unavailableFirst, URL_, "u1")).toEqual(parent);
+      } finally {
+         setMalloyParserModuleForTest();
+      }
    });
 });

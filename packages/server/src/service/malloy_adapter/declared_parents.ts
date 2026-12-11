@@ -37,6 +37,7 @@
 import {
    childrenOf,
    idName,
+   malloyParserGeneration,
    malloyRuleNames,
    parseFile,
    ruleIndexOf,
@@ -130,7 +131,10 @@ export function recordDeclaredParents(
    }
 }
 
-/** Parsed files, by URL and text: a small bound, since a package walk rereads a few. */
+/**
+ * Parsed files, by parser generation, URL and text: a small bound, since a
+ * package walk rereads a few.
+ */
 const parsed = new Map<string, FileParents | undefined>();
 const PARSED_LIMIT = 64;
 
@@ -149,7 +153,7 @@ export function declaredParentOf(
 
 /** Every top-level source's parent in a file, memoised by its text. */
 function parentsOf(text: string, url: string): FileParents | undefined {
-   const key = `${url}\u0000${text}`;
+   const key = `${malloyParserGeneration()}\u0000${url}\u0000${text}`;
    if (parsed.has(key)) return parsed.get(key);
    const out = readParents(text, url);
    if (parsed.size >= PARSED_LIMIT) {

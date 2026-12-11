@@ -159,11 +159,22 @@ function requireMalloyParser(): unknown {
 
 let parserModule: () => unknown = requireMalloyParser;
 let ruleNames: readonly string[] | MalloyParserUnavailableError | undefined;
+let parserGeneration = 0;
+
+/**
+ * Which parser answers now: it changes each time the test seam swaps it, so
+ * a cache of what the parser read keys on it and never answers from the
+ * previous one.
+ */
+export function malloyParserGeneration(): number {
+   return parserGeneration;
+}
 
 /** Test seam: swaps how Malloy's parser module is required, and forgets the table. */
 export function setMalloyParserModuleForTest(load?: () => unknown): void {
    parserModule = load ?? requireMalloyParser;
    ruleNames = undefined;
+   parserGeneration += 1;
 }
 
 function loadedRuleNames(): readonly string[] | MalloyParserUnavailableError {
