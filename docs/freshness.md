@@ -225,10 +225,13 @@ down takes the earlier time. Options:
 (a) the run's start;
 (b) `generated_at`;
 (c) host-defined, with Publisher accepting either.
-Decided: (a), `dataAsOf` is the run's start. A run of the [dbt child](dbt.md#4-plan-run-and-manifest)
-and the external route alike read it from `run_results.json`
-([schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)): `metadata.invocation_started_at`
-where present, otherwise `metadata.generated_at` less `elapsed_time`. S6 is updated to match.
+Decided: (a), `dataAsOf` is the run's start, never a later time. A run of the
+[dbt child](dbt.md#4-plan-run-and-manifest) uses the time Publisher started the child process. The
+external route uses `metadata.invocation_started_at` from `run_results.json`
+([schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)), or a run start the caller sends;
+with neither (dbt-core 1.9's artifact has no `invocation_started_at`, and its `elapsed_time` starts
+after dbt initializes, so `generated_at` less `elapsed_time` is later than the start), the route
+refuses the call rather than take a later time. S6 is updated to match.
 
 **Decision 11 (open, for the maintainers): adopt the refresh keys.** Whether §4's `refresh.*` keys,
 `freshness.max` on stored tables, and rules 1 to 3, 6 to 8, 10 and 11 are adopted, in whole or in
@@ -246,8 +249,9 @@ what such a source answers past it is Decision 13.
 dbt as a pipeline origin ([dbt](dbt.md#3-where-the-data-lands); relayed, to confirm with Kyle).
 A dbt-provided source's bound comes from the `freshness.*` keys on its `#(dbt)` injection point
 (Decision 2), with Decision 12's default when it sets a window and no bound. In place there is no
-past-bound question: a plain source over an in-place dbt relation reads that relation live, always,
-and a stored table over it follows Decision 6. In the opt-in generations mode, a source over a dbt relation reads
+past-bound question: a plain source over an in-place dbt relation reads that relation live while
+its contract check passes, and is refused when the check fails
+([inputs §5](inputs.md#5-serving-and-refusal)); a stored table over it follows Decision 6. In the opt-in generations mode, a source over a dbt relation reads
 only a bound generation, so the question is what "live" means there. Decision 6 stands either
 way: a warehouse-backed stored table over a bound generation can still answer live, on that
 generation, under `live`. Options for a plain source over a generation, past its bound:

@@ -95,8 +95,10 @@ Decision 4:
   the child's identity holds only its target connection's credential, with no lake key; its egress
   reaches the warehouse only (its query hosts, and the authentication, certificate-status, staging
   and result-download endpoints its driver needs), since its deps are vendored; and parsing never
-  runs on a serving worker. Which of the controls above a dlt child runs under is the security
-  question this page answers once Decision 4 is decided.
+  runs on a serving worker. Placement is the same for both kinds (relayed, to confirm with Kyle):
+  a hosted pipeline child, dlt or dbt, runs only in a runner, never on a serving worker
+  ([external pipelines §5](external-pipelines.md#5-where-a-child-runs)). Which of the controls
+  above a dlt child runs under stays open, as Decision 4.
 
 ## 7. Database sessions
 
@@ -134,12 +136,14 @@ callback; (c) to the store a serving replica reads.
 
 **Decision 3 (open, for the maintainers): who emits "new data arrived".** Options: (a) the runner,
 once at the end of its run; (b) the host, from the manifest it distributes; (c) both, deduplicated
-by run. For a dbt run the batch's content is decided either way: the nodes `run_results.json`
-reports succeeded, sent once at the run's end ([dbt §4](dbt.md#4-plan-run-and-manifest)).
+by run. For a dbt run the batch's content is set either way, once, at the run's end, by the
+outcome mapping in [dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the
+run wrote whose node succeeded (a `no-op` node excluded), `failed[]` names every node that failed
+(a failing error-severity test fails its tested model), and `asOf` is the run's start.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
-isolation and an image variant a runner requires, and whether a dlt child process runs only in a
-runner. For dbt, Kyle decided that a hosted run needs runner isolation; the specifics are relayed,
+isolation and an image variant a runner requires. Placement is not part of this decision: a hosted
+dlt or dbt child runs only in a runner ([§6](#6-isolation); relayed, to confirm with Kyle). For dbt, Kyle decided that a hosted run needs runner isolation; the specifics are relayed,
 to confirm with Kyle: a hosted dbt child runs only in a runner, after the dlt prerequisites, with
 its target credential only and egress to the warehouse only ([§6](#6-isolation)). A dbt runner holds a warehouse credential, not a lake-only identity, until
 dbt writes into the managed lake ([dbt, future work](dbt.md#future-work)).

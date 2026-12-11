@@ -2,7 +2,7 @@
 
 > **Status: proposed. A design; nothing in it ships.** This page is the dbt kind of
 > [external pipeline](external-pipelines.md): how Publisher runs Apache dbt-core in a child process
-> as part of a build, the same way it runs dlt for [ingest](ingest.md), and how it accepts the signal
+> as part of a build, the same way it runs dlt for [ingest](ingest.md) (the ingest design's page, pending), and how it accepts the signal
 > of a dbt run that happened elsewhere. The [dbt roadmap](dbt-roadmap.md) stays the roadmap; this
 > page is the design its [S13](dbt-roadmap.md#the-open-source-primitives) and phases P6 to P8 point
 > at. The shared child contract (transport, framing, secrets, identity, cancel) is in
@@ -78,21 +78,32 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   `unique_id` selector method
   ([node selection methods](https://docs.getdbt.com/reference/node-selection/methods)), so the
   wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and selects on the
-  command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …`. It writes no
+  command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …
+  --exclude "resource_type:snapshot" --indirect-selection eager`. The indirect-selection mode is
+  set on the command line, which overrides a `flags.indirect_selection` in the project, because
+  the test gate ([§5](#5-tests)) needs every test of a selected node to run. It writes no
   selector file, since a generated `selectors.yml` would replace the customer's own (a
   `default: true` selector included), and dbt has no flag that names another file. What the
   selection covers:
   - **Each injection point with its parents** (`+`), so in place a mart is never rebuilt over
     parents the run did not refresh. The plan decides injection points only; the selection is a
     superset of it ([§4](#4-plan-run-and-manifest) says what a parent outside the plan reports).
-  - **Not ancestor snapshots.** The run adds `--exclude "resource_type:snapshot"`, so a snapshot's
-    cadence stays its own ([§6](#6-snapshots)); a snapshot is built only when a run's plan names
-    it. Ancestor seeds are rebuilt with every run, from the committed CSV.
+  - **Not ancestor snapshots.** `--exclude "resource_type:snapshot"` keeps a snapshot's cadence its
+    own ([§6](#6-snapshots)). A snapshot the plan names (an injection point over a snapshot) runs in
+    the same run, as its own `dbt snapshot --select "fqn:<dotted fqn>"` step before the build, since
+    the build's exclusion would drop it. Ancestor seeds are rebuilt with every run, from the
+    committed CSV.
+  - **Tests the exclusion would drop.** In eager mode dbt drops a test when any of its parents is
+    excluded, so a test over a selected model and an excluded snapshot would never run. The
+    wrapper finds those tests in the committed manifest and runs them by name, `dbt test --select
+    "fqn:<test fqn>"`, after the build and before anything binds; their outcomes count as the
+    build's own ([§5](#5-tests)).
   - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
     leave out has no injection point, and a run builds it only as a parent.
 
-  `state:` selection and `--defer` stay the customer's, in their own selectors and invocations,
-  except in generations mode ([§3](#3-where-the-data-lands)), where Publisher owns them.
+  In place, the child passes no `state:` selection and no `--defer`: its selection is generated,
+  so a customer's own selectors and deferral apply to the customer's own invocations (an external
+  run), not to the child. In generations mode ([§3](#3-where-the-data-lands)), Publisher owns both.
 - **Hosted, the child needs runner isolation,** the same as dlt ([§9](#9-hosted)).
 
 **Relayed, to confirm with Kyle:**
@@ -139,7 +150,10 @@ Two things narrow the window:
 - **Recommended: dbt's enforced model contracts** (`contract: {enforced: true}`) on every
   injection-point model. dbt checks an enforced contract before it writes
   ([model contracts](https://docs.getdbt.com/reference/resource-configs/contract)), so a shape
-  change fails the dbt node instead of reaching a reader. An incremental model with an enforced
+  change fails the dbt node instead of reaching a reader, as long as the dbt contract also keeps
+  the columns every serving version's Publisher contract requires: a project that changes a model
+  and its dbt contract together still reaches an older version's live readers before Publisher's
+  check refuses it. An incremental model with an enforced
   contract needs `on_schema_change` set to `append_new_columns` or `fail`.
 
 ### Generations (opt-in)
@@ -184,7 +198,9 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   the plan decides injection points only; the run's selection is a superset ([§2](#2-the-dbt-child)). A
   parent that is itself an injection point, though not in this run's plan, is rebuilt in place all
   the same, so it gets a manifest entry and a `changed[]` item exactly as a planned one does. A
-  parent that is no injection point gets neither: nothing in the package reads it.
+  parent that is no injection point gets no manifest entry, since nothing in the package reads it
+  through a provider, but the relation it wrote is still named in `changed[]`, so a reader
+  elsewhere that reads it by table path (another package's plain relation) is told.
 - **Run status and manifest entries come from `run_results.json`, per node**
   ([run results, schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)). The child's own
   file is read when the run ends. Each status maps to an outcome:
@@ -196,18 +212,30 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   | `warn` (a test) | succeeded, with `test-failed` at warning severity ([§5](#5-tests)) |
   | `no-op` | succeeded, not named in `changed[]`: nothing was written |
   | `error`, `runtime error`, `skipped` (a model, seed or snapshot) | failed: in the manifest's `failures` and named in `failed[]` |
-  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either |
+  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either. The tested model is the test's `attached_node`; a test with none (a singular test) fails every model in its `depends_on` that the run built, and each of their dependents is held as [§5](#5-tests) says |
   | `partial success` (a microbatch model) | failed, as above. Some batches were already written in place, so readers of the relation may see part of the new data; its dependent stored tables are not rebuilt |
 
   A failed or skipped node's dependents keep their last good tables, with
   `dbt-upstream-run-failed` ([S6](dbt-roadmap.md#the-open-source-primitives)).
+- **A node that fails Publisher's contract check** (its per-node check, [§3](#3-where-the-data-lands))
+  is failed, whatever dbt reported: it moves from `changed[]` to `failed[]`, its manifest entry is
+  a failure carrying the `load-*` code, and the batch rebuilds no stored table over it. In
+  generations mode the generation does not bind, since a run binds whole. In place, its handle is
+  refused, as any drift is ([inputs §6](inputs.md#6-drift-and-recovery)).
+- **Cloned nodes in generations mode.** A node carried forward by `dbt clone` has no result in the
+  build's `run_results.json`. Its relation comes from the run's own parse, which is made under the
+  generated target before anything is written, so every node's `relation_name` in the new
+  generation is known from it; the clone step's results confirm each clone succeeded before the
+  generation binds.
 - **The manifest entry** carries `dbt { relation, runId, manifestHash }` (names pending: Kyle), and
   `generation` in generations mode.
 - **"New data arrived."** A succeeded node is the signal that its relation has new data. The run
   sends one [S6](dbt-roadmap.md#the-open-source-primitives) batch at its end, never one per node.
-  Its `asOf` is the run's start ([freshness](freshness.md#5-open-decisions), Decision 10):
-  `metadata.invocation_started_at` where `run_results.json` carries it, and otherwise
-  `metadata.generated_at` less `elapsed_time`.
+  Its `asOf` is the run's start ([freshness](freshness.md#5-open-decisions), Decision 10): for the
+  child, the time Publisher started the child process, which it records itself and which is never
+  later than dbt's own start. No artifact field is needed: dbt-core 1.9's `run_results.json` has no
+  `metadata.invocation_started_at`, and its `elapsed_time` starts after dbt initializes, so
+  `generated_at` less `elapsed_time` would make the data look newer than it is.
 
 ## 5. Tests
 
@@ -237,9 +265,10 @@ of a generation, and its rows are never rebuilt from current state.
   drop. Where the ownership mark is a table comment, dbt's `persist_docs` can rewrite it, so the
   marker must not depend on the comment alone (where it lives is open, [§11](#11-open-decisions)).
 - **A shrink guard.** dbt commits its own `MERGE`, so there is no point between the write and the
-  commit for Publisher to check. Instead, before the run, Publisher checks that each snapshot
-  relation exists and that its row count is not below the last count it recorded, and refuses the
-  run if a snapshot is missing or has shrunk. After the run, it compares counts again and reports a
+  commit for Publisher to check. Instead, before the run, Publisher checks each snapshot it has a
+  recorded row count for: it refuses the run if that snapshot's relation is missing or its count
+  is below the one recorded. A snapshot with no recorded count, one that has never run, passes; its
+  first run creates the relation, and Publisher records the count after it. After the run, it compares counts again and reports a
   shrink (code name pending: Kyle), like the ingest design's row-drop guard. A snapshot configured
   with `hard_deletes` that removes rows shrinks by design; the guard must allow it (open,
   [§11](#11-open-decisions)).
@@ -293,15 +322,22 @@ stale a dependent's answer may be.
 - **A relation has one owning package:** the package whose dbt child runs the project that writes
   it. Other packages read it as an input, with no provider of their own.
 - **What counts as a clash.** Two packages clash when their dbt children would write overlapping
-  relations: the `relation_name`s of their nodes, resolved under each package's generated target
-  from its committed manifest, intersect. A project's name and schemas alone do not decide it.
+  relations: the `relation_name`s their nodes resolve to **under each package's run target**
+  intersect. A project's name and schemas alone do not decide it. Publish does not parse, so the
+  run-target names come from each run's own parse, made before the child writes anything
+  ([§2](#2-the-dbt-child)): Publisher records them for the package and checks them against the
+  names recorded for every earlier-published package before the build starts. A run whose names
+  overlap an earlier-published package's stops there, writing nothing. Until a package has run
+  once, its names are the ones in its committed manifest; a target-sensitive schema macro can make
+  those differ from the run target's, and that gap closes at the package's first run.
 - **Two versions of one package are one package.** They never clash with each other.
 - **Scope and persistence.** Ownership is decided per environment (per server, standalone) and
   recorded where Publisher keeps the version's other records (`publisher.db` standalone, the host's
   store behind a host), so it survives a restart and never depends on the order packages load at
   boot. The package published first owns the overlapping relations.
-- **What the second package gets.** It loads and serves, but its dbt runs do not start, and it
-  carries a warning naming the owner (code name pending: Kyle). The load is never refused, since
+- **What the second package gets.** It loads and serves, but its dbt runs do not start (or stop
+  at the check above, before writing), and it carries a warning naming the owner (code name
+  pending: Kyle). The load is never refused, since
   dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
   refuses it.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
