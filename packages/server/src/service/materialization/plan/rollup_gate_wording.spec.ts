@@ -119,7 +119,8 @@ source: d2 is dbase extend {
          // rollup is planned over its base's table and its gate classified,
          // as a rollup over a `#(materialize)` base's extension is.
          const { c } = await packages.plan(MODEL);
-         const plan = derivePackagePlan(c, null).plan;
+         const derived = derivePackagePlan(c, null);
+         const plan = derived.plan;
          const baseOf = (name: string) => name.split("__rollup__")[0];
          expect(
             Object.values(plan?.sources ?? {})
@@ -132,6 +133,29 @@ source: d2 is dbase extend {
                /__rollup__/.test(r.name),
             ),
          ).toEqual([]);
+         // Each over its base's table, and each gated one keeping its gate
+         // at read (the ungated s1 has none to keep).
+         const nameOf = (id: string) => id.split("@")[0] as string;
+         expect(
+            Object.values(c.tables)
+               .filter((t) => t.kind === "rollup")
+               .map((t) => [
+                  baseOf(t.source.name),
+                  (
+                     t as { overStoredBase?: { upstreamSourceIDs?: string[] } }
+                  ).overStoredBase?.upstreamSourceIDs?.map(nameOf),
+               ])
+               .sort(),
+         ).toEqual([
+            ["d2", ["dbase"]],
+            ["s1", ["sbase"]],
+            ["s2", ["sbase"]],
+            ["s3", ["sbase"]],
+            ["s4", ["sbase"]],
+         ]);
+         expect(
+            derived.rollupsKeepingGates.map((id) => baseOf(nameOf(id))).sort(),
+         ).toEqual(["d2", "s2", "s3", "s4"]);
       });
    }
 });
