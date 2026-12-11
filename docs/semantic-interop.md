@@ -170,8 +170,9 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
 - **A type two importers share.** One relation has one type, owned by the block of the importer
   that declared it first; a later importer that reads the same relation reuses that type and never
   rewrites it. The owning importer's re-import writes the union of the columns that any generated
-  source reads from the relation (it reads `generated/` to find them), so no other importer's
-  source loses a column. A re-import by a non-owner that finds the relation's columns differ from
+  source reads from the relation, so no other importer's source loses a column. To find them it
+  reads every configured generated directory, `generated/` and wherever `dbt.generated` points,
+  not only its own. A re-import by a non-owner that finds the relation's columns differ from
   the shared type writes nothing for that type and reports `import-generated-stale`, naming the
   type and its owner, whose re-import is the fix. Between imports, the load's binding check still
   holds the relation to the type whoever owns it ([inputs §4](inputs.md#4-the-binding-check)).
@@ -216,11 +217,13 @@ When inputs' literal virtual form lands (testing T3), the injection point of a d
 #2447 review sketched `shop.virtual('orders')`, "with the same handle"; inputs fixes the handle of a
 literal `virtual()` read of a dbt node as its `unique_id` ([inputs §3](inputs.md#providers)), so for
 dbt the handle changes from the table path to the `unique_id` at that step. The generated file is
-not the only thing that changes: every fixture file named for the old handle is renamed in the same
-change (`tests/fixtures/<set>/shop.main.orders.csv` becomes `shop.model.jaffle_shop.orders.csv`),
-because fixtures are named `<connection>.<handle>` and a tested source whose fixture set misses a
-handle is a test-setup error ([inputs §3](inputs.md#the-resolution-order)). The importer does both
-in one change. For a Snowflake, Databricks or Ossie import there is no such step:
+not the only thing that changes: every fixture file named for the old handle gets a copy under the
+new one in the same change (`tests/fixtures/<set>/shop.main.orders.csv` gains
+`shop.model.jaffle_shop.orders.csv`), because fixtures are named `<connection>.<handle>` and a
+tested source whose fixture set misses a handle is a test-setup error
+([inputs §3](inputs.md#the-resolution-order)). The old file is removed only when no other source
+still reads the old handle (a Snowflake import over the same table keeps reading
+`shop.main.orders`). The importer does this in the same change as the generated file. For a Snowflake, Databricks or Ossie import there is no such step:
 `conn.table('<path>')::T` is final, because inputs has no `virtual()` spelling for a plain table
 read ([inputs §2](inputs.md#2-contracts)).
 
@@ -253,9 +256,10 @@ a check or a review rule until inputs' publish rule exists.
 and an importer changes nothing in it: a test fixture in a test run, then the package's own provider
 (`#(dbt)` for a dbt import), then an environment binding, then the runtime default (the handle read
 as a table path). So a test can bind any imported source to fixture rows, and a dev environment can
-bind a Snowflake, Databricks or Ossie import, which has no package provider, to a sample, with the
-generated files unchanged. A dbt import's handle is supplied by the package's own `#(dbt)` provider,
-and an environment binding of the same handle fails the load (`load-virtual-source-bound-twice`,
+bind a handle that no package provider supplies to a sample, with the generated files unchanged.
+That is a property of the handle, not of the import: a Snowflake, Databricks or Ossie import that
+reads the same table as a dbt import reads a handle the `#(dbt)` provider supplies. A handle a
+package provider supplies cannot also be bound by the environment: the binding fails the load (`load-virtual-source-bound-twice`,
 [inputs §3](inputs.md#the-resolution-order)); its dev data comes from the dbt target the provider
 resolves for that environment instead ([S10](dbt-roadmap.md#code-moves-forward-data-stays-put)).
 
