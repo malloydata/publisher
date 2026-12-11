@@ -24,8 +24,11 @@ import { PackageLoadPool } from "./package_load_pool";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
+/** This run's own slow function: unique, so no other run's or database's is replaced or dropped. */
+const FN = `load_deadline_slow_${process.pid}_${Date.now()}`;
+
 /** The marker the slow schema read's SQL carries, to find it in pg_stat_activity. */
-const MARKER = "package_load_deadline_spec";
+const MARKER = FN;
 
 describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
    let admin: Client;
@@ -35,12 +38,13 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
       // Immutable, so the planner runs it while it plans the schema read's
       // `LIMIT 0` statement: a read that takes 30 s on the database, longer
       // than the metadata lane's own timeouts would let a lock wait last.
-      await admin.query(`CREATE OR REPLACE FUNCTION load_deadline_slow()
+      await admin.query(`CREATE FUNCTION public.${FN}()
          RETURNS integer LANGUAGE plpgsql IMMUTABLE
          AS $$ BEGIN PERFORM pg_sleep(30); RETURN 1; END $$`);
    });
    afterAll(async () => {
-      await admin.query("DROP FUNCTION IF EXISTS load_deadline_slow()");
+      // Only the function this run created.
+      await admin.query(`DROP FUNCTION IF EXISTS public.${FN}()`);
       await admin.end();
    });
 
@@ -57,7 +61,7 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
    it("cancels the schema read on the database, not only the wait for it", async () => {
       const { dir } = writeTempPackage(
          {
-            "slow.malloy": `source: slow is pg.sql("SELECT load_deadline_slow() AS a, '${MARKER}' AS m")\n`,
+            "slow.malloy": `source: slow is pg.sql("SELECT public.${FN}() AS a, '${MARKER}' AS m")\n`,
          },
          { prefix: "publisher-pg-deadline-" },
       );
