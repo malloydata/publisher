@@ -231,7 +231,8 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
 UNDECIDED_LABEL = {"aborted": "its After replay failed on every call",
                    "none_from_storage": "no stored table answered its After replay",
                    "simulated": "its After replay ran under simulated materialization, which builds no table",
-                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
+                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared",
+                   "compare_unreadable": "its comparison with the baseline (summary.json) could not be read"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
@@ -3922,7 +3923,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if not (run / "run.json").is_file():
         st.save()
         return rc or 1
-    cmp_, _ = replay_compare(run)
+    cmp_, cmp_error = replay_compare(run)
     record_measurement(a, st, run, seq, "latency", role, cand, cid, compared=cmp_)
     if role == "baseline":
         st["baseline_replay"] = label
@@ -3974,8 +3975,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # is. Rows that differ only because the source's data moved since
         # the baseline are not that (query_replay.compare, `data_moved`).
         ev = confirm_outcome(cmp_)
+        if cmp_error:
+            # An error carries no evidence, so it is never read as confirmed.
+            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
+                  file=sys.stderr)
+            notes(a, cid, f"Undecided: {cmp_error}.")
         if ev == "undecided":
-            undecided(a, st, cand, cid, "data_moved")
+            undecided(a, st, cand, cid, "compare_unreadable" if cmp_error else "data_moved")
         else:
             event(a, st, cid, ev, target=st.get("target"))
             if str(cand) in st.cands() and cid.startswith(st.wf):
@@ -4115,12 +4121,13 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
 
 def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
     """A replay's comparison with its baseline (summary.json `compare`), and
-    the error when summary.json could not be read. A replay with no baseline
-    has a summary and no comparison: ({}, None)."""
+    why there is none: summary.json could not be read, or holds no
+    comparison (as a replay with no baseline does)."""
     try:
-        return json.loads((run / "summary.json").read_text()).get("compare") or {}, None
-    except (OSError, ValueError) as exc:
-        return {}, f"{run / 'summary.json'}: {exc}"
+        cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
+    except (OSError, ValueError, AttributeError) as exc:
+        return {}, f"{run / 'summary.json'} could not be read: {exc}"
+    return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
 
 
 def confirm_outcome(cmp_: dict) -> str:
@@ -4129,7 +4136,10 @@ def confirm_outcome(cmp_: dict) -> str:
     (`answers_changed`). Then time: a latency edit is kept only when no query is
     slower beyond the band (acceptance-check.md), so one that is refuses it too
     (`slower`), whatever it made faster. Rows that differ only because the
-    source's data moved since the baseline settle nothing (`undecided`)."""
+    source's data moved since the baseline settle nothing (`undecided`), and
+    so does no comparison at all (summary.json unread, or holding none)."""
+    if not cmp_:
+        return "undecided"
     if cmp_.get("blocked"):
         return "answers_changed"
     if cmp_.get("data_moved"):

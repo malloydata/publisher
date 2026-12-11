@@ -1739,7 +1739,9 @@ class LatencyTest(Base):
 
     def test_a_confirm_with_a_slower_query_is_not_kept(self):
         slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
-        self.assertEqual(record.confirm_outcome({}), "confirmed")
+        # No comparison is no evidence: never confirmed.
+        self.assertEqual(record.confirm_outcome({}), "undecided")
+        self.assertEqual(record.confirm_outcome({"compared": 3}), "confirmed")
         self.assertEqual(record.confirm_outcome({"faster": [{"qid": "x"}], "slower": slow}), "slower")
         # Changed answers refuse first, and moved data settles nothing.
         self.assertEqual(record.confirm_outcome({"blocked": True, "slower": slow}), "answers_changed")
@@ -1991,6 +1993,7 @@ class LatencyTest(Base):
         self.R("end")
 
     def test_confirm_replay_against_the_baseline(self):
+        self.fake.replay_summary = {"compare": {"compared": 3}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -2138,6 +2141,7 @@ class LatencyTest(Base):
     def test_a_confirm_beside_another_package_replays_both_now(self):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.
+        self.fake.replay_summary = {"compare": {"compared": 3}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -5964,6 +5968,21 @@ class MeasurementRecordTest(Base):
         self.R("measure")
         (m,) = self.measurements().values()
         self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("0.3", "25.0"))
+
+    def test_a_confirm_whose_comparison_cannot_be_read_is_undecided(self):
+        """An error is not evidence: no summary.json is no confirm."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("end")
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.R("measure", "--confirm", f"{wf}_c1")
+        (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES]
+        self.assertEqual((ev["event"], ev["reason"]), ("undecided", "compare_unreadable"))
+        self.assertIn("summary.json could not be read", self.err)
+        self.assertIn("summary.json could not be read", (self.out / "notes" / f"{wf}_c1.md").read_text())
 
     def test_a_voided_step_is_a_row_of_its_own(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
