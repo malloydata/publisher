@@ -22,8 +22,9 @@ does not clear it, since an edit can change what a golden means. And a doubt
 the judge also raised on a baseline run: it came before the edit, so the
 question is held for repair (`heldForRepair`), left out of every rule, and
 blocks only itself. Settle
-each through the golden side door -- repair and bump `goldenRevision`, or
-dismiss it explicitly -- and only then re-answer. Do not net a suspect golden
+each through the golden side door (repair it, or dismiss it explicitly), and
+only then re-answer. In an optimize workflow `R repair` numbers the new
+`goldenRevision` from storage; by hand, increment it yourself. Do not net a suspect golden
 against the flip count; an uncertain key is not noise you can average out.
 
 Cheap and deterministic, every edit:

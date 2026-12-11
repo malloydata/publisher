@@ -138,6 +138,13 @@ something to check, not a fact.
    cannot get under its limit otherwise. Else hold the question. Do not load the rows yourself: the conductor's `R push` at
    the end of the run loads every batch in `<out>`, yours included.
 
+   A repair can change what the question needs: the fields, sources and
+   views its right answer uses (`expectedEntities` on the case). Search is
+   scored on whether it returned them. `R repair` prints the current needs
+   and asks you to say which applies: `--needs "<list>"` with the new list,
+   or `--needs-unchanged` when the repair leaves them right. Read the new
+   key's query to decide. Choosing is yours; `R` only refuses to guess.
+
    A repair is scored from the next measurement on, and a person approves it
    with the run's pull request, which lists each repair and its reason.
    A run scored on the old revision and not judged again sets the question
@@ -145,8 +152,12 @@ something to check, not a fact.
 
    A repair stored in an earlier workflow run carries into the next one.
    `R repair` writes the new revision into the set's `cases.jsonl` at once,
-   and `R push` stores it, so a set pulled again (`pull_set.py`) gets it as
-   the highest revision. The new run's baseline scores the question against
+   numbered from the revisions storage already holds, and the conductor's
+   `R push` stores it. The next `R begin` compares the set on disk with the
+   newest stored keys. When the set is behind (a repair stored from another
+   folder or machine), it stops, names the questions, and offers the pull
+   (`pull_set.py`). Pulling, or going on with a written reason, is the
+   conductor's call. The new run's baseline scores the question against
    that revision, with status `repaired`, as it would a verified key. Its
    baseline and its candidates then share one revision, so the keep rule
    counts the question again. It is set aside only when compared with a run
