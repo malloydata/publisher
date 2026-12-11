@@ -584,6 +584,7 @@ paths:
                 buildStatementTimeoutMs:
                   type: integer
                   minimum: 0
+                  maximum: 2147483647
                   description: >
                     The `buildStatementTimeoutMs` of `Connection`: a build
                     statement's timeout on this connection, replacing
@@ -11147,6 +11148,7 @@ components:
         buildStatementTimeoutMs:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: >
             Optional. The `statement_timeout`, in milliseconds, of a
             materialization or extract build's statement on this connection's

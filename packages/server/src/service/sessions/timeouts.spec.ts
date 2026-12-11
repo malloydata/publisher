@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { statementTimeoutFor } from "./timeouts";
+import { MAX_STATEMENT_TIMEOUT_MS, statementTimeoutFor } from "./timeouts";
 
 describe("a query's statement timeout", () => {
    it.each([
@@ -16,5 +16,11 @@ describe("a query's statement timeout", () => {
       [0, 0],
    ])("is %i ms less its margin: %i ms", (query, statement) => {
       expect(statementTimeoutFor(query)).toBe(statement);
+   });
+
+   it("is never more than Postgres accepts", () => {
+      expect(statementTimeoutFor(10 * MAX_STATEMENT_TIMEOUT_MS)).toBe(
+         MAX_STATEMENT_TIMEOUT_MS,
+      );
    });
 });

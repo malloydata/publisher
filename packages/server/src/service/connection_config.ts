@@ -24,6 +24,7 @@ import { simulationActive } from "./simulation";
 import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
+import { MAX_STATEMENT_TIMEOUT_MS } from "./sessions/timeouts";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -456,10 +457,15 @@ function validateSessionFields(connection: ApiConnection): void {
    if (
       build !== undefined &&
       build !== null &&
-      !(typeof build === "number" && Number.isInteger(build) && build >= 0)
+      !(
+         typeof build === "number" &&
+         Number.isInteger(build) &&
+         build >= 0 &&
+         build <= MAX_STATEMENT_TIMEOUT_MS
+      )
    ) {
       throw new BadRequestError(
-         `Connection '${connection.name}' has buildStatementTimeoutMs ${JSON.stringify(build)}: expected a whole number of milliseconds, 0 for none.`,
+         `Connection '${connection.name}' has buildStatementTimeoutMs ${JSON.stringify(build)}: expected a whole number of milliseconds from 0 (none) to ${MAX_STATEMENT_TIMEOUT_MS}.`,
       );
    }
    const pooler: unknown = connection.pooler;
