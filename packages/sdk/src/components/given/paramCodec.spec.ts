@@ -5,10 +5,11 @@ import { describe, expect, it } from "bun:test";
 import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 import type { GivenValue } from "../../hooks/givenValue";
-import { encodeFilterList } from "./filterValue";
 import {
    givenToParam,
    givensToParams,
+   decodeGivenList,
+   encodeGivenList,
    givensToRequest,
    listElementType,
    paramToGiven,
@@ -865,6 +866,7 @@ describe("a list-typed given", () => {
    // `string[]` given, which the server refuses.
    const types = new Map([
       ["STATES", "string[]"],
+      ["GROUPS", "string[]"],
       ["COUNTS", "number[]"],
       ["FLAGS", "boolean[]"],
       ["DAYS", "date[]"],
@@ -907,8 +909,8 @@ describe("a list-typed given", () => {
    });
 
    it("round-trips a value containing a comma through the address and the request", () => {
-      const written = encodeFilterList(["Ben & Jerry, Inc", "Acme"]);
-      expect(written).toBe("Ben\\ &\\ Jerry\\,\\ Inc, Acme");
+      const written = encodeGivenList(["Ben & Jerry, Inc", "Acme"]);
+      expect(written).toBe("Ben & Jerry\\, Inc, Acme");
       const back = throughAddress("STATES", written);
       expect(back.get("STATES")).toBe(written);
       expect(givensToRequest(back, types)).toEqual({
@@ -946,20 +948,14 @@ describe("a list-typed given", () => {
       expect(paramToGiven("string[]", "US-NY, US-VT")).toBe("US-NY, US-VT");
    });
 
-   it("sends typed text the list form cannot read as one value", () => {
-      // A known limit of reusing the string-filter grammar: unescaped, `_`
-      // and `%` are wildcards and a leading `-` is a negation, so typed text
-      // with one of them and a comma is not a plain list and goes as ONE
-      // value. Escaped, it splits. Pinned so a change to either side shows.
-      expect(request("STATES", "data_team, analysts")).toEqual({
-         STATES: ["data_team, analysts"],
+   it("reads typed values literally: only a comma and a backslash are special", () => {
+      // The filter codec read `_` and `%` as wildcards and a leading `-` as a
+      // negation, so `data_team, analysts` went out as one value.
+      expect(request("GROUPS", "data_team, analysts")).toEqual({
+         GROUPS: ["data_team", "analysts"],
       });
-      expect(request("STATES", "data\\_team, analysts")).toEqual({
-         STATES: ["data_team", "analysts"],
-      });
-      expect(request("COUNTS", "1, -3")).toEqual({ COUNTS: ["1, -3"] });
-      expect(request("STATES", "data_team")).toEqual({
-         STATES: ["data_team"],
+      expect(request("GROUPS", "-internal, 100%")).toEqual({
+         GROUPS: ["-internal", "100%"],
       });
    });
 
@@ -967,5 +963,52 @@ describe("a list-typed given", () => {
       expect(request("NAME", "Ben & Jerry, Inc")).toEqual({
          NAME: "Ben & Jerry, Inc",
       });
+   });
+});
+
+describe("the list form, encodeGivenList and decodeGivenList", () => {
+   it("splits on commas and trims each value", () => {
+      expect(decodeGivenList("US-NY")).toEqual(["US-NY"]);
+      expect(decodeGivenList(" US-NY ,US-VT ")).toEqual(["US-NY", "US-VT"]);
+      expect(decodeGivenList("data_team, analysts")).toEqual([
+         "data_team",
+         "analysts",
+      ]);
+      expect(decodeGivenList("-internal, 100%")).toEqual(["-internal", "100%"]);
+      expect(decodeGivenList(`'quoted', "x y"`)).toEqual(["'quoted'", '"x y"']);
+   });
+
+   it("drops empty items, and empty text lists nothing", () => {
+      expect(decodeGivenList("a,, ,b,")).toEqual(["a", "b"]);
+      expect(decodeGivenList("")).toEqual([]);
+      expect(decodeGivenList("  ")).toEqual([]);
+      expect(encodeGivenList(["", "  "])).toBe("");
+   });
+
+   it("reads an escaped comma and an escaped backslash, and keeps any other backslash", () => {
+      // `\,` is a comma and `\\` a backslash inside a value. A backslash
+      // before anything else, or at the end, is kept as typed.
+      expect(decodeGivenList("Ben \\& Jerry\\, Inc, Acme")).toEqual([
+         "Ben \\& Jerry, Inc",
+         "Acme",
+      ]);
+      expect(decodeGivenList("a\\\\b")).toEqual(["a\\b"]);
+      expect(decodeGivenList("a\\b")).toEqual(["a\\b"]);
+      expect(decodeGivenList("a\\")).toEqual(["a\\"]);
+   });
+
+   it("returns the same list from encode then decode", () => {
+      for (const list of [
+         ["US-NY"],
+         ["data_team", "analysts"],
+         ["-internal", "100%"],
+         ["Ben \\& Jerry, Inc", "Acme"],
+         ["a\\b"],
+         ["a\\", "b"],
+         ["a\\,b"],
+         ["'quoted'", '"x y"'],
+      ]) {
+         expect(decodeGivenList(encodeGivenList(list))).toEqual(list);
+      }
    });
 });

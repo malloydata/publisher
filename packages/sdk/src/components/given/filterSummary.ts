@@ -15,7 +15,7 @@ import {
    isPlainFilterList,
    TIME_PRESETS,
 } from "./filterValue";
-import { isListType } from "./paramCodec";
+import { decodeGivenList, isListType } from "./paramCodec";
 import { renderGivenDefault } from "./utils";
 
 /** Longest summary a filter button shows before it shortens to "first +N". */
@@ -71,9 +71,9 @@ function unsetSummary(given: Given, full: boolean): string {
 
 /** A value written as text, read the way its type reads. */
 function summarizeText(type: string, text: string, full: boolean): string {
-   // A list-typed given holds its values as one escaped list (`paramCodec`),
-   // so it reads as the values, not as their escaping.
-   if (isListType(type)) return summarizeList(decodeFilterList(text), full);
+   // A list-typed given holds its values as one string in the list form
+   // (`paramCodec`), so it reads as the values, not as their escaping.
+   if (isListType(type)) return summarizeList(decodeGivenList(text), full);
    if (!isFilterType(type)) return truncate(formatDay(text), full);
    const inner = filterInnerType(type);
    if (inner === "string" && isPlainFilterList(text))

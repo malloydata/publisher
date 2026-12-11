@@ -16,7 +16,7 @@
  */
 
 import type { GivenValue, HostGivenValue } from "../../hooks/givenValue";
-import { decodeFilterList, isFilterType } from "./filterValue";
+import { isFilterType } from "./filterValue";
 
 /**
  * A list-typed given (`string[]`, `number[]`, `boolean[]`, `date[]`,
@@ -24,21 +24,21 @@ import { decodeFilterList, isFilterType } from "./filterValue";
  * the one rule its value follows on both wire forms.
  *
  * The rule: a control's value for a list-typed given is ONE string, in the
- * page and in the address, written in the escaped list form
- * `encodeFilterList` writes (`US-NY, US-VT`; a comma inside a value is
- * `\,`). The request carries {@link listGivenToRequest} of that string: the
- * decoded list, each element read by the element type. One value with no
- * comma is a list of one, and a string that decodes to no values is unset.
+ * page and in the address, in the list form {@link encodeGivenList} writes
+ * (`US-NY, US-VT`). The request carries {@link listGivenToRequest} of that
+ * string: the list {@link decodeGivenList} reads, each element read by the
+ * element type. One value with no comma is a list of one, and a string that
+ * lists nothing is unset.
  *
  * The address side never splits and the request side is the only place that
  * does, so the two cannot disagree about a value. That disagreement is why
  * arrays were taken out of `GivenValue`: the code before joined on `,` with no
  * escaping, and the address and the request read one value two ways.
  *
- * The list form is the string-filter grammar, so typed text it does not read
- * as a plain list goes as ONE value: unescaped, `_` and `%` are wildcards and
- * a leading `-` is a negation, so `data_team, analysts` is one value and
- * `data\_team, analysts` is two. Anything `encodeFilterList` wrote reads back.
+ * Not the filter codec (`encodeFilterList`): a list-typed given holds plain
+ * values, and the string-filter grammar reads `_` and `%` as wildcards and a
+ * leading `-` as a negation, so a typed `data_team, analysts` came back as
+ * one value.
  *
  * A record or nested list (`record_element[]`, `array[]`) is not covered and
  * still goes out as text, for the server to refuse by name.
@@ -56,8 +56,60 @@ export function isListType(type: string | undefined): boolean {
 }
 
 /**
+ * A list-typed given's values as the one string its control and the address
+ * hold, undone by {@link decodeGivenList}.
+ *
+ * Values are literal. A comma separates them, and a comma or a backslash
+ * inside a value is written with a backslash before it (`\,`, `\\`). Nothing
+ * else is escaped. A value that is empty or only whitespace is dropped, and
+ * whitespace around a value is not kept, since the reader trims it.
+ */
+export function encodeGivenList(values: readonly string[]): string {
+   return values
+      .map((value) => value.trim())
+      .filter((value) => value !== "")
+      .map((value) => value.replace(/[\\,]/g, (c) => `\\${c}`))
+      .join(", ");
+}
+
+/**
+ * The values a list-typed given's string holds, undoing
+ * {@link encodeGivenList}; also how text a person typed is read.
+ *
+ * A comma separates values. `\,` is a comma and `\\` is a backslash inside a
+ * value. A backslash before any other character, or at the end, is kept as
+ * typed (`Ben \& Jerry` stays `Ben \& Jerry`), so a pasted Windows path or
+ * regex survives. Whitespace around each value is trimmed, an empty item is
+ * dropped, and empty text is no values. Nothing else is special: `_`, `%`,
+ * `-`, quotes and inner spaces are kept.
+ */
+export function decodeGivenList(text: string): string[] {
+   const values: string[] = [];
+   let current = "";
+   const flush = () => {
+      const value = current.trim();
+      if (value !== "") values.push(value);
+      current = "";
+   };
+   for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      const next = text[i + 1];
+      if (c === "\\" && (next === "," || next === "\\")) {
+         current += next;
+         i++;
+      } else if (c === ",") {
+         flush();
+      } else {
+         current += c;
+      }
+   }
+   flush();
+   return values;
+}
+
+/**
  * A list-typed given's control value as the list a request carries: the
- * escaped list form decoded, each element read as `elementType` the way the
+ * list form decoded, each element read as `elementType` the way the
  * address reads a scalar given of that type. Empty when nothing is listed.
  *
  * An element that does not read as its type (`abc` for a `number[]`) is sent
@@ -69,7 +121,7 @@ export function listGivenToRequest(
    elementType: string,
 ): (string | number | boolean)[] {
    const out: (string | number | boolean)[] = [];
-   for (const element of decodeFilterList(value)) {
+   for (const element of decodeGivenList(value)) {
       const typed = paramToGiven(elementType, element);
       if (typed === null) continue;
       out.push(

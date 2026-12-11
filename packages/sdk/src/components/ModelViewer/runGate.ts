@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describeGivenValue } from "../given/filterSummary";
-import { encodeFilterList } from "../given/filterValue";
+import { encodeGivenList } from "../given/paramCodec";
 import type { GivenInfo, GivenRequest, GivenRequestValue } from "./modelGivens";
 
 /**
@@ -45,9 +45,9 @@ export function wordList(
 /** A given and its value as its control words them, whole: `Region: West`, `Category: All`. */
 function givenWords(given: GivenInfo, value?: GivenRequestValue): string {
    // A list-typed given's request value is the decoded list; worded from its
-   // escaped form, the one string its control shows.
+   // list form, the one string its control shows.
    const shown = Array.isArray(value)
-      ? encodeFilterList(value.map(String))
+      ? encodeGivenList(value.map(String))
       : (value as string | number | boolean | undefined);
    return `${given.label ?? given.name}: ${describeGivenValue(given, shown)}`;
 }

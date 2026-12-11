@@ -140,7 +140,7 @@ describe("describeGivenValue", () => {
 describe("a list-typed given's value", () => {
    it("reads as its values, not as their escaping", () => {
       const states = given({ type: "string[]" });
-      expect(describeGivenValue(states, "Ben\\ &\\ Jerry\\,\\ Inc, Acme")).toBe(
+      expect(describeGivenValue(states, "Ben & Jerry\\, Inc, Acme")).toBe(
          "Ben & Jerry, Inc, Acme",
       );
       expect(summarizeGivenValue(states, "US-NY")).toBe("US-NY");

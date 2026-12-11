@@ -944,7 +944,7 @@ export function GivenInput({
    }
 
    // A list-typed given (`string[]`, `number[]`, …) is the text box below too.
-   // Its value is one string in the escaped list form, which the request splits
+   // Its value is one string in the list form (`encodeGivenList`), which the request splits
    // (`listGivenToRequest`), so the box says how to type several.
    const listHint = isListType(type)
       ? "Separate several values with commas."

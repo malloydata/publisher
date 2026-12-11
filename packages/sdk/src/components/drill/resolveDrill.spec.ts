@@ -266,14 +266,14 @@ describe("encodeDrillValue", () => {
       // Passed through raw, a clicked `Ben & Jerry, Inc` would be sent as two
       // values once the request decoded the list form.
       const seeded = encodeDrillValue("Ben & Jerry, Inc", "string[]");
-      expect(seeded).toBe("Ben\\ &\\ Jerry\\,\\ Inc");
+      expect(seeded).toBe("Ben & Jerry\\, Inc");
       expect(
          givensToRequest(
             new Map([["G", seeded as string]]),
             new Map([["G", "string[]"]]),
          ),
       ).toEqual({ G: ["Ben & Jerry, Inc"] });
-      expect(encodeDrillValue(-5, "number[]")).toBe("\\-5");
+      expect(encodeDrillValue(-5, "number[]")).toBe("-5");
       expect(
          givensToRequest(
             new Map([["G", encodeDrillValue(-5, "number[]") as string]]),
