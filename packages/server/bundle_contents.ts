@@ -34,6 +34,9 @@ const CONSOLE_INLINED_DEV_DEPENDENCIES = [
    "shiki",
    "@shikijs/langs",
    "@shikijs/themes",
+   // Malloy's published grammars, and the tag grammar they embed.
+   "@malloydata/syntax-highlight",
+   "@malloydata/motly-ts-parser",
 ];
 
 // Bun's builtinModules lists these, but under Node they are npm packages.

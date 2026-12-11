@@ -1491,12 +1491,12 @@ class SelectionHistoryTest(SelectionBase):
         self.assertEqual((c["candidate_id"], c["effect_from"], c["effect_before"], c["effect_before_of"],
                           c["effect_after"], c["effect_after_of"]), (cid, "confirm_check", 36, 40, 40, 40))  # the lower baseline try: 36
         label = {r["run_id"]: r["label"] for r in self.sql("measurement_totals", "run_id, label")}
-        self.assertIn("every kept candidate (through candidate 1) on every question", label[f"q-{wf}-3a-k"])
+        self.assertIn("every kept change, on every question", label[f"q-{wf}-3a-k"])
         self.assertIn("focus questions", label[f"q-{wf}-2a-f"])
         sel = {r["check_n"]: r["selection"] for r in self.sql("check_labelled", "check_n, selection")}
         self.assertEqual(sel, {1: "all", 2: "focus", 3: "all"})  # a run's quality range reads the `all` checks
         tl = [r["label"] for r in self.sql("timeline", "label") if r["label"].startswith("Compared")]
-        self.assertIn("Compared the two tries on every question, with the kept changes (After)", tl)
+        self.assertIn("Compared the two tries on every question, with the kept changes", tl)
 
     def test_the_set_page_counts_the_asks_of_each_window(self):
         wf = self.baseline_of_every_question(task="measure-quality")
@@ -2072,7 +2072,8 @@ class LatencyTest(Base):
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label, host, published from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "local 0.2.4, not published · replay|host.example:443|false")
+        # The label says which model in words; whether it was published is a column of its own.
+        self.assertEqual(r.stdout.strip(), "the model · replay|host.example:443|false")
 
     def test_options_says_what_it_recorded_and_what_comes_next(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -4117,8 +4118,9 @@ class RunLatencyTest(unittest.TestCase):
 
 
 class MeasurementLabelTest(unittest.TestCase):
-    """What a measurement is called: a test package by its name, a local
-    package as not published, an older row without saying published."""
+    """What a measurement is called, in plain words: the first baseline is
+    "before any change", a confirm is "with" its change by the change's name.
+    The version and the test package stay columns of their own."""
 
     def test_labels(self):
         import shutil as sh
@@ -4142,14 +4144,15 @@ class MeasurementLabelTest(unittest.TestCase):
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
         body = history_model.sources(parts, "t")["measurement_labelled"]
-        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label from ({body}) order by run_id"],
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select label, coalesce(test_package_words, '') from ({body}) order by run_id"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            "local 0.2.4, not published (before any candidate) · replay",
-            "candidate 1, published as test package t_test 0.2.5 · replay",
-            "candidate 1, published 0.2.5 · replay",
-            "version 0.2.4 (before any candidate) · replay"])
+            "before any change · replay|",
+            "with Latency change 1, its tables built · replay|test package t_test 0.2.5",
+            "with Latency change 1, its tables built · replay|",
+            "before any change · replay|"])
 
 
 class ReasonWordsTest(unittest.TestCase):
@@ -5186,7 +5189,7 @@ class HistoryAppTest(unittest.TestCase):
     def test_the_app_is_one_page_that_names_the_run_it_was_built_after(self):
         """A console lists every .html file under public/ as a data app, so a
         second page for the run showed as a second app. The one page names the
-        run, and the Overview links to it."""
+        run, and the Runs page links to it first."""
         out = self.build("--run", "ev_registrations_2026_20261202_0710", "--new-package")
         self.assertIn("page index.html#/run/ev_registrations_2026_20261202_0710", out)
         self.assertTrue((self.copy / "history.malloy").is_file())
@@ -5217,7 +5220,7 @@ class HistoryAppTest(unittest.TestCase):
         imports: a page whose kit is missing loads blank."""
         self.build("--new-package")
         public = self.copy / "public"
-        for f in ("index.html", "app.js", "app.css", "words.js", "kit/kit.js", "kit/kit.css", "kit/themes.css",
+        for f in ("index.html", "app.js", "app.css", "words.js", "guide.js", "kit/kit.js", "kit/kit.css", "kit/themes.css",
                   "kit/vendor/d3.min.js"):
             self.assertTrue((public / f).is_file(), f)
         self.assertFalse((public / "words.test.mjs").exists())

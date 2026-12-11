@@ -16,9 +16,9 @@
 # and SHA256 below to that file, the gist revision's raw URL and its checksum.
 set -euo pipefail
 
-NAME="feederwatch-recording-3.tar.gz"
-URL="https://gist.githubusercontent.com/jswir/075b2fd3604a4573fa1cf8307c805a87/raw/c4cba4b26c31f865641515b4edcca71646396fbb/$NAME"
-SHA256="88ae81fb129f43d568eca17e1dab026576a941341544d982b783e25336a323d3"
+NAME="feederwatch-recording-6.tar.gz"
+URL="https://gist.githubusercontent.com/jswir/075b2fd3604a4573fa1cf8307c805a87/raw/9a3cf0546d48e3fbc7795d98e7973541bac7985d/$NAME"
+SHA256="92435d63b3199bc5e8722c95a8f30ce3844bbf3baeffbe2c86cb2ae1b53dd5f2"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$HERE/recorded-run"
