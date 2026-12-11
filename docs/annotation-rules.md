@@ -223,7 +223,8 @@ about, and for some findings by whether a generation is already bound, not by it
   is bound (409 `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
   holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
   run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
-  origin fails the load instead.
+  origin, with no generation bound at its address, fails the load instead when a file reads its
+  target's columns.
 - `extract-upstream-refused` always refuses that extract alone, whatever is bound.
 - `extract-merge-key-invalid` is a `merge_key=` list of more than one column, and fails the load
   (compound keys are not supported on extracts yet). A key that is not unique or null in a delta
