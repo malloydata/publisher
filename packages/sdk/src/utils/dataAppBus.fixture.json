@@ -1413,6 +1413,175 @@
          ]
       },
       {
+         "name": "a send queued behind a newer hello stays over the report an earlier document posts meanwhile: the next document gets the send and a bind with both",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "a": 0
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "fromPage": {
+                  "port": "p1",
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "a": 0,
+                           "z": 9
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "givens.set",
+                     "id": "h1",
+                     "payload": {
+                        "givens": {
+                           "a": 1
+                        }
+                     }
+                  },
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "a": 1,
+                           "z": 9
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "sends unanswered over a report apply in the order they were sent: the later one wins",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 2
+                     }
+                  }
+               },
+               "as": "s2"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "z": 9
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "z": 9,
+                           "a": 2
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
          "name": "a reply that comes before the link's first report changes nothing held",
          "steps": [
             { "load": true },

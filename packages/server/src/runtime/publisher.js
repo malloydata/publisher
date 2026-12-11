@@ -77,11 +77,11 @@
 // Host → page: givens.set and app.*. The host puts what it holds in every bind { givens }. A givens.set is applied to the
 // page's store and answered { applied, givens }, after the givens.changed it caused. Until the page has an onGivensChange
 // listener, the bind's givens and each givens.set, which is still answered "unhandled", wait in a seed, merged in arrival
-// order and kept across a link replacement; the first listener applies the seed at once, then the page tells the host its
-// handles, and the host hears the store only if that differs from what it was told.
+// order and kept across a link replacement; the first listener applies the seed at once, and the host hears the store, only
+// if that differs from what it was told, and then the handles.
 // The host holds what the page last reported, plus its own givens.set sends the page has not answered yet (a report the
 // page posts while a send is unanswered includes it or predates it); until a page that takes givens.set has reported, it
-// holds the sends merged. A page reported before it took givens.set is held from the moment it does; the page never
+// holds the sends merged. What a page reported before it took givens.set is held from the moment it does; the page never
 // reports a store it did not set.
 // An unknown event is ignored; an unknown request gets error "unhandled".
 //
@@ -1450,9 +1450,7 @@
       // The page's link: the port of the proof that was adopted, the newest hello it has seen, whether it takes givens (its
       // handles have ever listed givens.set), and the last givens it reported.
       var link = null;
-      // What the host holds for the page, and puts in every bind: its givens.set sends merged until a link that takes givens
-      // has reported, then that report with the sends the page has not answered over it (see rebuildHeld). It outlives the
-      // document.
+      // What the host holds for the page, and puts in every bind (see rebuildHeld). It outlives the document.
       var heldGivens = Object.create(null);
       var tokenFlight = null;
       var gone = false;

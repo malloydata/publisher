@@ -1108,8 +1108,8 @@ const SCENARIOS: Scenario[] = [
       store: { region: "EMEA" },
    },
    {
-      id: "second-registration-promotes-nothing",
-      name: "a second onGivensChange changes no handles, so it does not promote the page's report over what the host has sent since",
+      id: "second-registration-keeps-the-store",
+      name: "a second onGivensChange registration changes nothing the host holds: the send the first one applied is in the next document's bind",
       steps: [
          s.mount("sync"),
          s.page(),
@@ -1128,8 +1128,8 @@ const SCENARIOS: Scenario[] = [
       ],
    },
    {
-      id: "late-registration-after-no-report",
-      name: "a page whose store equals what its bind carried never reported, so a late onGivensChange promotes nothing: the host's later send stays held for the next bind",
+      id: "late-registration-promotes-the-store",
+      name: "a page that registers onGivensChange late reports its store with the host's sends in it, and the handles promote that report: the next bind carries it",
       steps: [
          s.mount("sync"),
          s.send({ region: "EMEA" }),

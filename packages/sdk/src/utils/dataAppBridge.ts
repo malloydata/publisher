@@ -393,9 +393,7 @@ export function createDataAppBridge(
       report: Record<string, unknown> | null;
    };
    let link: Link | null = null;
-   // What the host holds for the page, and puts in every bind: its givens.set sends merged until a link that takes givens
-   // has reported, then that report with the sends the page has not answered over it (see rebuildHeld). It outlives the
-   // document.
+   // What the host holds for the page, and puts in every bind (see rebuildHeld). It outlives the document.
    let heldGivens: Record<string, unknown> = Object.create(null);
    let tokenFlight: Promise<unknown> | null = null;
    let gone = false;
