@@ -506,7 +506,8 @@ reaches the child.
   source rows. The child's stderr is discarded in every role. The child's exit code is ignored: only `done` or `failed`
   decides.
 - **The socket guard.** Under `network: public` the child connects only to a public address: `is_global`, no
-  multicast, and an IPv4-mapped IPv6 form judged by the address it carries. It resolves once, connects to the resolved
+  multicast, ISATAP refused, and every IPv6 form that carries an IPv4 address (mapped, NAT64, 6to4,
+  v4-compatible) judged by the address it carries. It resolves once, connects to the resolved
   address, and re-checks each redirect. In a build runner it is defense in depth behind the host's network boundary
   ([build runner §6](build-runner.md#6-isolation)); it covers Python sockets, not a native driver's own.
 - Staging is one absolute path in both containers, group read-write and setgid, and the sources mount read-only at one
