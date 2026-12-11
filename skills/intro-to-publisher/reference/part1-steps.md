@@ -154,7 +154,10 @@ with no `tiles=` loads with a warning and shows nothing). Give it a 12-column gr
 reads well, for instance
 `## artifact { layout="grid" title="..." tiles=["overview -> by_state" { colspan=6 }, ...] } dashboard { columns=12 }`.
 Without `columns`, the grid has two columns: a tile is half or full width, a smaller drag snaps
-back, and Done writes nothing. Once the file compiles, point
+back, and Done writes nothing. Name each view the report declares for what it shows
+(`top_species`, `by_state`), never the bare name of a join, dimension or measure the source
+already has: a view `species` on a source with a join `species` is "Cannot redefine 'species'".
+Once the file compiles, point
 `show.url` at the report, which updates as you save. When it is done, show it without
 `working`.
 
