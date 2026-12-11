@@ -137,8 +137,9 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   `depends_on` and `config`. It excludes what the target decides (`database`, `schema`,
   `relation_name`) and what every invocation changes (`generated_at`, `invocation_id`), since the
   generated profile's target need not match the one the committed manifest was parsed with.
-  [§4](#4-plan-run-and-manifest)'s cloned-node relations and [§10](#10-ownership)'s run-target
-  check rest on this parse, so they are relayed with it.
+  [§4](#4-plan-run-and-manifest)'s cloned-node relations rest on this parse, so they are relayed
+  with it. [§10](#10-ownership)'s parse-only child, and the build child's failing before it writes
+  when its resolved names differ from the checked set, are decided.
 
 
 ## 3. Where the data lands
@@ -256,6 +257,13 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   building a descendant of one of them, every descendant of it that the run built is failed too:
   out of `changed[]`, into `failed[]`. A stored table never rebuilds from a relation built over a
   failed input.
+- **Whose contract decides a node's outcome** (decided). A contract is stored per version
+  ([inputs §2](inputs.md#2-contracts)), and several versions of a package can serve one in-place
+  relation. The version whose run it is decides the node's outcome, and the batch's, by its own
+  contract. Every other serving version checks the relation against its own contract and, where it
+  fails, refuses its own handle by drift ([inputs §6](inputs.md#6-drift-and-recovery)) without
+  holding the batch back. In generations mode the running version's contract likewise decides
+  whether the generation binds.
 - **"New data arrived."** A succeeded node is the signal that its relation has new data. The run
   sends one [S6](dbt-roadmap.md#the-open-source-primitives) batch at its end, never one per node.
   In generations mode the batch follows the binding: a generation that binds sends its outcomes
@@ -362,7 +370,7 @@ stale a dependent's answer may be.
   relations: the `relation_name`s their nodes resolve to **under each package's run target**
   intersect. A project's name and schemas alone do not decide it.
 - **Two versions of one package are one package.** They never clash with each other. They can
-  still run at once, so (relayed, to confirm with Kyle) a dbt child run claims every relation its
+  still run at once, so (decided) a dbt child run claims every relation its
   parse resolves under the existing single-writer rule, that two runs never write one table at once
   ([package versions](package-versions.md#materializations)), before it writes; a run of another
   version that needs one of those relations waits for the claim.
@@ -375,7 +383,7 @@ stale a dependent's answer may be.
   carries a warning naming the owner (code name pending: Kyle). The load is never refused, since
   dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
   refuses it.
-- **Refinement, relayed, to confirm with Kyle: checking at run time.** Publish does not parse, so
+- **Checking at run time** (decided). Publish does not parse, so
   at publish the names compared are those in each committed manifest. The child contract has no
   reply channel once stdin closes, so the check is its own step: Publisher first starts a
   parse-only child (`dbt parse` under the generated target, which writes nothing to the
@@ -395,7 +403,7 @@ stale a dependent's answer may be.
   relations; and the owner's own later run is checked only against earlier-published packages, so
   it does not catch that either. The window closes for a pair once both have run under their real
   targets.
-- **How the second package binds** while its runs are held. It reads no other package's provider
+- **How the second package binds** while its runs are held (decided). It reads no other package's provider
   ([inputs](inputs.md#the-resolution-order)). In place, its `#(dbt)` handles resolve to the
   relations its own committed manifest names under its generated target, read as they stand, as
   on the external path; they are the owner's writes, checked against the second package's own
@@ -428,16 +436,6 @@ start; an external run does not, so S7's run-started signal stays open there
 
 **Decision 4 (open, for the maintainers): the snapshot marker.** Where the primary-data marker
 lives, so `persist_docs` cannot rewrite it.
-
-**Decision 5 (open, for the maintainers): whose contract decides a node's outcome.** A contract is
-stored per version ([inputs §2](inputs.md#2-contracts)), and several versions of a package can
-serve one in-place relation. When a node's relation passes the current version's contract and
-fails an older serving version's, the per-node check ([§4](#4-plan-run-and-manifest)) needs a rule.
-Options: (a) the version whose run it is decides the batch outcome, and each other serving version
-refuses its own handle, by drift, without holding the batch back; (b) every serving version's
-contract must pass, or the node is failed for all; (c) a per-version outcome: each version rebuilds
-or holds its own stored tables by its own contract. In generations mode the question is the same
-for whether the generation binds.
 
 ## 12. The names
 

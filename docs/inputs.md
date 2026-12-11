@@ -436,8 +436,9 @@ readers can see.
 
 **dbt checks before it binds, not before it commits.** When Publisher runs dbt in its
 [dbt child](dbt.md), each node the run built is checked against its contract as it finishes.
-Which serving version's contract decides the node's outcome, when versions differ, is open
-([dbt §11](dbt.md#11-open-decisions), Decision 5). In
+When serving versions' contracts differ, the running version's contract decides the node's
+outcome, and every other version refuses its own handle by drift if the relation fails its
+contract ([dbt §4](dbt.md#4-plan-run-and-manifest)). In
 generations mode that is before the generation binds, so a node that fails its contract never
 reaches a reader. In place, the default, dbt has already written the relation: live readers see a
 changed shape until the check refuses the handle, as any drift does ([§6](#6-drift-and-recovery)),
