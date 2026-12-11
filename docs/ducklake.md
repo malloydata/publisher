@@ -223,6 +223,18 @@ a credential and no response returns one. The listener binds `127.0.0.1` unless 
 says otherwise (`PUBLISHER_HOST` does not move it), and it is unauthenticated: it can drop tables, so keep
 it on loopback or behind an authenticating proxy.
 
+It also refuses what a browser on another page could send. It answers only a `Host` of `localhost`,
+`127.0.0.1`, `[::1]` or a name in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (comma-separated, compared by name
+alone and in any case; an entry is a hostname, IPv4 address or bracketed IPv6 address, with no scheme,
+port or path), and answers any other `Host` `403 HOST_NOT_ALLOWED`. A request with an `Origin` other
+than its own, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is `403 CROSS_ORIGIN_REFUSED`;
+a request with neither header, as `curl`, a script or the control plane sends, passes. So a deployment
+that widens `PUBLISHER_ADMIN_HOST` lists the names its callers use (a Kubernetes service name, or
+`host.docker.internal` when a container reaches the host's listener); startup warns when it widens and
+lists none. `/health*` and `/metrics` answer any `Host`, for probes and scrapes by pod IP. A browser
+behind a TLS-terminating proxy is always refused, because its `Origin` is `https` and the listener's is
+`http`, and a proxy that rewrites `Host` owns the host check.
+
 **Running it on its own.** The catalog database's role reaches every catalog in it, which is fine when one
 operator owns the server and every catalog. When the server serves other people's environments, keep the
 two apart with two top-level settings, both `true` by default and given in `publisher.config.json`, as a

@@ -132,6 +132,15 @@ Concretely:
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
   gateway is the intended control, not anything in the process.
+- **The admin listener refuses a page that reaches it by a name or an origin that is not its own.** It
+  answers only a `Host` that is loopback or in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, and refuses a request
+  whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
+  DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
+  network. A request with neither header (a script, `curl`, the control plane) passes: this is not
+  authentication. What stays readable on any `Host` is `/health*`, with strict readiness's package
+  names, and, on an admin-only process, `/metrics`. The main API and MCP have no Host check, so a
+  rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
+  browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It

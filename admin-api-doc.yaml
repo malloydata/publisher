@@ -39,6 +39,15 @@ info:
     **Security.** The listener is unauthenticated and binds loopback unless
     `PUBLISHER_ADMIN_HOST` widens it, which `PUBLISHER_HOST` does not do. It can
     drop tables, so keep it on loopback or behind an authenticating proxy.
+    It answers only a `Host` that is `localhost`, `127.0.0.1`, `[::1]` or named
+    in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (by name alone, in any case), so a page
+    that reaches it through a DNS name it controls is refused, and a request
+    that carries an `Origin` other than its own, or a `Sec-Fetch-Site` other
+    than `same-origin` or `none`, is refused too: both answer 403 on every
+    route. A request with neither header is not a browser's and passes, as
+    the control plane's, `curl`'s and a script's do. Only `/health*` and
+    `/metrics` answer any `Host`. A proxy that rewrites `Host` owns the host
+    check, and a browser behind one is refused.
   version: v0
 servers:
   - url: http://localhost:4050/api/v0
@@ -1755,7 +1764,13 @@ components:
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
-            TABLE_OWNED_ELSEWHERE.
+            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
+            `HOST_NOT_ALLOWED` (403): the `Host` header is missing, empty or
+            names a host that is not loopback and not in
+            `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message echoes it.
+            `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that
+            is not the listener's own, or a `Sec-Fetch-Site` other than
+            `same-origin` or `none`, as a browser sends from another page.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
