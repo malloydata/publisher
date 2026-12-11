@@ -160,10 +160,10 @@ import { orders_rollup__mat } from 'base.malloy.1.materialize-level.malloy'
 import { orders_base__mat } from './base.malloy.0.materialize-level.malloy'
 import "raw.malloy"
 
-#@ persist name="orders_base"
+                             
 source: orders_base is orders_base__mat
 
-#@ persist name="orders_rollup"
+                               
 source: orders_rollup is orders_base -> {
   group_by: status
   aggregate: regions is count(), t is total_amount.sum()

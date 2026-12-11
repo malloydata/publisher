@@ -94,7 +94,7 @@ source: daily is orders -> {
 import { daily__mat } from './a.malloy.materialize.malloy'
 source: orders is orders_pg.table('public.tim_orders')
 
-#@ persist name="tim_daily"
+                           
 source: daily is daily__mat
 
 -- ==== <hammer>/tim/a.malloy.materialize.malloy
@@ -132,7 +132,7 @@ source: weekly is daily -> {
 import { weekly__mat } from './b.malloy.materialize.malloy'
 import "a.malloy"
 
-#@ persist name="tim_weekly"
+                            
 source: weekly is weekly__mat
 
 -- ==== <hammer>/tim/b.malloy.materialize.malloy (text 1 of 2)

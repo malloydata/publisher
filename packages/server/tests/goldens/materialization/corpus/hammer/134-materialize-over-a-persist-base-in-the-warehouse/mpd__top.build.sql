@@ -133,7 +133,7 @@ import { east__mat } from 'base.malloy.1.materialize-level.malloy'
 import { all_orders__mat } from './base.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.mpd_orders')
 
-#@ persist name="mpd_all"
+                         
 source: all_orders is all_orders__mat
 
 #(materialize) name="mpd_east"
