@@ -161,9 +161,12 @@ no future in v2:
    `malloy-pub materialize --environment <env> --package <pkg> --wait`, or
    `POST …/packages/{pkg}/materializations`. Both build the package's `latest`. Under
    `versionPromotion: "explicit"` a publish does not move `latest`, so they would build the old
-   version: build the new one by id (`POST …/packages/{pkg}/materializations` with
-   `{"versionId": "<new version>"}`; the CLI takes no version), or promote it first
-   (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`) and then build as above.
+   version. Promote it first (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`)
+   and then build as above. Building the new version by id (`POST …/packages/{pkg}/materializations`
+   with `{"versionId": "<new version>"}`; the CLI takes no version) works only when its tables are
+   its own (`"materialization": { "scope": "version" }`) or a host names them (`buildInstructions`):
+   under the default `scope: "package"` a version that is not `latest` is refused
+   (`409 VERSION_NOT_LATEST`), since its versions share the package's tables.
    Expect every migrated source to build once, even with
    `name=` unchanged ([addresses](#addresses-what-moves-once)). An incremental source starts again
    from a full build. A source whose build cannot be generated or compiled is refused on its own
