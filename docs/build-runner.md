@@ -164,8 +164,9 @@ runner.
 [ingest §11](ingest.md#11-open-questions-and-proposals)):*
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
-  environment's storage, and the catalog's own role; narrowing the lake credential toward the
-  destination is the next step. A build resolves its origins by name when its plan runs, so a host
+  storage of the tenant the build belongs to (a host's narrowest unit may hold several
+  environments), and the catalog's own role; narrowing the lake credential toward the destination
+  is the next step. A build resolves its origins by name when its plan runs, so a host
   cannot mint credentials scoped to its origins before the run, and it cannot narrow a warehouse
   credential at all. A runner holds no cloud identity of its own.
 - **Network.** Origins are warehouses at public hosts whose addresses move, so the runner reaches
