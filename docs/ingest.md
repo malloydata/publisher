@@ -464,8 +464,8 @@ them, so a v0 client that rejects an unknown enum value meets one only from a pa
   elsewhere, or a table the host names (D16).
 
 **The manifest entry** is an extract's ([manifest entries](extracts.md#manifest-entries)), plus:
-- an imported generation 1 adds `importedFrom` (D16);
-- a prefix commit adds `failureCode`, since `failures` names only sources that built nothing.
+- an imported generation 1 adds `importedFrom {address, snapshot}` (D16);
+- a prefix commit adds `failureCode`; `failures` names only sources that built nothing.
 
 **The commit's snapshot tag** holds the address, the generation, the boundary (the end of the last range committed
 in order, §6), the stream's cursor, key and mode as the source code gave them, that code's identity (the sources
