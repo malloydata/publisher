@@ -241,6 +241,7 @@ async function federatePostgres(
    // stranded for the life of the process.
    let endpoint: ProxyEndpoint | undefined;
    let reservation: AttachReservation | undefined;
+   let federated = false;
    try {
       // The sessions the attach opens count against the database's cap,
       // from the build lane, for as long as the build holds it.
@@ -286,8 +287,25 @@ async function federatePostgres(
       await connection.runSQL(
          `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
       );
+      federated = true;
       await capPostgresAttachPool(connection, alias, reservation.sessions);
    } catch (e) {
+      // Attached but not capped: its catalog is detached before its session
+      // is given back, so no statement is admitted into a session DuckDB
+      // may still hold. The build's session is disposed right after; a
+      // DETACH that fails is logged, and the reservation goes with it.
+      if (federated) {
+         try {
+            await connection.runSQL(
+               `DETACH DATABASE IF EXISTS ${quoteIdentifier(alias, "duckdb")};`,
+            );
+         } catch (detachError: unknown) {
+            logger.warn(
+               "Could not detach a build's Postgres attach whose session cap failed",
+               { connection: config.name, code: errorCodeOf(detachError) },
+            );
+         }
+      }
       reservation?.release();
       // The federation error propagates; a tunnel that fails to close outlives
       // the build, so it is logged rather than lost.
