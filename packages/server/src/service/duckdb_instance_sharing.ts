@@ -633,7 +633,11 @@ export function installDuckDBInstanceSharing(): void {
          // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
          if (this.normalized.lockConfiguration === true)
             markInstanceLocked(this);
-         await refuseOpenSetupTransaction(this);
+         await refuseOpenSetupTransaction(this).catch((error: unknown) => {
+            // Malloy marked the setup as run; a refused one has not, so the setup after an idle() runs it, and refuses it, again.
+            this.connectionSetupRan = false;
+            throw error;
+         });
       });
    };
 

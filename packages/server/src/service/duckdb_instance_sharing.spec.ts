@@ -859,6 +859,21 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
       expect(probes()).toBe(1);
    });
 
+   it("still refuses a shareable connection's setupSQL that leaves a transaction open after an idle()", async () => {
+      const connection = open({
+         databasePath: path.join(dir, "shareable-open-txn.duckdb"),
+         shareable: true,
+         setupSQL: "BEGIN TRANSACTION",
+      });
+      await expect(connection.runSQL("SELECT 1")).rejects.toThrow(
+         /leaves a transaction open/,
+      );
+      await connection.idle();
+      await expect(connection.runSQL("SELECT 1")).rejects.toThrow(
+         /leaves a transaction open/,
+      );
+   });
+
    it("refuses a setupSQL that leaves a transaction open on a connection's own instance", async () => {
       const connection = open({
          databasePath: path.join(dir, "open-txn.duckdb"),
