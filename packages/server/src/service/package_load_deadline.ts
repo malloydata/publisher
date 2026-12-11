@@ -214,7 +214,12 @@ export async function waitUnlessAborted<T>(
 ): Promise<T> {
    const load = activeLoad();
    if (!load) return waiting;
-   load.signal.throwIfAborted();
+   if (load.signal.aborted) {
+      // Already cancelled: what `waiting` gets (a lock it already asked for)
+      // is handed back as soon as it arrives, never left held.
+      waiting.then(abandon, () => undefined);
+      throw load.signal.reason;
+   }
    const before = load.phase;
    load.phase = phase;
    let onAbort: (() => void) | undefined;

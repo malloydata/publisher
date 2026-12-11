@@ -137,6 +137,26 @@ describe("a package load past its deadline", () => {
       );
    });
 
+   it("hands back a lock it asked for after its load was already cancelled", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
+      await env.addPackage("pkg");
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      // Cancelled before the lock is even asked for, as a reload whose
+      // client went away during the lookup ahead of it.
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         async () => {
+            disconnect.abort(gone);
+            return env.withPackageLock("pkg", async () => "ran");
+         },
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      ).catch((error: unknown) => error);
+      expect(failure).toBe(gone);
+      expect(await lockIsFree(env)).toBe(true);
+   });
+
    it("stops a reload in a main-thread phase, keeps serving the last model and reports it in loadErrors with its code", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
