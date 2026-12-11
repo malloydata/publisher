@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { outsideAnyLoad, waitUnlessAborted } from "../package_load_deadline";
+
 /**
  * A load that finished after its version was evicted. Its result was
  * released rather than cached; the caller resolves the version again, which
@@ -55,17 +57,23 @@ export class VersionCache<T> {
       return this.loaded.has(key(packageName, versionId));
    }
 
-   /** The loaded version, loading it first if it is not. */
+   /**
+    * The loaded version, loading it first if it is not. A load is shared by
+    * every caller that asks while it runs, so it runs outside any caller's
+    * package load (package_load_deadline.ts), under a deadline of its own:
+    * a caller cancelled (its deadline, its client gone) stops waiting for
+    * it, and never stops it for the others.
+    */
    async get(packageName: string, versionId: string): Promise<T> {
       const k = key(packageName, versionId);
       const ready = this.loaded.get(k);
       if (ready !== undefined) return ready;
       const inFlight = this.loading.get(k);
-      if (inFlight) return inFlight;
+      if (inFlight) return this.waitFor(inFlight);
 
       const generation = this.generations.get(k) ?? 0;
       const entry: { load?: Promise<T> } = {};
-      entry.load = (async () => {
+      entry.load = outsideAnyLoad(async () => {
          // Yield first, so the entry is registered below before anything in
          // here can settle, even a load that throws synchronously.
          await Promise.resolve();
@@ -83,9 +91,19 @@ export class VersionCache<T> {
             // take the slot.
             if (this.loading.get(k) === entry.load) this.loading.delete(k);
          }
-      })();
+      });
       this.loading.set(k, entry.load);
-      return entry.load;
+      // Settled here whatever the waiters do, so a waiter that stops waiting
+      // leaves no unhandled rejection behind.
+      entry.load.catch(() => undefined);
+      return this.waitFor(entry.load);
+   }
+
+   /** `load`, unless the caller's package load is cancelled first. */
+   private waitFor(load: Promise<T>): Promise<T> {
+      return waitUnlessAborted("waiting for the version to load", load, () => {
+         // Another caller's: the load keeps its result.
+      });
    }
 
    /**
