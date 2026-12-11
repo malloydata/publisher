@@ -498,6 +498,25 @@ class HandTables(unittest.TestCase):
         by = {p["qid"]: p for p in preds}["by_brand"]
         self.assertEqual((by["predicted_ms"], by["method"]), (10.0, "small table (2,000 rows)"))
 
+    def test_a_query_no_hand_table_answers_says_why(self):
+        # A --tables file with `answers` sets them on every table, so each
+        # query it leaves live still gets a reason. The baseline (no tables)
+        # has none to give.
+        elsewhere = sim.hand_tables([{"kind": "materialized", "source": "summary", "rows": 2000,
+                                      "answers": ["by_brand"]}])
+        _, preds = sim.score(ROWS, elsewhere, OBJ, "x")
+        self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
+                         {q: "no table in this option reads order_items"
+                          for q in ("by_category", "by_cat_region", "returned")})
+        here = sim.hand_tables([{"kind": "materialized", "source": "order_items", "rows": 2000,
+                                 "answers": ["by_brand"]}])
+        _, preds = sim.score(ROWS, here, OBJ, "x")
+        self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
+                         {q: "not among the queries its tables answer"
+                          for q in ("by_category", "by_cat_region", "returned")})
+        _, preds = sim.score(ROWS, [], OBJ, "baseline")
+        self.assertEqual({p["why_not"] for p in preds}, {None})
+
     def test_a_table_built_on_another_needs_it_in_the_same_option(self):
         base = {"name": "facts", "kind": "materialized", "source": "summary", "rows": 4e6, "answers": []}
         roll = {"name": "roll", "kind": "rollup", "source": "summary", "rows": 2000,
@@ -668,6 +687,15 @@ class Simulation(unittest.TestCase):
         self.assertEqual((opt["queries_served"], opt["runs_served"], opt["coverage_basis"]),
                          (2, 135, "exact"))
         self.assertIn("covered:exact", opt["basis"])
+
+    def test_a_query_the_replay_did_not_send_to_a_table_says_why(self):
+        t = {"name": "r", "kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "dry-run"}
+        sim.served_coverage([t], [self.served("by_category", "rollup"), self.served("returned", "rollup")])
+        _, preds = sim.score(ROWS, [t], OBJ, "candidate")
+        self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
+                         {"by_cat_region": "not among the queries its tables answer",
+                          "by_brand": "not among the queries its tables answer"})
 
     def test_two_candidates_on_one_source_keep_the_predicted_rule(self):
         ts = [{"name": "a", "kind": "rollup", "source": "order_items", "grain": ["category"],
