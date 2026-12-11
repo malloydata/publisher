@@ -92,13 +92,29 @@ Decision 4:
   that child process runs in a runner, under which of the controls above, is the security question
   this page answers once Decision 4 is decided.
 
-## 7. Which builds move here
+## 7. Database sessions
+
+From the database-sessions design, proposed in
+[PR #2456](https://github.com/malloydata/publisher/pull/2456) (`docs/database-sessions.md`):
+
+- **A runner has its own session broker.** A runner is its own Publisher process, so it has its
+  own broker, with the same caps as a serving Publisher and a small default per database: 3
+  sessions.
+- **The host budgets runners against the database.** Each runner may hold up to its cap, so the
+  host budgets `runner cap × concurrent runners per connection` against what the database allows.
+  Admitting runners per connection is the host's decision (Decision 8).
+- **A runner may run a whole run's plan with internal parallelism,** within its broker's cap.
+  Whether a runner runs one source or a whole plan stays open (Decision 6).
+- **A DuckDB attach to Postgres reserves 2 sessions.** A build whose DuckDB session attaches to a
+  Postgres origin reserves 2 sessions from the runner's broker for that attach.
+
+## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
 rollups, and ingest (proposed). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
-## 8. Open decisions
+## 9. Open decisions
 
 **Decision 1 (open, for the maintainers): how a runner is started.** Options: (a) a command-line
 mode of the server, like the existing one-shot check mode, given the version location and the
@@ -123,7 +139,13 @@ And who drops a killed runner's staging tables: the next runner, the host, or a 
 
 **Decision 6 (open, for the maintainers): which builds move.** Whether extracts, `#(materialize)`,
 rollups and ingest all move to runners, which stay on the serving pool, and whether a standalone
-Publisher keeps building in process.
+Publisher keeps building in process. Also whether a runner runs one source or a whole run's plan
+(with internal parallelism, within its session broker's cap).
 
 **Decision 7 (open, for the maintainers): the input contract a runner checks against.** Whether a runner
 reads `contractLocation`, infers a contract, or checks nothing beyond the strict build of today.
+
+**Decision 8 (open, for the host): per-connection admission of runners.** How many runners the host
+starts at once against one connection, given `runner cap × concurrent runners per connection`
+sessions on the database. The host decides; Publisher's part is the runner's own cap
+([§7](#7-database-sessions)).
