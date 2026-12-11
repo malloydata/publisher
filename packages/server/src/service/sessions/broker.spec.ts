@@ -322,8 +322,10 @@ describe("SessionBroker", () => {
          m.acquire("query", "q"),
       ]);
       refuse = true;
+      // Refused: the caller waits out its deadline instead of failing with
+      // the database's refusal, and is told the breaker held it.
       const err = await m.acquire("query", "q").catch((e) => e);
-      expect((err as { code?: string }).code).toBe("53300");
+      expect((err as ConnectionPoolExhaustedError).pool?.cause).toBe("breaker");
       // Three open: the cap drops to two.
       expect(broker.status()[0]).toMatchObject({
          capEffective: 2,
@@ -586,8 +588,9 @@ describe("SessionBroker", () => {
       const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
       const m = member(broker, f.driver);
       const releaseAttach = await m.reserve("query", 1, "attach");
+      // Refused again and again until its deadline, under the login rate.
       const refused = await m.acquire("query", "q").catch((e) => e);
-      expect((refused as { code?: string }).code ?? "").not.toBe("");
+      expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
       // One attach open, no statement session: the breaker leaves room for one.
       expect(broker.status()[0]).toMatchObject({
          breaker: "open",
@@ -726,5 +729,24 @@ describe("SessionBroker", () => {
       expect(f.opened[0].closed).toBe(false);
       await a.close();
       await b.close();
+   });
+
+   it("serves a caller whose login was refused once a session comes free before its deadline", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const m = member(
+         new SessionBroker(limits({ perDatabase: 5, waitMs: 1_000 })),
+         f.driver,
+      );
+      const held = await m.acquire("query", "q");
+      refuse = true;
+      const waiting = m.acquire("query", "q");
+      await tick();
+      refuse = false;
+      held.release();
+      const lease = await waiting;
+      expect(lease.session.id).toBe(held.session.id);
+      lease.release();
+      await m.close();
    });
 });

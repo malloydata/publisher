@@ -864,11 +864,19 @@ export class SessionBroker {
       } catch (err) {
          db.opening--;
          this.totalOpening--;
-         this.untake(db, waiter.lane);
          const refused = group.driver.isRefusal(err);
          recordSessionLogin(db.label, refused ? "refused" : "failed");
-         if (refused && this.limits().breaker) this.openBreaker(db);
-         waiter.settle({ error: err });
+         if (refused) {
+            if (this.limits().breaker) this.openBreaker(db);
+            // The database has no room now: the caller waits, until its
+            // deadline, for a session to come free or a login to succeed,
+            // rather than failing at once and logging in again.
+            waiter.blockedOn = this.limits().breaker ? "breaker" : "cap";
+            this.requeue(waiter, err);
+         } else {
+            this.untake(db, waiter.lane);
+            waiter.settle({ error: err });
+         }
          this.pumpAll();
          return;
       }
