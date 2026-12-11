@@ -807,4 +807,33 @@ describe("SessionBroker", () => {
       expect(refusals).toBe(3);
       await m.close();
    });
+
+   it("lets a pooler-mode connection log in past the login rate, under its cap", async () => {
+      const f = fakeDriver();
+      const m = member(
+         new SessionBroker(
+            limits({
+               perDatabase: 2,
+               loginsPerSecond: 1,
+               loginBurst: 1,
+               waitMs: 50,
+            }),
+         ),
+         f.driver,
+         { reuse: false },
+      );
+      // Ten statements one after another, each its own login: none waits
+      // on the bucket's one token a second.
+      for (let i = 0; i < 10; i++) (await m.acquire("query", "q")).release();
+      expect(f.opened).toHaveLength(10);
+      // The cap still holds.
+      const held = [
+         await m.acquire("query", "q"),
+         await m.acquire("query", "q"),
+      ];
+      const third = await m.acquire("query", "q").catch((e) => e);
+      expect((third as ConnectionPoolExhaustedError).pool?.cause).toBe("cap");
+      for (const l of held) l.release();
+      await m.close();
+   });
 });

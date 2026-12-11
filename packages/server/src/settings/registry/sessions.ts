@@ -73,7 +73,7 @@ export const sessions = [
       type: number({ above: 0 }),
       default: 5,
       description: "New sessions a second per database.",
-      notes: "The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this.",
+      notes: "The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: \"transaction\"` logs in to its pooler once per statement and skips the bucket; the cap and the breaker still apply to it.",
    }),
    setting({
       key: "sessions.loginBurst",

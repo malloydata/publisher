@@ -765,7 +765,9 @@ write on the admin catalog's database).
   transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
   per-session setting off.
 - **Logins** go through a token bucket per database: 5 a second, a burst of 5
-  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token.
+  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
+  connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
+  bucket; the cap and the breaker still apply to it.
 - **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
   collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,

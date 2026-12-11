@@ -811,7 +811,10 @@ export class SessionBroker {
          if (this.now() < db.loginsHeldUntil) return "breaker";
          db.loginsHeldUntil = undefined;
       }
-      if (!this.takeToken(db)) return "login_rate";
+      // A connection behind a transaction-mode pooler logs in to the pooler,
+      // once per statement: the login rate would cap its statements, so it
+      // skips the bucket. The cap and the breaker still hold.
+      if (waiter.group.reuse && !this.takeToken(db)) return "login_rate";
       if (overCap) this.evictIdle(db, waiter.group);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
          this.evictIdleAnywhere(db);
