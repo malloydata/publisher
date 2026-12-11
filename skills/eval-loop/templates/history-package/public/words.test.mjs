@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS } from './words.js'
+  triesBand, qualityOverTime, pointLabel, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, shortLabel, latencyOverTime, firstLatest, qualityTrendLine, latencyTrendLine, overviewTrendSentence, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -329,9 +329,9 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(latencyNow({ p50_ms: null }), null)
 })
 test('a candidate is marked by what was tried and whether it was kept, never by a stored state name', () => {
-  assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Candidate kept')
-  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Candidate tried, not kept')
-  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Candidate not measured: its run was voided')
+  assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Change kept')
+  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Change tried, not kept')
+  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Change not measured: its run was voided')
   assert.equal(markWords({ kind: 'latency', status: 'confirmed' }), 'Faster tables kept: same answers, faster')
   assert.equal(markWords({ kind: 'latency', status: 'answers_changed' }), 'Faster tables tried, not kept: a query was refused with them')
   assert.equal(markWords({ kind: 'latency', status: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
@@ -402,7 +402,7 @@ const withoutRetiredList = (src) => {
   assert.ok(!/export const RETIRED_WORDS/.test(out), 'the RETIRED_WORDS list was not found whole')
   return out
 }
-// One word per idea: every string the app shows says "candidate" and "run", never a retired synonym.
+// One word per idea: every string the app shows says "change" and "run", never a retired synonym.
 test('no string the app shows uses a retired word', async () => {
   const { readFileSync } = await import('node:fs')
   const strings = (src) => {
@@ -456,8 +456,8 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
     const hit = shown.find((t) => /\b(Rejected|Void|Voided|Refused)\b/.test(t))
     assert.equal(hit, undefined, `${file} shows "${hit}"`)
   }
-  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Candidate tried, not kept')
-  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Candidate not measured: its run was voided')
+  assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Change tried, not kept')
+  assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Change not measured: its run was voided')
 })
 test('the rules are read from the recorded run, and a value not recorded is left out', () => {
   const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
@@ -800,18 +800,21 @@ test('every page leads with its result, and the rest is summary cards or folds u
   const { readFileSync } = await import('node:fs')
   const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8')
   const body = (page) => { const b = app.slice(app.indexOf(`function ${page}(`)); return b.slice(0, b.indexOf('\n}\n')) }
-  for (const [page, lead] of [['overview', 'overviewLeadBlock'], ['candidatePage', 'candidateLeadBlock']]) {
-    const b = body(page)
-    const first = b.indexOf('blocks(')
-    assert.ok(b.slice(first, first + 40).includes(lead), `${page} leads with ${lead}`)
-    assert.ok(b.indexOf('detail(') > first, `${page} folds the rest under More detail`)
-  }
-  // Quality and Latency: the chart over time, with its list of improve runs, then a card per detail page. One run's
-  // before and after lives on that run's candidate page, never here, so the page does not pick a run for the reader.
+  const b = body('candidatePage')
+  const first = b.indexOf('blocks(')
+  assert.ok(b.slice(first, first + 40).includes('candidateLeadBlock'), 'candidatePage leads with candidateLeadBlock')
+  assert.ok(b.indexOf('detail(') > first, 'candidatePage folds the rest under More detail')
+  // The Overview: answers right, then query time, each first to latest with its chart: the same block the Quality and
+  // Latency pages lead with, so the two never disagree. No before-and-after bars, no More detail.
+  const o = body('overview')
+  assert.ok(o.includes("blocks(historyBlock('quality', { overview: true }), historyBlock('latency', { overview: true })"), 'the Overview is the two first-to-latest sections')
+  assert.ok(!o.includes('detail(') && !app.includes('function baChart'), 'the Overview has no bars and no More detail')
+  // Quality and Latency: the same first-to-latest block, with its list of improve runs, then a card per detail page.
+  // One run's before and after lives on that run's page and in the list, never as the page's own before and after.
   for (const [page, kind, cards] of [['qualityPage', 'quality', 'qualityCards'], ['latencyPage', 'latency', 'latencyCards']]) {
     const b = body(page)
     const first = b.indexOf('blocks(')
-    assert.ok(b.slice(first).startsWith(`blocks(overTimeBlock('${kind}'))`), `${page} leads with its chart over time alone`)
+    assert.ok(b.slice(first).startsWith(`blocks(historyBlock('${kind}'))`), `${page} leads with its first-to-latest block alone`)
     assert.ok(b.includes(`summaryCards(${cards}())`), `${page} shows its detail as cards`)
     assert.ok(!b.includes('detail('), `${page} has no endless More detail scroll`)
   }
@@ -955,23 +958,28 @@ test('the Latency cards say two or three numbers and one sentence', () => {
   const w = workloadCard(32, 444, 444)
   assert.deepEqual(w.numbers, [['Queries', '32'], ['Runs a day', '444'], ['Optimized for', '444 runs a day']])
   assert.match(workloadCard(32, 500, 444).say, /differs from the 444 runs a day/)
-  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['Baseline', '0.71 s typical, 11.6 s slowest 5%'], ['After', '0.03 s typical, 2.02 s slowest 5%']])
+  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['First replay', '0.71 s typical, 11.6 s slowest 5%'], ['Latest replay', '0.03 s typical, 2.02 s slowest 5%']])
+  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, null).numbers, [['First replay', '0.71 s typical, 11.6 s slowest 5%']])
   const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '0.71 s → 0.03 s')
   assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '0.71 s → 0.10 s'], ['Measured', '0.71 s → 0.03 s']])
   assert.match(o.say, /21 sets of tables/)
+  // Named by the change that chose it, and said in the number it was chosen on (N-25).
+  const o95 = optionsCard({ option: 'fastest', p95_before_ms: 2017, p95_after_ms: 464 }, 15, '2.02 s → 0.82 s', 'p95', 'Latency change 3')
+  assert.deepEqual(o95.numbers, [['Chosen', 'Latency change 3’s tables'], ['Forecast, slowest 5%', '2.02 s → 0.46 s'], ['Measured', '2.02 s → 0.82 s']])
+  assert.match(o95.say, /cut the slowest 5% most/)
   assert.deepEqual(tablesCard([{ build_ms: 14044, rows: 4072905 }, { build_ms: 3190, rows: 109 }, { build_ms: 1, status: 'failed' }]).numbers, [['Tables', '2'], ['Build time', '17 s'], ['Rows stored', '4.1M']])
   assert.deepEqual(tablesCard([{ build_ms: 1000, stored_bytes: 12400 }]).numbers[2], ['Size', '12 KB'])
   const r = latencyResult([pair('a', 2000, 20), pair('b', 1500, 1490), pair('c', 100, 99)], new Set(['a']))
   assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '2']])
-  assert.deepEqual(slowCard(r, slowReasons(r.live, new Map([['b', 'NOT_MERGEABLE: avg']]))).numbers, [['Still over 1 s', '1'], ['Reasons', '2']])
+  assert.deepEqual(slowCard(r, slowReasons(r.live, new Map([['b', 'NOT_MERGEABLE: avg']]))).numbers, [['Still live', '2'], ['Over 1 s', '1']])
   for (const c of [workloadCard(0), replaysCard(null, null), optionsCard(null), tablesCard([]), queriesCard(null), slowCard(null)]) assert.deepEqual(c.numbers, [])
 })
 test('the Quality cards say two numbers and one sentence', () => {
   assert.deepEqual(questionsCard(40, 38).numbers, [['Questions', '40'], ['Can be scored', '38']])
-  assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Newest', '37 of 40']])
-  assert.deepEqual(failuresCard(2, 1).numbers, [['Search missed something', '2'], ['Search found everything', '1']])
+  assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Latest', '37 of 40']])
+  assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Search missed a field', '1']])
   assert.deepEqual(candidatesCard(4, 1).numbers, [['Tried', '4'], ['Kept', '1']])
-  for (const c of [questionsCard(0), scoreCard(0), failuresCard(null, null), candidatesCard(0)]) { assert.deepEqual(c.numbers, []); assert.match(c.say, /\.$/) }
+  for (const c of [questionsCard(0), scoreCard(0), failuresCard(null), candidatesCard(0)]) { assert.deepEqual(c.numbers, []); assert.match(c.say, /\.$/) }
 })
 
 // ---- Over time: synthetic rows, three measurements of two tries each and one key repair ----
@@ -1102,7 +1110,7 @@ test('a query that lost its stored table counts as slow, with its reason', async
   assert.deepEqual(liveNow(r).map((p) => p.query_id), ['dash-decade'])
   const reasons = slowReasons(liveNow(r), new Map([['dash-decade', 'NOT_A_VIEW: written out']]))
   assert.deepEqual(reasons.map((g) => [g.code, g.queries]), [['NOT_A_VIEW', ['dash-decade']]])
-  assert.deepEqual(slowCard(r, reasons).numbers, [['Still over 1 s', '1'], ['Reasons', '1']])
+  assert.deepEqual(slowCard(r, reasons).numbers, [['Still live', String(r.live.length + (r.lost?.length || 0))], ['Over 1 s', '1']])
   assert.notEqual(slowCard(r, reasons).say, 'Every slow query is answered from a stored table now.')
 })
 test('a try in parts pairs each miss with its own part\'s issues, never another part\'s', async () => {
@@ -1123,7 +1131,6 @@ test('a try measured in parts reads every part, and rows without run_ids read th
 // How it works and the words it defines first.
 test('every word a page defines on first use has a plain meaning, and each jargon word is caught', () => {
   for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
-  for (const w of HOW_WORDS) assert.ok(plainOf(w), `How it works lists "${w}", which GLOSSARY does not define`)
   const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
   for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['answer key', 'Right answer'],
     ['a candidate', 'Change'], ['a near match', 'Near match'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
@@ -1238,4 +1245,50 @@ test('a set of tables is named by its change, and its reasons lose their codes',
   assert.equal(optionTitle({ option: 'fastest' }, 'Latency change 1'), 'The tables Latency change 1 chose')
   assert.equal(optionTitle({ option: 'all' }), 'A set of tables the simulator scored: all')
   assert.deepEqual(leftLive([{ why_not: 'AB: x' }, { why_not: 'AB: x' }, { why_not: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
+})
+
+// ---- First and latest (history.malloy quality_history / latency_history), said one way on every page ----
+test('the headline is first → latest, each the average of its tries, with the tries one line away', async () => {
+  const { avgText, triesWords, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, runChange, runTries } = await import('./words.js')
+  assert.equal(avgText(77.5), '77.5')
+  assert.equal(avgText(86), '86')
+  assert.equal(avgText(null), null)
+  assert.equal(triesWords('81, 74'), 'two tries: 81 and 74')
+  assert.equal(triesWords('81'), null)
+  const q = (over) => ({ answers: 88, right_avg: 77.5, right_tries: '81, 74', working_answers: 63, working_right_avg: 54, holdout_answers: 25, holdout_right_avg: 23.5, state_label: 'Before any change', ...over })
+  const pts = [q({ is_first: true }), q({ right_avg: 83.5, right_tries: '84, 83' }), q({ is_latest: true, right_avg: 86.5, right_tries: '87, 86', working_right_avg: 61.5, holdout_right_avg: 25, state_label: 'With Quality change 2' })]
+  const w = qualityHeadWords(pts)
+  assert.deepEqual([w.first, w.latest], ['77.5 of 88', '86.5 of 88'])
+  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 77.5 of 88 at the first measurement to 86.5 of 88 at the latest.')
+  assert.equal(qualityTriesLine(pts), 'Two tries each: 81 and 74 at first, 87 and 86 at the latest.')
+  // Working and holdout add up to the headline: 54 + 23.5 = 77.5, 61.5 + 25 = 86.5.
+  assert.equal(splitLine(pts, 'working'), 'Working questions: 54 → 61.5 of 63')
+  assert.equal(splitLine(pts, 'holdout'), 'Holdout questions: 23.5 → 25 of 25')
+  // One try: no tries line. One measurement: "at the only measurement". No holdout: no holdout line.
+  const one = [q({ right_avg: 81, right_tries: '81', holdout_answers: 0 })]
+  assert.equal(qualityTriesLine(one), null)
+  assert.equal(qualityHeadWords(one).only, true)
+  assert.equal(splitLine(one, 'holdout'), null)
+  assert.equal(splitLine(one, 'working'), 'Working questions: 54 of 63')
+  assert.equal(qualityHeadWords([]), null)
+  assert.deepEqual(qualityPointTip(pts[2]), ['With Quality change 2', '86.5 of 88 right on average (two tries: 87 and 86)', 'Working 61.5 of 63 · Holdout 25 of 25'])
+  // Query time, first → latest; the slowest 5% on the line under it.
+  const l = [{ is_first: true, p50_ms: 709, p95_ms: 11477 }, { is_latest: true, p50_ms: 26, p95_ms: 823 }]
+  const lw = latencyHeadWords(l)
+  assert.deepEqual([lw.first, lw.latest], ['0.71 s', '0.03 s'])
+  assert.equal(slowestLine(l), 'The slowest 5% went from 11.5 s to 0.82 s.')
+  assert.equal(slowestLine(l.slice(0, 1)), null)
+  assert.equal(latencyHeadWords([]), null)
+  // A chart's x labels: the time alone when every point is on one day.
+  assert.deepEqual(chartTimes(['2026-12-10T05:46:56Z', '2026-12-10T15:43:08Z']), ['05:46', '15:43'])
+  assert.deepEqual(chartTimes(['2026-12-10T05:46:56Z', '2026-12-10T05:46:59Z']), ['05:46:56', '05:46:59'])
+  assert.deepEqual(chartTimes(['2026-12-09T05:46:56Z', '2026-12-10T05:46:56Z']), ['Dec 9, 05:46', 'Dec 10, 05:46'])
+  assert.deepEqual([timeTick(26), timeTick(316.2), timeTick(1000), timeTick(3162), timeTick(11477)], ['26 ms', '320 ms', '1 s', '3.2 s', '11 s'])
+  // One improve run, its own start → end, said with the run; equal-looking times are about the same.
+  const rq = [{ workflow_run_id: 'a', answers: 88, right_avg: 77.5, right_tries: '81, 74' }, { workflow_run_id: 'a', answers: 88, right_avg: 83.5, right_tries: '84, 83' }]
+  assert.equal(runChange(rq, 'a', 'quality'), 'answers right 77.5 → 83.5 of 88')
+  assert.equal(runTries(rq, 'a'), 'Each number is the average of its tries: 81 and 74, then 84 and 83.')
+  assert.equal(runChange(rq, 'b', 'quality'), null)
+  const rl = [{ workflow_run_id: 'b', p50_ms: 25, p95_ms: 2017 }, { workflow_run_id: 'b', p50_ms: 26, p95_ms: 823 }]
+  assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 0.82 s')
 })

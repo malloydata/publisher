@@ -293,6 +293,13 @@
 .spark__line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
 .spark__dot { fill: var(--accent); }
 .runs-list li { gap: 12px; }
+/* A run's sentence reads from the left; only its status, the last cell, sits right. */
+.runs-list li > span:first-child { text-align: left; color: var(--ink); }
+/* The first-to-latest sections: the headline's numbers open their measurements; the lines under it say what they add up from. */
+.head-num { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.head-num:hover, .head-num:focus-visible { color: var(--accent); }
+.split-line { margin: 2px 0; color: var(--body); font-size: 14px; }
+.split-line:last-of-type { margin-bottom: 14px; }
 
 /* How it works: the story, then the two loops as rings. Each step sits on a circle (its angle from --i of --n); the lit
    step is filled, and its words sit in the middle. On a narrow screen the ring becomes a numbered list. */
@@ -387,3 +394,8 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
 .story-line a { color: var(--ink); }
 /* A query's text in a list: code, in the page's text size, wrapping. */
 code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
+
+/* How it works: the way on, under the story. */
+.how__start--top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin: 18px 0 26px; }
+.how__go { display: inline-block; padding: 9px 16px; border-radius: 6px; background: var(--accent); color: var(--surface); font-weight: 600; text-decoration: none; }
+.how__go:hover, .how__go:focus-visible { filter: brightness(1.1); }

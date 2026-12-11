@@ -68,13 +68,13 @@ export const STORY = [
  * candidate, say): app.js fills it from the rows, and keeps `page` when the rows have none.
  */
 export const QUALITY_LOOP = [
-  { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its key: the right answer, found by two different queries that agree.' },
-  { say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the keys answers each question, searching the model the way a person’s agent would.' },
-  { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer with its key: right or wrong. The model is measured twice, so one lucky answer does not count.' },
-  { say: 'Find why the misses missed', page: ['quality-failures'], more: 'For each wrong answer: did search find what the question needs? When it did not, the model’s descriptions are the likely fix.' },
-  { say: 'Try a change to the model', page: ['quality-candidates'], from: 'quality-candidate', more: 'The loop edits the model, usually a description, to close one gap. That edit is a candidate.' },
-  { say: 'Ask again', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with the candidate in place, twice over.' },
-  { say: 'Keep it only if more answers come out right, else undo', page: ['quality-candidates'], more: 'The candidate stays only when the questions it aimed at come out right more often and no question that always passed starts to fail (the keep rule). Otherwise it is undone.' },
+  { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its right answer, worked out ahead of time from the raw data by two different queries that agree.' },
+  { say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the right answers answers each question, searching the model the way a person’s agent would.' },
+  { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count.' },
+  { say: 'Find why the wrong answers were wrong', page: ['quality-failures'], more: 'For each answer that was not right: did search return what the question needs? When it did not, the model’s descriptions are the likely fix.' },
+  { say: 'Try a change to the model', page: ['quality-candidates'], from: 'quality-candidate', more: 'The loop edits the model, usually a description, to close one gap. That edit is a change: Quality change 1, 2 and so on.' },
+  { say: 'Ask again', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with the change in place, twice over.' },
+  { say: 'Keep it only if more answers come out right, else undo', page: ['quality-candidates'], more: 'The change stays only when the questions it aimed at come out right more often and no question that always passed starts to fail (the keep rule). Otherwise it is undone.' },
 ]
 export const LATENCY_LOOP = [
   { say: 'The queries people really ran', page: ['latency-workload'], more: 'Publisher’s logs say which queries people and dashboards ran, and how often. That list is the workload.' },
@@ -83,8 +83,6 @@ export const LATENCY_LOOP = [
   { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', more: 'The workload runs again, with and without the tables, on the same server, three times each.' },
   { say: 'Keep only if faster and every answer is the same', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when queries got faster and every query returned the same rows as before. Otherwise they are removed.' },
 ]
-/** The words How it works defines before the reader meets them, in the order the loops use them. */
-export const HOW_WORDS = ['Right answer', 'Change', 'Keep rule', 'Holdout', 'Baseline', 'After', 'A voided run', 'Typical query', 'Slowest 5%', 'Stored table', 'Materialize', 'Persist']
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const two = (n) => String(n).padStart(2, '0')
@@ -602,10 +600,12 @@ export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken &
 /** A run that ended without doing anything: it recorded nothing, is not running, and no workflow of it ended done. */
 export const stoppedEarly = (w) => recordedNothing(w) && !w.steps_running && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
- * What a run found, in one plain sentence: "Baseline 18 to 19 of 20 right; one edit rejected.", "No change: none of
+ * What a run found, in one plain sentence: "Answers right 77.5 → 83.5 of 88; one change kept.", "No change: none of
  * the 6 options scored was predicted to make a query faster.", "Stopped early: no end was recorded."
+ * `change` gives the run's own start → end when the history has it (runChange): { quality, latency }; it replaces the
+ * run row's one number, so a quality run and a latency run are both said start → end.
  */
-export function runOutcome(w) {
+export function runOutcome(w, change = {}) {
   const kinds = list(w.kinds)
   const cands = list(w.candidates).filter((c) => c.candidate_id)
   const stops = kinds.filter((k) => k.status === 'stopped' || k.status === 'lost')
@@ -619,10 +619,12 @@ export function runOutcome(w) {
   // Two tries of one model are said as their average, with the tries beside it.
   const base = rightOnAverage(w.baseline_low, w.baseline_high, w.baseline_out_of)
   const q = rightOnAverage(w.quality_low, w.quality_high, w.quality_out_of)
-  if (improved('improve_quality') && base) out.push(`before its change: ${base}${w.baseline_valid ? '' : ' (not a valid check)'}`)
+  if (change.quality) out.push(change.quality)
+  else if (improved('improve_quality') && base) out.push(`before its change: ${base}${w.baseline_valid ? '' : ' (not a valid check)'}`)
   else if (q) out.push(q)
   else if (w.checks_invalid) out.push('its check was not valid, so it gave no quality number')
-  if (w.latency_p50_ms != null) out.push(`typical query ${secs(w.latency_p50_ms)}, slowest 5% ${secs(w.latency_p95_ms)}`)
+  if (change.latency) out.push(change.latency)
+  else if (w.latency_p50_ms != null) out.push(`typical query ${secs(w.latency_p50_ms)}, slowest 5% ${secs(w.latency_p95_ms)}`)
   out.push(...candidateCounts(cands))
   if (improved('improve_quality') && !cands.some((c) => c.kind === 'quality') && (base || q)) out.push('no change was tried')
   if (improved('improve_latency') && !cands.some((c) => c.kind === 'latency')) {
@@ -755,11 +757,11 @@ export function markWords(c) {
     if (s === 'rejected') return 'Faster tables tried, not kept'
     return 'Faster tables tried, not decided'
   }
-  if (KEPT_STATUSES.includes(s)) return 'Candidate kept'
-  if (s === 'rejected') return 'Candidate tried, not kept'
-  if (s === 'key_read') return 'Candidate not measured: its run was voided'
-  if (s === 'inconclusive') return 'Candidate tried, result unclear'
-  return 'Candidate tried, not decided'
+  if (KEPT_STATUSES.includes(s)) return 'Change kept'
+  if (s === 'rejected') return 'Change tried, not kept'
+  if (s === 'key_read') return 'Change not measured: its run was voided'
+  if (s === 'inconclusive') return 'Change tried, result unclear'
+  return 'Change tried, not decided'
 }
 /** The mark of a flaw a run planted for a demo (a planted model_edits row). */
 export const PLANTED_MARK = 'Flaw planted (demo)'
@@ -904,13 +906,12 @@ export function whenSeconds(t) {
   return `${when(t)}:${two(d.getUTCSeconds())}`
 }
 /**
- * Words the app never shows, each with the word it uses instead: one word per idea (candidate, run). Checked over
+ * Words the app never shows, each with the word it uses instead: one word per idea (change, run). Checked over
  * every string the app shows by words.test.mjs.
  */
-export const RETIRED_WORDS = [['change tried', 'candidate'], ['changes tried', 'candidates'], ['edit tried', 'candidate'], ['tried an edit', 'tried a candidate'],
-  ['kept edit', 'kept candidate'], ['an edit is kept', 'a candidate is kept'], ['edit kept', 'candidate kept'], ['edit rejected', 'candidate tried, not kept'], ['edit void', 'candidate not measured'],
-  ['tables refused', 'faster tables tried, not kept'], ['tables confirmed', 'faster tables kept'], ['workflow run', 'run'], ['workflows that', 'runs that'], ['attempt to improve', 'candidate'],
-  ['every change', 'every candidate'], ['the newest change', 'the newest candidate'], ['open this change', 'open this candidate'], ['each change', 'each candidate']]
+export const RETIRED_WORDS = [['edit tried', 'change'], ['tried an edit', 'tried a change'], ['kept edit', 'kept change'], ['an edit is kept', 'a change is kept'], ['edit kept', 'change kept'],
+  ['edit rejected', 'change tried, not kept'], ['edit void', 'change not measured'], ['tables refused', 'faster tables tried, not kept'], ['tables confirmed', 'faster tables kept'],
+  ['workflow run', 'run'], ['workflows that', 'runs that'], ['attempt to improve', 'change']]
 
 // ---- The rules each page is measured by, read from the recorded rows ----
 /**
@@ -1579,18 +1580,23 @@ export function workloadCard(queries, runs, optimizedRuns) {
   return { numbers: [['Queries', String(queries)], ['Runs a day', String(runs)], ...(optimizedRuns == null ? [] : [['Optimized for', `${optimizedRuns} runs a day`]])],
     say: same ? 'The queries people ran, from the server’s logs; the tables were chosen for this same traffic.' : `The traffic measured now differs from the ${optimizedRuns} runs a day the tables were chosen for.` }
 }
-/** Latency › Replays: the baseline and the confirm, each with its typical query and slowest 5%. */
-export function replaysCard(base, confirm) {
+/** Latency › Replays: the first replay and the latest, each with its typical query and slowest 5%: the page's own before and after. */
+export function replaysCard(first, latest) {
   const t = (m) => (m && m.p50_ms != null ? `${secs(m.p50_ms)} typical, ${secs(m.p95_ms)} slowest 5%` : 'not measured')
-  if (!base && !confirm) return { numbers: [], say: 'No replay yet.' }
-  return { numbers: [['Baseline', t(base)], ['After', t(confirm)]], say: 'Each replay runs every workload query cold, three times. After is the replay with the new tables built.' }
+  if (!first && !latest) return { numbers: [], say: 'No replay yet.' }
+  return { numbers: [['First replay', t(first)], ...(latest ? [['Latest replay', t(latest)]] : [])], say: 'Each replay runs every workload query cold, three times, and times it.' }
 }
-/** Latency › Options simulated: the chosen option, and its forecast against what the confirm measured. */
-export function optionsCard(o, scored, measured) {
+/**
+ * Latency › Options simulated: the newest chosen set, and its forecast against what was measured, both of the number
+ * it was chosen on (`k`: 'p95' for the slowest 5%, 'p50' for the typical query). `changeName` names the set by the change
+ * that chose it ("Latency change 3").
+ */
+export function optionsCard(o, scored, measured, k = 'p50', changeName = null) {
   if (!o) return { numbers: [], say: 'No set of tables has been simulated yet.' }
-  const f = secsChange(o.p50_before_ms, o.p50_after_ms)
-  return { numbers: [['Chosen', o.option], ['Forecast, typical query', f || 'none'], ['Measured', measured || 'not yet']],
-    say: `The simulator scored ${plural(scored, 'set of tables', 'sets of tables')} and chose the one predicted fastest within the build budget.` }
+  const metric = k === 'p95' ? 'slowest 5%' : 'typical query'
+  const f = secsChange(o[`${k}_before_ms`], o[`${k}_after_ms`])
+  return { numbers: [['Chosen', changeName ? `${changeName}’s tables` : o.option], [`Forecast, ${metric}`, f || 'none'], ['Measured', measured || 'not yet']],
+    say: `The simulator scored ${plural(scored, 'set of tables', 'sets of tables')} and chose the one predicted to cut the ${metric} most within the build budget.` }
 }
 /** Latency › Tables built: how many, the build time, and their size (rows when no size was reported). */
 export function tablesCard(builds) {
@@ -1600,7 +1606,7 @@ export function tablesCard(builds) {
   const size = list.some((b) => num(b.stored_bytes) !== null) ? bytes(list.reduce((n, b) => n + (num(b.stored_bytes) ?? 0), 0)) : null
   const rows = list.reduce((n, b) => n + (num(b.rows) ?? 0), 0)
   return { numbers: [['Tables', String(list.length)], ['Build time', dur(ms / 1000)], size ? ['Size', size] : ['Rows stored', count(rows)]],
-    say: 'Publisher built each table the chosen set asked for, then answered matching queries from it.' }
+    say: 'Every stored table built for the latest kept change’s replay, earlier changes’ tables included. Publisher answers matching queries from them.' }
 }
 /** Latency › Queries: how many a stored table made faster, against how many stayed live. */
 export function queriesCard(r) {
@@ -1612,7 +1618,7 @@ export function queriesCard(r) {
 export function slowCard(r, reasons) {
   if (!r || !r.total) return { numbers: [], say: 'Nothing measured yet.' }
   const slow = liveNow(r).filter((p) => p.after >= 1000)
-  return { numbers: [['Still over 1 s', String(slow.length)], ['Reasons', String((reasons || []).length)]],
+  return { numbers: [['Still live', String(liveNow(r).length)], ['Over 1 s', String(slow.length)]],
     say: reasons && reasons[0] ? reasons[0].words : 'Every slow query is answered from a stored table now.' }
 }
 /** Quality › Questions: how many, and how many can be scored. */
@@ -1623,18 +1629,18 @@ export function questionsCard(live, scorable) {
 /** Quality › Score over time: measurements and the newest score. */
 export function scoreCard(points, newest) {
   if (!points) return { numbers: [], say: 'Not measured yet.' }
-  return { numbers: [['Measurements', String(points)], ['Newest', newest || 'not scored']], say: 'Each measurement and each candidate, in time order, with the number to quote.' }
+  return { numbers: [['Measurements', String(points)], ['Latest', newest || 'not scored']], say: 'Each measurement and each change, in time order, with the number to quote.' }
 }
-/** Quality › Why answers failed: wrong answers, split by whether search found what they needed. */
-export function failuresCard(missed, found) {
-  if (missed == null && found == null) return { numbers: [], say: 'Not measured yet.' }
-  return { numbers: [['Search missed something', String(missed ?? 0)], ['Search found everything', String(found ?? 0)]],
-    say: 'Each wrong answer of the newest measurement, and who owns the fix.' }
+/** Quality › Why answers failed: the answers the latest try did not get right, and how many of them search missed a field for. */
+export function failuresCard(notRight, missed) {
+  if (notRight == null) return { numbers: [], say: 'Not measured yet.' }
+  return { numbers: [['Not right', String(notRight)], ['Search missed a field', String(missed ?? 0)]],
+    say: 'Each answer the latest measurement did not get right, why, and who owns the fix.' }
 }
 /** Quality › Candidates (and the same card on Latency): tried and kept. */
 export function candidatesCard(tried, kept) {
-  if (!tried) return { numbers: [], say: 'No candidate has been tried yet.' }
-  return { numbers: [['Tried', String(tried)], ['Kept', String(kept)]], say: 'Each candidate the loop tried, whether it was kept and why, and its diff.' }
+  if (!tried) return { numbers: [], say: 'No change has been tried yet.' }
+  return { numbers: [['Tried', String(tried)], ['Kept', String(kept)]], say: 'Each change the loop tried, whether it was kept and why, and its diff.' }
 }
 
 // ---- Over time: every measurement, in run order ----
@@ -1973,4 +1979,135 @@ export function leftLive(rows) {
   const by = new Map()
   for (const r of rows || []) { const k = plainReason(r.why_not) || 'No reason was recorded'; by.set(k, (by.get(k) || 0) + 1) }
   return [...by].map(([reason, n]) => ({ reason, n })).sort((x, y) => y.n - x.n)
+}
+
+// ---- First and latest: the one before and after of the Overview, Quality and Latency pages ----
+// "Before" is the first full measurement in the record, "after" the latest, both of the model people use
+// (history.malloy quality_history and latency_history). A measurement tried more than once is said as the average
+// of its tries, with the tries one line away. One improve run's own before and after is named with the run.
+/** An average as it is said: "81", or "77.5" when it is not whole. Null for none. */
+export function avgText(v) {
+  const n = num(v)
+  if (n === null || !Number.isFinite(n)) return null
+  const r = Math.round(n * 10) / 10
+  return Number.isInteger(r) ? String(r) : r.toFixed(1)
+}
+/** A view's tries ("81, 74", try 1 first) as a list of numbers. */
+export const triesOf = (tries) => String(tries ?? '').split(',').map((x) => x.trim()).filter(Boolean).map(Number).filter(Number.isFinite)
+/** "two tries: 81 and 74"; null for one try, or none. */
+export function triesWords(tries) {
+  const t = triesOf(tries)
+  if (t.length < 2) return null
+  return `${numberWord(t.length)} tries: ${t.slice(0, -1).join(', ')} and ${t.at(-1)}`
+}
+/** The first and the latest of a history's points (is_first / is_latest, else the ends). Null with none. */
+export function firstAndLatest(points) {
+  const list = points || []
+  if (!list.length) return null
+  const first = list.find((p) => isTrue(p.is_first)) || list[0]
+  const latest = list.find((p) => isTrue(p.is_latest)) || list.at(-1)
+  return { first, latest, n: list.length }
+}
+/**
+ * The quality headline's words: { first, latest } each "77.5 of 88", and the sentence's other parts. With one
+ * measurement, `latest` alone. Null with none.
+ */
+export function qualityHeadWords(points) {
+  const f = firstAndLatest(points)
+  if (!f) return null
+  const said = (p) => `${avgText(p.right_avg)} of ${p.answers}`
+  if (f.n === 1 || f.first === f.latest) return { only: true, latest: said(f.latest), parts: ['Answers right: ', ' at the only measurement so far.'] }
+  return { first: said(f.first), latest: said(f.latest), parts: ['Answers right went from ', ' at the first measurement to ', ' at the latest.'] }
+}
+/** The small line under the quality headline: "Two tries each: 81 and 74 at first, 87 and 86 at the latest." Null when no measurement had two. */
+export function qualityTriesLine(points) {
+  const f = firstAndLatest(points)
+  if (!f) return null
+  const a = triesOf(f.first.right_tries), b = triesOf(f.latest.right_tries)
+  const and = (t) => `${t.slice(0, -1).join(', ')} and ${t.at(-1)}`
+  if (f.first === f.latest) return b.length > 1 ? `The average of ${numberWord(b.length)} tries: ${and(b)}.` : null
+  if (a.length < 2 && b.length < 2) return null
+  const at = (t, when) => (t.length > 1 ? `${and(t)} ${when}` : `${t[0] ?? 'one try'} ${when}`)
+  const same = a.length === b.length && a.length > 1
+  return `${same ? `${cap1(numberWord(a.length))} tries each` : 'Each is the average of its tries'}: ${at(a, 'at first')}, ${at(b, 'at the latest')}.`
+}
+/**
+ * One split's line under the headline, first → latest: "Working questions: 54 → 61.5 of 63". Null when the split has
+ * no questions. `key` is 'working' or 'holdout' (the views' column prefix).
+ */
+export function splitLine(points, key) {
+  const f = firstAndLatest(points)
+  if (!f) return null
+  const n = num(f.latest[`${key}_answers`])
+  if (!n) return null
+  const name = key === 'working' ? 'Working questions' : 'Holdout questions'
+  const a = avgText(f.first[`${key}_right_avg`]), b = avgText(f.latest[`${key}_right_avg`])
+  return f.first === f.latest || a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
+}
+/** The latency headline's words, the typical query first → latest. Null with none. */
+export function latencyHeadWords(points) {
+  const f = firstAndLatest(points)
+  if (!f || f.latest.p50_ms == null) return null
+  if (f.n === 1 || f.first === f.latest) return { only: true, latest: secs(f.latest.p50_ms), parts: ['The typical query takes ', ' at the only replay so far.'] }
+  const t = timesShown(f.first.p50_ms, f.latest.p50_ms)
+  if (t[0] === t[1]) return { first: t[0], latest: t[1], parts: ['The typical query stayed at ', ' from the first replay (', ') to the latest.'], same: true }
+  return { first: t[0], latest: t[1], parts: ['The typical query went from ', ' at the first replay to ', ' at the latest.'] }
+}
+/** The small line under it: "The slowest 5% went from 11.5 s to 0.82 s." Null with fewer than two replays. */
+export function slowestLine(points) {
+  const f = firstAndLatest(points)
+  if (!f || f.first === f.latest || f.first.p95_ms == null || f.latest.p95_ms == null) return null
+  const t = timesShown(f.first.p95_ms, f.latest.p95_ms)
+  return t[0] === t[1] ? `The slowest 5% stayed at ${t[0]}.` : `The slowest 5% went from ${t[0]} to ${t[1]}.`
+}
+/** A chart's x labels: the time alone when every point is on one day ("05:46"), else the day too; unique. */
+export function chartTimes(times) {
+  const list = times || []
+  const days = new Set(list.map((t) => day(t)))
+  if (days.size > 1) return pointTimes(list)
+  const minute = list.map((t) => clock(t))
+  const seen = minute.reduce((m, l) => m.set(l, (m.get(l) || 0) + 1), new Map())
+  return list.map((t, i) => (seen.get(minute[i]) > 1 ? whenSeconds(t).split(', ')[1] : minute[i]))
+}
+/** A time on a chart's axis: "26 ms", "1.2 s", "11 s". */
+export function timeTick(ms) {
+  const v = num(ms)
+  if (v === null) return ''
+  if (v < 1000) return `${Number(v.toPrecision(2))} ms`
+  return `${Number((v / 1000).toPrecision(2))} s`
+}
+/** What a point of the quality chart says on hover, after its time: which model, the number, the splits. */
+export function qualityPointTip(p) {
+  const n = p.answers
+  const right = `${avgText(p.right_avg)} of ${n} right${triesWords(p.right_tries) ? ` on average (${triesWords(p.right_tries)})` : ''}`
+  const splits = [num(p.working_answers) ? `Working ${avgText(p.working_right_avg)} of ${p.working_answers}` : null, num(p.holdout_answers) ? `Holdout ${avgText(p.holdout_right_avg)} of ${p.holdout_answers}` : null].filter(Boolean)
+  return [p.state_label, right, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : ''].filter(Boolean)
+}
+/** What a point of the latency chart says on hover. */
+export function latencyPointTip(p) {
+  return [p.state_label, `Typical query ${secs(p.p50_ms)}; slowest 5% ${secs(p.p95_ms)}`, isTrue(p.measured_again) ? 'The same model as the point before, replayed again.' : ''].filter(Boolean)
+}
+/**
+ * One improve run, from its first measurement to its last of the model people use: "Answers right 77.5 → 83.5 of 88",
+ * or for latency "typical query 0.71 s → 0.03 s, slowest 5% 11.5 s → 2.02 s". Null when the run measured nothing.
+ * `points` are the history's over_time rows; a run's own before and after are its first and last of them.
+ */
+export function runChange(points, workflowRunId, kind) {
+  const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
+  if (!mine.length) return null
+  const a = mine[0], b = mine.at(-1)
+  if (kind === 'quality') {
+    const n = b.answers
+    return a === b ? `answers right ${avgText(b.right_avg)} of ${n}` : `answers right ${avgText(a.right_avg)} → ${avgText(b.right_avg)} of ${n}`
+  }
+  const pair = (x, y) => { const t = timesShown(x, y); return !t ? null : t[0] === t[1] ? `about the same (${t[0]})` : movedBy(x, y) === 'same' ? `about the same (${t[0]} → ${t[1]})` : `${t[0]} → ${t[1]}` }
+  if (a === b) return `typical query ${secs(b.p50_ms)}, slowest 5% ${secs(b.p95_ms)}`
+  return `typical query ${pair(a.p50_ms, b.p50_ms)}, slowest 5% ${pair(a.p95_ms, b.p95_ms)}`
+}
+/** The tries behind runChange's numbers, for its hover: "Two tries each: 81 and 74, then 84 and 83." Null for latency or one try. */
+export function runTries(points, workflowRunId) {
+  const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
+  const t = mine.map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
+  if (!t.length) return null
+  return `Each number is the average of its tries: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
 }
