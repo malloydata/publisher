@@ -57,7 +57,10 @@ import {
    holdDuckDBInstanceOpen,
    openDuckDBInstances,
 } from "./duckdb_instance_sharing";
-import { isNativeInstanceLocked } from "./duckdb_lockdown";
+import {
+   isNativeInstanceLocked,
+   runExclusiveOnNativeInstance,
+} from "./duckdb_lockdown";
 import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
 
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
@@ -279,14 +282,48 @@ export function openSqueezeTargets(): SqueezeTarget[] {
          };
          return {
             id: instanceIdOf(activeDB),
-            locked: () => isNativeInstanceLocked(activeDB.instance),
+            locked: () =>
+               isNativeInstanceLocked(activeDB.instance) ||
+               opensLocked(activeDB),
             busy,
             squeeze: () => squeezeActiveInstance(activeDB, busy),
          };
       });
 }
 
-/** Squeeze `activeDB` held open, on a fresh native connection. */
+/**
+ * Whether a connection on `activeDB` is one Malloy locks as it opens (a
+ * package sandbox, an environment connection with setupSQL): its lock lands
+ * in its own setup, outside the exclusive lane, so a squeeze could straddle
+ * it and leave the instance at the squeezed limit. Never squeezed.
+ */
+function opensLocked(activeDB: DuckDBActiveInstance): boolean {
+   for (const wrapper of duckDBInstanceUse(activeDB)?.wrappers ?? []) {
+      const normalized = (
+         wrapper as {
+            normalized?: {
+               lockConfiguration?: unknown;
+               securityPolicy?: unknown;
+            };
+         }
+      ).normalized;
+      if (
+         normalized?.lockConfiguration === true ||
+         (normalized?.securityPolicy ?? "none") !== "none"
+      ) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/**
+ * Squeeze `activeDB` held open, on a fresh native connection, in the
+ * instance's exclusive lane: a lockdown (duckdb_lockdown.ts) waits for the
+ * squeeze to restore the limit, and the squeeze, once it runs, finds the
+ * lock and leaves the instance alone. The catalog flag is read again in the
+ * lane, since an attach may have landed since the targets were listed.
+ */
 async function squeezeActiveInstance(
    activeDB: DuckDBActiveInstance,
    busy: () => boolean,
@@ -298,8 +335,14 @@ async function squeezeActiveInstance(
       | { value: { beforeBytes: number; afterBytes: number } }
       | { error: unknown };
    try {
-      outcome = await withFreshDuckDBConnection(activeDB, (fresh) =>
-         squeezeOn(fresh, activeDB.instance, busy),
+      outcome = await runExclusiveOnNativeInstance(activeDB.instance, () =>
+         duckDBInstanceCarriesCatalog(activeDB) || opensLocked(activeDB)
+            ? Promise.resolve({
+                 error: new Error("Skipped: the configuration has been locked"),
+              })
+            : withFreshDuckDBConnection(activeDB, (fresh) =>
+                 squeezeOn(fresh, activeDB.instance, busy),
+              ),
       );
    } finally {
       // A fresh connection that failed to disconnect keeps the instance open,
@@ -310,41 +353,57 @@ async function squeezeActiveInstance(
    return outcome.value;
 }
 
-let janitor:
-   | Promise<{ instance: DuckDBInstance; connection: NativeConnection }>
-   | undefined;
+/** What the janitor flushes through: a connection that runs one statement. */
+export interface JanitorConnection {
+   run(sql: string): Promise<unknown>;
+}
+
+/** The janitor: a private one-thread in-memory instance, its connection kept open. */
+async function openJanitor(): Promise<JanitorConnection> {
+   // Publisher's own constant statements only, and no data: no file or
+   // network access, no persistent secrets, one thread. The instance is held
+   // by its connection for the process's life.
+   const instance = await DuckDBInstance.create(":memory:", {
+      threads: "1",
+      memory_limit: JANITOR_MEMORY_LIMIT,
+      enable_external_access: "false",
+      allow_persistent_secrets: "false",
+      autoinstall_known_extensions: "false",
+      autoload_known_extensions: "false",
+   });
+   const connection: NativeConnection = await instance.connect();
+   return { run: (sql) => connection.run(sql) };
+}
 
 /**
- * Flush the process's allocator: the janitor instance sets its
- * `memory_limit` to the value it has, which ends in DuckDB's
- * `Allocator::FlushAll`, purging every jemalloc arena in the process. A
- * no-op where DuckDB uses the system allocator (macOS, Windows).
+ * A flush of the process's allocator over the janitor `open` returns,
+ * opened on the first flush and reused after (opened again only after an
+ * open that failed). Each flush sets the janitor's `memory_limit` to the
+ * value it has, which ends in DuckDB's `Allocator::FlushAll`, purging every
+ * jemalloc arena in the process; a no-op where DuckDB uses the system
+ * allocator (macOS, Windows).
  */
-export async function flushDuckDBAllocator(): Promise<void> {
-   janitor ??= (async () => {
-      // Publisher's own constant statements only, and no data: no file or
-      // network access, no persistent secrets, one thread.
-      const instance = await DuckDBInstance.create(":memory:", {
-         threads: "1",
-         memory_limit: JANITOR_MEMORY_LIMIT,
-         enable_external_access: "false",
-         allow_persistent_secrets: "false",
-         autoinstall_known_extensions: "false",
-         autoload_known_extensions: "false",
-      });
-      return { instance, connection: await instance.connect() };
-   })();
-   let held: { instance: DuckDBInstance; connection: NativeConnection };
-   try {
-      held = await janitor;
-   } catch (error) {
-      janitor = undefined;
-      throw error;
-   }
-   await held.connection.run(
-      `SET memory_limit = '${escapeSQL(JANITOR_MEMORY_LIMIT)}'`,
-   );
+export function allocatorFlusher(
+   open: () => Promise<JanitorConnection>,
+): () => Promise<void> {
+   let janitor: Promise<JanitorConnection> | undefined;
+   return async () => {
+      janitor ??= open();
+      let connection: JanitorConnection;
+      try {
+         connection = await janitor;
+      } catch (error) {
+         janitor = undefined;
+         throw error;
+      }
+      await connection.run(
+         `SET memory_limit = '${escapeSQL(JANITOR_MEMORY_LIMIT)}'`,
+      );
+   };
 }
+
+/** Flush the process's allocator through the janitor ({@link allocatorFlusher}). */
+export const flushDuckDBAllocator = allocatorFlusher(openJanitor);
 
 /** A loaded version memory pressure might unload. */
 export interface UnloadCandidate {
@@ -395,13 +454,14 @@ export interface MemoryReleaseDeps {
 }
 
 /**
- * One release pass: flush, squeeze the idle unlocked instances, and with
- * `unload` (sustained pressure) unload one least recently used version.
+ * One release pass: flush, squeeze the idle unlocked instances, and, when
+ * `unload()` answers true after those (pressure still sustained, sampled
+ * afresh), unload one least recently used version.
  * Counts each release, logs what was released, and never throws.
  */
 export async function releaseDuckDBMemory(
    deps: MemoryReleaseDeps,
-   { unload }: { unload: boolean },
+   { unload }: { unload: () => boolean },
 ): Promise<MemoryReleaseOutcome> {
    let flushed = false;
    try {
@@ -424,7 +484,13 @@ export async function releaseDuckDBMemory(
       releases().add(squeeze.squeezed, { action: "squeeze" });
    }
    const outcome: MemoryReleaseOutcome = { flushed, squeeze };
-   if (unload) {
+   let mayUnload = false;
+   try {
+      mayUnload = unload();
+   } catch {
+      // An unreadable answer unloads nothing.
+   }
+   if (mayUnload) {
       try {
          const pick = pickVersionToUnload(deps.unloadCandidates(), deps.now());
          if (pick) {

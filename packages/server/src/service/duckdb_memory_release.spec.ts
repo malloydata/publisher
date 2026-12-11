@@ -14,6 +14,12 @@ import path from "path";
 import { instanceIdOf, installDuckDBHardClose } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import {
+   runExclusiveOnNativeInstance,
+   runInternalSQL,
+   sandboxedDuckDBOptions,
+} from "./duckdb_lockdown";
+import {
+   allocatorFlusher,
    flushDuckDBAllocator,
    isLockedConfigurationError,
    openSqueezeTargets,
@@ -186,7 +192,7 @@ describe("releaseDuckDBMemory", () => {
 
    it("flushes and squeezes, and unloads nothing until pressure is sustained", async () => {
       const h = deps();
-      const outcome = await releaseDuckDBMemory(h.d, { unload: false });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
       expect(outcome.flushed).toBe(true);
       expect(outcome.squeeze.squeezed).toBe(1);
       expect(outcome.unloaded).toBeUndefined();
@@ -196,7 +202,7 @@ describe("releaseDuckDBMemory", () => {
 
    it("unloads one version under sustained pressure", async () => {
       const h = deps();
-      const outcome = await releaseDuckDBMemory(h.d, { unload: true });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => true });
       expect(outcome.unloaded).toEqual({
          environmentName: "env",
          packageName: "pkg",
@@ -211,7 +217,7 @@ describe("releaseDuckDBMemory", () => {
             throw new Error("no janitor");
          },
       });
-      const outcome = await releaseDuckDBMemory(h.d, { unload: false });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
       expect(outcome.flushed).toBe(false);
       expect(outcome.squeeze.squeezed).toBe(1);
    });
@@ -346,8 +352,108 @@ describe("openSqueezeTargets", () => {
    });
 });
 
-describe("flushDuckDBAllocator", () => {
-   it("opens its janitor once and flushes on every call", async () => {
+describe("a squeeze and a lockdown of the same instance", () => {
+   it("waits for a lockdown in the instance's lane, then leaves the locked instance alone", async () => {
+      installDuckDBInstanceSharing();
+      installDuckDBHardClose();
+      const connection = new DuckDBConnection({
+         name: "lane",
+         databasePath: ":memory:",
+      });
+      try {
+         await connection.runSQL("SELECT 1");
+         const shareKey = (connection as unknown as { shareKey: string })
+            .shareKey;
+         const activeDB = DuckDBConnection.activeDBs[shareKey];
+         const target = openSqueezeTargets().find(
+            (t) => t.id === instanceIdOf(activeDB),
+         )!;
+         let open: () => void = () => {};
+         const gate = new Promise<void>((resolve) => (open = resolve));
+         // A lockdown in progress: it holds the lane until it has locked.
+         const lockdown = runExclusiveOnNativeInstance(
+            activeDB.instance,
+            async () => {
+               await gate;
+               const fresh = await activeDB.instance.connect();
+               await fresh.run("SET lock_configuration = true");
+               fresh.disconnectSync();
+            },
+         );
+         const squeeze = target.squeeze().then(
+            () => "squeezed",
+            (error: unknown) =>
+               isLockedConfigurationError(error) ? "locked" : String(error),
+         );
+         // Held in the lane: nothing settles while the lockdown holds it.
+         const early = await Promise.race([
+            squeeze,
+            new Promise((resolve) => setTimeout(() => resolve("waiting"), 300)),
+         ]);
+         expect(early).toBe("waiting");
+         open();
+         await lockdown;
+         expect(await squeeze).toBe("locked");
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("reads a package sandbox as locked, so it is never squeezed", async () => {
+      installDuckDBInstanceSharing();
+      installDuckDBHardClose();
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "squeeze-sandbox-"));
+      const sandbox = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: ":memory:",
+         ...sandboxedDuckDBOptions(root),
+      });
+      try {
+         await runInternalSQL(sandbox, "SELECT 1");
+         const shareKey = (sandbox as unknown as { shareKey: string }).shareKey;
+         const target = openSqueezeTargets().find(
+            (t) => t.id === instanceIdOf(DuckDBConnection.activeDBs[shareKey]),
+         )!;
+         expect(target.locked()).toBe(true);
+      } finally {
+         await sandbox.close();
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("the allocator flush", () => {
+   it("opens its janitor once, and sets its limit on every flush", async () => {
+      let opens = 0;
+      const statements: string[] = [];
+      const flush = allocatorFlusher(async () => {
+         opens++;
+         return {
+            run: async (sql: string) => {
+               statements.push(sql);
+            },
+         };
+      });
+      await flush();
+      await flush();
+      await flush();
+      expect(opens).toBe(1);
+      expect(statements).toEqual(Array(3).fill("SET memory_limit = '32MB'"));
+   });
+
+   it("opens it again after an open that failed", async () => {
+      let opens = 0;
+      const flush = allocatorFlusher(async () => {
+         opens++;
+         if (opens === 1) throw new Error("no instance");
+         return { run: async () => undefined };
+      });
+      await expect(flush()).rejects.toThrow("no instance");
+      await flush();
+      expect(opens).toBe(2);
+   });
+
+   it("runs against a real DuckDB", async () => {
       await flushDuckDBAllocator();
       await flushDuckDBAllocator();
    });

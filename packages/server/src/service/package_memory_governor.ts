@@ -21,11 +21,14 @@ export interface MemoryGovernorStatus {
 export type RssSampler = () => number;
 
 /**
- * Gives memory back (duckdb_memory_release.ts). `unload` is set once pressure
- * has lasted {@link SUSTAINED_PRESSURE_MS}: a pass may then unload a package
- * version, not only flush and squeeze.
+ * Gives memory back (duckdb_memory_release.ts). A pass calls `unload()` at the
+ * moment it would unload a package version, after its cheaper steps: it
+ * samples RSS afresh and answers true only while the back-pressure the pass
+ * began under still holds and has lasted {@link SUSTAINED_PRESSURE_MS}.
  */
-export type MemoryReleaser = (options: { unload: boolean }) => Promise<unknown>;
+export type MemoryReleaser = (options: {
+   unload: () => boolean;
+}) => Promise<unknown>;
 
 /** While back-pressure holds, a release pass runs at most this often. */
 export const RELEASE_INTERVAL_MS = 30_000;
@@ -197,22 +200,35 @@ export class PackageMemoryGovernor {
          return;
       }
       this.lastReleaseAt = at;
-      const unload =
-         this.activatedAt !== null &&
-         at - this.activatedAt >= SUSTAINED_PRESSURE_MS;
+      const episode = this.activatedAt;
+      // Asked at the unload decision, not at the pass's start: the flush and
+      // squeeze before it may have cleared the pressure.
+      const unload = (): boolean => {
+         this.tick();
+         return (
+            this.backpressured &&
+            episode !== null &&
+            this.activatedAt === episode &&
+            this.releaseNow() - episode >= SUSTAINED_PRESSURE_MS
+         );
+      };
       const releaser = this.releaser;
-      this.releasing = (async () => {
+      // Marked running before the releaser starts: a releaser that samples
+      // synchronously (its own tick) must not start a pass inside this one.
+      let settle!: () => void;
+      this.releasing = new Promise<void>((resolve) => (settle = resolve));
+      void (async () => {
          try {
             await releaser({ unload });
          } catch (err) {
             logger.warn("PackageMemoryGovernor: a memory release pass failed", {
                error: err,
             });
-         } finally {
-            this.releasing = null;
          }
+         this.releasing = null;
          // What the pass freed counts now, not at the next interval.
          if (this.timer !== null) this.tick();
+         settle();
       })();
    }
 

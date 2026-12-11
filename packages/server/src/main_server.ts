@@ -433,16 +433,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const materializationService = new MaterializationService(environmentStore);
    // Under pressure the governor gives memory back before its refusals have
    // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
-   // unload an idle version no build of its package is writing.
+   // unload an idle version no statement or build holds.
    memoryGovernor?.setReleaser(({ unload }) =>
       releaseDuckDBMemory(
          {
             flush: flushDuckDBAllocator,
             squeezeTargets: openSqueezeTargets,
-            unloadCandidates: () =>
-               environmentStore.versionUnloadCandidates((env, pkg) =>
-                  materializationService.hasBuildInFlight(env, pkg),
-               ),
+            unloadCandidates: () => environmentStore.versionUnloadCandidates(),
             unload: (candidate) =>
                environmentStore.unloadVersionForMemory(candidate),
             now: Date.now,

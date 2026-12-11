@@ -43,9 +43,11 @@ import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import {
+   duckDBInstanceOf,
    runAsInternalStatement,
    tokenizeDuckDBSQL,
 } from "../../duckdb_lockdown";
+import { recordDuckDBInstanceMemoryLimit } from "../../duckdb_memory_budget";
 import { quoteIdentifier, TablePath } from "../../quoting";
 import type { TableCollations } from "../domain/collation";
 import { collationCatalogBatches } from "./warehouse_sql";
@@ -782,6 +784,8 @@ export async function applyLoadSessionSettings(
    ]) {
       await session.runSQL(`SET ${setting}`);
    }
+   // memory_limit is the instance's: /status sums it at this cap from now on.
+   recordDuckDBInstanceMemoryLimit(duckDBInstanceOf(session), memoryLimit);
 }
 
 /**

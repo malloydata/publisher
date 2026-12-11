@@ -27,9 +27,12 @@ Nothing that loads on 0.24.x fails the load on 0.25.0, and nothing a model repor
 
 ## 2. API clients and hosts
 
-Nothing a client sends is answered differently. `/status` gains `duckdbMemoryOvercommit`, present only
-when the DuckDB instances' memory limits add up to more than the process's memory ceiling (#2483); a
-client that ignores unknown fields needs nothing.
+Request and response schemas are unchanged, except that `/status` gains `duckdbMemoryOvercommit`,
+present only when the DuckDB instances' memory limits add up to more than the process's memory
+ceiling (#2483); a client that ignores unknown fields needs nothing. **One answer changes:** on a
+server with `duckdb.memoryLimit` unset, a query that needs more memory than the derived limit now fails
+with a DuckDB out-of-memory error, where it used to run (or take the process down). See the first row
+under [Defaults that changed](#defaults-that-changed).
 
 ## 3. Operators
 
@@ -37,7 +40,7 @@ client that ignores unknown fields needs nothing.
 
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `duckdb.memoryLimit` unset | A warning at boot; each DuckDB instance sized its own `memory_limit` at about 80% of the container, so N instances could commit N times that | Derived: half the memory ceiling (`memory.maxBytes`, else the cgroup limit, else the host's memory) divided by `duckdb.memoryBudgetInstances` (default `8`), at least `128MiB`, on every instance; a storage destination may hold the whole half. A query that needs more fails with a DuckDB out-of-memory error instead of the pod being killed | Nothing, or set `duckdb.memoryLimit` (and `duckdb.destinationMemoryLimit`) to choose it; `off` restores DuckDB's per-instance default. Watch `/status` `duckdbMemoryOvercommit` and the boot warning | #2483 |
+| `duckdb.memoryLimit` unset | A warning at boot; each DuckDB instance sized its own `memory_limit` at about 80% of the container, so N instances could commit N times that | Derived: half the memory ceiling (`memory.maxBytes`, else the tightest cgroup limit on the process, a container's or a systemd unit's `MemoryMax`, else the host's memory) divided by `duckdb.memoryBudgetInstances` (default `8`), at least `128MiB`, on every instance; a storage destination may hold the whole half, and an admin load keeps `admin.memoryLimit`. A query that needs more fails with a DuckDB out-of-memory error instead of the pod being killed | Nothing, or set `duckdb.memoryLimit` (and `duckdb.destinationMemoryLimit`) to choose it; `off` restores DuckDB's per-instance default. Watch `/status` `duckdbMemoryOvercommit` and the boot warning | #2483 |
 | Package sandboxes, and environment `duckdb` connections locked as they open | DuckDB's 512 MiB `allocator_bulk_deallocation_flush_threshold` | `duckdb.bulkDeallocationFlushThreshold` (64MB), as every other session | Nothing | #2483 |
 | The memory governor (`memory.maxBytes`) under pressure | Refused loads and queries until RSS fell on its own | Also gives memory back: flushes DuckDB's allocator and squeezes idle unlocked instances when it activates and every 30 s after; after 60 s of pressure, unloads the least recently used idle version that is not its package's `latest` (it loads again on its next request) | Nothing. `publisher_memory_releases_total{action}` counts what it released | #2483 |
 

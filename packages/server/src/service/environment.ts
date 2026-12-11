@@ -548,6 +548,11 @@ export function extractFindingsOf(error: unknown): {
       : {};
 }
 
+/** A version's key in the build registry (registerVersionBuild). */
+function versionBuildKey(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -3582,7 +3587,7 @@ export class Environment {
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
-               this.versionBuilds.has(`${packageName}@${versionId}`),
+               this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
@@ -3907,6 +3912,11 @@ export class Environment {
       }
    }
 
+   /** Whether a materialization of the version is registered and not yet settled (registerVersionBuild). */
+   private isVersionBuilding(packageName: string, versionId: string): boolean {
+      return this.versionBuilds.has(versionBuildKey(packageName, versionId));
+   }
+
    /**
     * Take a loaded version out of service now. Unloaded outright, unless a
     * build of it is running: then it leaves the cache now (the next read
@@ -3918,11 +3928,11 @@ export class Environment {
       versionId: string,
    ): "now" | "after its build" {
       const versions = this.versionService!;
-      const k = `${packageName}@${versionId}`;
-      if (!this.versionBuilds.has(k)) {
+      if (!this.isVersionBuilding(packageName, versionId)) {
          versions.cache.evict(packageName, versionId);
          return "now";
       }
+      const k = versionBuildKey(packageName, versionId);
       const detached = versions.cache.detach(packageName, versionId);
       if (detached) {
          const held = this.pendingVersionReleases.get(k) ?? [];
@@ -6495,15 +6505,18 @@ export class Environment {
    /**
     * The loaded versions memory pressure may unload, least recently used
     * first: each with when it was last served, whether it may be its
-    * package's `latest`, and whether a DuckDB call is in flight on its own
-    * connections (its sandbox). Loads and reads nothing.
+    * package's `latest`, and whether in-flight work pins it: a DuckDB call
+    * on its own connections (its sandbox), or a materialization of it
+    * registered and not yet settled (registerVersionBuild), from its
+    * planning to its last step, extract-only builds included. Loads and
+    * reads nothing.
     */
    public versionUnloadCandidates(): {
       packageName: string;
       versionId: string;
       lastUsedAt: number;
       mayBeLatest: boolean;
-      callsInFlight: boolean;
+      pinned: boolean;
    }[] {
       const versions = this.versionService;
       if (!versions) return [];
@@ -6514,8 +6527,9 @@ export class Environment {
             versionId,
             lastUsedAt,
             mayBeLatest: versions.mayBeLatest(packageName, versionId),
-            callsInFlight:
-               ownedDuckDBCallsInFlight(loaded.getMalloyConfig()) > 0,
+            pinned:
+               ownedDuckDBCallsInFlight(loaded.getMalloyConfig()) > 0 ||
+               this.isVersionBuilding(packageName, versionId),
          }));
    }
 
@@ -6527,7 +6541,9 @@ export class Environment {
     * admitted as any load is.
     */
    public unloadVersionForMemory(packageName: string, versionId: string): void {
-      this.versionService?.cache.evict(packageName, versionId);
+      if (!this.versionService) return;
+      // A build registered since the pick keeps its copy until it settles.
+      this.takeOutOfService(packageName, versionId);
    }
 
    /**

@@ -281,28 +281,87 @@ export function cgroupMemoryLimit(
 let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
    null;
 
-/** The container's cgroup memory limit (v2, else v1), else the host's memory; read once a process. */
+/**
+ * The memory files that may bound this process: its own cgroup's and each
+ * ancestor's, from `/proc/self/cgroup` (`0::/path` on v2; the line whose
+ * controllers include `memory` on v1), and the mount root's, which is the
+ * process's own cgroup inside a container's cgroup namespace. A process
+ * outside a namespace under a limit (a systemd unit with `MemoryMax`, a
+ * worker in a parent's slice) is bounded by its own cgroup, which the root
+ * does not show. Pure.
+ */
+export function cgroupMemoryFiles(procSelfCgroup: string): string[] {
+   const files = new Set<string>([
+      "/sys/fs/cgroup/memory.max",
+      "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+   ]);
+   for (const line of procSelfCgroup.split("\n")) {
+      const match = /^\d+:([^:]*):(\/.*)$/.exec(line.trim());
+      if (!match) continue;
+      const [, controllers, cgroupPath] = match;
+      const [root, file] =
+         controllers === ""
+            ? ["/sys/fs/cgroup", "memory.max"]
+            : controllers.split(",").includes("memory")
+              ? ["/sys/fs/cgroup/memory", "memory.limit_in_bytes"]
+              : [undefined, undefined];
+      if (!root || !file) continue;
+      // The cgroup and each ancestor up to the root: the tightest one binds.
+      for (
+         let dir = path.posix.join(root, cgroupPath);
+         dir.startsWith(root);
+         dir = path.posix.dirname(dir)
+      ) {
+         files.add(path.posix.join(dir, file));
+         if (dir === root) break;
+      }
+   }
+   return [...files];
+}
+
+/**
+ * The tightest cgroup memory limit among `files` (read with `read`, which
+ * answers undefined for a file it cannot read); undefined when none binds.
+ */
+export function tightestCgroupMemoryLimit(
+   files: readonly string[],
+   read: (file: string) => string | undefined,
+   hostBytes: number,
+): number | undefined {
+   let tightest: number | undefined;
+   for (const file of files) {
+      const limit = cgroupMemoryLimit(read(file), hostBytes);
+      if (limit !== undefined && (tightest === undefined || limit < tightest)) {
+         tightest = limit;
+      }
+   }
+   return tightest;
+}
+
+/** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
 function containerMemoryCeiling(): {
    bytes: number;
    source: MemoryCeilingSource;
 } {
    if (containerCeiling) return containerCeiling;
    const host = os.totalmem();
-   for (const file of [
-      "/sys/fs/cgroup/memory.max",
-      "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-   ]) {
+   const read = (file: string): string | undefined => {
       try {
-         const limit = cgroupMemoryLimit(fs.readFileSync(file, "utf8"), host);
-         if (limit !== undefined) {
-            containerCeiling = { bytes: limit, source: "cgroup" };
-            return containerCeiling;
-         }
+         return fs.readFileSync(file, "utf8");
       } catch {
-         // Not this cgroup version, or not Linux.
+         // Not this cgroup version, not this path, or not Linux.
+         return undefined;
       }
-   }
-   containerCeiling = { bytes: host, source: "host" };
+   };
+   const limit = tightestCgroupMemoryLimit(
+      cgroupMemoryFiles(read("/proc/self/cgroup") ?? ""),
+      read,
+      host,
+   );
+   containerCeiling =
+      limit !== undefined
+         ? { bytes: limit, source: "cgroup" }
+         : { bytes: host, source: "host" };
    return containerCeiling;
 }
 

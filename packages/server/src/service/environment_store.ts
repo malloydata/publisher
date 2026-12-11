@@ -2643,12 +2643,10 @@ export class EnvironmentStore
 
    /**
     * Every loaded version memory pressure might unload, across environments,
-    * with what pins it: a DuckDB call in flight on its sandbox, or
-    * `buildInFlight` for its package. Loads and reads nothing.
+    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
+    * nothing.
     */
-   public versionUnloadCandidates(
-      buildInFlight: (environmentName: string, packageName: string) => boolean,
-   ): UnloadCandidate[] {
+   public versionUnloadCandidates(): UnloadCandidate[] {
       const candidates: UnloadCandidate[] = [];
       for (const [environmentName, environment] of this.environments) {
          for (const version of environment.versionUnloadCandidates()) {
@@ -2658,9 +2656,7 @@ export class EnvironmentStore
                versionId: version.versionId,
                lastUsedAt: version.lastUsedAt,
                mayBeLatest: version.mayBeLatest,
-               pinned:
-                  version.callsInFlight ||
-                  buildInFlight(environmentName, version.packageName),
+               pinned: version.pinned,
             });
          }
       }

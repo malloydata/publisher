@@ -1544,22 +1544,6 @@ export class MaterializationService {
       }
    }
 
-   /**
-    * Whether a run of `packageName` in `environmentName` has started writing
-    * a table in this process and has not settled (see buildsInFlight).
-    */
-   hasBuildInFlight(environmentName: string, packageName: string): boolean {
-      for (const entry of this.buildsInFlight.values()) {
-         if (
-            entry.environmentName === environmentName &&
-            entry.packageName === packageName
-         ) {
-            return true;
-         }
-      }
-      return false;
-   }
-
    /** Record that `run` started writing `table` (see buildsInFlight). */
    private buildInFlight(run: RunScope, table: string): void {
       const { id, environmentName, packageName } = run;
@@ -2912,9 +2896,18 @@ function authorNameOfBuildSource(name: string): string | undefined {
 /**
  * Of `prior` (the most recent manifest's entries), those a run of named
  * sources leaves as they are: not carried or rebuilt by its instructions,
- * not an extract it builds, and still at an address the package plans and
- * does not refuse (a source of its build plan, or an extract it declares),
- * so nothing it no longer declares, or now refuses, is carried.
+ * not an extract it builds, and still at an address the package plans (a
+ * source of its build plan that the plan does not refuse, or any extract
+ * it declares), so nothing it no longer declares, and no build-plan source
+ * it now refuses, is carried.
+ *
+ * An extract the extract plan refuses IS carried, deliberately. One held
+ * past an origin-state finding (docs/extracts.md, "Findings") keeps
+ * serving its bound generation only while the manifest names it; when its
+ * column prediction refused it (`PlannedExtract.refusal`) no run builds
+ * it, so this prior entry is what keeps it bound once the run commits.
+ * Dropping refused extracts here would refuse it, as a run of every source
+ * does.
  */
 function untouchedEntries(
    prior: Readonly<Record<string, ManifestEntry>>,
@@ -2937,6 +2930,7 @@ function untouchedEntries(
       ...Object.entries(plan?.sources ?? {})
          .filter(([sourceID]) => !(sourceID in refused))
          .map(([, s]) => s.sourceEntityId),
+      // Every extract, refused ones too: a held extract's entry is carried.
       ...(target.pkg.getExtractPlan?.() ?? []).map((e) => e.sourceEntityId),
    ]);
    return Object.fromEntries(

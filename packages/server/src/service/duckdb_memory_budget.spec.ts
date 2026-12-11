@@ -11,11 +11,13 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import {
+   cgroupMemoryFiles,
    cgroupMemoryLimit,
    deriveDuckDBMemoryLimitBytes,
    getDuckDBDestinationMemoryLimit,
    getDuckDBMemoryLimit,
    MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES,
+   tightestCgroupMemoryLimit,
 } from "../config";
 import { installSettings } from "../test_helpers/settings_env";
 import {
@@ -27,6 +29,7 @@ import {
    withInstanceMemoryBounds,
 } from "./duckdb_instance_sharing";
 import { runInternalSQL, sandboxedDuckDBOptions } from "./duckdb_lockdown";
+import { applyLoadSessionSettings } from "./materialization/run/materialization_build_session";
 
 const GiB = 2 ** 30;
 const MiB = 2 ** 20;
@@ -66,6 +69,82 @@ describe("cgroupMemoryLimit", () => {
       expect(cgroupMemoryLimit(String(host), host)).toBeUndefined();
       expect(cgroupMemoryLimit("", host)).toBeUndefined();
       expect(cgroupMemoryLimit(undefined, host)).toBeUndefined();
+   });
+});
+
+describe("cgroupMemoryFiles", () => {
+   it("reads the mount root and, outside a namespace, the process's own cgroup and its ancestors", () => {
+      expect(cgroupMemoryFiles("0::/system.slice/publisher.service\n")).toEqual(
+         [
+            "/sys/fs/cgroup/memory.max",
+            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+            "/sys/fs/cgroup/system.slice/publisher.service/memory.max",
+            "/sys/fs/cgroup/system.slice/memory.max",
+         ],
+      );
+   });
+
+   it("reads the v1 memory controller's hierarchy", () => {
+      expect(
+         cgroupMemoryFiles(
+            "12:cpu,cpuacct:/a\n4:memory:/user.slice/job\n1:name=systemd:/x\n",
+         ),
+      ).toEqual([
+         "/sys/fs/cgroup/memory.max",
+         "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+         "/sys/fs/cgroup/memory/user.slice/job/memory.limit_in_bytes",
+         "/sys/fs/cgroup/memory/user.slice/memory.limit_in_bytes",
+      ]);
+   });
+
+   it("is the root alone inside a container's namespace", () => {
+      expect(cgroupMemoryFiles("0::/\n")).toEqual([
+         "/sys/fs/cgroup/memory.max",
+         "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+      ]);
+   });
+});
+
+describe("tightestCgroupMemoryLimit", () => {
+   it("takes a systemd unit's MemoryMax the root does not show", () => {
+      const files: Record<string, string> = {
+         "/sys/fs/cgroup/memory.max": "max\n",
+         "/sys/fs/cgroup/system.slice/memory.max": "max\n",
+         "/sys/fs/cgroup/system.slice/publisher.service/memory.max": String(
+            2 * GiB,
+         ),
+      };
+      expect(
+         tightestCgroupMemoryLimit(
+            cgroupMemoryFiles("0::/system.slice/publisher.service"),
+            (file) => files[file],
+            64 * GiB,
+         ),
+      ).toBe(2 * GiB);
+   });
+
+   it("takes the tightest of the cgroup and its ancestors", () => {
+      const files: Record<string, string> = {
+         "/sys/fs/cgroup/a/memory.max": String(3 * GiB),
+         "/sys/fs/cgroup/a/b/memory.max": String(5 * GiB),
+      };
+      expect(
+         tightestCgroupMemoryLimit(
+            cgroupMemoryFiles("0::/a/b"),
+            (file) => files[file],
+            64 * GiB,
+         ),
+      ).toBe(3 * GiB);
+   });
+
+   it("is undefined when nothing binds", () => {
+      expect(
+         tightestCgroupMemoryLimit(
+            cgroupMemoryFiles("0::/a"),
+            () => undefined,
+            64 * GiB,
+         ),
+      ).toBeUndefined();
    });
 });
 
@@ -246,6 +325,40 @@ describe("duckDBMemoryOvercommit", () => {
          memoryCeilingBytes: 8 * GiB,
          memoryCeilingSource: "memory.maxBytes",
       });
+   });
+
+   it("counts an admin load's session at its own cap", () => {
+      // 13 sandboxes and the metadata store at the derived 512MiB are 7 GiB;
+      // an admin load's session at its default 1.5GB takes the sum past 8 GiB.
+      installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
+      const owners = new Map([["session", 1]]);
+      expect(duckDBMemoryOvercommit(13, owners, [])).toBeUndefined();
+      expect(
+         duckDBMemoryOvercommit(13, owners, [
+            { owner: "session", bytes: 1.5e9 },
+         ]),
+      ).toMatchObject({
+         instances: 15,
+         committedBytes: 14 * 512 * MiB + 1.5e9,
+      });
+   });
+
+   it("learns that cap from the load's own session settings", async () => {
+      installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
+      installDuckDBInstanceSharing();
+      const session = new DuckDBConnection({
+         name: "admin-load",
+         databasePath: ":memory:",
+      });
+      try {
+         await applyLoadSessionSettings(session);
+         const owners = new Map([["unscoped", 1]]);
+         expect(duckDBMemoryOvercommit(13, owners)).toMatchObject({
+            committedBytes: 14 * 512 * MiB + 1.5e9,
+         });
+      } finally {
+         await session.close();
+      }
    });
 
    it("names an operator's limit as configured", () => {

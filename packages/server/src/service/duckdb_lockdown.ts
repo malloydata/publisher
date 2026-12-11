@@ -718,7 +718,25 @@ export async function runExclusiveOnDuckDBInstance<T>(
    connection: DuckDBConnection,
    step: () => Promise<T>,
 ): Promise<T> {
-   const key = duckDBInstanceOf(connection) ?? connection;
+   return runExclusiveOnKey(duckDBInstanceOf(connection) ?? connection, step);
+}
+
+/**
+ * {@link runExclusiveOnDuckDBInstance} for a native `instance` reached
+ * without a connection of Publisher's (a memory squeeze on a fresh native
+ * connection): it waits for, and holds off, a lockdown of that instance.
+ */
+export function runExclusiveOnNativeInstance<T>(
+   instance: object,
+   step: () => Promise<T>,
+): Promise<T> {
+   return runExclusiveOnKey(instance, step);
+}
+
+async function runExclusiveOnKey<T>(
+   key: object,
+   step: () => Promise<T>,
+): Promise<T> {
    const run = (exclusiveStepsInFlight.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(step);
