@@ -21,6 +21,8 @@ import {
    enterLoadPhase,
    loadDispatchHandle,
    logLoadFailure,
+   MAX_TIMER_MS,
+   scheduleAt,
    packageLoadSignal,
    waitUnlessAborted,
    withPackageLoadDeadline,
@@ -419,5 +421,40 @@ describe("work a load schedules for later", () => {
       // The load has ended: its deadline and phase checks no longer apply.
       expect(seen).toBeDefined();
       expect(seen!.load).toBeUndefined();
+   });
+});
+
+describe("a deadline longer than a timer takes", () => {
+   it("is scheduled in steps a timer takes, never one longer", () => {
+      const delays: number[] = [];
+      const recorder = ((_fn: () => void, ms: number) => {
+         delays.push(ms);
+         return 0 as unknown as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof setTimeout;
+      scheduleAt(
+         performance.now() + 2_592_000_000,
+         () => undefined,
+         () => undefined,
+         recorder,
+      );
+      expect(delays).toHaveLength(1);
+      expect(delays[0]).toBe(MAX_TIMER_MS);
+   });
+
+   it("is not cut to an instant, as an overlong timer would be", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "2592000000" },
+      });
+      try {
+         await expect(
+            requestLoad("sales", async () => {
+               await sleep(50);
+               enterLoadPhase("compiling");
+               return "loaded";
+            }),
+         ).resolves.toBe("loaded");
+      } finally {
+         restore();
+      }
    });
 });

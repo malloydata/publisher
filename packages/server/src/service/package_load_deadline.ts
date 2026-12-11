@@ -62,6 +62,34 @@ interface LoadDeadline {
 
 const frames = new AsyncLocalStorage<LoadDeadline>();
 
+/** The longest delay a timer takes; a longer one fires at once. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Run `due` at `deadlineAt` (on `performance.now()`), in steps no longer than
+ * a timer takes: Node fires a longer delay at once. `current` is told each
+ * step's timer, the one to clear.
+ */
+export function scheduleAt(
+   deadlineAt: number,
+   due: () => void,
+   current: (timer: ReturnType<typeof setTimeout>) => void,
+   setTimer: typeof setTimeout = setTimeout,
+): void {
+   current(
+      setTimer(
+         () => {
+            if (performance.now() < deadlineAt) {
+               scheduleAt(deadlineAt, due, current, setTimer);
+            } else {
+               due();
+            }
+         },
+         Math.min(MAX_TIMER_MS, Math.max(0, deadlineAt - performance.now())),
+      ),
+   );
+}
+
 /** The load the current call runs in, while it has neither committed nor ended. */
 function activeLoad(): LoadDeadline | undefined {
    const load = frames.getStore();
@@ -126,9 +154,10 @@ export async function withPackageLoadDeadline<T>(
       arm: (startedAt) => {
          if (load.deadlineAt !== undefined || disarmed) return;
          load.deadlineAt = startedAt + timeoutMs;
-         timer = setTimeout(
+         scheduleAt(
+            load.deadlineAt,
             () => load.expire(),
-            Math.max(0, load.deadlineAt - performance.now()),
+            (handle) => (timer = handle),
          );
       },
       expire: () => {

@@ -126,6 +126,7 @@ import { inMetadataLane, withSessionScope } from "../service/sessions/scope";
 import {
    loadDispatchHandle,
    loadPhaseSetter,
+   MAX_TIMER_MS,
    outsideAnyLoad,
    packageLoadSignal,
 } from "../service/package_load_deadline";
@@ -774,13 +775,16 @@ export class PackageLoadPool {
 
       // A load's job runs for twice the compile budget, or until its load's
       // deadline when that comes first.
-      const limitMs =
+      // Never past what a timer takes, or it would fire at once.
+      const limitMs = Math.min(
+         MAX_TIMER_MS,
          deadlineAt !== undefined
             ? Math.min(
                  this.jobLimitMs,
                  Math.max(0, deadlineAt - performance.now()),
               )
-            : this.jobLimitMs;
+            : this.jobLimitMs,
+      );
       const timeout = setTimeout(() => {
          this.handleJobTimeout(pw, jobId, qj, limitMs);
       }, limitMs);
