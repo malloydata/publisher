@@ -774,9 +774,13 @@ write on the admin catalog's database).
   collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
   so loads reading the catalog cannot take every session from queries. A DuckDB connection's
-  attached Postgres database holds one `query` session for as long as it is attached; on a
-  database whose cap (or `sessions.total`) is below 2 the environment's packages carry a
-  `sessions-cap-too-small` warning.
+  attached Postgres database holds one `query` session for as long as it is attached, from those
+  above the query floor only, so direct queries keep their floor: at a cap of 4 or 5 one such
+  attach fits per database, at 6 or 7 two, and in general the cap less one less the query floor
+  (at caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
+  environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
+  connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
+  connections' `sessionLimit`).
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the

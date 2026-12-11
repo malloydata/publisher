@@ -45,7 +45,7 @@ export interface SessionScope {
     * waits behind its own attach (docs/database-sessions.md §5).
     */
    reservations?: Map<string, ReservationGrant>;
-      /** Set by the broker while a statement of this scope waits for a session. */
+   /** Set by the broker while a statement of this scope waits for a session. */
    observer?: { waitingForSession: boolean };
 }
 

@@ -4,6 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import {
    attachReservation,
+   capForLongLivedAttaches,
+   longLivedAttachesAllowed,
    laneAdmits,
    laneLimits,
    type PerLane,
@@ -102,5 +104,18 @@ describe("the lane rule", () => {
       expect(
          laneAdmits("query", 1, 3, { query: 0, metadata: 1, build: 1 }),
       ).toBe(true);
+   });
+
+   it("leaves long-lived attaches only the query sessions above the floor", () => {
+      expect(
+         [1, 2, 3, 4, 5, 6, 7, 8, 10].map(longLivedAttachesAllowed),
+      ).toEqual([0, 1, 0, 1, 1, 2, 2, 3, 4]);
+      expect(capForLongLivedAttaches(1)).toBe(4);
+      expect(capForLongLivedAttaches(2)).toBe(6);
+      for (const n of [1, 2, 3, 5]) {
+         expect(
+            longLivedAttachesAllowed(capForLongLivedAttaches(n)),
+         ).toBeGreaterThanOrEqual(n);
+      }
    });
 });

@@ -38,8 +38,11 @@ What changes for an operator:
   the database, not only stopped being waited on.
 - **DuckDB's own Postgres attaches are capped** at one session each (two for a build's or an
   extract's), with `pg_pool_acquire_mode = 'wait'`, and an attached Postgres database or a build's
-  attach counts against its database's cap. A long-lived attach on a database whose cap is below 2
-  is reported as `sessions-cap-too-small` on the environment's packages and in `/status`.
+  attach counts against its database's cap. A connection's attached Postgres database takes a query
+  session from those above the query floor only (one attach per database at the default cap of 5);
+  one past that room is refused at load and reported as `sessions-cap-too-small`, with the cap that
+  would hold it, on the environment's packages, in `/status` and in the log. A DuckLake catalog in
+  Postgres is capped at 2 DuckDB sessions.
 - **`GET /api/v0/status` gains `databases`**, and the `publisher_db_session*` metrics report sessions
   open, in use and waiting, wait time, exhaustions, logins, closes and the effective cap.
 

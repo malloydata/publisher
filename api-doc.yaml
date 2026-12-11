@@ -5444,11 +5444,12 @@ components:
           type: array
           description: >-
             `sessions-cap-too-small`, once per connection whose long-lived
-            DuckDB attach (an attached Postgres database, a DuckLake catalog in
-            Postgres) holds a session of this database while its cap is below
-            2, so its queries wait behind the attach. A warning, never a
-            refusal; each of the environment's packages carries it too. Absent
-            when there is none.
+            DuckDB attach (an attached Postgres database) found no room on this
+            database: such an attach holds one query session, from those above
+            the query floor only, so direct queries keep their floor, and an
+            attach past that room is refused at load. The message names the
+            cap that would hold every attach. Each of the environment's
+            packages carries it too. Absent when there is none.
           items:
             type: object
             required: [code, connection, cap, message]
@@ -7512,9 +7513,11 @@ components:
             and `subject` the query or view it sits on.
             `sessions-cap-too-small` (`warn`): a connection of the
             environment, named by `subject`, attaches a Postgres database
-            through DuckDB for as long as it lives, on a database whose session
-            cap is below the 2 such an attach needs; the message names the cap.
-            Never a refusal.
+            through DuckDB for as long as it lives, and that database's session
+            cap has no room for it above the query floor once the
+            environment's other such attaches are counted; the attach is
+            refused at load, and the message names the cap that holds them
+            all.
             `render-tag-check-failed`: a model whose render-tag check did
             not finish (it could not be read, `error`, or the validator
             failed, `warn`), so its render-tag findings are unknown rather

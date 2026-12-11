@@ -25,12 +25,14 @@
 
 import { ConnectionPoolExhaustedError } from "../../errors";
 import { logger } from "../../logger";
-import { laneAdmits, laneLimits, METADATA_STATEMENT_LIMIT } from "./lanes";
 import {
-   LONG_LIVED_ATTACH_MINIMUM_CAP,
-   SESSIONS_CAP_TOO_SMALL,
-   sessionCapMessage,
-} from "./cap_messages";
+   capForLongLivedAttaches,
+   laneAdmits,
+   laneLimits,
+   longLivedAttachesAllowed,
+   METADATA_STATEMENT_LIMIT,
+} from "./lanes";
+import { SESSIONS_CAP_TOO_SMALL, sessionCapMessage } from "./cap_messages";
 import {
    type CloseReason,
    type DatabaseGaugeReading,
@@ -258,6 +260,10 @@ interface Database<S> {
     */
    breakerCap?: number;
    breakerTimer?: ReturnType<typeof setTimeout>;
+   /** Sessions long-lived attaches hold, within `reserved`. */
+   longLived: number;
+   /** Connections whose long-lived attach found no room, to the attaches then declared. */
+   refusedAttaches: Map<string, number>;
    /** After a refused login, no other is tried before this (the cool-down). */
    loginsHeldUntil?: number;
 }
@@ -287,6 +293,19 @@ export class SessionRoundTripTimeout extends Error {
    constructor(what: string, ms: number) {
       super(`The database did not answer ${what} within ${ms / 1000} s`);
       this.name = "SessionRoundTripTimeout";
+   }
+}
+
+/**
+ * A long-lived DuckDB attach on a database whose cap has no room for it
+ * above the query floor (`sessions-cap-too-small`): refused at once, never
+ * waited for, so the attach fails at load with its message.
+ */
+export class SessionsCapTooSmallError extends Error {
+   readonly code = SESSIONS_CAP_TOO_SMALL;
+   constructor(message: string) {
+      super(message);
+      this.name = "SessionsCapTooSmallError";
    }
 }
 
@@ -348,6 +367,8 @@ export class SessionBroker {
             open: 0,
             opening: 0,
             reserved: 0,
+            longLived: 0,
+            refusedAttaches: new Map(),
             inUse: { query: 0, metadata: 0, build: 0 },
             statements: 0,
             metadataStatements: 0,
@@ -480,24 +501,26 @@ export class SessionBroker {
    }
 
    private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
-      const cap = Math.min(this.configuredCap(db), this.limits().total);
-      if (cap >= LONG_LIVED_ATTACH_MINIMUM_CAP) return {};
-      const attaching = [
-         ...new Set(
-            [...db.members]
-               .filter((m) => m.spec.longLivedAttach)
-               .map((m) => m.connectionName),
-         ),
-      ].sort();
-      if (attaching.length === 0) return {};
+      if (db.refusedAttaches.size === 0) return {};
+      const cap = this.attachCap(db);
       return {
-         findings: attaching.map((connection) => ({
-            code: SESSIONS_CAP_TOO_SMALL,
-            connection,
-            cap,
-            message: sessionCapMessage(connection, cap),
-         })),
+         findings: [...db.refusedAttaches]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([connection, attaches]) => {
+               const needed = capForLongLivedAttaches(attaches);
+               return {
+                  code: SESSIONS_CAP_TOO_SMALL,
+                  connection,
+                  cap,
+                  message: sessionCapMessage(connection, cap, attaches, needed),
+               };
+            }),
       };
+   }
+
+   /** The cap long-lived attaches are measured against: the database's, or the server's where lower. */
+   private attachCap<S>(db: Database<S>): number {
+      return Math.min(this.configuredCap(db), this.limits().total);
    }
 
    /**
@@ -623,6 +646,33 @@ export class SessionBroker {
          if (signal?.aborted) {
             reject(abortError(signal));
             return;
+         }
+         if (reservation && member.spec.longLivedAttach) {
+            // Only the query sessions above the floor: never waited for.
+            const attaches = db.longLived + k;
+            const cap = this.attachCap(db);
+            if (attaches > longLivedAttachesAllowed(cap)) {
+               db.refusedAttaches.set(member.connectionName, attaches);
+               const needed = capForLongLivedAttaches(attaches);
+               const message = sessionCapMessage(
+                  member.connectionName,
+                  cap,
+                  attaches,
+                  needed,
+               );
+               logger.warn(
+                  "Database session cap too small for a long-lived attach",
+                  {
+                     code: SESSIONS_CAP_TOO_SMALL,
+                     connection: member.connectionName,
+                     cap,
+                     attaches,
+                     needed,
+                  },
+               );
+               reject(new SessionsCapTooSmallError(message));
+               return;
+            }
          }
          const queue = db.queues[lane];
          const wait: { timer?: ReturnType<typeof setTimeout> } = {};
@@ -770,6 +820,10 @@ export class SessionBroker {
          }
          db.open += k;
          db.reserved += k;
+         if (waiter.member.spec.longLivedAttach) {
+            db.longLived += k;
+            db.refusedAttaches.delete(waiter.member.connectionName);
+         }
          this.totalOpen += k;
          db.inUse[lane] += k;
          this.served(waiter);
@@ -1029,6 +1083,7 @@ export class SessionBroker {
             db.inUse[waiter.lane] -= waiter.k;
             db.open -= waiter.k;
             db.reserved -= waiter.k;
+            if (waiter.member.spec.longLivedAttach) db.longLived -= waiter.k;
             this.totalOpen -= waiter.k;
             this.forget(db);
             this.leaseBack(waiter.member);

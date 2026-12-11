@@ -3,26 +3,27 @@
 
 /**
  * `sessions-cap-too-small`: a long-lived DuckDB attach to Postgres holds one
- * session of its database's `query` lane for as long as it lasts
- * (`lanes.ts`, `attachReservation`). On a database whose cap is below 2 that
- * is every session it has, so the database's own queries wait behind the
- * attach. Never a refusal: a warning on each package of the environment, an
- * entry in `/status` `databases`, and a log line.
+ * of its database's `query` sessions for as long as it lasts, from those
+ * above the query floor (`lanes.ts`, `longLivedAttachesAllowed`), so direct
+ * queries keep their floor. An attach past that room is refused at load
+ * (the broker's `SessionsCapTooSmallError`); this names it ahead, on each
+ * package of the environment, and in the log, with the cap that would hold
+ * every attach the database's connections declare.
  */
 
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { sessionBroker } from "./instance";
+import { capForLongLivedAttaches, longLivedAttachesAllowed } from "./lanes";
 import { postgresDatabaseKey, postgresTarget } from "./postgres_sessions";
 import {
-   LONG_LIVED_ATTACH_MINIMUM_CAP,
    type SessionCapFinding,
    SESSIONS_CAP_TOO_SMALL,
    sessionCapMessage,
 } from "./cap_messages";
 
 export type { SessionCapFinding };
-export { LONG_LIVED_ATTACH_MINIMUM_CAP, SESSIONS_CAP_TOO_SMALL };
+export { SESSIONS_CAP_TOO_SMALL };
 
 type ApiConnection = components["schemas"]["Connection"];
 type PostgresFields = components["schemas"]["PostgresConnection"];
@@ -41,11 +42,15 @@ function longLivedAttaches(connection: ApiConnection): PostgresFields[] {
    return out;
 }
 
-/** A finding for each of `connections`' long-lived attaches on a database whose cap is below 2. */
+/**
+ * A finding for each long-lived attach of `connections` past its database's
+ * room: the attaches are counted per database, in the order the connections
+ * declare them, and those after the room the cap leaves are named.
+ */
 export function sessionCapFindings(
    connections: readonly ApiConnection[],
 ): SessionCapFinding[] {
-   const findings: SessionCapFinding[] = [];
+   const byDatabase = new Map<string, string[]>();
    for (const connection of connections) {
       for (const pg of longLivedAttaches(connection)) {
          let key: string;
@@ -62,14 +67,26 @@ export function sessionCapFindings(
          } catch {
             continue;
          }
-         const cap = sessionBroker().capOf(key);
-         if (cap >= LONG_LIVED_ATTACH_MINIMUM_CAP) continue;
-         const name = connection.name ?? "";
+         byDatabase.set(key, [
+            ...(byDatabase.get(key) ?? []),
+            connection.name ?? "",
+         ]);
+      }
+   }
+   const findings: SessionCapFinding[] = [];
+   for (const [key, names] of byDatabase) {
+      const cap = sessionBroker().capOf(key);
+      const room = longLivedAttachesAllowed(cap);
+      if (names.length <= room) continue;
+      const needed = capForLongLivedAttaches(names.length);
+      for (const name of names.slice(room)) {
          findings.push({
             code: SESSIONS_CAP_TOO_SMALL,
             connection: name,
             cap,
-            message: sessionCapMessage(name, cap),
+            attaches: names.length,
+            needed,
+            message: sessionCapMessage(name, cap, names.length, needed),
          });
       }
    }
@@ -90,7 +107,8 @@ export function recordSessionCapConnections(
          code: finding.code,
          connection: finding.connection,
          cap: finding.cap,
-         minimum: LONG_LIVED_ATTACH_MINIMUM_CAP,
+         attaches: finding.attaches,
+         needed: finding.needed,
       });
    }
 }
