@@ -14,7 +14,9 @@ publisher --check --check-tests --config publisher.config.json
 
 The run is hermetic by default. Every connection the config names is replaced
 by an in-process DuckDB connection of the same name, loaded from the package's
-fixture files, so CI needs no credentials and no warehouse. The same tests can
+fixture files, so CI needs no credentials and no warehouse. That connection
+swap is interim: the design binds each fixture to one `conn.table()` handle
+([Fixtures](#fixtures)). The same tests can
 run against real data with `--check-tests-on data`, or on a serving server
 with `POST …/test-runs` and MCP `run_tests` ([On a server](#on-a-server)). A
 table a build writes is tested before it serves ([The build
@@ -129,7 +131,10 @@ How rows compare:
 
 A refusal is named as the [access record](access-record.md) names it:
 `denied_lock` (an `#(authorize)` lock), `denied_filter` or `refused_surface`.
-A test that writes `#(secure)` givens must run as a caller.
+A test that writes `#(secure)` givens must run as a caller, and on a server
+it needs the data-management bypass ([Who a test runs as](#on-a-server)), so
+an access test like `regions_by_role` runs in CI, from the CLI or over REST
+with the bypass header, never over MCP.
 
 ### Fields and sources: data-quality tests
 
@@ -156,8 +161,9 @@ source: orders is shop.table('orders') extend {
 
 These run on fixtures and on real data by default: a key, a null or an allowed
 value is a fact about every dataset. A fixture run leaves out a check that
-defaulted to both and that it cannot judge: every check, in a package with no
-fixture set, and `recency`, in a set with no frozen clock. Write `on=` to
+defaulted to both and that it cannot judge: one whose source its fixture set
+does not cover whole (every check, in a package with no fixture set), and
+`recency`, in a set with no frozen clock. Write `on=` to
 choose; a written `on="fixtures"` check runs on fixtures and says why when it
 cannot.
 
@@ -199,6 +205,26 @@ A fixture is named for what it stands in for, `<connection>.<handle>`. The
 connection is the part before the first dot, and the rest is the handle as
 written, dots included. Until declared shapes (T3), a `conn.table('x')`
 source's handle is its table path `x`.
+
+**A set covers a tested source whole, or not at all.** Before anything
+compiles, the run reads each source's `conn.table()` handles, and those of
+the sources it extends or joins. A source its set lacks a fixture for is left
+out of that set's load, so the other sources in the same file still compile
+and run, and its tests are one `fixture-set-incomplete` setup error that lists
+every missing `<connection>.<handle>`:
+
+```
+error: fixture set "small_shop" has no fixture for shop.refunds, which refunds reads, so its tests did
+not run: a set covers a tested source whole. Add tests/fixtures/small_shop/shop.refunds.csv (fixture-set-incomplete)
+```
+
+**Interim: the connection swap.** The design binds a fixture to one handle,
+resolved before compile through the contract-backed connection ([inputs
+§3](inputs.md), [testing design §3.2](testing-design.md#32-fixtures-the-hermetic-mechanism)).
+That connection does not re-path a handle yet, so a fixture run swaps whole
+connections, and reads each source's handles from its text. The text read
+counts a name a source mentions as one it reads, so it may leave out more
+than a compile would. The observable rule, above, is the decided one.
 
 `fixture-set.json` holds the set's frozen clock and per-table column defaults:
 
@@ -242,14 +268,14 @@ files.
 |---|---|
 | `--check --check-tests` | run the tests on the check's load |
 | `--check-tests-on data` | run the `on="data"` tests on the config's real connections |
-| `--check-tests-select <s>` | a name glob (`orders.*`), `tag:<t>`, `path:<file>`, `source:<s>`, `changed` or `last-failed`; repeatable |
+| `--check-tests-select <s>` | a name glob (`orders.*`), `tag:<t>`, `path:<file>`, `source:<s>`, `changed` or `last-failed`; repeatable. A selection that picks no test fails the run (`test-selection-empty`), except `changed` and `last-failed`, which may rightly pick none |
 | `--check-tests-shard <i/n>` | run the i-th of n slices of the selected tests |
 | `--check-tests-state <path>` | where each test's last content address and outcome are kept (below) |
 | `--check-tests-mutate <n>` | after a passing run, plant up to n bugs and report the ones no test caught ([Tests of the tests](#tests-of-the-tests)) |
-| `--check-tests-seed <n>` | replay a shuffled order |
+| `--check-tests-seed <n>` | replay a shuffled order; a positive integer |
 | `--check-tests-update` | write each differing or missing golden as `<file>.new`; refused under `CI` |
 | `--check-tests-junit <path>` | also write JUnit XML |
-| `--check-tests-json <path>` | also write the result records |
+| `--check-tests-json <path>` | also write the CLI's own result document ([Result records](#result-records)) |
 
 Tests run in a shuffled order, and every run prints its seed: a test that
 passes only after another one is an order dependence, and it is a bug.
@@ -396,11 +422,11 @@ caller takes:
 
 ```bash
 curl -X POST localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs \
-  -H "content-type: application/json" -d '{"select": ["source:orders"]}'
-# 202 {"id": "8f0c…", "status": "running", "versionId": "1.0.0", …}
+  -H "content-type: application/json" -d '{"versionId": "1.0.0", "select": ["source:orders"]}'
+# 201 {"id": "8f0c…", "status": "running", "versionId": "1.0.0", …}
 
 curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs/8f0c…
-# {"status": "failed", "counts": {…}, "results": [{"name": "orders.unique", "status": "failed", …}]}
+# {"status": "completed", "passed": false, "counts": {…}, "results": [{"name": "orders.unique", "status": "failed", …}]}
 
 curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-results
 # the latest result of every test of the version
@@ -408,14 +434,21 @@ curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-results
 
 | Route | What it does |
 |---|---|
-| `POST …/packages/{pkg}/test-runs` | starts a run, 202. Body: `select` (as `--check-tests-select`), `givens` (over `publisher.json`'s), `seed`; `?versionId=` as every package route. 409 while a run of the version is in progress |
-| `GET …/packages/{pkg}/test-runs/{runId}` | the run as its caller reads it: status, counts, each result, and `detail` where the runner said more. The server keeps its last 100 runs |
-| `GET …/packages/{pkg}/test-results` | the latest result of each test of the version, `test-not-applicable` included |
+| `POST …/packages/{pkg}/test-runs` | starts a run, 201, like a materialization. Body: `versionId` (omitted, `latest`; `?versionId=` is read too and must agree), `select` (as `--check-tests-select`), `givens` (`GivenValues`, over `publisher.json`'s, for caller tests only), `seed`. Any other key is a 400. 404 for an unknown version, 410 for an archived one, 409 `TEST_RUN_ACTIVE` while a run of the version is in progress |
+| `GET …/packages/{pkg}/test-runs` | the runs this server holds, newest first, without their results. `limit`, `offset`, `versionId` and `status` (`running`, `completed`, `failed`) |
+| `GET …/packages/{pkg}/test-runs/{runId}` | the run: its `status` (`running`, then `completed`, or `failed` when the run itself could not finish), `passed` on a completed run, counts, each result, its `problems`, and `detail` where the runner said more. The server keeps its last 100 runs |
+| `GET …/packages/{pkg}/test-results` | the latest result of each test of the version. A test on an object outside the published set is not listed |
+
+Runs live in the server's memory, and the latest results in one file per
+version under its root, so one replica serves them for now; the location a
+hosted deployment with several replicas reads is not built.
 
 A server loads no test file ([the skip rule](#fixtures)), so the
 tests in a `*.test.malloy` file run in CI and from the CLI, never in a server
 run. A server run names each such file in its `problems` as
-`test-file-not-run`, rather than leaving its tests out without a word.
+`test-file-not-run` (`warn`), rather than leaving its tests out without a
+word. A selection that picks no test is a `test-selection-empty` problem, and
+the run does not pass.
 
 **Where the results go.** A run with the bypass and the package's own givens
 records its results as the version's latest (`recorded: true` on the run). A
@@ -434,6 +467,16 @@ places:
   caveats the answers that read them.
 - **`GET …/test-results`.**
 
+**A gated source's counts stay with its gate.** A bypassed run counts rows a
+reader may not be allowed to see. So a result on a source gated by
+`#(authorize)` or `#(access_filter)` keeps its status everywhere, and its
+counts (`failures`, `actual`, the counts in its message) only for a reader who
+passes the gate: in `test-results` and another reader's view of a run, a
+request with the bypass header; in `get_context`, a caller whose `#(secure)`
+givens pass the source's lock (never a row filter, since the counts are every
+row's). The package's warnings have no reader to judge, so they never carry a
+gated source's counts. A result read without them says `withheld: true`.
+
 A version starts with no results, and results are kept against the content
 they ran on: a watched package saved since a run reads none until the next.
 A standalone server keeps them under its root (`test-results/`), so a
@@ -445,18 +488,36 @@ bypass](authorize.md#authorize-bypass-for-trusted-data-management-callers), as
 any query does: a `test-runs` request that presents the bypass header runs it
 bypassed. Without the header, a system test on an ungated source runs as
 usual, and one on a gated source is refused by the gate and reported
-`not_run` with reason `no-bypass`, saying so. A test run never grants
-more than the request that started it carries. MCP accepts no bypass, so
-`run_tests` runs the same way as a request without the header, with the
-givens it is passed, and waits up to a minute for the run. `--check-tests`,
-which the operator runs, always bypasses. Every query a run issues writes an
-[access record](access-record.md) with `testRun` set to the run's id, and a
-bypassed read with `decision: "bypassed"`.
+`not_run` with `reason` `no_bypass`. A test that sets a `#(secure)` given
+itself also needs the bypass, since its note would replace the secure givens
+the gateway set; without it the test is `not_run` (`no_bypass`). The
+request's `givens` reach the tests that run as the caller, never a system
+test. MCP accepts no bypass, so `run_tests` runs the same way as a request
+without the header, with the givens it is passed, and waits up to a minute
+for the run: it runs a system test on an ungated source and a caller test
+that sets no `#(secure)` given, and never one that sets a secure given.
+`--check-tests`, which the operator runs, always bypasses.
 
-**A run's own record.** `detail` (the executor's words) and a failed run's
-`error` go only to a reader holding what the run held: the bypass header, for
-a run that used it, and the same caller header. Anyone else reads the shared
-fields. A 409 for a run in progress does not name it.
+**Restrict these at your gateway.** A request's givens reach caller tests,
+and the bypass header reaches system tests, so `test-runs`, its `givens` and
+MCP `run_tests` are requests a gateway restricts, as it restricts the bypass
+header and a query's givens ([operating
+model](security-posture.md#operating-model-a-microservice-behind-your-gateway)):
+the gateway sets the secure givens from the verified identity, and lets only
+a trusted caller present the bypass.
+
+**The access record.** Every query a data run issues through the query path
+writes an [access record](access-record.md) with `testRunId` set to the run's
+id, and a bypassed read with `decision: "bypassed"`. The build gate's queries
+run inside a materialization build and write none, as a build's own queries
+write none.
+
+**A run's own record.** `detail` (the executor's words), a gated source's
+counts and a failed run's `error` go only to a reader holding what the run
+held: the bypass header, for a run that used it, and the same caller header.
+Anyone else reads the shared fields, with `errorWithheld: true` in place of
+the error. A 409 for a run in progress names the run only to the caller who
+started it.
 
 Fixture tests are CI's: a server serves real data, so it runs data tests
 only.
@@ -487,13 +548,26 @@ gate runs on the staging table, before the swap; on an extract, inside the
 generation's transaction, before it commits, so a refused generation writes
 nothing; a full generation an incremental extract reseeds is gated too. An
 incremental extract's delta is gated on the table it leaves, inside its
-transaction. An incremental stored table's delta writes onto the table that
-serves in one script, so its rows are gated before it runs, on the checks one
-row answers (`not_null`, `accepted_values`, `range`); a key, a row count and
-recency are a data run's questions there. A delta's failing rows all land in
+transaction. An incremental stored table's delta is written once to a staging
+table, and the gate and the merge or range replace both read that copy, so
+the rows the gate checked are the rows the table gets; the staging table is
+dropped on success, refusal and cancel. The gate checks what one row answers
+there (`not_null`, `accepted_values`, `range`); a key, a row count and recency
+are a data run's questions. A delta's failing rows all land in
 the table, so a delta with more than `max_failures` is refused; whether the
 table's total stays within a nonzero allowance across deltas is a data run's
 question too.
+
+A run that rebuilds a source anyway (`forceRefresh`, or a table stored as of
+its build) keeps the source's previous entry when the gate refuses it, so the
+previous table serves, never a live answer. A refused source's failure
+carries `failedTests`, each test's name and counts.
+
+**Building past the gate.** A materialization request with
+`"skipTestGate": true` builds that run with no gate, the way past a blocking
+test without a new package version. It is an operator's switch, as the
+materialization route is. The run records it (`metadata.testGateSkipped`)
+and the server logs a warning naming the package and version.
 
 A stored table built from a query holds the query's output columns, which no
 field declares. Test them on the source: `#(test) not_null=["id", "amt"]`
@@ -504,7 +578,7 @@ same name in another model.
 ## Result records
 
 `GET …/test-results` serves one record per test, the version's latest
-result:
+result. A field with nothing to say is absent, never null:
 
 ```json
 {
@@ -516,12 +590,15 @@ result:
   "severity": "error",
   "failures": 1,
   "maxFailures": 0,
-  "description": null,
   "audience": "readers",
   "runAs": "system",
+  "model": "models/orders.malloy",
+  "line": 35,
+  "message": "failed: 1 failing row, 0 allowed",
   "settings": [],
   "expected": "0",
   "actual": "1",
+  "measure": "failures",
   "affects": ["orders.by_region (view)"],
   "runId": "…",
   "ranAt": "…",
@@ -529,11 +606,31 @@ result:
 }
 ```
 
-`--check-tests-json` writes a document of its own: a `run` (its id, `on`,
-seed, duration, whether it passed and the count per status), the run's
-`problems`, and `results`, one record per test. A CLI record carries the
-fields above except `settings`, `expected`, `actual` and `ranAt`, and adds
-`on`, `tags`, `environment`, `package` and `fixtureSet`.
+- `kind` is the check, or `query`, and an open set: a generated join test is
+  `join_fanout`.
+- `measure` says what `expected` and `actual` hold. `failures`: the failing
+  rows or values, which `max_failures=` bounds. `value`: the row count or the
+  newest row's age itself, for a `rows` or `recency` test with no
+  `max_failures=` (with it set, they hold the failure, 0 or 1). `outcome`: a
+  refusal an access test expects.
+- `reason`, on a test that did not run, says why in lower_snake: `no_bypass`,
+  `clock`, `error`, `fixture_set_incomplete`, or a refused query's access
+  outcome (`denied_lock`, `refused_surface`, …), with Publisher's own reason
+  in `reasonCode` (`EXTRACT_NOT_BUILT`).
+- `caseName` names the case of a `cases=` test.
+- `withheld: true` marks a gated source's result read without its counts.
+
+A run's `problems` are objects with the check format's severities (`error`,
+`warn`), a `code`, a `message` and the `model` file when there is one.
+
+`--check-tests-json` writes the CLI's own document, not the check format's
+JSON document and not what `test-results` serves: a `run` (its id, `on`,
+seed, duration, `passed` and the count per status), the run's `problems`, and
+`results`, one record per test. A CLI record carries the record above except
+`ranAt`, and `settings` only when there are some, and adds `on`, `tags`,
+`environmentName`, `packageName`, `fixtureSet` and the run's own `message`.
+The check format's `--check-format json|junit` would replace
+`--check-tests-json` and `--check-tests-junit`; that rename is not built.
 
 ## Codes
 
@@ -543,15 +640,17 @@ fields above except `settings`, `expected`, `actual` and `ranAt`, and adds
 | `test-unknown-key` | a key the route does not read, with the nearest one |
 | `test-unparseable` | a note that does not parse; for `cases=`, a reminder that list elements need commas |
 | `test-failed` | more failing rows than `max_failures`, or rows that differ from the expectation |
-| `test-not-run` | refused, timed out, did not compile, or read an unpinned clock |
+| `test-not-run` | refused, timed out, did not compile, read an unpinned clock, or needs a bypass the run did not carry; `reason` says which |
 | `test-skipped`, `test-xfailed` | not run; failed as expected |
 | `test-xpassed` | passed while marked `xfail`: remove the marker. Fails the run |
 | `test-not-applicable` | the object is outside the package's published set |
-| `test-file-not-run` | a server run's warning: a test file holds `#(test)` notes, which run in CI and from the CLI, never on a server |
+| `test-file-not-run` | a server run's `warn` problem: a test file holds `#(test)` notes, which run in CI and from the CLI, never on a server |
+| `test-selection-empty` | a selection that picks no test: the run does not pass |
+| `fixture-set-incomplete` | a fixture set that lacks a handle a tested source reads, naming every missing one |
 | `test-golden-orphan`, `test-golden-pending` | a golden no test names; an unreviewed `.new` under CI |
 | `test-override-unmatched` | a `publisher.json` override that names no test |
 | `fixture-*` | a fixture file or `fixture-set.json` that cannot be read |
-| `tests_failed` | a build the gate refused: the source's `SourceFailure.code` on the materialization run |
+| `tests_failed` | a build the gate refused: the source's `SourceFailure.code` on the materialization run, with `failedTests`. snake_case, like every `SourceFailure.code` before it |
 
 A misspelled route (`#(tests)`) fails the load: a test that silently checks
 nothing reads as a pass.
@@ -578,7 +677,7 @@ The design left these open, or building showed they needed changing:
   not built.
 - **The gate tests the table, not the source.** The new table is not yet
   bound to any model, so the gate writes SQL over its columns.
-- **A test run marks its queries' access records** with `testRun`, rather than
+- **A test run marks its queries' access records** with `testRunId`, rather than
   overloading `caller` or the trace id.
 - **CI selection is local state, not a production manifest.** The design's
   "last green run on the base branch" is the state file a run writes; CI keeps
@@ -591,10 +690,17 @@ The design left these open, or building showed they needed changing:
 - **Only a privileged run sets the shared results.** A run without the bypass,
   or with givens of its own, reports to its caller and leaves the version's
   latest results alone.
-- **A server run bypasses only with the bypass header.** The design had a
-  system run always bypass, and `test-runs` restricted at the gateway; a run
-  that grants nothing its request does not carry needs no new rule, and lets
-  MCP run every test on an ungated source.
+- **A server run bypasses only with the bypass header, and `test-runs` is
+  still restricted at the gateway.** The design had a system run always
+  bypass. The build first made the bypass header the only privilege and
+  dropped the gateway rule, but a request's givens reached system tests and a
+  bypassed run's counts reached every reader. So request givens now reach
+  caller tests only, a gated source's counts stay with its gate, and
+  `test-runs`, its `givens` and `run_tests` are again requests a gateway
+  restricts.
+- **Runs answer like materializations**: 201 with the version in the body, a
+  lifecycle `status` beside `passed`, a list route, and a 409 with its own
+  reason.
 - **`affects` is filled, not reserved.** The design held it until Malloy
   reports lineage. Walking the compiled model's field usage already gives
   the views, named queries and fields that read a tested field, so a warning
@@ -614,10 +720,10 @@ Built:
   seed, key-aligned diffs, JUnit and the result records.
 - **T2, standalone.** Data runs from the CLI, `POST …/test-runs`, MCP
   `run_tests`, the latest results per version, test warnings on the package
-  and in `get_context`, `testRun` on the access record, and `publisher.json`
+  and in `get_context`, `testRunId` on the access record, and `publisher.json`
   overrides and givens.
 - **T2b.** The build gate on stored tables and extracts, their incremental
-  builds included.
+  builds included, and the per-run `skipTestGate`.
 - **T4, without contracts.** Test coverage and mutation testing.
 - **T5.** Generated join-integrity tests.
 - **T6, without pull-request schemas.** `changed` and `last-failed`
@@ -625,8 +731,12 @@ Built:
 
 Not built yet:
 
-- The results location a hosted deployment with several replicas needs, and
-  `testRun` as a column of the logs store's `publisher.query` event.
+- The results location a hosted deployment with several replicas needs (runs
+  and results are single-replica for now), and `testRunId` as a column of the
+  logs store's `publisher.query` event.
+- Fixtures bound per `conn.table()` handle through the contract-backed
+  connection; the connection swap stands in for it.
+- The v1 routes for test runs and results, which wait on v1's name for runs.
 - The table checks (`unique`, `rows`, `recency`) on an incremental stored
   table's delta.
 - Declared shapes (T3), and the contracts that build on them (T4).
@@ -638,12 +748,12 @@ Not built yet:
 - The managed offering's pieces: scheduled runs, history, alerts and UI (T9),
   and anomaly tests on that history (T10).
 
-A forced full rebuild (`forceRefresh`) carries no earlier entry forward, so a
-source the gate refuses in one answers live until it builds again, as a source
-any build failure refuses there does. An ordinary run keeps the refused
-source's previous table serving. [Inputs §5](inputs.md#5-serving-and-refusal)
-replaces this for every build failure: nothing falls back to live while the
-upstream is broken, and the stored table serves within its freshness bound.
+A source any other build failure refuses in a forced full rebuild
+(`forceRefresh`) still answers live until it builds again; only the gate's
+refusal carries the previous entry forward. [Inputs
+§5](inputs.md#5-serving-and-refusal) replaces this for every build failure:
+nothing falls back to live while the upstream is broken, and the stored table
+serves within its freshness bound.
 
 A `#(test)` note above `primary_key:`, which Malloy drops, is caught by a
 fixture run as `test-invalid`, not yet by the load.

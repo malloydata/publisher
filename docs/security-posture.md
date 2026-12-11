@@ -69,6 +69,12 @@ stands in front of Publisher and does all of the following:
      the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - the test-run routes (`POST …/packages/{packageName}/test-runs`) and the MCP `run_tests`
+     tool, with their `givens`. A run's `givens` reach the tests that run as the caller, as a
+     query's givens do, so the gateway sets or strips the secure ones the same way; a run with the
+     bypass header runs system tests past `#(authorize)`. Results show a gated source's counts
+     only to a reader who passes its gate, and never in the package's warnings
+     ([testing.md](testing.md#on-a-server));
    - the operator write routes: creating, updating or deleting an environment or package, writing a
      model (`PUT …/models/{path}`), and managing connections. A caller who can write a package can
      publish an ungated source over the same connection. Block them at the gateway, or set

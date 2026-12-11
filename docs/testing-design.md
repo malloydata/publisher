@@ -69,20 +69,26 @@ SPDX-License-Identifier: MIT
   a test whose intent needs the gates: one that writes `expect.refused` or sets a `#(secure)`
   given. A system run goes through the mechanism of the
   [data-management bypass](authorize.md#authorize-bypass-for-trusted-data-management-callers),
-  and only when the request that started the run presents it. A run never grants more than its
-  request carries. In a run without the bypass, a system test on a gated source reports
-  `test-not-run` (`no-bypass`), and a system test on an ungated source runs as usual. A system test
-  on a gated source checks the data, not the gate. To check what a role sees, write the test with
-  `run_as="caller"` and that role's givens, e.g. `givens.ROLE="analyst" givens.REGIONS=["emea"]`.
-  Default givens for data tests are set in `publisher.json`, and a
-  `test-runs` request may supply givens of its own, since deployment configuration usually lives
-  with the host. A result never carries row values. `test-runs` needs no gateway rule of its own,
-  since the bypass header it may carry already has one
-  ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)). MCP
-  accepts no bypass, so `run_tests` over MCP runs every test except a system test on a gated
-  source. Only a run with the bypass and the package's own givens replaces the shared latest
-  results, and a run with less reports only to its caller. The access record marks a test's
-  queries, and marks a system run as bypassed.
+  and only when the request that started the run presents it. In a run without the bypass, a
+  system test on a gated source reports `test-not-run` with reason `no_bypass`, and a system test
+  on an ungated source runs as usual. A test that sets a `#(secure)` given itself also needs the
+  bypass, since its note would otherwise replace the secure givens the gateway set; without it the
+  test reports `test-not-run` (`no_bypass`). A system test on a gated source checks the data, not
+  the gate. To check what a role sees, write the test with `run_as="caller"` and that role's
+  givens, e.g. `givens.ROLE="analyst" givens.REGIONS=["emea"]`; when `ROLE` is `#(secure)`, that
+  test needs the bypass too, so it runs in CI or over REST with the bypass header. Default givens
+  for data tests are set in `publisher.json`. A `test-runs` request may supply givens of its own,
+  since deployment configuration usually lives with the host, and they reach the tests that run as
+  the caller only, never a system test. Consequences: a result never carries row values, and a
+  shared read (`test-results`, the package warnings, `get_context`) withholds a gated source's
+  counts from a reader who does not pass its gate; `test-runs`, its `givens` and MCP `run_tests`
+  join the requests a gateway must restrict, like the bypass header and a query's givens
+  ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway));
+  MCP accepts no bypass, so `run_tests` over MCP runs a system test on an ungated source and a
+  caller test that sets no `#(secure)` given, and never one that sets a secure given, which is
+  most access tests; only a run with the bypass and the package's own givens replaces the shared
+  latest results, and a run with less reports only to its caller; and the access record marks a
+  test's queries, a system run as bypassed.
 - **D7. A test on an unpublished object is not applicable.** A test on an object outside the
   package version's published set, curated out by `index.malloy` or absent from this build, is
   reported as `test-not-applicable` in the run's detail and in the results read, never as a
@@ -673,7 +679,10 @@ per-package `duckdb` sandbox reads data files by path, and the package lists its
 and `.xlsx` files as database paths (`search_database_schema` reads that list), so fixture files
 would show up there too. T1 therefore includes a loader rule, the **skip rule**: the load skips
 every `*.test.malloy` file and the `tests/` directory, as the dbt roadmap's S1 does for `dbt/`
-([open question 4](#7-open-questions-for-reviewers)).
+([open question 4](#7-open-questions-for-reviewers)). Since a server loads no test file, a server
+data run cannot run the tests in one: it reports each such file that holds a `#(test)` note as
+`test-file-not-run` (`warn`), so its tests are never left out without a word, and they run in CI
+and from the CLI.
 
 ### 3.4 Configuration: parity with dbt's data-test configs and test-framework practice
 
@@ -765,20 +774,33 @@ warehouse. The checks below are proposed.
   missing row, each extra row, and for a matched row only the columns that differ, with both
   values. A query with neither falls back to a multiset diff of whole rows. A 5,000-row golden file
   that differs in one cell reports one cell.
-- **Publisher API (sketch):** `POST /api/v0/…/packages/{pkg}/test-runs` (a job, 202) and
-  `GET /api/v0/…/test-runs/{id}`, and an MCP `run_tests` tool. These sit under v0 with every other
-  route. Publisher has no v1 prefix yet, so they move with the rest when one exists. A publish runs no tests and
-  never waits on one (D1).
+- **Publisher API:** `POST /api/v0/…/packages/{pkg}/test-runs` (a job, 201 with the run
+  `running`, the version in the body's `versionId`, like a materialization), `GET …/test-runs`
+  (a list, with `limit`, `offset`, `versionId` and `status`) and `GET …/test-runs/{id}`, and an
+  MCP `run_tests` tool. A run's `status` is its lifecycle (`running`, `completed`, `failed`, the
+  last meaning the run itself could not finish) and `passed` is a completed run's verdict. One
+  run at a time per version: 409 `TEST_RUN_ACTIVE` while one is in progress; an archived
+  version is 410. These sit under v0 with every other route. Publisher has no v1 prefix yet, so
+  they move with the rest when one exists, under `…/versions/{versionId}/…` for the per-version
+  read ([publisher-v1.md](publisher-v1.md) A19); the v1 name of `runs` is open. Runs live in one
+  server's memory and results in its root: single replica for now (open question 6). A publish
+  runs no tests and never waits on one (D1).
 - **Run all.** A `test-runs` request with no selection runs every `on="data"` test in the package
-  version, as the same pollable job (202). An orchestrator that transforms outside Publisher calls
+  version, as the same pollable job (201). A selection that picks no test fails the run
+  (`test-selection-empty`), as the check format treats an empty selection as could not check. An orchestrator that transforms outside Publisher calls
   it when a transform finishes, and again after a new version is activated. Starting the tests of
   the affected sources from "new data arrived" (row 6 of the
   [appendix](#appendix-consistency-across-dbt-extracts-and-testing), emitted through the dbt
   roadmap's S6 core) is a follow-up, pending the annotation pass on freshness and schedules.
 - **A build's tests.** When an extract or a stored table builds, its `error`-severity data tests run
   on the new output before it binds. A failure keeps the previous generation serving and reports
-  `test-failed` with the build's refusal (D8). A `warn` test on the output runs and reports, and
-  never holds the build. The new table isn't bound to a model yet, so the gate runs SQL over the
+  `test-failed` with the build's refusal (D8): `SourceFailure.code` `tests_failed`, with
+  `failedTests` naming each test with its counts. A run that rebuilds a source anyway
+  (`forceRefresh`, or a table stored as of its build) carries the source's previous entry
+  forward, so the gate never sends a source live. A `warn` test on the output runs and reports,
+  and never holds the build. A materialization request may set `skipTestGate` to build past the
+  gate for that run, which its metadata records (`testGateSkipped`); it is an operator's switch,
+  as the route is. The new table isn't bound to a model yet, so the gate runs SQL over the
   table's own columns. That covers the checks a table can answer on its own - `unique`,
   `not_null`, `accepted_values`, `range`, `rows` and `recency`. A check that reads another source
   (`relationships`, `use=`), uses a Malloy `where=`, or sits on a measure isn't gated, and the next
@@ -797,9 +819,17 @@ warehouse. The checks below are proposed.
   source-level `unique`, `Allowed amer, emea, apac` for `accepted_values`). A record also has an
   `affects` field, listing the fields, views and named queries a failure affects. Publisher fills it
   today by walking the compiled model's field usage, and Malloy's field lineage can replace that
-  walk once Malloy exposes it. A test on an object outside the published set reads
-  `test-not-applicable` here (D7). Results are per package version, never mixed across packages or
-  versions.
+  walk once Malloy exposes it. `measure` says what `expected` and `actual` hold: `failures`, the
+  failing rows or values that `max_failures=` bounds; `value`, the row count or the newest row's
+  age itself, for a `rows` or `recency` test with no `max_failures=` (with it set, they hold the
+  failure, 0 or 1); or `outcome`, a refusal an access test expects. A test that did not run says
+  why in `reason`, lower_snake (`no_bypass`, `clock`, `fixture_set_incomplete`, or a refused
+  query's access outcome such as `denied_lock`). A source gated by `#(authorize)` or
+  `#(access_filter)` shows its counts (`failures`, `actual`, the counts in the message) only to a
+  reader who passes its gate; anyone else reads the result with `withheld` set. A test on an
+  object outside the published set is not listed here, as discovery hides the object; it is
+  `test-not-applicable` in the run's own detail (D7). Results are per package version, never mixed
+  across packages or versions.
 - **Package warnings.** `test-failed` (the failing rows exceed the threshold, or the rows differ
   from the expected ones) and `test-not-run` (the run was refused, timed out or did not compile)
   appear where warnings already do: `/status`, `get_status` and the Console's package warnings,
@@ -810,7 +840,10 @@ warehouse. The checks below are proposed.
   `test-xfailed` (an `xfail=` test that failed, as expected) and `test-xpassed` (an `xfail=` test
   that passed, which fails CI under strict `xfail`). These are results of a run, like
   `test-failed`: under D1 none of them touches a load, a publish or serving. `test-not-applicable`
-  (D7) is in the run's detail and the results read, never a package warning.
+  (D7) is in the run's detail, never a package warning. A run's problems outside any one test
+  carry the check format's severities (`error`, `warn`): `test-file-not-run` (a test file a server
+  run cannot run, since a server loads no test file; its tests run in CI and the CLI),
+  `test-selection-empty`, `fixture-set-incomplete` and `test-override-unmatched`.
 - **No row values in a warning or a result record.** A warning is visible to anyone who can read
   `/status`, so it carries counts and the test's name. Failing rows go back only to the caller who
   started the run.
@@ -1016,12 +1049,16 @@ are decided.
    deployment configuration that changes what a measure computes. A data-quality test needs those
    to check the right rows and the right definition. So `run_as="system"` or `"caller"` is its own
    key; a non-access given is allowed in either mode, a `#(secure)` given only with `caller`; and
-   default givens for data tests come from `publisher.json` or the `test-runs` request. The
-   consequences of (c) are kept: messages never carry row values; `test-runs` joins the list of
-   requests a gateway must restrict, like the bypass header
+   default givens for data tests come from `publisher.json`, and the `test-runs` request's givens
+   reach caller tests only. The consequences of (c) are kept: messages never carry row values;
+   `test-runs`, its `givens` and MCP `run_tests` join the list of requests a gateway must
+   restrict, like the bypass header
    ([operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway)); MCP
-   accepts no bypass, so `run_tests` over MCP runs fixture and access tests only; and the access
-   record marks a test's queries, a system run as bypassed.
+   accepts no bypass, so `run_tests` over MCP runs no system test on a gated source and no test
+   that sets a `#(secure)` given; and the access record marks a test's queries, a system run as
+   bypassed. A version of this rule tried while building T2 (a run grants nothing its request does
+   not carry, so `test-runs` needs no gateway rule) was dropped: request givens reached system
+   tests, and results of a bypassed run reached every reader.
 
 6. **Where results live, given several replicas.** In a hosted deployment, a result held in one
    worker's memory makes `get_context` answer differently depending on which replica serves it.
