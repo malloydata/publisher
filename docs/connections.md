@@ -740,17 +740,57 @@ the connection's configuration. A refused login (`28xxx`), a database that does 
 (`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
 fail at once.
 
-### Sizing the session pool for a small database
+### Sizing the session budget
 
-Each Postgres connection holds at most `PUBLISHER_POSTGRES_POOL_MAX` sessions (default 5) per
-Publisher process, and a query that finds them all taken waits up to 30 s for one. Every pod
-serving the environment holds its own pool, so the most sessions Publisher can open against one
-database is about that value times the number of pods. **Keep pool size × pods under the
-database's connection limit** (its `max_connections`, less what its other clients use, or the
-role's `CONNECTION LIMIT`), with room to spare: a small managed database with 20 or 25
-connections is run out by five pods at the default. Lower `PUBLISHER_POSTGRES_POOL_MAX` for such
-a database; queries beyond the pool then wait in Publisher instead of being refused by the
-database.
+Publisher keeps one budget of sessions per Postgres **database** (host, port and database name;
+behind an SSH tunnel, the database at the far end), shared by every connection and environment
+that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
+builds, and the sessions DuckDB opens itself for an attached Postgres database. The design is
+[database-sessions.md](database-sessions.md).
+
+- **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
+  sessions one Publisher process opens on one database; `sessions.total` (default 64) the most
+  across all of them. A connection's `sessionLimit` lowers the cap for its database, and when
+  several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
+  of `sessions.perDatabase`: it now applies per database, not per connection.
+- **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
+  the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
+  (`sessions.maxLifetimeMs`). A connection behind a transaction-mode pooler (PgBouncer in
+  transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
+  per-session setting off.
+- **Logins** go through a token bucket per database: 5 a second, a burst of 5
+  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token.
+- **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
+  collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
+  for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
+  so loads reading the catalog cannot take every session from queries. A long-lived DuckDB attach
+  (an attached Postgres database, a DuckLake catalog in Postgres) holds one `query` session for as
+  long as it lasts; on a database whose cap is below 2 the environment's packages carry a
+  `sessions-cap-too-small` warning.
+- **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
+  at most 100 per database and lane (`sessions.queueMax`), then fails with `503
+  CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
+  lane, the cap, the sessions in use and waiting, the wait and its cause.
+- **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
+  `CONNECTION LIMIT` included, or a pooler's refusal), the cap drops to the sessions open less one,
+  at least one, and climbs back by one with each login that succeeds (`sessions.breaker`).
+
+`GET /api/v0/status` reports each database under `databases`, and the `publisher_db_session*`
+metrics carry the same numbers per connection and lane.
+
+**Size it against the database.** Sizing is the host's job; Publisher does not check it. For one
+database, every server's cap, every build runner's, and room for the database's other clients
+must stay under its `max_connections` and the role's `CONNECTION LIMIT`:
+
+```
+cap x replicas + runner cap x concurrent runners + headroom <= max_connections
+```
+
+During a rollout old and new servers run together, so "replicas" is the peak. A small managed
+database with 20 or 25 connections is run out by five servers at the default; lower
+`sessions.perDatabase`, or the connections' `sessionLimit`, for such a database, and statements
+beyond the cap wait in Publisher instead of being refused by the database. For a large fleet, put
+a pooler in front of the database and let it hold the connections.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.

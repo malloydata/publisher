@@ -1,0 +1,47 @@
+---
+"@malloy-publisher/server": patch
+---
+
+Postgres sessions: one budget per database, reused, with lanes and a login rate
+
+Every session Publisher opens on a Postgres database now comes from one process-wide session
+broker, which keeps one pool per database (host, port and database name; behind an SSH tunnel,
+the database at the far end), shared by every connection and environment that names it. Sessions
+are reused (`ROLLBACK`, `DISCARD ALL` and the connection's setup between callers) instead of one
+login per statement, logins go through a token bucket of 5 a second per database, and statements
+are admitted by lane (`query`, `metadata`, `build`) so catalog reads cannot take every session from
+queries. See [docs/database-sessions.md](docs/database-sessions.md) and
+[docs/connections.md](docs/connections.md#sizing-the-session-budget).
+
+What changes for an operator:
+
+- **`postgres.poolMax` now applies per database, across all its connections.** It is a deprecated
+  alias of the new `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5).
+  Three connections to one database at 5 each used to open up to 15 sessions; now they share 5. A
+  connection's optional `sessionLimit` lowers the cap for its database; the lowest wins.
+- **A statement waits 10 s for a session, not 30 s**, then fails with `503
+  CONNECTION_POOL_EXHAUSTED` and a `Retry-After`; the body's new `pool` field says which
+  connection and lane, the cap, the sessions in use and waiting, how long it waited and why
+  (`sessions.waitMs`, `sessions.queueMax`). A package load's schema read that waits it out still
+  stops the load with `503 DATABASE_BUSY`.
+- **New settings:** `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`,
+  `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
+  `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs` and
+  `sessions.metadataStatementTimeoutMs`. A database that refuses a login for lack of connections
+  lowers its cap until logins succeed again (`sessions.breaker`).
+- **New connection fields:** `sessionLimit`, and `pooler: "transaction"` for a connection behind a
+  transaction-mode pooler such as PgBouncer, which turns session reuse off.
+- **Each lent session carries its lane's settings:** a `statement_timeout` (a connection's own
+  `statementTimeoutMilliseconds` wins when lower), `lock_timeout` and read-only for catalog reads,
+  `idle_in_transaction_session_timeout`, and an `application_name` such as
+  `malloy-publisher/metadata/collation`. A statement that times out or is abandoned is cancelled on
+  the database, not only stopped being waited on.
+- **DuckDB's own Postgres attaches are capped** at one session each (two for a build's or an
+  extract's), with `pg_pool_acquire_mode = 'wait'`, and an attached Postgres database or a build's
+  attach counts against its database's cap. A long-lived attach on a database whose cap is below 2
+  is reported as `sessions-cap-too-small` on the environment's packages and in `/status`.
+- **`GET /api/v0/status` gains `databases`**, and the `publisher_db_session*` metrics report sessions
+  open, in use and waiting, wait time, exhaustions, logins, closes and the effective cap.
+
+Size every database for its servers: cap × servers + build runners + headroom must stay under the
+database's `max_connections` and the role's `CONNECTION LIMIT`.

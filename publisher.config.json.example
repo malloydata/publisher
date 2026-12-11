@@ -41,12 +41,9 @@
     "maxRows": 100000,
     "maxResponseBytes": 50000000,
     "defaultRowLimit": 1000,
-    "timeoutMs": 300000,
+    "timeoutMs": null,
     "maxConcurrent": 32,
     "metadataEnabled": false
-  },
-  "postgres": {
-    "poolMax": 5
   },
   "memory": {
     "maxBytes": 0,
@@ -59,6 +56,20 @@
     "workers": 1,
     "jobTimeoutMs": 120000,
     "schemaCacheBytes": 16777216
+  },
+  "sessions": {
+    "perDatabase": 5,
+    "total": 64,
+    "waitMs": 10000,
+    "queueMax": 100,
+    "idleMs": 10000,
+    "maxLifetimeMs": 1800000,
+    "loginsPerSecond": 5,
+    "loginBurst": 5,
+    "statementsPerDatabase": null,
+    "breaker": true,
+    "queryStatementTimeoutMs": null,
+    "metadataStatementTimeoutMs": 30000
   },
   "duckdb": {
     "extensionFetchPolicy": "on-demand",
