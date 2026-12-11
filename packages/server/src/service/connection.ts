@@ -126,6 +126,10 @@ import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
 import { guardMySQLSessionSetup } from "./mysql_session_guard";
+import {
+   buildEnvironmentSqlServerConnection,
+   type EnvironmentSQLServerConnection,
+} from "./sqlserver_connection";
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
@@ -138,6 +142,7 @@ import {
 } from "./connection_type";
 import { POSTGRES } from "./dialects/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
+import { SQLSERVER } from "./dialects/sqlserver";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -1949,6 +1954,11 @@ export function buildEnvironmentMalloyConfig(
       string,
       Promise<EnvironmentPooledPostgresConnection>
    >();
+   // SQL Server, whose sessions come from the broker (sqlserver_connection.ts).
+   const sqlserverConnectionCache = new Map<
+      string,
+      Promise<EnvironmentSQLServerConnection>
+   >();
    const proxyEndpoints = new Map<string, ProxyEndpoint>();
    const attachPromises = new WeakMap<Connection, Promise<void>>();
    // One DuckLake ATTACH per connection object, shared by concurrent lookups.
@@ -2731,6 +2741,14 @@ export function buildEnvironmentMalloyConfig(
          POSTGRES.type
          ? defaultConnectionName
          : undefined;
+   // And a SQL Server default, which would otherwise get the registry's
+   // connection and the driver's own pool, outside the session broker.
+   const defaultSqlServerName =
+      defaultConnectionName !== undefined &&
+      assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
+         SQLSERVER.type
+         ? defaultConnectionName
+         : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
@@ -2884,6 +2902,37 @@ export function buildEnvironmentMalloyConfig(
                return connection;
             }
 
+            // SQL Server, which would otherwise fall through to the registry's
+            // connection and its own mssql pool, outside the broker.
+            if (metadata?.apiConnection.type === SQLSERVER.type) {
+               let connectionPromise = sqlserverConnectionCache.get(name!);
+               if (!connectionPromise) {
+                  connectionPromise = (async () =>
+                     buildEnvironmentSqlServerConnection(
+                        name!,
+                        assembled.pojo.connections[name!] as Record<
+                           string,
+                           unknown
+                        >,
+                        metadata.apiConnection,
+                        { probe: metadata.probe === true },
+                     ))();
+                  sqlserverConnectionCache.set(name!, connectionPromise);
+                  // Evict a rejected build so a later lookup can retry.
+                  connectionPromise.catch(() => {
+                     if (
+                        sqlserverConnectionCache.get(name!) ===
+                        connectionPromise
+                     ) {
+                        sqlserverConnectionCache.delete(name!);
+                     }
+                  });
+               }
+               const connection = await connectionPromise;
+               await attachOnce(connection, metadata);
+               return connection;
+            }
+
             // resolveDuckDB takes every configured DuckDB entry; scoped anyway, so one never opens unscoped.
             const connection = await inIsolationScope(name, () =>
                base.lookupConnection(name),
@@ -2912,7 +2961,10 @@ export function buildEnvironmentMalloyConfig(
                requested?: string,
             ): Promise<Connection> => {
                const name =
-                  requested ?? defaultDuckDBName ?? defaultPostgresName;
+                  requested ??
+                  defaultDuckDBName ??
+                  defaultPostgresName ??
+                  defaultSqlServerName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
                let connection: Connection;
                try {
@@ -2986,6 +3038,7 @@ export function buildEnvironmentMalloyConfig(
             ...snowflakeConnectionCache.values(),
             ...proxyConnectionCache.values(),
             ...postgresConnectionCache.values(),
+            ...sqlserverConnectionCache.values(),
          ];
          const close = async (promise: Promise<Connection>) => {
             await closeOnce(await promise);
@@ -3018,6 +3071,7 @@ export function buildEnvironmentMalloyConfig(
          snowflakeConnectionCache.clear();
          proxyConnectionCache.clear();
          postgresConnectionCache.clear();
+         sqlserverConnectionCache.clear();
          proxyEndpoints.clear();
 
          const failures = [...closeResults, ...endpointResults].filter(

@@ -11148,7 +11148,8 @@ components:
             database (host, port and database name; behind an SSH tunnel, the
             database at the far end), shared by every connection, in any
             environment, that names it: when several set one, the lowest wins.
-            Applies to Postgres connections; other types ignore it for now.
+            Applies to Postgres and SQL Server connections; other types ignore it
+            for now.
         buildStatementTimeoutMs:
           type: integer
           minimum: 0
@@ -11174,7 +11175,10 @@ components:
             statement timeout, read-only, application name) is applied, since
             the pooler may run the next statement on another server session.
             `none`, the default, reuses sessions. Applies to Postgres
-            connections; other types ignore it for now.
+            connections. A SQL Server connection ignores it, with a warning:
+            there is no transaction-mode pooler for SQL Server, so its
+            sessions are reused and lent with their lane's settings either
+            way. Other types ignore it for now.
         queryMetadata:
           $ref: "#/components/schemas/QueryMetadata"
           description: >-

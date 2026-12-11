@@ -103,6 +103,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/package.ts": 2,
    "server/src/service/report_manifest.ts": 2,
    "server/src/service/result_records.ts": 1,
+   "server/src/service/sessions/sqlserver_sessions.ts": 1,
 };
 
 function sources(dir: string): string[] {

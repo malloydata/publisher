@@ -12,6 +12,9 @@ on:
       - "packages/server/src/service/ducklake_init_race.spec.ts"
       - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/postgres_sessions.spec.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.spec.ts"
+      - "packages/server/src/service/sqlserver_connection.ts"
       - "packages/server/src/service/sessions/build_attach_postgres.spec.ts"
       - "packages/server/src/service/ducklake_catalog_sessions_postgres.spec.ts"
       - "packages/server/src/service/duckdb_lockdown.ts"
@@ -125,6 +128,9 @@ on:
       - "packages/server/src/service/ducklake_init_race.spec.ts"
       - "packages/server/src/service/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/postgres_sessions.spec.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.ts"
+      - "packages/server/src/service/sessions/sqlserver_sessions.spec.ts"
+      - "packages/server/src/service/sqlserver_connection.ts"
       - "packages/server/src/service/sessions/build_attach_postgres.spec.ts"
       - "packages/server/src/service/ducklake_catalog_sessions_postgres.spec.ts"
       - "packages/server/src/service/duckdb_lockdown.ts"
@@ -253,11 +259,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The suite runs as five parallel jobs, each with its own services and
+  # The suite runs as parallel jobs, each with its own services and
   # setup, so no one job approaches its limit on a slow runner (the admin
   # catalog step alone took 7.5 minutes on one, the materialization step 5).
   # Every spec runs in exactly one of them. The last job, which keeps the
-  # name the single job had, passes only when all five did.
+  # name the single job had, passes only when all of them did.
 
   connections:
     name: Connections and warehouses
@@ -532,6 +538,46 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 200000 ./tests/component/storage_build_bigquery_cancel.component.spec.ts
+
+  # A SQL Server session handed from one caller to the next is reset
+  # (sp_reset_connection), lent with its lane's settings, and a statement
+  # cancelled or timed out stops on the server and closes its session
+  # (sqlserver_sessions.spec.ts). Needs no secret, so it runs on fork PRs too.
+  sqlserver-sessions:
+    name: SQL Server sessions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Publisher_Sessions1!"
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Publisher_Sessions1!' -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+        ports:
+          - 1433:1433
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install
+
+      - name: Run SQL Server session tests
+        env:
+          PUBLISHER_TEST_SQLSERVER_URL: "sqlserver://sa:Publisher_Sessions1!@127.0.0.1:1433"
+        run: |
+          cd packages/server
+          bun test --timeout 120000 ./src/service/sessions/sqlserver_sessions.spec.ts
 
   admin-catalogs:
     name: Admin catalogs
@@ -810,6 +856,7 @@ jobs:
     timeout-minutes: 5
     needs:
       - connections
+      - sqlserver-sessions
       - admin-catalogs
       - materialization
       - postgres-gated-components

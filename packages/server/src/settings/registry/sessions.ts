@@ -15,8 +15,8 @@ import { boolean, integer, number } from "../types";
 /**
  * The session broker's settings (docs/database-sessions.md, Appendix A): one
  * budget of database sessions per database, shared by every connection, lane
- * and path that opens one there. Postgres only for now; other drivers keep
- * their own pools.
+ * and path that opens one there. Postgres and SQL Server for now; other
+ * drivers keep their own pools.
  */
 export const sessions = [
    setting({
@@ -24,7 +24,7 @@ export const sessions = [
       type: integer({ min: 1 }),
       default: DEFAULT_SESSIONS_PER_DATABASE,
       description: "Most sessions this server opens on one database.",
-      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each) and a build's or an extract's DuckDB attach (one session each). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each) and the admin API's catalog lock; budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
+      notes: "The most sessions this server holds open on one Postgres or SQL Server database (host, port and database name; for SQL Server, the instance name in place of the port when one is set, and the database name folded to lower case; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each) and a build's or an extract's DuckDB attach (one session each). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each) and the admin API's catalog lock; budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated, and SQL Server's driver pool of 4 per connection.",
       aliases: {
          env: ["PUBLISHER_POSTGRES_POOL_MAX"],
          flags: ["--postgres-pool-max"],
@@ -98,7 +98,7 @@ export const sessions = [
       type: boolean(),
       default: true,
       description: "Lower a database's session cap when it refuses a login.",
-      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal), its effective cap drops to the sessions open now less one, at least one, and climbs back by one with each login that succeeds or each 5 s cool-down that passes. For the 5 s after a refusal no login is tried: a caller only a new login could serve fails at once with `503 CONNECTION_POOL_EXHAUSTED`, `pool.cause` `breaker` and a `Retry-After` of the cool-down left, and one whose connection holds a session that can come free waits for it. `false` turns it off; a refused login then still holds the next one back for 1 s.",
+      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal; SQL Server 17809, its `user connections` limit, or Azure SQL's 10928, 10929 or 10936), its effective cap drops to the sessions open now less one, at least one, and climbs back by one with each login that succeeds or each 5 s cool-down that passes. For the 5 s after a refusal no login is tried: a caller only a new login could serve fails at once with `503 CONNECTION_POOL_EXHAUSTED`, `pool.cause` `breaker` and a `Retry-After` of the cool-down left, and one whose connection holds a session that can come free waits for it. `false` turns it off; a refused login then still holds the next one back for 1 s.",
    }),
    setting({
       key: "sessions.queryStatementTimeoutMs",
@@ -108,7 +108,7 @@ export const sessions = [
          statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
          "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server, which has no server-side statement timeout, Publisher times the whole statement on the wall clock, from the session's lend to its return, whether its rows are still streaming or its reader has paused: at the deadline the statement fails with `ETIMEOUT`, an attention cancels it on the server, and its session is closed. The connector's own request timeout (10 min) wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
       defaultText: "{query.timeoutMs} less 30 s",
    }),
    setting({
@@ -128,7 +128,7 @@ export const sessions = [
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
          "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query. `0` sets none, leaving the connection's.",
       defaultText: "`30000` (30 s)",
    }),
 ];
