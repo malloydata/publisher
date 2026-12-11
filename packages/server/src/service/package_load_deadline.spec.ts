@@ -184,6 +184,22 @@ describe("withPackageLoadDeadline", () => {
       expect(committed).toBe(false);
    });
 
+   it("refuses a commit past its deadline though the timer has not fired yet", async () => {
+      // Started 150 ms ago against a 100 ms deadline: the timer is due, but
+      // no macrotask has run it before the commit.
+      let committed = false;
+      const failure = await withPackageLoadDeadline(
+         "sales",
+         async () => {
+            commitLoad();
+            committed = true;
+         },
+         { startedAt: performance.now() - 150 },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(committed).toBe(false);
+   });
+
    it("cancels the load when its client disconnects, with the disconnect's reason", async () => {
       const disconnect = new AbortController();
       const gone = new Error("client disconnected");

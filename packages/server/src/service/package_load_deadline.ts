@@ -42,6 +42,11 @@ interface LoadDeadline {
    deadlineAt: number | undefined;
    /** Starts the deadline at `startedAt`, once; later calls do nothing. */
    arm(startedAt: number): void;
+   /**
+    * Cancels the load now if its deadline has passed, though its timer has
+    * not fired yet (synchronous work, or a chain of microtasks, ran past it).
+    */
+   expire(): void;
    /** What the load is doing now, in words, for the timeout's message. */
    phase: string;
    /** Set by {@link commitLoad}: the deadline no longer applies. */
@@ -122,18 +127,26 @@ export async function withPackageLoadDeadline<T>(
          if (load.deadlineAt !== undefined || disarmed) return;
          load.deadlineAt = startedAt + timeoutMs;
          timer = setTimeout(
-            () => {
-               if (load.committed) return;
-               controller.abort(
-                  new PackageLoadTimeoutError(
-                     packageName,
-                     load.phase,
-                     "packageLoad.timeoutMs",
-                     timeoutMs,
-                  ),
-               );
-            },
+            () => load.expire(),
             Math.max(0, load.deadlineAt - performance.now()),
+         );
+      },
+      expire: () => {
+         if (
+            load.committed ||
+            load.deadlineAt === undefined ||
+            controller.signal.aborted ||
+            performance.now() < load.deadlineAt
+         ) {
+            return;
+         }
+         controller.abort(
+            new PackageLoadTimeoutError(
+               packageName,
+               load.phase,
+               "packageLoad.timeoutMs",
+               timeoutMs,
+            ),
          );
       },
       phase: "starting",
@@ -180,6 +193,7 @@ export async function withPackageLoadDeadline<T>(
 export function enterLoadPhase(phase: string): void {
    const load = activeLoad();
    if (!load) return;
+   load.expire();
    load.signal.throwIfAborted();
    load.phase = phase;
 }
@@ -189,7 +203,9 @@ export function enterLoadPhase(phase: string): void {
  * does not change the phase.
  */
 export function throwIfLoadAborted(): void {
-   activeLoad()?.signal.throwIfAborted();
+   const load = activeLoad();
+   load?.expire();
+   load?.signal.throwIfAborted();
 }
 
 /**
@@ -200,6 +216,7 @@ export function throwIfLoadAborted(): void {
 export function commitLoad(): void {
    const load = activeLoad();
    if (!load) return;
+   load.expire();
    load.signal.throwIfAborted();
    load.committed = true;
    load.phase = "committed";
