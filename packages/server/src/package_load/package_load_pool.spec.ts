@@ -54,10 +54,7 @@ import {
 } from "../errors";
 import { packageLoadFailureStatus } from "../service/package";
 import { loadOutcomeOrThrow } from "../service/package_load_gates";
-import {
-   packageLoadSignal,
-   withPackageLoadDeadline,
-} from "../service/package_load_deadline";
+import { withPackageLoadDeadline } from "../service/package_load_deadline";
 import { currentSessionScope } from "../service/sessions/scope";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
@@ -2044,8 +2041,7 @@ source: orders is duckdb.table('shared_t') extend {
       // until that reload is cancelled and then fails as a cancelled statement
       // does; the other reload shares that refetch.
       let held: AbortSignal | undefined;
-      let heldAsked!: () => void;
-      const heldReading = new Promise<void>((r) => (heldAsked = r));
+      let heldAsked: () => void = () => undefined;
       let reads = 0;
       let armed = false;
       const { duckdb, load, tearDown } = await setUp(
@@ -2072,41 +2068,53 @@ source: orders is duckdb.table('shared_t') extend {
          );
          // Both workers started, so the two reloads compile at once.
          await Promise.all([load(false), load(false)]);
-         armed = true;
-         const reloads = [0, 1].map(() => {
-            const disconnect = new AbortController();
-            let signal: AbortSignal | undefined;
-            const outcome = withPackageLoadDeadline(
-               "pkg",
-               () => {
-                  signal = packageLoadSignal();
-                  return load(false, true);
-               },
-               { disconnect: disconnect.signal },
+         // Which reload reads first is up to the workers. Cancel the first
+         // reload; when it was the one reading, the other must load. When
+         // it was the sharer, the run proves nothing: cancel both and run
+         // again (each run is close to a coin toss).
+         let proved = false;
+         for (let attempt = 0; attempt < 8 && !proved; attempt++) {
+            reads = 0;
+            held = undefined;
+            const reading = new Promise<void>((r) => (heldAsked = r));
+            armed = true;
+            const reloads = [0, 1].map(() => {
+               const disconnect = new AbortController();
+               const outcome = withPackageLoadDeadline(
+                  "pkg",
+                  () => load(false, true),
+                  { disconnect: disconnect.signal },
+               );
+               outcome.catch(() => undefined);
+               return { disconnect, outcome };
+            });
+            await reading;
+            await new Promise((r) => setTimeout(r, 300));
+            expect(reads).toBe(1);
+            reloads[0].disconnect.abort(new Error("client disconnected"));
+            await expect(reloads[0].outcome).rejects.toThrow(
+               "client disconnected",
             );
-            outcome.catch(() => undefined);
-            return { disconnect, outcome, signal: () => signal };
-         });
-         // Both were requested before either read began, so the one that
-         // asks second shares the first one's refetch.
-         await heldReading;
-         await new Promise((r) => setTimeout(r, 300));
-         expect(reads).toBe(1);
-         const holder = reloads.find((r) => r.signal() === held)!;
-         const sharer = reloads.find((r) => r !== holder)!;
-         expect(holder).toBeDefined();
-         holder.disconnect.abort(new Error("client disconnected"));
-         await expect(holder.outcome).rejects.toThrow("client disconnected");
-         // The sharer read the table again for itself, and loaded.
-         const outcome = await sharer.outcome;
-         expect(outcome.models.map((m) => m.compilationError)).toEqual([
-            undefined,
-         ]);
-         expect(reads).toBe(2);
+            if (held!.aborted) {
+               // The reader was cancelled: the sharer read the table again
+               // for itself, and loaded.
+               const outcome = await reloads[1].outcome;
+               expect(outcome.models.map((m) => m.compilationError)).toEqual([
+                  undefined,
+               ]);
+               expect(reads).toBe(2);
+               proved = true;
+            } else {
+               reloads[1].disconnect.abort(new Error("done"));
+               await reloads[1].outcome.catch(() => undefined);
+            }
+            armed = false;
+         }
+         expect(proved).toBe(true);
       } finally {
          await tearDown();
       }
-   });
+   }, 60_000);
 
    it("sends a load retried after a timeout to a new worker, not to the one that timed out", async () => {
       fs.writeFileSync(
