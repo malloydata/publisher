@@ -15160,8 +15160,44 @@ components:
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
             not `retryable`, and never rebuilt in full: filter NULL keys out
-            of the source, or merge on a key that is never null). An open
-            set; absent for a failure that has none.
+            of the source, or merge on a key that is never null).
+            `connection_pool_exhausted` (the session broker had no database
+            session for one of the build's statements; `pool` says why, its
+            `cause` one of `queue_full`, `cap`, `breaker`, `lane`,
+            `statements`, `login_rate` or `total`; `retryable`, with
+            `retryAfterSeconds` saying when, as the 503's `Retry-After` does).
+            An open set; absent for a failure that has none.
+        retryAfterSeconds:
+          type: integer
+          description: >-
+            With `code` `connection_pool_exhausted`: seconds to wait before
+            building the source again, the same value an HTTP 503 for the same
+            refusal sends as `Retry-After`. Absent otherwise.
+        pool:
+          type: object
+          description: >-
+            With `code` `connection_pool_exhausted`: the session broker's
+            account of the refusal, the same shape as a 503
+            `CONNECTION_POOL_EXHAUSTED` body's `pool`. Absent otherwise.
+          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          properties:
+            connection:
+              type: string
+            lane:
+              type: string
+              enum: [query, metadata, build]
+            cap:
+              type: integer
+            inUse:
+              type: integer
+            waiting:
+              type: integer
+            waitedMs:
+              type: integer
+            cause:
+              type: string
+              enum:
+                [queue_full, cap, breaker, lane, statements, login_rate, total]
         refused:
           type: boolean
           description: >-
