@@ -2,8 +2,9 @@
 
 > **Status: proposed. A design; nothing in it ships.** Every command, tag key, directory, code and
 > track step below is a sketch until it is built. Names not yet fixed elsewhere are marked
-> "(name pending: Kyle)". The design choices are decided ([section 12](#12-decided-and-open)); the
-> page stays a proposal until it is built. Phases and dependencies only, no estimates.
+> "(name pending: Kyle)". The design choices are decided but one, a type two importers share
+> ([section 12](#12-decided-and-open)); the page stays a proposal until it is built. Phases and
+> dependencies only, no estimates.
 >
 > This page is Publisher's one story for working with other semantic layers: import their model
 > into Malloy, prove the numbers match, add what they lack, and export back. It gathers what the
@@ -167,15 +168,10 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   naming the front end and the upstream document's hash (name pending: Kyle), so a
   re-import rewrites only its own types. A hand-written type for a relation the importer also
   reads is a finding, not an overwrite.
-- **A type two importers share.** One relation has one type, owned by the block of the importer
-  that declared it first; a later importer that reads the same relation reuses that type and never
-  rewrites it. The owning importer's re-import writes the union of the columns that any generated
-  source reads from the relation, so no other importer's source loses a column. To find them it
-  reads every configured generated directory, `generated/` and wherever `dbt.generated` points,
-  not only its own. A re-import by a non-owner that finds the relation's columns differ from
-  the shared type writes nothing for that type and reports `import-generated-stale`, naming the
-  type and its owner, whose re-import is the fix. Between imports, the load's binding check still
-  holds the relation to the type whoever owns it ([inputs §4](inputs.md#4-the-binding-check)).
+- **A type two importers share.** One table gets one type ([decision 9](#12-decided-and-open)),
+  declared by the importer that reads it first; a later importer that reads the same table reuses
+  that type. How a shared type is kept current when either import changes is open
+  ([open item 1](#12-decided-and-open)).
 - **The provider tag.** Only a front end whose upstream also produces the relation has a provider:
   dbt, with `#(dbt) unique_id` on the injection-point source, never on the type
   ([inputs §3](inputs.md#providers)). A Snowflake semantic view, a Databricks metric view or an
@@ -217,13 +213,13 @@ When inputs' literal virtual form lands (testing T3), the injection point of a d
 #2447 review sketched `shop.virtual('orders')`, "with the same handle"; inputs fixes the handle of a
 literal `virtual()` read of a dbt node as its `unique_id` ([inputs §3](inputs.md#providers)), so for
 dbt the handle changes from the table path to the `unique_id` at that step. The generated file is
-not the only thing that changes: every fixture file named for the old handle gets a copy under the
-new one in the same change (`tests/fixtures/<set>/shop.main.orders.csv` gains
-`shop.model.jaffle_shop.orders.csv`), because fixtures are named `<connection>.<handle>` and a
-tested source whose fixture set misses a handle is a test-setup error
-([inputs §3](inputs.md#the-resolution-order)). The old file is removed only when no other source
-still reads the old handle (a Snowflake import over the same table keeps reading
-`shop.main.orders`). The importer does this in the same change as the generated file. For a Snowflake, Databricks or Ossie import there is no such step:
+not the only thing affected: fixtures are named `<connection>.<handle>`, and a tested source whose
+fixture set misses a handle is a test-setup error ([inputs §3](inputs.md#the-resolution-order)).
+The importer never writes under `tests/fixtures/`, which the author owns. It reports a finding (code
+name pending: Kyle) whose `fix` lists the edits: copy `tests/fixtures/<set>/shop.main.orders.csv`
+to `shop.model.jaffle_shop.orders.csv`, and remove the old file only when no other source still
+reads the old handle (a Snowflake import over the same table keeps reading `shop.main.orders`).
+For a Snowflake, Databricks or Ossie import there is no such step:
 `conn.table('<path>')::T` is final, because inputs has no `virtual()` spelling for a plain table
 read ([inputs §2](inputs.md#2-contracts)).
 
@@ -736,11 +732,28 @@ Decided on the draft (2026-12-11), each with the reason the other options lost:
     parameterized metric views lost because the flag does not cross an import, so it costs
     hand-written files nothing.
 
-Open: no design choice. Names still pending: `expect.sql=`, the per-run expected-directory flag,
-the annotations file's name and format, the importer's marked-block spelling in a contracts file,
-the `malloy-pub import` and `malloy-pub export` commands, and the MV1–MV3 labels, each marked
-(name pending: Kyle) where it appears. SV3 chooses between DDL and an Ossie document in its own design
-([section 7](#7-export)).
+Open:
+
+1. **A type two importers share.** Decision 9 gives one table one type, so a Snowflake import and a
+   dbt import of the same table share it. Any option must answer three things: the columns
+   hand-written sources read from the table, not only generated ones; a type whose declaring
+   importer stops reading the table while another still does; and which finding reports a shared
+   type that no longer matches one importer's view of the table, without giving
+   `import-generated-stale` a second meaning. (a) The declaring importer's block keeps the type and
+   writes the union of the columns every source in the package reads from the table, generated
+   and hand-written; when it stops reading the table, the next importer that reads it takes the
+   type over. (b) Once a second importer reads the table, the type moves out of every importer's
+   block into the hand-written part of the contracts file; importers then only check it, each
+   reporting a finding of its own (code name pending: Kyle) with a `fix` naming the columns to
+   add. **Recommend (b):** the author owns a type that several imports and hand-written sources
+   depend on, so neither the union nor an orphan needs a rule of its own, and the check gets its
+   own code.
+
+Names still pending: `expect.sql=`, the per-run expected-directory flag, the annotations file's
+name and format, the importer's marked-block spelling in a contracts file, the fixture-migration
+finding's code, the `malloy-pub import` and `malloy-pub export` commands, and the MV1–MV3 labels,
+each marked (name pending: Kyle) where it appears. SV3 chooses between DDL and an Ossie document
+in its own design ([section 7](#7-export)).
 
 Not verified for this draft: Databricks metric views' overall release status (the pages read label
 individual features Beta and the rest without a status); which Ossie version `export_to_ossie`
