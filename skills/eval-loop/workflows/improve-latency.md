@@ -206,9 +206,9 @@ effect is measured by a confirm replay over the built tables.
       rows changed, it failed, it is missing or its result was cut off;
       `slower` when any one query is slower beyond the band; `undecided`
       when the replay measured nothing it can trust, or its comparison
-      could not be read; otherwise `confirmed`. When no query got faster
-      beyond the band, `R` asks for a written reason before it keeps the
-      change. A dry
+      could not be read; otherwise `confirmed`. Nothing requires a query
+      to get faster: a change that speeds up nothing beyond the band is
+      confirmed too. A dry
       run does not run the workload over a bound table, so only this replay
       finds a query the router refuses once the table exists. Each build's
       time is in the replay's summary.

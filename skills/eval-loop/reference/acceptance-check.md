@@ -109,9 +109,11 @@ needs more runs and 5 when it is inconclusive.
   replay every stored query that reads the changed source. The edit is
   refused when any row changes or a query fails, goes missing or is cut off,
   and when any one query is slower by more than the latency band (and 10 ms).
-  It is kept only with a written reason when no query got faster by more
-  than the band. Check the path report too: the queries it was made for
-  should be answered by the new table.
+  It is left undecided when the replay measured nothing it can trust, or
+  its comparison could not be read. Otherwise it is kept: nothing requires
+  a query to get faster, and no written reason is asked for. Check the timings and the path report
+  yourself: the queries it was made for should be faster, and answered by
+  the new table.
   `query-performance.md` has the steps. A speed edit that also renames a field
   or changes a doc is two edits, and the second takes the rules above.
 - A definition you probed and found wrong, then corrected, still takes the

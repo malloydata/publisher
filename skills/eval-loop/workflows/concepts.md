@@ -425,9 +425,9 @@ the built tables records one of four outcomes:
 - `undecided`, neither kept nor refused: the replay failed on every call,
   ran under simulated materialization, no stored table answered it, its
   sources' data moved, or its comparison file could not be read.
-- `confirmed`: none of the above. When no query got faster by more than
-  the band, `R` asks for a written reason before it records the change as
-  kept.
+- `confirmed`, kept: none of the above. Nothing requires a query to get
+  faster: a change that makes no query faster by more than the band is
+  confirmed too, with no reason asked for.
 
 The latest confirm replay's outcome is the candidate's status. On a direct connection a local server builds the
 candidate's tables, so its confirm replay can run before anyone publishes

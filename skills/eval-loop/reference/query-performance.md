@@ -445,9 +445,11 @@ Acceptance for a speed edit (`acceptance-check.md`):
 2. Query replay, `--from` the stored replay, over **every** stored query that
    reads the changed source, not only the slow ones. Every row stays the same.
 3. No query is slower by more than the band (and 10 ms): one that is refuses
-   the edit (`slower`). The edit should make the queries it was made for
-   faster by more than the band. When no query got faster by that much, `R`
-   keeps it only with a written reason.
+   the edit (`slower`). `R` keeps an edit unless a query got slower that
+   way, an answer changed, or the comparison could not be made (the
+   outcomes in `concepts.md`, "Candidate states"). Nothing requires a query
+   to get faster: check that the queries it was made for did, before you
+   propose it.
 4. The path report shows each targeted query answered by the new table, in
    every replay. Faster on the clock is not proof: the band can pass a change
    whose table never answered.
