@@ -339,7 +339,6 @@ The broker's caps and lanes apply to every driver; what it can do with a session
 | Snowflake | the pool's `max` comes from the cap; `min` 0, so an idle server holds no session |
 | SQL Server | the pool's `max` comes from the cap; `min` 0 as today; lanes, and a reset between uses |
 | MySQL, Databricks | the single session is wrapped with lanes and a reset between uses |
-
 | BigQuery, Trino | no sessions: a concurrency cap per database (project, catalog) only |
 
 ## 12. The session budget spec
@@ -362,18 +361,20 @@ New steps:
 Few, large PRs, in order:
 
 1. **The broker core, for Postgres:** one pool per database with reuse and reset, the per-database
-   key (SSH tunnels included) and `sessionLimit` (§3); the reservations for every DuckDB Postgres
+   key (SSH tunnels included), `sessionLimit`, and the connection field `pooler: "transaction"`,
+   which is reuse's escape hatch (§3, §9); the reservations for every DuckDB Postgres
    attach and for the DuckLake advisory lock (§3); the login token bucket (§4), which is the control
    aimed at the incident; admission, lanes, the statement cap, the queue and the breaker (§5);
    per-session protection with real cancel (§6); retries (§8) and metrics (§10). The session budget
    spec moves to invariants (§12).
-2. **Poolers and fleet:** the pooler declaration (§9), and the sizing guidance in
+2. **Fleet:** the sizing guidance (§9) in
    [configuration.md](configuration.md) and [deployment.md](deployment.md).
 3. **Other drivers** (§11).
 
 The release that ships PR 1 carries a release note: `postgres.poolMax` becomes a deprecated alias
 of `sessions.perDatabase`, which is per database and covers every driver. Three connections to one
-database at 5 each used to open up to 15 sessions; now they share 5.
+database at 5 each used to open up to 15 sessions; now they share 5. A caller waits for a session
+up to `sessions.waitMs` (10 s), down from today's 30 s, before its `503`.
 
 Inputs PR 1 (#2452) waits on PR 1 here for its session budget. The fewer-statements changes (§7)
 land with their own designs.
@@ -414,8 +415,7 @@ Decided:
     broker, 1 for a long-lived attach and 2 for each build or extract attach. It is capped per
     catalog at `max_connections = k` with `pg_pool_acquire_mode = 'wait'`, parallel scans are
     bounded so the pool cannot overshoot, and the pool's connection cache stays on.
-15.
- **Three lanes now.** Builds keep running in serving workers for the next releases, and the
+15. **Three lanes now.** Builds keep running in serving workers for the next releases, and the
     `build` lane is the per-database cap on concurrent builds. When builds move to per-build
     runners, serving workers drop to two lanes; a runner has its own broker with a cap of 3 per
     database by default. The host budgets runners per connection, and the sizing formula counts
@@ -436,7 +436,8 @@ Decided:
 21. **Names:** `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`,
     `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`,
     `sessions.runnerPerDatabase`, `sessions.queryStatementTimeoutMs` and
-    `sessions.metadataStatementTimeoutMs`; the connection field `pooler`; result caps reuse
+    `sessions.metadataStatementTimeoutMs`, whose value is deliberately deferred to PR 1, where it
+    is measured; the connection field `pooler`; result caps reuse
     `query.maxRows` and `query.maxResponseBytes`; `/status` gains a `databases` block.
 
 No design item is open.
@@ -461,7 +462,6 @@ Names follow the settings registry; each gets its `PUBLISHER_` variable and its 
 | `sessions.queryStatementTimeoutMs` | `query.timeoutMs` | the `query` lane's `statement_timeout` |
 | `sessions.metadataStatementTimeoutMs` | shorter than the query lane's; the value is set in PR 1 | the `metadata` lane's `statement_timeout` |
 | `postgres.poolMax` | (alias) | deprecated alias of `sessions.perDatabase` |
-
 | `query.maxRows`, `query.maxResponseBytes` | as today | the result caps (§6); no new keys |
 
 Connection fields, both optional and additive to the API:
