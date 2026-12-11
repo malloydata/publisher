@@ -147,9 +147,7 @@ export const tableOwnedElsewhere = (
    table: string,
    owner: string,
 ) => {
-   // The ellipsis is not a name character, so a cut owner gets no route.
-   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
-   const [environment, pkg, ...extra] = named.split("/");
+   const [environment, pkg, ...extra] = owner.split("/");
    // A mark can be forged through the catalog, so only two plain names make a URL.
    const route =
       extra.length === 0 &&
@@ -157,6 +155,7 @@ export const tableOwnedElsewhere = (
       isSafePackageName(pkg)
          ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{physicalTableName})`
          : "";
+   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
    return new CatalogAdminError(
       409,
       "TABLE_OWNED_ELSEWHERE",

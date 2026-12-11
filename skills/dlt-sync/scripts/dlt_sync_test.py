@@ -461,7 +461,6 @@ class FixTests(unittest.TestCase):
             "LOAD_FILES_LOST": "drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync",
             "LOAD_CONFLICT": "run again",
             "SCHEMA_IS_DESTINATION": "another sync name",
-            "TABLE_OWNED_ELSEWHERE": "the admin API's table DELETE does not check whether a package serves it",
             "IDEMPOTENCY_KEY_REUSED": "new run gets new keys",
             "LOAD_IN_PROGRESS": "still running on the server: wait for it, then run again",
         }

@@ -1428,12 +1428,18 @@ describe("the admin API's documented reasons", () => {
          "env/pkg/extra",
          "env",
          "a%2Fb/pkg",
-         `${"n".repeat(250)}/pkg`,
       ]) {
          const forged = tableOwnedElsewhere("s", "t", owner);
          expect(forged.message).not.toContain("DELETE /api/v0");
          expect(forged.message).toContain("Write another table");
       }
+      // A legitimate owner of long names keeps its route; only the shown owner is cut.
+      const long = `${"e".repeat(250)}/${"n".repeat(250)}`;
+      const kept = tableOwnedElsewhere("s", "t", long);
+      expect(kept.message).toContain(
+         `DELETE /api/v0/environments/${"e".repeat(250)}/packages/${"n".repeat(250)}/connections`,
+      );
+      expect(kept.message).toContain(`'${long.slice(0, 200)}…'`);
    });
 
    it("lists every LOAD_BUSY cause the code gives in LoadBusyDetail, and no other", () => {
