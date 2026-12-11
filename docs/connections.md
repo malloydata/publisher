@@ -748,10 +748,11 @@ that names it, and by every kind of work: queries, schema and catalog reads, con
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
 The design is [database-sessions.md](database-sessions.md).
 
-A build's or an extract's DuckDB attach of a Postgres source reserves its sessions (2, at most the
-build lane's ceiling) from the build lane for as long as the build holds it, and the build's own
-statements on that database run under that reservation, so a build never waits behind its own
-attach. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
+for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
+a scan wants more), and the build's own statements on that database run under that reservation, so
+a build never waits behind its own attach. As many builds run at once on one database as the build
+lane's ceiling allows: 1 at the default cap of 5, 3 from a cap of 10. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
 reads its catalog again waits on itself), and the admin API's DuckLake table lock (one session per
 write on the admin catalog's database).

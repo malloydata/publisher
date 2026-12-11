@@ -1,0 +1,187 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Against a real Postgres: a build's DuckDB attach reserves 1 session of its
+// database from the build lane, so as many federated builds run at once on
+// one database as that lane's ceiling, and a build that scans through its
+// attach while its own statements run on the database never waits on
+// itself.
+//
+// Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create and
+// drop databases on.
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { Client } from "pg";
+import { installSettings } from "../../test_helpers/settings_env";
+import { EnvironmentPooledPostgresConnection } from "../connection";
+import { federateSourceForPassthrough } from "../dialects";
+import { runInternalSQL, runInternalStatement } from "../duckdb_lockdown";
+import {
+   createIsolatedBuildSession,
+   wrapPassthrough,
+} from "../materialization/run/materialization_build_session";
+import { sessionBroker } from "./instance";
+import { laneLimits } from "./lanes";
+import { withSessionScope } from "./scope";
+
+const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const ROWS = 200_000;
+
+function rowsOf(result: unknown): Record<string, unknown>[] {
+   if (Array.isArray(result)) return result as Record<string, unknown>[];
+   const rows = (result as { rows?: unknown }).rows;
+   return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+}
+
+/** Fails a promise that has not settled in `ms`: a deadlock, not a hang. */
+function within<T>(ms: number, work: Promise<T>): Promise<T> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+         () => reject(new Error(`did not finish in ${ms} ms`)),
+         ms,
+      );
+   });
+   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const warehouse = `buildattach_${token}`;
+   let admin: Client;
+   let at: string;
+   let restoreSettings: (() => void) | undefined;
+
+   beforeAll(async () => {
+      admin = new Client({ connectionString: PG_URL });
+      await admin.connect();
+      await admin.query(`CREATE DATABASE ${warehouse}`);
+      const url = new URL(PG_URL!);
+      url.pathname = `/${warehouse}`;
+      at = url.toString();
+      const seed = new Client({ connectionString: at });
+      await seed.connect();
+      await seed.query(
+         `CREATE TABLE public.big AS SELECT g AS id, md5(g::text) AS v FROM generate_series(1, ${ROWS}) g`,
+      );
+      await seed.end();
+      // A cap of 10: the build lane's ceiling is 3.
+      restoreSettings = installSettings({
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+      }).restore;
+   });
+
+   afterAll(async () => {
+      restoreSettings?.();
+      await admin
+         ?.query(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
+         .catch(() => undefined);
+      await admin?.end().catch(() => undefined);
+   });
+
+   /**
+    * One federated build: attach the source, wait at `gate` while the attach
+    * holds its reservation, then scan it through the attach into a DuckDB
+    * table while the build's own statement runs on the same database.
+    */
+   async function build(
+      name: string,
+      gate: () => Promise<void>,
+   ): Promise<{ copied: number; own: number }> {
+      const own = new EnvironmentPooledPostgresConnection({
+         name: `own_${name}`,
+         connectionString: at,
+      });
+      return withSessionScope(
+         { lane: "build", path: "build", reservations: new Map() },
+         async () => {
+            const { session, dispose } = createIsolatedBuildSession(name);
+            let close: (() => Promise<void>) | undefined;
+            try {
+               const federated = await federateSourceForPassthrough(
+                  session,
+                  "postgres",
+                  { name: "src", postgresConnection: { connectionString: at } },
+               );
+               close = federated.close;
+               await gate();
+               const [, counted] = await Promise.all([
+                  runInternalStatement(
+                     session,
+                     `CREATE TABLE copied AS ${wrapPassthrough(
+                        "postgres",
+                        federated.handle,
+                        "SELECT id, v FROM public.big",
+                     )}`,
+                  ),
+                  own.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT count(*)::int AS n FROM public.big) t",
+                  ),
+               ]);
+               // A second scan straight off the attached table, which DuckDB
+               // would read with several connections if its pool let it.
+               await runInternalStatement(
+                  session,
+                  `INSERT INTO copied SELECT id, v FROM "${federated.handle}".public.big`,
+               );
+               const copied = rowsOf(
+                  await runInternalSQL(
+                     session,
+                     "SELECT count(*)::INTEGER AS n FROM copied",
+                  ),
+               )[0].n as number;
+               return {
+                  copied,
+                  own: (counted.rows[0] as { n: number }).n,
+               };
+            } finally {
+               await close?.();
+               await dispose();
+               await own.close();
+            }
+         },
+      );
+   }
+
+   it("reserves one session, so two builds on one database both run at once at a build ceiling of 3", async () => {
+      expect(laneLimits(10).ceiling.build).toBe(3);
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      let heldAtOnce = 0;
+      const gate = async () => {
+         arrived += 1;
+         if (arrived === 2) {
+            heldAtOnce = Math.max(
+               ...sessionBroker()
+                  .gauges()
+                  .map((g) => g.inUse.build),
+            );
+            release();
+         }
+         await both;
+      };
+      const results = await within(
+         120_000,
+         Promise.all([build("first", gate), build("second", gate)]),
+      );
+      // Both attaches held their reservation together: 1 session each.
+      expect(heldAtOnce).toBe(2);
+      for (const result of results) {
+         expect(result).toEqual({ copied: 2 * ROWS, own: ROWS });
+      }
+   });
+
+   it("scans and writes through a 1-session attach while its own statement runs, without waiting on itself", async () => {
+      const result = await within(
+         120_000,
+         build("alone", async () => undefined),
+      );
+      expect(result).toEqual({ copied: 2 * ROWS, own: ROWS });
+      // Everything given back.
+      for (const g of sessionBroker().gauges()) {
+         expect(g.inUse.build).toBe(0);
+      }
+   });
+});
