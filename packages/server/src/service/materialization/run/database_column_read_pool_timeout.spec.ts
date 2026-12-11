@@ -71,8 +71,10 @@ describe("a catalog read that times out", () => {
          unread: "timed_out",
          transient: true,
       });
+      // The deadline took the read out of the queue: it waits no longer.
+      expect(member.waiting()).toBe(0);
       held.release();
-      member.close();
+      await member.close();
    });
 
    it("is not transient when the database itself was slow", async () => {

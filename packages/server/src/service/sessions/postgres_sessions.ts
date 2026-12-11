@@ -10,6 +10,7 @@
  */
 
 import net from "node:net";
+import tls from "node:tls";
 import { Client, type ClientConfig, type QueryResult } from "pg";
 import { settings } from "../../settings";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
@@ -21,6 +22,8 @@ export interface PgSession {
    client: Client;
    broken: boolean;
    closed: boolean;
+   /** The lane settings it was last lent with, to apply again after a setup that resets them. */
+   laneSettings?: string;
 }
 
 /**
@@ -114,13 +117,19 @@ export function isRefusedLogin(error: unknown): boolean {
    return REFUSED_LOGIN.some((pattern) => pattern.test(message));
 }
 
-/** Send Postgres's cancel request for what `client` runs now. Never throws. */
+/**
+ * Send Postgres's cancel request for what `client` runs now. Never throws.
+ * Over TLS when the session's own connection uses TLS, with its options, so
+ * the request's key is never sent in the clear to a server reached over
+ * TLS; a server that will not take TLS for it is sent nothing.
+ */
 export function sendCancel(client: Client): Promise<void> {
    const c = client as unknown as {
       processID?: number | null;
       secretKey?: number | null;
       host?: string;
       port?: number;
+      ssl?: unknown;
    };
    if (typeof c.processID !== "number" || typeof c.secretKey !== "number") {
       return Promise.resolve();
@@ -131,20 +140,52 @@ export function sendCancel(client: Client): Promise<void> {
    packet.writeInt16BE(5678, 6);
    packet.writeInt32BE(c.processID, 8);
    packet.writeInt32BE(c.secretKey, 12);
+   const ssl = c.ssl;
    return new Promise((resolve) => {
       const host = c.host ?? "localhost";
       const socket = host.startsWith("/")
          ? net.connect(`${host}/.s.PGSQL.${c.port ?? 5432}`)
          : net.connect(c.port ?? 5432, host);
+      let secure: tls.TLSSocket | undefined;
       const done = () => {
          clearTimeout(timer);
+         secure?.destroy();
          socket.destroy();
          resolve();
       };
       const timer = setTimeout(done, CANCEL_SEND_TIMEOUT_MS);
-      socket.once("connect", () => socket.end(packet));
-      socket.once("close", done);
       socket.once("error", done);
+      socket.once("close", done);
+      socket.once("connect", () => {
+         if (!ssl) {
+            socket.end(packet);
+            return;
+         }
+         // SSLRequest, then the cancel over the TLS it agrees to.
+         const request = Buffer.allocUnsafe(8);
+         request.writeInt32BE(8, 0);
+         request.writeInt16BE(1234, 4);
+         request.writeInt16BE(5679, 6);
+         socket.write(request);
+         socket.once("data", (answer: Buffer) => {
+            if (answer[0] !== 0x53) return done();
+            const options =
+               typeof ssl === "object" && ssl !== null
+                  ? (ssl as tls.ConnectionOptions)
+                  : {};
+            const upgraded = tls.connect({
+               ...(net.isIP(host) || host.startsWith("/")
+                  ? {}
+                  : { servername: host }),
+               ...options,
+               socket,
+            });
+            secure = upgraded;
+            upgraded.once("secureConnect", () => upgraded.end(packet));
+            upgraded.once("error", done);
+            upgraded.once("close", done);
+         });
+      });
    });
 }
 
@@ -179,11 +220,12 @@ export function postgresSessionDriver(
          await session.client.query("ROLLBACK");
          await session.client.query("DISCARD ALL");
          await spec.setup(session.client);
+         session.laneSettings = undefined;
       },
       async lend(session, lane, path) {
-         await session.client.query(
-            laneSettingsSQL(lane, path, spec.statementTimeoutMs),
-         );
+         const sql = laneSettingsSQL(lane, path, spec.statementTimeoutMs);
+         await session.client.query(sql);
+         session.laneSettings = sql;
       },
       cancel: (session) => sendCancel(session.client),
       close(session) {
@@ -209,13 +251,49 @@ export function postgresDatabaseKey(target: {
    return `postgres:${target.host ?? ""}:${target.port ?? 5432}/${target.database ?? ""}`;
 }
 
+/**
+ * The fields a libpq keyword/value connection string (`host=h port=5432
+ * dbname=d`) names, which `pg` does not parse: it reads only a URI.
+ */
+function keywordConnectionString(text: string): ClientConfig | undefined {
+   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text.trim())) return undefined;
+   const fields: Record<string, string> = {};
+   const pair = /([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|[^\s]+)/g;
+   for (const m of text.matchAll(pair)) {
+      const raw = m[2];
+      fields[m[1].toLowerCase()] = raw.startsWith("'")
+         ? raw.slice(1, -1).replace(/\\(.)/g, "$1")
+         : raw;
+   }
+   if (Object.keys(fields).length === 0) return undefined;
+   return {
+      host: fields.host ?? fields.hostaddr,
+      port: fields.port === undefined ? undefined : Number(fields.port),
+      database: fields.dbname,
+      user: fields.user,
+   };
+}
+
 /** Where a client config connects: what `pg` resolves, defaults and environment included. */
 export function postgresTarget(config: ClientConfig): {
    host: string;
    port: number;
    database: string;
 } {
-   const probe = new Client(config) as unknown as {
+   const keyword =
+      typeof config.connectionString === "string"
+         ? keywordConnectionString(config.connectionString)
+         : undefined;
+   const resolved: ClientConfig = keyword
+      ? {
+           ...config,
+           connectionString: undefined,
+           ...Object.fromEntries(
+              Object.entries(keyword).filter(([, v]) => v !== undefined),
+           ),
+        }
+      : config;
+   const probe = new Client(resolved) as unknown as {
       host: string;
       port: number;
       database?: string;
@@ -258,6 +336,22 @@ export function postgresGroupKey(
 
 /** Each distinct session identity seen, by its parts, to its group key. */
 const groupKeys = new Map<string, string>();
+
+/**
+ * On a client {@link BrokeredPgPool.connect} lends: the lane settings it was
+ * lent with, which a caller that runs the connection's setup again on it
+ * (Malloy's `.sql()` schema read) applies again after, so the setup's own
+ * `statement_timeout` does not replace the lane's.
+ */
+export const LANE_SETTINGS = Symbol("publisher.laneSettings");
+
+/** Apply a lent client's lane settings again, after a setup that reset them. */
+export async function reapplyLaneSettings(client: unknown): Promise<void> {
+   const sql = (client as { [LANE_SETTINGS]?: unknown })[LANE_SETTINGS];
+   if (typeof sql === "string") {
+      await (client as Client).query(sql);
+   }
+}
 
 /** The lane and path a statement goes in: its scope's, else the given ones. */
 function laneOf(defaultLane: Lane, defaultPath: string): [Lane, string] {
@@ -331,15 +425,16 @@ export class BrokeredPgPool {
       return new Proxy(client, {
          get(target, prop) {
             if (prop === "release") return release;
+            if (prop === LANE_SETTINGS) return lease.session.laneSettings;
             const value = Reflect.get(target, prop) as unknown;
             return typeof value === "function" ? value.bind(target) : value;
          },
       }) as Client & { release(err?: unknown): void };
    }
 
-   /** Leave the database's pool: idle sessions close, busy ones at their return. */
+   /** Leave the database's pool: idle sessions close; resolves once every session it lent is back. */
    async end(): Promise<void> {
-      this.member.close();
+      await this.member.close();
    }
 
    on(): this {

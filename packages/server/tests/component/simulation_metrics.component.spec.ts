@@ -163,6 +163,17 @@ const SIMULATION_ONLY = "publisher_materialization_simulation_reads_total";
  */
 const SESSION_BROKER = "publisher_db_session";
 
+/** `recorded` without the session broker's series ({@link SESSION_BROKER}). */
+function withoutSessionBroker(
+   recorded: Record<string, number>,
+): Record<string, number> {
+   return Object.fromEntries(
+      Object.entries(recorded).filter(
+         ([key]) => !key.startsWith(SESSION_BROKER),
+      ),
+   );
+}
+
 /**
  * `recorded` with each query duration labelled simulated folded into the
  * same series without that label, as a server with simulation off records
@@ -229,7 +240,7 @@ function expectNothingSimulationAdds(recorded: {
    );
    // Every series, and every count, as with simulation off.
    expect(withSimulatedLabelFolded(simulated)).toEqual(
-      withSimulatedLabelFolded(live),
+      withoutSessionBroker(live),
    );
 }
 

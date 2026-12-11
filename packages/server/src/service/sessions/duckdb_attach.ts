@@ -92,7 +92,7 @@ export async function reservePostgresAttach(args: {
    try {
       release = await member.reserve(lane, k, "attach");
    } catch (err) {
-      member.close();
+      void member.close();
       throw err;
    }
    let released = false;
@@ -102,7 +102,7 @@ export async function reservePostgresAttach(args: {
          if (released) return;
          released = true;
          release();
-         member.close();
+         void member.close();
       },
    };
 }

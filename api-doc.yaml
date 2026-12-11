@@ -573,6 +573,20 @@ paths:
                     an update that omits the tag drops the stored one, since the
                     configuration that tag described has been replaced. See the
                     field on `Connection` for what it is and how it is compared.
+                sessionLimit:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `sessionLimit` of `Connection`: the most sessions this
+                    server opens on the connection's database, lowering
+                    `sessions.perDatabase` there and never raising it.
+                pooler:
+                  type: string
+                  enum: [none, transaction]
+                  description: >
+                    The `pooler` of `Connection`: `transaction` for a connection
+                    behind a transaction-mode pooler, which turns session reuse
+                    off.
                 proxy:
                   $ref: "#/components/schemas/ConnectionProxy"
                 postgresConnection:
@@ -11089,7 +11103,8 @@ components:
           minimum: 1
           description: >
             Optional. The most sessions this server opens on this connection's
-            database, overriding `sessions.perDatabase` there. The cap is per
+            database. It can only lower `sessions.perDatabase` there, never
+            raise it. The cap is per
             database (host, port and database name; behind an SSH tunnel, the
             database at the far end), shared by every connection, in any
             environment, that names it: when several set one, the lowest wins.

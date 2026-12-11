@@ -1856,7 +1856,7 @@
       "message": "The connection pool is full.",
       "suggestions": [
         "Retry shortly; this clears as other queries on the connection finish.",
-        "If it persists, run fewer queries at once on that database, or ask the operator to raise PUBLISHER_SESSIONS_PER_DATABASE (or the connection's sessionLimit)."
+        "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit the message names (PUBLISHER_SESSIONS_PER_DATABASE or the connection's sessionLimit for one database, PUBLISHER_SESSIONS_TOTAL for the server)."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []

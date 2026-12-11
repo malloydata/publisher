@@ -22,7 +22,7 @@ export function sessionCapMessage(connection: string, cap: number): string {
       `Connection '${connection}' attaches a Postgres database through DuckDB, and the attach holds one of that ` +
       `database's sessions for as long as it lasts, but the database's session cap is ${cap}, below the minimum of ` +
       `${LONG_LIVED_ATTACH_MINIMUM_CAP} a long-lived attach needs: queries on that database wait behind it. ` +
-      `Raise sessions.perDatabase (PUBLISHER_SESSIONS_PER_DATABASE), or the sessionLimit of the connections that reach ` +
-      `that database, to at least ${LONG_LIVED_ATTACH_MINIMUM_CAP}.`
+      `Raise sessions.perDatabase (PUBLISHER_SESSIONS_PER_DATABASE), the sessionLimit of the connections that reach ` +
+      `that database, and sessions.total where it is lower, to at least ${LONG_LIVED_ATTACH_MINIMUM_CAP}.`
    );
 }

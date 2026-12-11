@@ -114,6 +114,7 @@ import {
    brokeredPgPool,
    type BrokeredPgPool,
    postgresDatabaseKey,
+   reapplyLaneSettings,
 } from "./sessions/postgres_sessions";
 import {
    currentSessionScope,
@@ -1365,10 +1366,11 @@ export function buildProxiedPostgresConnection(
          ...postgresSessionOptions(metadata),
          // The database behind the tunnel, never its local endpoint, so a
          // tunnel and a direct connection to one database share its cap.
+         // Postgres's default database is the login role's name.
          databaseKey: postgresDatabaseKey({
             host: pg.host,
-            port: pg.port,
-            database: pg.databaseName,
+            port: pg.port ?? 5432,
+            database: pg.databaseName ?? pg.userName,
          }),
       },
    });
@@ -1448,12 +1450,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
          const pool = brokeredPgPool({
             connectionName: this.name,
             clientConfig,
-            setup: (client) =>
-               (
-                  this as unknown as {
-                     connectionSetup(c: Client): Promise<void>;
-                  }
-               ).connectionSetup(client),
+            setup: (client) => this.connectionSetup(client),
             ...(setupSQL !== undefined ? { setupSQL } : {}),
             ...this.sessionOptions,
          });
@@ -1498,6 +1495,19 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       }) as unknown as Client;
    }
 
+   /**
+    * The connection's setup, then, on a session the broker lent (Malloy's
+    * `.sql()` schema read runs the setup again on it), the lane's settings
+    * again: the setup's own `statement_timeout` would otherwise replace the
+    * lane's, which already takes the lower of the two.
+    */
+   async connectionSetup(
+      client: Parameters<PooledPostgresConnection["connectionSetup"]>[0],
+   ): Promise<void> {
+      await super.connectionSetup(client);
+      await reapplyLaneSettings(client);
+   }
+
    // A table's schema read is a catalog read: the `metadata` lane, whatever
    // lane the caller's own statements go in.
    async fetchTableSchema(
@@ -1521,10 +1531,12 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       return withSessionScope(metadataScope("test"), () => super.test());
    }
 
+   /** Leave the broker; resolves once every statement this connection runs has given its session back (an SSH tunnel then closes behind none). */
    async drain(): Promise<void> {
-      this.brokered?.end();
+      const pool = this.brokered;
       this.brokered = undefined;
       this.brokeredOpening = undefined;
+      await pool?.end();
    }
 
    async close(): Promise<void> {

@@ -514,4 +514,68 @@ describe("SessionBroker", () => {
       release();
       attach.close();
    });
+
+   it("serves a cold database at once with queueMax 0", async () => {
+      const f = fakeDriver();
+      const m = member(new SessionBroker(limits({ queueMax: 0 })), f.driver);
+      const lease = await m.acquire("query", "q");
+      lease.release();
+      const reserved = await m.reserve("build", 1, "attach");
+      reserved();
+      await m.close();
+   });
+
+   it("refuses a closed connection's waiting statements, and closes once its leases are back", async () => {
+      const f = fakeDriver();
+      const m = member(new SessionBroker(limits({ perDatabase: 1 })), f.driver);
+      const held = await m.acquire("query", "q");
+      const waiting = m.acquire("query", "q").catch((e: Error) => e);
+      let closed = false;
+      const closing = m.close().then(() => {
+         closed = true;
+      });
+      expect(((await waiting) as Error).message).toContain("is closed");
+      await tick();
+      expect(closed).toBe(false);
+      held.release();
+      await closing;
+      expect(f.open()).toBe(0);
+   });
+
+   it("answers a caller at its deadline while its login is still under way", async () => {
+      let finishLogin: () => void = () => undefined;
+      const f = fakeDriver();
+      const slow: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () =>
+            new Promise((resolve) => {
+               finishLogin = () => void f.driver.open().then(resolve);
+            }),
+      };
+      const broker = new SessionBroker(limits({ waitMs: 30 }));
+      const m = member(broker, slow);
+      const err = await m.acquire("query", "q").catch((e) => e);
+      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // The login's session goes back to the pool, its slot with it.
+      finishLogin();
+      await tick();
+      await tick();
+      expect(broker.status()[0]).toMatchObject({ open: 1, inUse: 0 });
+      await m.close();
+   });
+
+   it("closes a session given back at an idle time of 0, even with a caller waiting", async () => {
+      const f = fakeDriver();
+      const m = member(
+         new SessionBroker(limits({ perDatabase: 1, idleMs: 0 })),
+         f.driver,
+      );
+      const first = await m.acquire("query", "q");
+      const next = m.acquire("query", "q");
+      first.release();
+      const second = await next;
+      expect(second.session.id).not.toBe(first.session.id);
+      second.release();
+      await m.close();
+   });
 });

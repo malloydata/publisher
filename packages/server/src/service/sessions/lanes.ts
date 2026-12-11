@@ -68,7 +68,7 @@ export function laneLimits(cap: number): LaneLimits {
  * under `cap`: within its ceiling, within the cap, and leaving every other
  * lane's unused floor free. A `build` lease may take from `query`'s floor
  * what its own ceiling needs past the floors (a cap of 3), and never
- * `metadata`'s.
+ * `metadata`'s; while builds hold it, it is not held for `query` either.
  */
 export function laneAdmits(
    lane: Lane,
@@ -79,9 +79,12 @@ export function laneAdmits(
    const { floor, ceiling } = laneLimits(cap);
    if (inUse[lane] + k > ceiling[lane]) return false;
    const held: PerLane = { ...floor };
-   if (lane === "build") {
-      held.query = Math.min(floor.query, cap - floor.metadata - ceiling.build);
-   }
+   // At a cap where the floors leave the build lane nothing (3), its one
+   // session comes out of query's floor: a build asks for it, and while a
+   // build holds it no other lane counts it as held for query.
+   const borrowed =
+      lane === "build" ? ceiling.build : Math.min(inUse.build, ceiling.build);
+   held.query = Math.min(floor.query, cap - floor.metadata - borrowed);
    const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
    const heldForOthers = LANES.filter((l) => l !== lane).reduce(
       (sum, l) => sum + Math.max(0, held[l] - inUse[l]),

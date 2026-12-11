@@ -745,13 +745,18 @@ fail at once.
 Publisher keeps one budget of sessions per Postgres **database** (host, port and database name;
 behind an SSH tunnel, the database at the far end), shared by every connection and environment
 that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
-builds, and the sessions DuckDB opens itself for an attached Postgres database. The design is
-[database-sessions.md](database-sessions.md).
+builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
+The design is [database-sessions.md](database-sessions.md).
+
+Not counted against the cap yet, so budget them beside it: a build's or an extract's DuckDB attach
+of a Postgres source (capped at 2 sessions each, at most the build lane's ceiling), a DuckLake
+catalog kept in Postgres (DuckDB's own pool for it), and the admin API's DuckLake table lock (one
+session per write on the admin catalog's database).
 
 - **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
   sessions one Publisher process opens on one database; `sessions.total` (default 64) the most
-  across all of them. A connection's `sessionLimit` lowers the cap for its database, and when
-  several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
+  across all of them. A connection's `sessionLimit` can only lower the cap for its database, never
+  raise it, and when several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
   of `sessions.perDatabase`: it now applies per database, not per connection.
 - **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
   the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
@@ -763,9 +768,9 @@ builds, and the sessions DuckDB opens itself for an attached Postgres database. 
 - **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
   collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
-  so loads reading the catalog cannot take every session from queries. A long-lived DuckDB attach
-  (an attached Postgres database, a DuckLake catalog in Postgres) holds one `query` session for as
-  long as it lasts; on a database whose cap is below 2 the environment's packages carry a
+  so loads reading the catalog cannot take every session from queries. A DuckDB connection's
+  attached Postgres database holds one `query` session for as long as it is attached; on a
+  database whose cap (or `sessions.total`) is below 2 the environment's packages carry a
   `sessions-cap-too-small` warning.
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
@@ -779,8 +784,8 @@ builds, and the sessions DuckDB opens itself for an attached Postgres database. 
 metrics carry the same numbers per connection and lane.
 
 **Size it against the database.** Sizing is the host's job; Publisher does not check it. For one
-database, every server's cap, every build runner's, and room for the database's other clients
-must stay under its `max_connections` and the role's `CONNECTION LIMIT`:
+database, every server's cap, every build runner's, the uncounted sessions above, and room for the
+database's other clients must stay under its `max_connections` and the role's `CONNECTION LIMIT`:
 
 ```
 cap x replicas + runner cap x concurrent runners + headroom <= max_connections

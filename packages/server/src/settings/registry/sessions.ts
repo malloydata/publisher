@@ -20,7 +20,7 @@ export const sessions = [
       type: integer({ min: 1 }),
       default: DEFAULT_SESSIONS_PER_DATABASE,
       description: "Most sessions this server opens on one database.",
-      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds and DuckDB's own attaches. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
+      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, and a DuckDB connection's attached Postgres database (one session each). Not counted yet: the sessions a build's or an extract's DuckDB attach opens (at most 2 each), a DuckLake catalog's in Postgres, and the admin API's catalog lock; budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
       aliases: {
          env: ["PUBLISHER_POSTGRES_POOL_MAX"],
          flags: ["--postgres-pool-max"],
@@ -36,7 +36,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.waitMs",
-      type: integer({ min: 1 }),
+      // The longest timer the runtime keeps: a longer one fires at once.
+      type: integer({ min: 1, max: 2_147_483_647 }),
       default: 10_000,
       description:
          "How long a caller waits for a database session before a 503, in ms.",
@@ -52,7 +53,7 @@ export const sessions = [
    }),
    setting({
       key: "sessions.idleMs",
-      type: integer({ min: 0 }),
+      type: integer({ min: 0, max: 2_147_483_647 }),
       default: 10_000,
       description: "An idle database session closes after this, in ms.",
       notes: "How long a session may sit idle before it is closed, so an idle server holds no sessions. `0` closes a session as soon as it is given back.",

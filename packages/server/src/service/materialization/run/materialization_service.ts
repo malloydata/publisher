@@ -142,7 +142,7 @@ import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "../../versions/run_history";
-import { withSessionLane, withSessionScope } from "../../sessions/scope";
+import { withSessionLane } from "../../sessions/scope";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -679,17 +679,12 @@ export class MaterializationService {
                   );
                },
             }).run(...args),
-         // A build's statements go in its database's `build` lane, and a
-         // cancelled build's statement is cancelled on the database.
+         // A build's statements go in its database's `build` lane. The build's
+         // own signal stays the build's: its cleanup (a staging table's
+         // DROP, the swap) must still run after a cancel, which a scope
+         // signal would refuse.
          buildOneSource: (options) =>
-            withSessionScope(
-               {
-                  lane: "build",
-                  path: "build",
-                  ...(options.signal ? { signal: options.signal } : {}),
-               },
-               () => buildSource(options),
-            ),
+            withSessionLane("build", "build", () => buildSource(options)),
          dropManifestEntries: (...args) =>
             this.reclaimer.dropManifestEntries(...args),
          commitManifest: (...args) => this.committer.commit(...args),

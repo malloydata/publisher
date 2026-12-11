@@ -110,10 +110,11 @@ async function attachPostgres(
    // A long-lived attach: one session of the database's query lane, held
    // until the attach is detached or its connection closes.
    const reservation = await reservePostgresAttach({
-      connectionName: attachedDb.name,
+      connectionName: connection.name,
       target: config,
       kind: "long-lived",
    });
+   let attached = false;
    try {
       const { path: attachPath, secret } = await createPgAttachSecret(
          connection,
@@ -122,6 +123,7 @@ async function attachPostgres(
       );
       const attachCommand = `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(attachedDb.name, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`;
       await connection.runSQL(attachCommand);
+      attached = true;
       await capPostgresAttachPool(
          connection,
          attachedDb.name,
@@ -129,6 +131,15 @@ async function attachPostgres(
       );
    } catch (err) {
       reservation.release();
+      // Attached but not capped: detached, so the next attach run attaches
+      // it again, capped and reserved, rather than finding it attached.
+      if (attached) {
+         await connection
+            .runSQL(
+               `DETACH DATABASE IF EXISTS ${quoteIdentifier(attachedDb.name, "duckdb")};`,
+            )
+            .catch(() => undefined);
+      }
       throw err;
    }
    holdAttachReservation(connection, attachedDb.name, reservation);

@@ -27,7 +27,7 @@ export { LONG_LIVED_ATTACH_MINIMUM_CAP, SESSIONS_CAP_TOO_SMALL };
 type ApiConnection = components["schemas"]["Connection"];
 type PostgresFields = components["schemas"]["PostgresConnection"];
 
-/** The Postgres databases `connection` attaches for as long as it lives. */
+/** The Postgres databases `connection` attaches for as long as it lives, holding a session of each. */
 function longLivedAttaches(connection: ApiConnection): PostgresFields[] {
    const out: PostgresFields[] = [];
    for (const attached of connection.duckdbConnection?.attachedDatabases ??
@@ -36,8 +36,8 @@ function longLivedAttaches(connection: ApiConnection): PostgresFields[] {
          out.push(attached.postgresConnection);
       }
    }
-   const catalog = connection.ducklakeConnection?.catalog?.postgresConnection;
-   if (catalog) out.push(catalog);
+   // A DuckLake catalog in Postgres holds no reservation (dialects/ducklake.ts),
+   // so it takes no session from the cap: not one of these.
    return out;
 }
 
@@ -95,10 +95,27 @@ export function recordSessionCapConnections(
    }
 }
 
+/** A package's config, to the environment config whose connections it serves. */
+const inherited = new WeakMap<object, () => object>();
+
+/**
+ * Let `malloyConfig` (a package's) report the findings of the environment's
+ * config `environmentConfig` returns, read at each lookup, so a connection
+ * edit that replaces the environment's config is followed.
+ */
+export function inheritSessionCapConnections(
+   malloyConfig: object,
+   environmentConfig: () => object,
+): void {
+   inherited.set(malloyConfig, environmentConfig);
+}
+
 /** The findings of the connections `malloyConfig` serves, read now. */
 export function sessionCapFindingsOf(
    malloyConfig: object,
 ): SessionCapFinding[] {
-   const connections = configured.get(malloyConfig);
+   const connections =
+      configured.get(malloyConfig) ??
+      configured.get(inherited.get(malloyConfig)?.() ?? {});
    return connections ? sessionCapFindings(connections) : [];
 }

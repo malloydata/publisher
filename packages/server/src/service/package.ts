@@ -344,7 +344,10 @@ import {
    type LoadGatedPackage,
 } from "./package_load_gates";
 import { plansProxiesAsHost } from "./simulation";
-import { sessionCapFindingsOf } from "./sessions/cap_findings";
+import {
+   inheritSessionCapConnections,
+   sessionCapFindingsOf,
+} from "./sessions/cap_findings";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -6194,6 +6197,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
+      // And the environment's session-cap findings (sessions-cap-too-small).
+      inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {
          unbound = async (name?: string): Promise<Connection> => {
             if (!name || name === "duckdb") {

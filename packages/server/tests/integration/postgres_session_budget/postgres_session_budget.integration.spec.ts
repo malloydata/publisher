@@ -334,12 +334,24 @@ describe.skipIf(!enabled && !required)(
          }
       });
 
-      it("calibrates: queries one after another reuse one session", async () => {
-         const QUERIES = 500;
+      it("calibrates: sessions one after another read as one at a time", async () => {
+         // Each query's session closed as it comes back (idle 0), and logins
+         // unthrottled, so these sessions are known to run one after another:
+         // how much they overlap in the log is its exit gap.
+         const QUERIES = 50;
+         let loaded = 0;
          const step = await measure("calibrate", async () => {
-            const server = await spawn(["p1"]);
+            const server = await spawn(["p1"], {
+               env: {
+                  PUBLISHER_SESSIONS_IDLE_MS: "0",
+                  PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "1000",
+                  PUBLISHER_SESSIONS_LOGIN_BURST: "1000",
+               },
+            });
             const load = await fetch(`${envUrl(server)}/packages/p1`);
             expect(load.status).toBe(200);
+            await waitQuiet();
+            loaded = parseSessionLog(readLog(), role).sessions.length;
             for (let i = 0; i < QUERIES; i++) {
                const res = await fetch(
                   `${envUrl(server)}/packages/p1/models/m1.malloy/query`,
@@ -355,14 +367,43 @@ describe.skipIf(!enabled && !required)(
                await res.arrayBuffer();
             }
          });
-         // Whatever sessions there were ran one after another: the overlap
-         // between them is the log's exit gap.
-         exitGapMs = longestHandoffOverlap(step.sessions);
+         // Only the queries' sessions, which are known to run one at a time.
+         const queries = step.sessions.slice(
+            step.sessions.length -
+               (parseSessionLog(readLog(), role).sessions.length - loaded),
+         );
+         // The log is read: every query's session is in it.
+         expect(queries.length).toBe(QUERIES);
+         exitGapMs = longestHandoffOverlap(queries);
          console.log(
-            `[session budget] exit gap ${exitGapMs} ms over ${step.sessions.length} sessions`,
+            `[session budget] exit gap ${exitGapMs} ms over ${queries.length} sessions`,
          );
          expect(exitGapMs).toBeLessThan(MAX_EXIT_GAP_MS);
-         // 500 queries and a cold load, on the sessions of one cap.
+         expect(step.refusals).toBe(0);
+         expect(maxOpenAtOnce(step.sessions, exitGapMs)).toBeLessThanOrEqual(
+            BUDGET.cap,
+         );
+      });
+
+      it("500 queries one after another reuse the cap's sessions", async () => {
+         const step = await measure("500 queries", async () => {
+            const server = await spawn(["p1"]);
+            for (let i = 0; i < 500; i++) {
+               const res = await fetch(
+                  `${envUrl(server)}/packages/p1/models/m1.malloy/query`,
+                  {
+                     method: "POST",
+                     headers: json,
+                     body: JSON.stringify({
+                        query: "run: m1_base -> { aggregate: row_count }",
+                     }),
+                  },
+               );
+               expect(res.status).toBe(200);
+               await res.arrayBuffer();
+            }
+         });
+         expect(step.sessions.length).toBeGreaterThan(0);
          expectWithinCap(step);
       });
 
@@ -511,25 +552,52 @@ describe.skipIf(!enabled && !required)(
                   headers: json,
                   body: JSON.stringify({ sqlStatement: statement }),
                });
-            // The cap's one session, held for three seconds.
-            const holding = sql("SELECT pg_sleep(3)");
-            await new Promise((r) => setTimeout(r, 500));
-            const refused = await sql("SELECT 1");
-            expect(refused.status).toBe(503);
-            expect(refused.headers.get("retry-after")).not.toBeNull();
-            const body = (await refused.json()) as {
-               reason?: string;
-               pool?: Record<string, unknown>;
-            };
-            expect(body.reason).toBe("CONNECTION_POOL_EXHAUSTED");
-            expect(body.pool).toMatchObject({
-               connection: "pg",
-               lane: "query",
-               cap: BUDGET.cap,
-               inUse: 1,
+            // The cap's one session, held until the spec lets it go: the
+            // statement waits on an advisory lock a superuser session holds.
+            // Advisory locks are per database: the blocker sits in the spec's.
+            const blockerUrl = new URL(url!);
+            blockerUrl.pathname = `/${database}`;
+            const blocker = new Client({
+               connectionString: blockerUrl.toString(),
             });
-            expect(Number(body.pool?.waitedMs)).toBeGreaterThanOrEqual(900);
-            expect((await holding).status).toBe(200);
+            await blocker.connect();
+            await blocker.query("SELECT pg_advisory_lock(424242)");
+            let holding: Promise<Response> | undefined;
+            try {
+               holding = sql("SELECT pg_advisory_lock(424242)");
+               // Until the role's session is seen waiting on the lock.
+               const deadline = Date.now() + 30_000;
+               for (;;) {
+                  const { rows } = await blocker.query(
+                     "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'",
+                     [role],
+                  );
+                  if (rows[0].n > 0) break;
+                  if (Date.now() > deadline) {
+                     throw new Error("the holding statement never started");
+                  }
+                  await new Promise((r) => setTimeout(r, 100));
+               }
+               const refused = await sql("SELECT 1");
+               expect(refused.status).toBe(503);
+               expect(refused.headers.get("retry-after")).not.toBeNull();
+               const body = (await refused.json()) as {
+                  reason?: string;
+                  pool?: Record<string, unknown>;
+               };
+               expect(body.reason).toBe("CONNECTION_POOL_EXHAUSTED");
+               expect(body.pool).toMatchObject({
+                  connection: "pg",
+                  lane: "query",
+                  cap: BUDGET.cap,
+                  inUse: 1,
+               });
+               expect(Number(body.pool?.waitedMs)).toBeGreaterThanOrEqual(900);
+            } finally {
+               await blocker.query("SELECT pg_advisory_unlock_all()");
+               await blocker.end();
+            }
+            expect((await holding!).status).toBe(200);
          });
          expectWithinCap(step);
       });

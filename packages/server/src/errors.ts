@@ -1650,11 +1650,17 @@ const NO_FREE_DATABASE_SESSION = "has no free database session";
 export function noFreeDatabaseSessionMessage(
    pool: SessionPoolExhaustion,
 ): string {
+   const head = `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane`;
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
          : `none came free within ${pool.waitedMs / 1000} s`;
-   return `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
+   if (pool.cause === "total") {
+      // Other databases hold this server's sessions: fewer statements on
+      // this one would not help.
+      return `${head}: this server's sessions across every database (sessions.total, PUBLISHER_SESSIONS_TOTAL) are all in use, and ${why}. Retry once other databases' work finishes, or ask the operator to raise PUBLISHER_SESSIONS_TOTAL.`;
+   }
+   return `${head}: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
 }
 
 /**
@@ -4094,7 +4100,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on that database, or ask the operator to raise PUBLISHER_SESSIONS_PER_DATABASE (or the connection's sessionLimit).",
+            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit the message names (PUBLISHER_SESSIONS_PER_DATABASE or the connection's sessionLimit for one database, PUBLISHER_SESSIONS_TOTAL for the server).",
          ],
       },
    },

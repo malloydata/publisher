@@ -132,8 +132,12 @@ export interface BrokerMember<S> {
    waiting(): number;
    /** Its database's session cap in force now. */
    cap(): number;
-   /** Leave the pool: this member's idle sessions close, busy ones at their return. */
-   close(): void;
+   /**
+    * Leave the pool: its waiting statements are refused, its idle sessions
+    * close, and busy ones close at their return. Resolves once every session
+    * it has lent is back.
+    */
+   close(): Promise<void>;
 }
 
 /** A holder asked for a second lease (docs/database-sessions.md §3, "No nesting"). */
@@ -199,6 +203,8 @@ interface Waiter<S> {
    reservation: boolean;
    enqueuedAt: number;
    blockedOn: ExhaustionCause;
+   /** Whether the caller was answered already. */
+   done: () => boolean;
    /**
     * Out of the queue and being served (a login, a reset it claimed, or its
     * lane's settings): its deadline and abort no longer answer it.
@@ -206,7 +212,10 @@ interface Waiter<S> {
    serving: boolean;
    signal?: AbortSignal;
    observer?: { waitingForSession: boolean };
-   settle: (outcome: { lease: InternalLease<S> } | { error: unknown }) => void;
+   /** Answer the caller; false when it was answered already (then a lease is the caller's to give back). */
+   settle: (
+      outcome: { lease: InternalLease<S> } | { error: unknown },
+   ) => boolean;
    detach: () => void;
 }
 
@@ -238,6 +247,10 @@ interface Database<S> {
 interface Member<S> extends BrokerMember<S> {
    spec: MemberSpec<S>;
    closed: boolean;
+   /** Leases it holds now. */
+   active: number;
+   /** Called as its last lease comes back, once it is closed. */
+   drained?: () => void;
 }
 
 /** The error an aborted wait rejects with: the signal's reason when it is one. */
@@ -249,6 +262,11 @@ function abortError(signal: AbortSignal): Error {
    );
    error.name = "AbortError";
    return error;
+}
+
+/** A statement of a connection that closed while it waited. */
+function closedError(member: { connectionName: string }): Error {
+   return new Error(`Connection '${member.connectionName}' is closed`);
 }
 
 /** Whether a nested lease throws (dev and specs) rather than only logging (production). */
@@ -305,6 +323,7 @@ export class SessionBroker {
       const member: Member<S> = {
          spec,
          closed: false,
+         active: 0,
          connectionName: spec.connectionName,
          acquire: (lane, path) =>
             this.acquire(database, member, owning, lane, path, 1, false),
@@ -346,17 +365,33 @@ export class SessionBroker {
             LANES.reduce((sum, l) => sum + database.queues[l].length, 0),
          cap: () => this.effectiveCap(database),
          close: () => {
-            if (member.closed) return;
-            member.closed = true;
-            database.members.delete(member);
-            owning.members--;
-            if (owning.members === 0) {
-               for (const entry of owning.idle.splice(0)) {
-                  this.closeEntry(database, entry, "drained");
+            if (!member.closed) {
+               member.closed = true;
+               database.members.delete(member);
+               owning.members--;
+               // Its waiting statements have no connection to run on.
+               for (const lane of LANES) {
+                  for (const waiter of [...database.queues[lane]]) {
+                     if (waiter.member !== member) continue;
+                     waiter.settle({ error: closedError(member) });
+                  }
                }
+               if (owning.members === 0) {
+                  for (const entry of owning.idle.splice(0)) {
+                     this.closeEntry(database, entry, "drained");
+                  }
+               }
+               this.forget(database);
+               this.pumpAll();
             }
-            this.forget(database);
-            this.pumpAll();
+            if (member.active === 0) return Promise.resolve();
+            return new Promise<void>((resolve) => {
+               const previous = member.drained;
+               member.drained = () => {
+                  previous?.();
+                  resolve();
+               };
+            });
          },
       };
       db.members.add(member);
@@ -382,7 +417,7 @@ export class SessionBroker {
    }
 
    private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
-      const cap = this.configuredCap(db);
+      const cap = Math.min(this.configuredCap(db), this.limits().total);
       if (cap >= LONG_LIVED_ATTACH_MINIMUM_CAP) return {};
       const attaching = [
          ...new Set(
@@ -409,7 +444,11 @@ export class SessionBroker {
     */
    capOf(databaseKey: string): number {
       const db = this.databases.get(databaseKey);
-      return db ? this.configuredCap(db) : this.limits().perDatabase;
+      const limits = this.limits();
+      return Math.min(
+         db ? this.configuredCap(db) : limits.perDatabase,
+         limits.total,
+      );
    }
 
    /** The gauges' reading at a scrape. */
@@ -468,9 +507,7 @@ export class SessionBroker {
       const limits = this.limits();
       return new Promise<InternalLease<S>>((resolve, reject) => {
          if (member.closed) {
-            reject(
-               new Error(`Connection '${member.connectionName}' is closed`),
-            );
+            reject(closedError(member));
             return;
          }
          if (signal?.aborted) {
@@ -492,15 +529,17 @@ export class SessionBroker {
             enqueuedAt: this.now(),
             blockedOn: "cap",
             serving: false,
+            done: () => settled,
             signal,
             observer: scope?.observer,
             settle: (outcome) => {
-               if (settled) return;
+               if (settled) return false;
                settled = true;
                waiter.detach();
                if (waiter.observer) waiter.observer.waitingForSession = false;
                if ("lease" in outcome) resolve(outcome.lease);
                else reject(outcome.error);
+               return true;
             },
             detach: () => {
                clearTimeout(wait.timer);
@@ -509,15 +548,12 @@ export class SessionBroker {
                if (at >= 0) queue.splice(at, 1);
             },
          };
-         if (queue.length >= limits.queueMax && !this.canServeNow(waiter)) {
-            settled = true;
-            reject(this.exhausted(waiter, "queue_full"));
-            return;
-         }
          queue.push(waiter);
          if (waiter.observer) waiter.observer.waitingForSession = true;
+         // The caller is answered at its deadline even while a login or a
+         // reset is under way for it: the session that comes of it then goes
+         // back to the pool, and its slot stays taken until it does.
          wait.timer = setTimeout(() => {
-            if (waiter.serving) return; // what serves it answers it
             waiter.settle({
                error: this.exhausted(waiter, waiter.blockedOn),
             });
@@ -525,7 +561,6 @@ export class SessionBroker {
          (wait.timer as { unref?: () => void }).unref?.();
          if (signal) {
             onAbort = () => {
-               if (waiter.serving) return;
                waiter.settle({
                   error: abortError(signal),
                });
@@ -533,16 +568,12 @@ export class SessionBroker {
             signal.addEventListener("abort", onAbort, { once: true });
          }
          this.pump(db);
+         // Served at once (an idle session, a login, a reset to claim), it
+         // never waited. Left waiting past the queue's bound, it is refused.
+         if (queue.includes(waiter) && queue.length - 1 >= limits.queueMax) {
+            waiter.settle({ error: this.exhausted(waiter, "queue_full") });
+         }
       });
-   }
-
-   /** Whether `waiter` would be served at once, so a full queue does not refuse it. */
-   private canServeNow<S>(waiter: Waiter<S>): boolean {
-      const db = waiter.db;
-      const cap = this.effectiveCap(db);
-      if (!laneAdmits(waiter.lane, waiter.k, cap, db.inUse)) return false;
-      if (waiter.reservation) return false;
-      return waiter.group.idle.length > 0 && this.statementRoom(waiter);
    }
 
    private statementRoom<S>(waiter: Waiter<S>): boolean {
@@ -622,7 +653,8 @@ export class SessionBroker {
          this.totalOpen += k;
          db.inUse[lane] += k;
          this.served(waiter);
-         waiter.settle({ lease: this.reservationLease(waiter) });
+         const lease = this.reservationLease(waiter);
+         if (!waiter.settle({ lease })) lease.release();
          return "served";
       }
       if (!this.statementRoom(waiter)) return "statements";
@@ -779,12 +811,14 @@ export class SessionBroker {
          }
       }
       const lease = this.statementLease(waiter, entry);
-      if (waiter.signal?.aborted) {
+      if (waiter.member.closed) {
+         waiter.settle({ error: closedError(waiter.member) });
+      } else if (waiter.signal?.aborted) {
          waiter.settle({ error: abortError(waiter.signal) });
-         lease.release();
-         return;
       }
-      waiter.settle({ lease });
+      // Answered already (its deadline, an abort, its connection closed):
+      // the session goes back.
+      if (!waiter.settle({ lease })) lease.release();
    }
 
    private statementLease<S>(
@@ -806,6 +840,7 @@ export class SessionBroker {
          });
       };
       signal?.addEventListener("abort", onAbort, { once: true });
+      waiter.member.active++;
       const lease: InternalLease<S> = {
          session: entry.session,
          entry,
@@ -818,6 +853,7 @@ export class SessionBroker {
             signal?.removeEventListener("abort", onAbort);
             this.untake(db, waiter.lane);
             this.giveBack(db, entry, destroy, cancelled);
+            this.leaseBack(waiter.member);
          },
       };
       return lease;
@@ -826,6 +862,7 @@ export class SessionBroker {
    private reservationLease<S>(waiter: Waiter<S>): InternalLease<S> {
       const db = waiter.db;
       let released = false;
+      waiter.member.active++;
       return {
          session: undefined as unknown as S,
          cancelled: false,
@@ -836,9 +873,20 @@ export class SessionBroker {
             db.open -= waiter.k;
             this.totalOpen -= waiter.k;
             this.forget(db);
+            this.leaseBack(waiter.member);
             this.pumpAll();
          },
       };
+   }
+
+   /** A member's lease came back; a closed member's last one ends its close. */
+   private leaseBack<S>(member: Member<S>): void {
+      member.active--;
+      if (member.closed && member.active === 0) {
+         const drained = member.drained;
+         member.drained = undefined;
+         drained?.();
+      }
    }
 
    /** A statement's session back: reset and kept, or closed. */
@@ -856,6 +904,13 @@ export class SessionBroker {
          this.closeEntry(db, entry, "error");
       } else if (!group.reuse) {
          this.closeEntry(db, entry, "no_reuse");
+      } else if (this.retires(entry)) {
+         // Past its life, or closed as it comes back: never handed on.
+         this.closeEntry(
+            db,
+            entry,
+            this.limits().idleMs === 0 ? "idle" : "lifetime",
+         );
       } else {
          group.resetting.push(entry);
          driver.reset(entry.session).then(
@@ -891,20 +946,27 @@ export class SessionBroker {
       this.untake(waiter.db, waiter.lane);
       if (waiter.member.closed) {
          // Its connection closed meanwhile: nothing to ask again on.
-         waiter.settle({
-            error:
-               error ??
-               new Error(
-                  `Connection '${waiter.member.connectionName}' is closed`,
-               ),
-         });
+         waiter.settle({ error: error ?? closedError(waiter.member) });
          return;
       }
-      waiter.serving = false;
-      waiter.db.queues[waiter.lane].unshift(waiter);
       if (waiter.signal?.aborted) {
          waiter.settle({ error: abortError(waiter.signal) });
+         return;
       }
+      // Its deadline's timer still runs: it answers this wait as well.
+      if (waiter.done()) return;
+      waiter.serving = false;
+      waiter.db.queues[waiter.lane].unshift(waiter);
+   }
+
+   /** Whether a returned session closes rather than being kept or handed on. */
+   private retires<S>(entry: Entry<S>): boolean {
+      const limits = this.limits();
+      return (
+         limits.idleMs === 0 ||
+         (limits.maxLifetimeMs > 0 &&
+            this.now() - entry.openedAt >= limits.maxLifetimeMs)
+      );
    }
 
    /** A reset session: idle in its group, or closed when it should not stay. */

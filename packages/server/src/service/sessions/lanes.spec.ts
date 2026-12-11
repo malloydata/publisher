@@ -93,4 +93,14 @@ describe("the lane rule", () => {
          laneAdmits("build", 1, 5, { query: 0, metadata: 0, build: 1 }),
       ).toBe(false);
    });
+
+   it("cap 3: a catalog read is admitted while a build holds query's borrowed session", () => {
+      expect(
+         laneAdmits("metadata", 1, 3, { query: 0, metadata: 0, build: 1 }),
+      ).toBe(true);
+      // And a query still has the one left.
+      expect(
+         laneAdmits("query", 1, 3, { query: 0, metadata: 1, build: 1 }),
+      ).toBe(true);
+   });
 });

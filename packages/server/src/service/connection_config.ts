@@ -448,7 +448,7 @@ function validateSessionFields(connection: ApiConnection): void {
       limit !== null &&
       !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
    ) {
-      throw new Error(
+      throw new BadRequestError(
          `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
       );
    }
@@ -459,7 +459,7 @@ function validateSessionFields(connection: ApiConnection): void {
       pooler !== "none" &&
       pooler !== "transaction"
    ) {
-      throw new Error(
+      throw new BadRequestError(
          `Connection '${connection.name}' has pooler ${JSON.stringify(pooler)}: expected "none" or "transaction".`,
       );
    }
