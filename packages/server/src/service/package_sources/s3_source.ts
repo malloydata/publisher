@@ -10,7 +10,11 @@ import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import type { PackageFetchOptions, PackageSource } from "./types";
+import {
+   settledOrThrow,
+   type PackageFetchOptions,
+   type PackageSource,
+} from "./types";
 import { downloadAndUnzip } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
@@ -108,8 +112,10 @@ export class S3PackageSource implements PackageSource {
             `Environment ${environmentName} not found in ${s3Path}`,
          );
       }
-      await Promise.all(
-         objects.Contents?.map(async (object) => {
+      // Every file's task settles before a failure is answered (see
+      // settledOrThrow).
+      await settledOrThrow(
+         objects.Contents.map(async (object) => {
             const key = object.Key;
             if (!key) {
                return;

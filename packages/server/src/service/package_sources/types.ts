@@ -44,6 +44,18 @@ export function unlessAborted<T>(
 }
 
 /**
+ * Waits for every one of `tasks` to settle, then throws the first failure,
+ * if any: a cancel rejects one task at once, and its caller removes the
+ * staging tree, which a directory another task was still making would
+ * otherwise outlive.
+ */
+export async function settledOrThrow(tasks: Promise<unknown>[]): Promise<void> {
+   const settled = await Promise.allSettled(tasks);
+   const failed = settled.find((s) => s.status === "rejected");
+   if (failed) throw (failed as PromiseRejectedResult).reason;
+}
+
+/**
  * One way of bringing a package location to a directory on disk: a git
  * clone, a GCS or S3 prefix (or .zip), or a local directory (or .zip).
  * `fetch` replaces whatever `targetDir` held with the package's files.

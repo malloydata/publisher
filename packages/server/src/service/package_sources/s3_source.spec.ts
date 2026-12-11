@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as os from "os";
@@ -195,5 +195,55 @@ describe("S3PackageSource cancellation", () => {
             },
          ),
       ).rejects.toBe(why);
+   });
+
+   it("answers a cancel only once every file's directory work has settled", async () => {
+      const controller = new AbortController();
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/a.malloy" },
+                  { Key: "pkg/slow/b.malloy" },
+               ],
+            }),
+            send: async () => {
+               // The load is cancelled as the first object's request goes out.
+               controller.abort(new Error("client disconnected"));
+               throw controller.signal.reason;
+            },
+         }) as unknown as S3;
+      // The second object's directory is slow to make.
+      const realMkdir = fs.promises.mkdir;
+      let slowMade = false;
+      const mkdir = spyOn(fs.promises, "mkdir").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         if (String(target).endsWith(`${path.sep}slow`)) {
+            await new Promise((r) => setTimeout(r, 200));
+            const made = await realMkdir(target, options);
+            slowMade = true;
+            return made;
+         }
+         return realMkdir(target, options);
+      }) as typeof fs.promises.mkdir);
+      try {
+         await expect(
+            new S3PackageSource(s3).fetch(
+               "s3://bucket/pkg",
+               path.join(root, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toThrow("client disconnected");
+         // The caller removes the staging tree now: nothing still writes it.
+         expect(slowMade).toBe(true);
+      } finally {
+         mkdir.mockRestore();
+      }
    });
 });

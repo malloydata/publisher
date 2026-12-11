@@ -12,6 +12,7 @@ import {
 } from "../../path_safety";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
+   settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
@@ -24,13 +25,6 @@ export function isGCSURL(location: string): boolean {
 }
 
 /** Every object under a GCS prefix, or one archive extracted. */
-/** Waits for every one of `tasks` to settle, then throws the first failure, if any. */
-async function settledOrThrow(tasks: Promise<unknown>[]): Promise<void> {
-   const settled = await Promise.allSettled(tasks);
-   const failed = settled.find((s) => s.status === "rejected");
-   if (failed) throw (failed as PromiseRejectedResult).reason;
-}
-
 export class GcsPackageSource implements PackageSource {
    /** `client` builds the GCS client on first use, so construction does no I/O. */
    constructor(private readonly client: () => Storage) {}
