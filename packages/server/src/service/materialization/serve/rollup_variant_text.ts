@@ -197,6 +197,21 @@ function internalPartials(plan: RollupVariantPlan, struct?: object): string {
       if (access.get(m.name) !== "private") continue;
       for (const p of m.partials) hide(p.column, "private");
    }
+   // So is a partial whose name starts with a private field's
+   // (`foo__bar__partial` beside a private `foo`): `keepsAccess` reads a
+   // generated column as that field's stored column.
+   if (struct) {
+      const privateFields = [...queriedSourceAccess(struct)]
+         .filter(([, how]) => how === "private")
+         .map(([name]) => name);
+      for (const m of plan.rollupMeasures) {
+         for (const p of m.partials) {
+            if (privateFields.some((f) => p.column.startsWith(`${f}__`))) {
+               hide(p.column, "private");
+            }
+         }
+      }
+   }
    const list = (how: "internal" | "private") =>
       [...access]
          .filter(([, h]) => h === how)

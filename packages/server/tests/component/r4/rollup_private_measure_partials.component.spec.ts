@@ -98,3 +98,54 @@ describe("a rollup measure made private by a refinement keeps its partials priva
       expect(after && "error" in after).toBe(true);
    });
 });
+
+/**
+ * A public rolled measure whose name starts with a private field's
+ * (`foo__bar` beside a private `foo`): its generated `foo__bar__partial` is
+ * named after `foo` as well, and `keepsAccess` needs it at least as hidden
+ * as `foo`. It was `internal`, so the rollup was declined.
+ */
+describe("a rolled measure named after a private field keeps its partials private", () => {
+   const PREFIXED = `##! experimental.access_modifiers
+source: orders is duckdb.table('orders.csv') extend {
+  dimension: foo is upper(region)
+  #(rollup) grain=["region"]
+  measure: foo__bar is amount.sum()
+}
+source: s is orders include { public: region, foo__bar; private: foo }
+`;
+   const BY_REGION =
+      "run: s -> { group_by: region; aggregate: foo__bar; order_by: region }";
+   let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
+   let fixture: LoadedFixture | undefined;
+   let live: Outcome | undefined;
+   let served: Outcome | undefined;
+
+   beforeAll(async () => {
+      restore = installSettings({ env: {} }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({
+         "m.malloy": PREFIXED,
+         "orders.csv": ORDERS,
+      });
+      live = await loader.run("m.malloy", BY_REGION);
+      fixture = await loader.bind({ includeRollups: true });
+      served = await fixture.run("m.malloy", BY_REGION);
+   }, 600_000);
+
+   afterAll(async () => {
+      await fixture?.dispose();
+      await loader?.dispose().catch(() => {});
+      restore?.();
+      await freshLoadPool();
+   });
+
+   it("answers the measure from the rollup, equal to live", () => {
+      expect(fixture?.buildErrors).toEqual({});
+      expect(describeOutcome(live)).toStartWith("live");
+      expect(describeOutcome(served)).toStartWith("rollup");
+      expect(rowsOf(served).length).toBeGreaterThan(0);
+      expect(rowDifference(rowsOf(live), rowsOf(served))).toBeUndefined();
+   });
+});
