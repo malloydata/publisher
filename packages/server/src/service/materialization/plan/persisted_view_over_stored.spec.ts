@@ -47,6 +47,12 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
          });
          const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
+         const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+         const manifest = new Manifest();
+         manifest.update(aAddress, { tableName: "os_a_table" });
+         manifest.update(compilerBuildId(a.source), {
+            tableName: "os_a_table",
+         });
          for (const name of ["s__by_cat__view", "q__query"]) {
             const table = Object.values(c.tables).find(
                (t) => t.source.name === name,
@@ -55,6 +61,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             const variant = (
                table as {
                   overStoredBase?: {
+                     source: Parameters<typeof buildSQLOf>[0];
                      baseBuildSource?: unknown;
                      upstreamSourceIDs: string[];
                   };
@@ -62,6 +69,14 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             ).overStoredBase!;
             expect(variant.baseBuildSource).toBeDefined();
             expect(variant.upstreamSourceIDs).toEqual([a.source.sourceID]);
+            // The variant reads a's stored table; the planned source, built
+            // from its definition, never does.
+            expect(
+               buildSQLOf(variant.source, manifest.buildManifest),
+            ).toContain("os_a_table");
+            expect(
+               buildSQLOf(table.source, manifest.buildManifest, table.target),
+            ).not.toContain("os_a_table");
          }
       });
    }
