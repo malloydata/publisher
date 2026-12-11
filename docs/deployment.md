@@ -134,6 +134,7 @@ of the package's location and the waits for the package's lock and for a package
 against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, the first
 load a query triggers, a manifest bind's recompile) counts from when a package-load worker takes its
 job, so a boot whose packages queue behind one worker loads every one of them however deep the queue.
+Until a worker takes its job, such a load's fetch and lock wait are not bounded.
 Either way it covers the compile and its schema reads, and the work after it.
 Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
 stopped.

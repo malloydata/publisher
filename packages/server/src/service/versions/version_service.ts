@@ -700,7 +700,11 @@ export class VersionService<P = unknown> {
                `publishing version ${versionId} of package ${packageName}, whose deleted predecessor of the same id left run records to reclaim,`,
             );
          }
-         await host.reclaimOwedBy?.(packageName, versionId);
+         // Not the publish's own work: a cancel of the publish must not stop
+         // it halfway, as it would stop its statements.
+         await outsideLoadSignal(
+            async () => await host.reclaimOwedBy?.(packageName, versionId),
+         );
 
          // Only the package's first version moves an unversioned tree aside,
          // and only while holding the package lock, with reads of the
