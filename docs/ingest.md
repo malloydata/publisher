@@ -222,8 +222,8 @@ keeps serving.*
 - **Cadence** is the shared freshness rule ([freshness](freshness.md#5-open-decisions), Decision 3, option (a)). An
   ingest with no window runs on demand.
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
-  `ingest-stream-too-large`, `ingest-row-drop-guard`, or `ingest-staging-full` when nothing committed
-  (Appendix G). Updating the sync or a manual run re-arms it.
+  `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, or `ingest-staging-full` when
+  nothing committed (Appendix G). Updating the sync or a manual run re-arms it.
 
 ## 8. Execution and security
 
@@ -400,9 +400,9 @@ An ingest entry has no `sql`. v0 requires one today (`api-doc.yaml:13697`), so `
 changes v0 clients' generated code.
 
 **The instruction** is an extract's, plus these, per entry:
-- `reseed`, from the run's `sources` (§9);
-- `maxDroppedRows`, the drop a guarded run accepts;
-- an optional repair `interval {from, to}`;
+- `reseed`, from the run's `reseed`;
+- `maxDroppedRows`, the drop a guarded run accepts, from the run's `sources` (§9);
+- an optional repair `interval {from, to}`, from the run's `sources`;
 - an optional `importFrom {address, snapshot}`, set only by a host: for a handle the previous version bound
   elsewhere, or a table the host names (D16).
 
@@ -413,9 +413,10 @@ An extract's changed address reseeds from its origin instead ([incremental extra
 - a prefix commit adds `failureCode`, since `failures` names only sources that built nothing.
 
 **The commit's snapshot tag** holds the address, the generation, the boundary, the cursor and key columns, and the
-source account the child reports (`planned.sourceAccount`). A different account refuses the commit,
-`ingest-source-account-changed`; a reseed accepts it. `dataAsOf` is
-`max(base's dataAsOf, the to of the last range committed in order)`, so a repair never moves it back.
+source account the child reports (`planned.sourceAccount`). A different account, or none where the tag has one,
+refuses the commit, `ingest-source-account-changed`; an account where the tag has none is recorded, and a reseed
+accepts any. `dataAsOf` is `max(base's dataAsOf, the to of the last range committed in order)`, so a repair never
+moves it back.
 
 **The status row** is an `ExtractStatus` row ([extracts per version](extracts.md#status-extracts-per-version))
 with `kind: "ingest"`. That `kind` is the row's own, separate from the v1 plan entry's. Before its first build
@@ -484,14 +485,14 @@ reaches the child.
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 - A stream's ranges run in index order, and its first failure ends it. Every row in a range has `from <= cursor < to`,
-  or a NULL cursor; for a `date` cursor `from` is floored to its date, so a row landing late on the boundary's day is
-  pulled again and the keyed merge absorbs the overlap.
+  or a NULL cursor. For a `date` cursor, `from` is floored to its day after the lag is applied, so a row landing late on
+  the boundary's day is pulled again and the keyed merge absorbs the overlap; an incremental's own `lag` on a `date`
+  cursor counts days, and with none the default hour applies before the floor.
 - Both sides ignore unknown fields and refuse an unknown `cursorType`; `stream_failed.code` is open; `source` is
   opaque to the host. The child sends uppercase codes only, and the host maps them to `ingest-*`.
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise
   fails the stream `TYPE_MISMATCH`. So it refuses, for example, an integer as a `boolean`, a datetime or an
   integer as a `date`, a number above 2^53 as a `number`, and a boolean as a `number`.
-- **A `date` cursor** floors `from` to its day, and the incremental's own `lag` applies, in days.
 - **Behind a host,** the child runs under its own UID, with an allowlisted environment, never Publisher's: no
   cloud credentials, no other sync's variables, and the parent's credential files are mounted unreadable to that
   UID (a common secret-volume default, 0644, is not). A same-UID child could read the parent's
@@ -524,7 +525,7 @@ reaches the child.
 | Child to source | a refused credential, an API error, an unknown stream, a stream too large to stage | `ingest-credential-rejected` (parks), `ingest-source-error`, `ingest-stream-unknown` or `ingest-stream-too-large` (parks); other streams go on |
 | Host, before a run | the copy of the source's directory passes 50 MiB | `ingest-sources-too-large`; nothing is pulled |
 | Child, mid-run | staging passes `sync.stagingMaxBytes` (`STAGING_FULL`) | `ingest-staging-full`. When the run committed a checked prefix, an ordinary failure that backs off, and the next run resumes from the advanced boundary. When nothing committed (the first range alone is too large), it parks like `ingest-stream-too-large`, its fixed message saying to raise `sync.stagingMaxBytes` |
-| Host, at commit | the child reports another `sourceAccount` than the chain's tag | `ingest-source-account-changed`, refused before it commits; a reseed accepts the new account |
+| Host, at commit | the child reports another `sourceAccount` than the chain's tag | `ingest-source-account-changed`, refused before it commits, and the ingest parks; a reseed accepts the new account |
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `ingest-key-null` or `ingest-path-outside-staging`; the checked prefix commits; never a reseed |
 | Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; the serving generation keeps serving until a run with `maxDroppedRows` covers the drop |
 | Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | as an extract's: `extract-build-conflict`, or the next build is N+1, a full generation from the chain's copy ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |

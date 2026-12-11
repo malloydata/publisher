@@ -157,7 +157,8 @@ run ([ingest §7](ingest.md#7-runs-readers-cadence)), so the runner emits the on
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
 runner.
 
-*Proposed (by the ingest design's authors; see [ingest §11](ingest.md#11-open-questions-and-proposals)):*
+*Proposed (by the ingest design's authors; see
+[ingest §11](ingest.md#11-open-questions-and-proposals)):*
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
   environment's storage, and the catalog's own role; narrowing the lake credential toward the
