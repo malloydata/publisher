@@ -544,7 +544,7 @@ means exit, which is also how a cancel reaches the child.
 
 **The built-in sources** each report `sourceAccount`. `url` has one stream, `file`, and reports a digest of its URL's
 scheme, host and path. Its `settings.url` refuses a query string; a URL that carries a token goes in `secrets.url`,
-which the source reads first. An operator's source that reports no account gets a live status warning, since the
+which the source reads first. An operator's source that reports no account gets a live status warning, `ingest-source-account-unreported`, since the
 account check can't fire for it.
 
 **Rules.**
