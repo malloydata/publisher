@@ -6232,7 +6232,7 @@ components:
           description: >-
             The mechanism that declared the stored source: `materialize` for
             `#(materialize)` or `#@ persist` on a source (read as
-            `#(materialize)` since 0.24.0; earlier releases reported `persist`),
+            `#(materialize)` since 0.25.0; earlier releases reported `persist`),
             `persist` for a source whose `#@ persist` cannot be attributed to
             its own statement or a source it is built on,
             `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
@@ -9847,14 +9847,14 @@ components:
           enum: [materialize, extract]
           description: >-
             What the source is stored as. `materialize` for a plan entry
-            with `origin: materialize` (`#(materialize)`, and, since 0.24.0,
+            with `origin: materialize` (`#(materialize)`, and, since 0.25.0,
             `#@ persist` on a source, its synonym), and `extract` for a
             query-shaped source annotated `#(extract) into=` (its entry
             carries `extract`). `extract` also for two sources the plan
             refuses but never answers live: an extract refused
             `extract_finding`, whose readers fail closed, and a stored source
             refused `extract_reader_stored` (serve verdict `extract`), which
-            is answered from the extract's copy. Releases before 0.24.0 also
+            is answered from the extract's copy. Releases before 0.25.0 also
             sent `persist`, for a `#@ persist` source; it is removed. A later
             release may add a value.
         refresh:
@@ -13756,7 +13756,7 @@ components:
           description: >-
             Which authoring annotation produced this plan entry. `persist` — the
             meaning of an absent value, and a query-shaped source's extract
-            (below); since 0.24.0 `#@ persist` on a source is read as
+            (below); since 0.25.0 `#@ persist` on a source is read as
             `#(materialize)` and reported `materialize`. `materialize` —
             `#(materialize)` on the source, or `#@ persist`, its synonym.
             `view` and `query` — `#@ persist` on a view or a named `query:`,

@@ -1,0 +1,93 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Upgrading to 0.25.0
+
+0.25.0 is a breaking minor: `#@ persist` on a source is read as `#(materialize)`, some
+materialization values change, and a few package shapes build, refuse or fail the load differently.
+This guide lists every change by who has to act:
+
+1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
+2. [API clients and hosts](#2-api-clients-and-hosts): materialization values in responses.
+3. [Operators](#3-operators): materialization metrics and rebuilds.
+4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
+
+Each row cites the pull request that made the change. The release notes on the
+[GitHub Release](https://github.com/malloydata/publisher/releases) carry the full note for each.
+
+## What 0.25.0 includes
+
+Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
+made it: #2395.
+
+## 1. Package authors (models)
+
+Nothing that loads on 0.24.x fails the load on 0.25.0, except two cases (see the `#@ persist` table
+below): two `#@ persist` sources that write one `name=` on a connection, which 0.24.x already refused
+at publish; and a source under a dot-directory (`.shared/…`) that a model reaches, written with both
+`#@ persist` and `#(materialize)`, which now fails the load (`materialize-invalid`) as the same
+declaration in a model's own file always did. Remove one of the two annotations before upgrading.
+
+### `#@ persist` on a source is `#(materialize)` (#2395)
+
+A `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it means, and every
+`#(materialize)` rule applies to it. A keyed line still warns `deprecated-persist-keys` and does not
+fail the load. `#@ persist` on a view or a named query is unchanged.
+[materialization-migration.md](materialization-migration.md#upgrading-to-0250-persist-on-a-source-is-materialize)
+has the detail.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A query-shaped `#@ persist` source | Built by the persist leg | Built by the `#(materialize)` leg, at the same content address: nothing rebuilds. One exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source sharing a build with a refused one may move address and rebuild once, logged and counted as `fold_siblings_unplanned` | Nothing. Moving the line to `#(materialize)` rebuilds it once |
+| A table-shaped `#@ persist` source (a filtered pass-through, a table with added fields, a source with a reference join) | Failed the load, `persist-not-materializable` | Builds | Nothing; remove the annotation if you did not want a table. To store a join's columns, write `#(materialize) inline=[…]`: `#@ persist inline=` still fails the load (`persist-unknown-key`) |
+| A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`, when the two do not write two different `name=`s: both bare, a keyed source with a bare extension, or one `name=` on both | Both refused, `inherited_where_with_given` | The source builds, its `where:` applied at read; the extension is still refused | Nothing |
+| One bare `#@ persist` statement declaring a source and an extension that inherits its given-reading `where:` | The extension planned at the source's address, served from its table | The extension is refused (`inherited_where_with_given`, `materialize-not-built`) and answered live, with the same answers; the source keeps its address | Nothing; or give the extension its own declaration without the inherited `where:` |
+| A source under a dot-directory (`.shared/…`) that a model reaches, written with both `#@ persist` and `#(materialize)` | Loaded with no finding | **Stricter:** fails the load (`materialize-invalid`), as the same declaration in a model's own file always did | Declare one or the other |
+| Two `#@ persist` sources writing one `name=` on a connection | Refused at publish | Refused at load, `materialization-table-collision` | Give each source its own `name=` |
+| A refusal of a `#@ persist` source (a given or gate in the build, `.sql()`, `@env.`, an empty `storage=`, a reserved `name=`) | `persist-not-built`, `persist-invalid` | `materialize-not-built`, `materialize-invalid`, same outcome | Nothing |
+| A `#(rollup)` on a gated extension of a stored source that only inherits | Refused, `upstream_table_unusable` | Planned over the base's table, gate applied at read | Nothing |
+| A query-shaped source whose own statement refines `#@ persist` sources inline (`pc is pb extend { join_one: pa … } -> { … }`) | Built over the `#@ persist` sources' tables | Recomputed from the warehouse, not read from the `#@ persist` sources' tables: more compute, and when the warehouse has changed since those tables were built, different rows from the snapshot 0.24.x read. A query reads a `#@ persist` source's table only through a named source | Name the extension (`source: pbx is pb extend { join_one: pa … }`), then `pc is pbx -> { … }`: the query then reads `pb`'s table |
+| A persisted view, named query or rollup over a query-shaped stored source, a join of two or more stored sources, or a stored base in another file | Refused under `#(materialize)` | Built over those tables, under either spelling, when the downstream's model imports each stored base's declaring file itself. A base reached only through another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not substituted: the downstream is refused (`upstream_table_unusable`) and answered live, never recomputed from the warehouse | Have the downstream read the stored base through its own model's import of the base's file: declare the refinement the downstream reads in that model (`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct import beside a refinement that another file defines does not rebind it: that downstream is still refused |
+
+## 2. API clients and hosts
+
+### Materialization values (#2395)
+
+| Where | 0.24.x | 0.25.0 | PR |
+| --- | --- | --- | --- |
+| v0 `BuildPlanEntry.origin`, v1 `kind`, for a `#@ persist` source | `persist` | `materialize`. `persist` stays in the enums: an extract of a query-shaped source still names it | #2395 |
+| `SourceMaterialization.origin` (v0), `kind` (v1), for a `#@ persist` source | `persist` | `materialize`; `persist` is removed from the enum | #2395 |
+| The `*-not-built` and `*-invalid` warnings of a `#@ persist` source | `persist-not-built`, `persist-invalid` | `materialize-not-built`, `materialize-invalid` (a raw-text `name=` check still also reports `persist-invalid`) | #2395 |
+| `persist-not-materializable` (package warning and load-failure code) | Produced | Removed: no server sends it, so it is gone from the spec and docs | #2395 |
+| `OmittedSource.reason` for a `#@ persist` source's failed planning | `persist_companion_failed` | `materialize_companion_failed`; `persist_companion_failed` is removed from the spec, the docs and the `publisher_materialization_plan_omitted_total` metric's `reason` values | #2395 |
+
+## 3. Operators
+
+### Materialization metrics and rebuilds
+
+- **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
+  metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395).
+- **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
+  a bound table keeps serving, also when a source sharing its build is refused (#2395). The one
+  exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source
+  sharing a build with a refused one may move address and rebuild once, logged and counted as the
+  plan finding `fold_siblings_unplanned`. A source
+  that had no table before (a table-shaped one, or one whose extension was refused with it, in the
+  shapes listed in section 1) is built for the first time on the next run. Moving a line to
+  `#(materialize)` rebuilds that source once.
+
+## 4. Check before you upgrade
+
+1. **Find `#@ persist` lines on sources** (`grep -rn '#@ persist' --include='*.malloy'`), and run a
+   dry-run publish (`POST …/packages?dryRun=true`) of each package that has one: read its
+   `materialize-*` warnings and serve verdicts before the upgrade, as
+   [materialization-migration.md](materialization-migration.md#upgrading-to-0250-persist-on-a-source-is-materialize)
+   describes.
+2. **Find dashboards and alerts that filter materialization metrics on `kind` or `origin` `persist`**;
+   a `#@ persist` source's metrics read `materialize`.
+3. **Find clients that read `persist` from `BuildPlanEntry.origin` / `kind` or
+   `SourceMaterialization.origin` / `kind`**, or match `persist-not-built`, `persist-invalid`,
+   `persist-not-materializable` or `persist_companion_failed`, and move them to the values in
+   section 2.

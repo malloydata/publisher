@@ -11,8 +11,8 @@ SPDX-License-Identifier: MIT
 > **Required for `#@ persist` with a key.** A `#@ persist` line that writes one of Publisher's keys
 > (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a
 > view or a named query fails the publish and the load as `persist-retired-key`. On a source it
-> builds and serves, with a `deprecated-persist-keys` warning: since 0.24.0 `#@ persist` on a source,
-> bare or keyed, is read as `#(materialize)` ([Upgrading to 0.24.0](#upgrading-to-0240-persist-on-a-source-is-materialize)).
+> builds and serves, with a `deprecated-persist-keys` warning: since 0.25.0 `#@ persist` on a source,
+> bare or keyed, is read as `#(materialize)` ([Upgrading to 0.25.0](#upgrading-to-0250-persist-on-a-source-is-materialize)).
 > Either message prints the `#(materialize)` line to write instead. `#@ -persist` keeps working.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`, and the
@@ -26,16 +26,16 @@ compared to live.
 
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
-| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Read as that line since 0.24.0, with a `deprecated-persist-keys` warning; nothing rebuilds on upgrade ([Upgrading to 0.24.0](#upgrading-to-0240-persist-on-a-source-is-materialize)) |
+| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Read as that line since 0.25.0, with a `deprecated-persist-keys` warning; nothing rebuilds on upgrade ([Upgrading to 0.25.0](#upgrading-to-0250-persist-on-a-source-is-materialize)) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | On a source, rewritten into an extract at load, with a `storage-rewritten` warning; will fail the load in a future release. On a view or named query, fails the load (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
-| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Read as that line since 0.24.0; on a source the v1 line warns (`deprecated-persist-keys`) |
+| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Read as that line since 0.25.0; on a source the v1 line warns (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`preaggregate-retired`), naming the exact `#(rollup)` line |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
-## Upgrading to 0.24.0: `#@ persist` on a source is `#(materialize)`
+## Upgrading to 0.25.0: `#@ persist` on a source is `#(materialize)`
 
-From 0.24.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
+From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
 means: its own `#@` lines read together (a later `-key` clears an earlier key), without the
 `persist` directive. Every `#(materialize)` rule applies to it: the plan entry (`origin`, `kind`
 `materialize`), the refusals and warnings (`materialize-not-built`, `materialize-invalid` and the
@@ -85,7 +85,7 @@ the model with a name list (`import { a } from "a.malloy"`).
   reference join): it failed the load as `persist-not-materializable` and now builds, as
   `#(materialize)` stores a source as written. The `persist-not-materializable` code is removed. To
   store a join's columns in the table, write `#(materialize) inline=[…]`: `inline=` is not a key
-  `#@ persist` reads, and on it the load fails (`persist-unknown-key`), as before 0.24.0.
+  `#@ persist` reads, and on it the load fails (`persist-unknown-key`), as before 0.25.0.
 - **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
   or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
   so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
@@ -107,10 +107,10 @@ the model with a name list (`import { a } from "a.malloy"`).
 `daily`'s table, as before, whichever annotation `monthly` carries: `daily`'s table is its own
 query output, so its build is the source itself and its address does not move. The one exception
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
-refused before 0.24.0): `monthly` would consume rows that bound excludes, so it is built from the
+refused before 0.25.0): `monthly` would consume rows that bound excludes, so it is built from the
 warehouse. So is a query over a refinement written in the query's own statement
 (`monthly is daily extend { join_one: … } -> { … }`): it names no source over `daily`, so it reads
-none of the stored tables its statement reaches and recomputes them (on 0.23.x it read them). Name
+none of the stored tables its statement reaches and recomputes them (on 0.24.x it read them). Name
 the refinement as a source (`source: daily_x is daily extend { … }`, then
 `monthly is daily_x -> { … }`) for the query to read `daily`'s table. A persisted view,
 named query or rollup over stored sources, joined or in another file, reads their tables when the
