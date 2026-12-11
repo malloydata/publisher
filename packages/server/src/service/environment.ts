@@ -54,6 +54,7 @@ import {
    WriteRolledBackError,
    WriteVerifyError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
@@ -3839,9 +3840,13 @@ export class Environment {
                         // (keepModelsThroughRefusedReload): no model compiled,
                         // or a file changed since.
                         // Any 503 but a busy database is retried here; past the retries a transient one keeps serving only under keepServingOnTransient.
+                        // A recompile that ran out of time is retried as
+                        // the worker pool's 503 it replaced was: a slow
+                        // schema read now may answer on the next attempt.
                         const workersBusy =
-                           error instanceof ServiceUnavailableError &&
-                           !(error instanceof DatabaseBusyError);
+                           (error instanceof ServiceUnavailableError &&
+                              !(error instanceof DatabaseBusyError)) ||
+                           error instanceof PackageLoadTimeoutError;
                         if (workersBusy && attempt < REBIND_ATTEMPTS) {
                            return "retry";
                         }
