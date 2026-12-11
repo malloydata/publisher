@@ -126,6 +126,49 @@ describe("readFixtureSets", () => {
       expect(problems[0].message).toContain("two files");
    });
 
+   it("fixture-set.json: a table's defaults are columns of single values", () => {
+      const dir = packageWith({
+         s: {
+            "fixture-set.json": JSON.stringify({
+               defaults: {
+                  "shop.orders": null,
+                  "shop.items": { tags: ["a", "b"] },
+                  "shop.customers": { status: "active", vip: false, n: null },
+               },
+            }),
+         },
+      });
+      const { sets, problems } = readFixtureSets(dir);
+      expect(problems.map((p) => p.message)).toEqual([
+         'defaults for "shop.orders" hold columns, each one value: { "status": "complete" }',
+         'defaults for "shop.items" hold columns, each one value: { "status": "complete" }',
+      ]);
+      expect(sets.get("s")?.defaults).toEqual({
+         "shop.customers": { status: "active", vip: false, n: null },
+      });
+   });
+
+   it("fixture-set.json: an unknown zone, and a now with no zone", () => {
+      const dir = packageWith({
+         zone: {
+            "fixture-set.json": JSON.stringify({
+               now: "2026-03-01T09:00:00Z",
+               timezone: "Not/AZone",
+            }),
+         },
+         local: {
+            "fixture-set.json": JSON.stringify({ now: "2026-03-01T09:00:00" }),
+         },
+      });
+      const { sets, problems } = readFixtureSets(dir);
+      expect(problems.map((p) => [p.set, p.code]).sort()).toEqual([
+         ["local", "fixture-set-invalid"],
+         ["zone", "fixture-set-invalid"],
+      ]);
+      expect(sets.get("zone")?.timezone).toBeUndefined();
+      expect(sets.get("local")?.now).toBeUndefined();
+   });
+
    it("fixture-set.json: an unread key, a bad now, a bad timezone, bad JSON", () => {
       const dir = packageWith({
          keys: {
@@ -319,14 +362,30 @@ describe("buildFixtureDatabases", () => {
          tempDir(),
          {},
       );
+      // The table is there to delete from, so the refusal is the attachment's.
+      const rows = await query(
+         connections[0].setupSQL,
+         "SELECT count(*) AS n FROM orders",
+      );
+      expect(Number(rows[0].n)).toBeGreaterThan(0);
       await expect(
          query(connections[0].setupSQL, "DELETE FROM orders"),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/read-only/i);
    });
 
    it("an inline table not named <connection>.<handle> is a problem", async () => {
       const { problems } = await buildFixtureDatabases(
          { inline: [{ table: "orders", rows: [{ a: 1 }] }] },
+         ["shop"],
+         tempDir(),
+         {},
+      );
+      expect(problems.map((p) => p.code)).toEqual(["fixture-name-invalid"]);
+   });
+
+   it("an inline table with an empty part is a problem, as a file name is", async () => {
+      const { problems } = await buildFixtureDatabases(
+         { inline: [{ table: "shop..orders", rows: [{ a: 1 }] }] },
          ["shop"],
          tempDir(),
          {},
@@ -358,6 +417,20 @@ describe("buildFixtureDatabases", () => {
       it("pins LOCALTIMESTAMP to now as UTC wall time with no timezone", async () => {
          const row = await localTimestamp({ now: "2026-03-01T09:00:00Z" });
          expect(row.t).toBe("2026-03-01 09:00:00");
+      });
+
+      it("keeps now's milliseconds, with and without a timezone", async () => {
+         expect(
+            (await localTimestamp({ now: "2026-03-01T09:00:00.500Z" })).t,
+         ).toBe("2026-03-01 09:00:00.5");
+         expect(
+            (
+               await localTimestamp({
+                  now: "2026-03-01T09:00:00.500Z",
+                  timezone: "Europe/Berlin",
+               })
+            ).t,
+         ).toBe("2026-03-01 10:00:00.5");
       });
 
       it("pins LOCALTIMESTAMP to now's wall time in the timezone, and sets TimeZone", async () => {

@@ -189,6 +189,16 @@ describe("readTestNote: every key form parses", () => {
       ]);
    });
 
+   it("a case's empty fixture_rows replaces the test's rows; an omitted one inherits them", () => {
+      const tests = ok(
+         '#(test) fixture_rows=[{ table="shop.orders" rows=[{ order_id=1 }] }] expect.empty cases=[{ id="none" fixture_rows=[] }, { id="same" }]',
+      );
+      expect(tests.map((t) => t.setup.fixtureRows)).toEqual([
+         [],
+         [{ table: "shop.orders", rows: [{ order_id: 1 }] }],
+      ]);
+   });
+
    it("severity, max_failures, limit, tags, description, audience", () => {
       const [t] = ok(
          '#(test) severity="warn" max_failures=3 limit=5 tags=["nightly", "finance"] description="d" audience="readers" expect.empty',
@@ -517,6 +527,36 @@ describe("readTestNote: errors", () => {
          TEST_INVALID_CODE,
       );
       expect(f.message).toContain("two cases have the id `a`");
+   });
+
+   it("a case's expect and tolerance groups are closed, as the note's are", () => {
+      const [f] = bad(
+         '#(test) cases=[{ id="a" expect.empty expect.rowz=[] }]',
+         TEST_INVALID_CODE,
+      );
+      expect(f.message).toContain("`expect.rowz=`");
+      expect(f.message).toContain("did you mean `expect.rows=`");
+      bad(
+         '#(test) expect.empty cases=[{ id="a" tolerance.absolute=1 }]',
+         TEST_INVALID_CODE,
+      );
+   });
+
+   it("a fixture cell holds one value, not a list", () => {
+      bad(
+         '#(test) fixture_rows=[{ table="shop.orders" rows=[{ status=["a", "b"] }] }] expect.empty',
+         TEST_INVALID_CODE,
+      );
+      const [t] = ok(
+         '#(test) fixture_rows=[{ table="shop.orders" rows=[{ status="a,b" }] }] expect.empty',
+      );
+      expect(t.setup.fixtureRows[0].rows).toEqual([{ status: "a,b" }]);
+   });
+
+   it("a now= timestamp names its zone", () => {
+      bad('#(test) now="2026-03-01T09:00:00" expect.empty', TEST_INVALID_CODE);
+      const [t] = ok('#(test) now="2026-03-01T10:00:00+01:00" expect.empty');
+      expect(t.setup.now).toBe("2026-03-01T09:00:00.000Z");
    });
 
    it("a case with no id, or a key a case does not take, is invalid", () => {

@@ -238,6 +238,7 @@ import {
    parseContract,
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding, routeGroup } from "./annotation_reader";
+import { isTestPath } from "./testing/test_files";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -1429,7 +1430,13 @@ export class Model {
                     notebook: this.isNotebook(),
                  })
                : []);
-         this.nearMissFindings = findings.map((finding) =>
+         // A model under the package's tests/ is the test run's to report,
+         // as a `*.test.malloy` file is (annotation_near_miss.ts): a malformed
+         // `#(test)` note in it must not fail the load its other tests run in.
+         const own = isTestPath(this.modelPath)
+            ? findings.filter((finding) => finding.route !== "test")
+            : findings;
+         this.nearMissFindings = own.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
          );
       }

@@ -29,6 +29,7 @@ import { runSQLBounded } from "../bounded_sql";
 import fs from "fs";
 import path from "path";
 import type { InlineFixture, TestRow, TestScalar } from "./test_note";
+import { parseInstant, validZone } from "./test_note";
 import { TESTS_DIRECTORY } from "./test_files";
 
 /** Where a package keeps its fixture sets. */
@@ -73,6 +74,17 @@ export interface FixtureProblem {
    message: string;
 }
 
+/**
+ * Whether `name` is `<connection>.<handle>`: two to four parts, none empty.
+ * A fixture file's name and an inline `fixture_rows` table are read alike.
+ */
+function validTableName(name: string): boolean {
+   const parts = name.split(".");
+   return (
+      parts.length >= 2 && parts.length <= 4 && parts.every((p) => p !== "")
+   );
+}
+
 /** Every fixture set a package holds, by name, and what is wrong with them. */
 export function readFixtureSets(packageDir: string): {
    sets: Map<string, FixtureSet>;
@@ -103,7 +115,7 @@ export function readFixtureSets(packageDir: string): {
          if (!format) continue;
          const name = file.slice(0, -ext.length);
          const parts = name.split(".");
-         if (parts.length < 2 || parts.length > 4 || parts.some((p) => !p)) {
+         if (!validTableName(name)) {
             problems.push({
                set: set.name,
                file: full,
@@ -180,7 +192,11 @@ function readSetFile(
       });
    }
    if (defaults !== undefined) {
-      if (typeof defaults !== "object" || defaults === null) {
+      if (
+         typeof defaults !== "object" ||
+         defaults === null ||
+         Array.isArray(defaults)
+      ) {
          problems.push({
             set: set.name,
             file,
@@ -189,21 +205,45 @@ function readSetFile(
                'defaults holds tables: { "shop.orders": { "status": "complete" } }',
          });
       } else {
-         set.defaults = defaults as FixtureSet["defaults"];
+         for (const [table, columns] of Object.entries(defaults)) {
+            const ok =
+               typeof columns === "object" &&
+               columns !== null &&
+               !Array.isArray(columns) &&
+               Object.values(columns).every(
+                  (v) =>
+                     v === null ||
+                     typeof v === "string" ||
+                     typeof v === "number" ||
+                     typeof v === "boolean",
+               );
+            if (ok) {
+               set.defaults[table] = columns as Record<string, TestScalar>;
+            } else {
+               problems.push({
+                  set: set.name,
+                  file,
+                  code: "fixture-set-invalid",
+                  message: `defaults for "${table}" hold columns, each one value: { "status": "complete" }`,
+               });
+            }
+         }
       }
    }
    if (now !== undefined) {
-      if (typeof now !== "string" || Number.isNaN(Date.parse(now))) {
+      const ms = typeof now === "string" ? parseInstant(now) : undefined;
+      if (ms === undefined) {
          problems.push({
             set: set.name,
             file,
             code: "fixture-set-invalid",
-            message: 'now is an ISO timestamp: "2026-03-01T09:00:00Z"',
+            message:
+               'now is an ISO timestamp with its zone: "2026-03-01T09:00:00Z"',
          });
-      } else set.now = new Date(Date.parse(now)).toISOString();
+      } else set.now = new Date(ms).toISOString();
    }
    if (timezone !== undefined) {
-      if (typeof timezone !== "string") {
+      if (typeof timezone !== "string" || !validZone(timezone)) {
          problems.push({
             set: set.name,
             file,
@@ -225,12 +265,15 @@ export function sqlLiteral(value: unknown): string {
    return `'${String(value).replace(/'/g, "''")}'`;
 }
 
-/** `2026-03-01 09:00:00`, UTC wall time: what DuckDB reads as a TIMESTAMP. */
+/**
+ * `2026-03-01 09:00:00`, UTC wall time: what DuckDB reads as a TIMESTAMP.
+ * Milliseconds are kept when there are any (`09:00:00.500`).
+ */
 export function timestampText(date: Date): string {
    return date
       .toISOString()
       .replace("T", " ")
-      .replace(/\.\d+Z$/, "")
+      .replace(/\.000Z$/, "")
       .replace("Z", "");
 }
 
@@ -288,7 +331,7 @@ export async function buildFixtureDatabases(
       ]);
       if (!tables.has(inline.table)) {
          const parts = inline.table.split(".");
-         if (parts.length < 2) {
+         if (!validTableName(inline.table)) {
             problems.push({
                code: "fixture-name-invalid",
                message: `fixture_rows names table "${inline.table}", which is not <connection>.<handle>`,
@@ -368,7 +411,10 @@ export function localWallTime(instant: Date, zone?: string): string {
    }).formatToParts(instant);
    const get = (type: string) =>
       parts.find((p) => p.type === type)?.value ?? "00";
-   return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+   // Every zone's offset is whole seconds, so the milliseconds carry over.
+   const ms = instant.getUTCMilliseconds();
+   const fraction = ms === 0 ? "" : `.${String(ms).padStart(3, "0")}`;
+   return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}${fraction}`;
 }
 
 async function writeDatabase(

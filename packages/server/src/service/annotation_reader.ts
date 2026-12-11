@@ -1354,7 +1354,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: [...TEST_PLACEMENTS],
       grammar:
-         "MOTLY tag properties, one test per note. On a named query: an expectation (`expect.rows`, `expect.file`, `expect.empty`, or `expect.refused`/`expect.error`), `tolerance.*`, `cases`. On a dimension or measure: `unique`, `not_null`, `accepted_values`, `relationships`, `range.*`. On a source: `unique=[…]`, `relationships.fields`/`relationships.to`, `rows.*`, `recency.*`. Anywhere: `use`, `on`, `severity`, `max_failures`, `where`, `tags`, `now`, `timezone`, `skip`, `xfail`, `name`, `description`, `audience`, `run_as`, `givens.*`, `fixtures`, `fixture_rows`, `limit`.",
+         "MOTLY tag properties, one test per note. On a named query: an expectation (`expect.rows`, `expect.file`, `expect.empty`, or `expect.refused`/`expect.error`), `tolerance.*`, `cases`. On a dimension or measure: `unique`, `not_null`, `accepted_values`, `relationships`, `range.*`, `where`. On a source: `unique=[…]`, `not_null=[…]`, `relationships.fields`/`relationships.to`, `rows.*`, `recency.*`, `where`. Anywhere: `use`, `on`, `severity`, `max_failures`, `tags`, `now`, `timezone`, `skip`, `xfail`, `name`, `description`, `audience`, `run_as`, `givens.*`, `fixtures`, `fixture_rows`, `limit`.",
       keys: TEST_KEYS,
       groups: TEST_KEY_GROUPS,
       declarationPerNote: true,

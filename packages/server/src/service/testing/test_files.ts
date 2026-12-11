@@ -57,8 +57,8 @@ export function loadsModelPath(relative: string): boolean {
 /**
  * Whether a note's document URL is a test file (`…/x.test.malloy`). Judged by
  * the suffix alone: the URL is absolute, so a `tests/` in it may be any
- * folder above the package, and a load never compiles a model under the
- * package's own `tests/` anyway (the skip rule).
+ * folder above the package. A model under the package's own `tests/` is
+ * judged by its package-relative path instead (Model.annotationNearMisses).
  */
 export function isTestFileUrl(url: string | undefined): boolean {
    return url !== undefined && url.endsWith(TEST_FILE_SUFFIX);

@@ -208,13 +208,28 @@ export function parseDuration(text: string): number | undefined {
    return n * unit[match[2].toLowerCase()];
 }
 
-function validZone(zone: string): boolean {
+/** Whether `zone` is an IANA time zone this runtime knows. */
+export function validZone(zone: string): boolean {
    try {
       new Intl.DateTimeFormat("en-US", { timeZone: zone });
       return true;
    } catch {
       return false;
    }
+}
+
+/**
+ * An ISO date or timestamp as an instant, in milliseconds. A timestamp must
+ * name its zone (`Z` or an offset): an offset-free one would be read in the
+ * runner's own zone, so the same test could pin a different clock in CI. A
+ * bare date is midnight UTC.
+ */
+export function parseInstant(text: string): number | undefined {
+   const iso =
+      /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2}))?$/i;
+   if (!iso.test(text.trim())) return undefined;
+   const ms = Date.parse(text.trim().replace(" ", "T"));
+   return Number.isNaN(ms) ? undefined : ms;
 }
 
 /** The first line of a note, for a message. */
@@ -408,8 +423,29 @@ export function readTestNote(
                         .join(", ")}; write other keys beside \`cases=\``,
                   );
                }
+               // A case's groups are closed like the note's own: an
+               // unknown `expect.*` or `tolerance.*` would check nothing.
+               for (const [group, allowed] of Object.entries(TEST_KEY_GROUPS)) {
+                  const inner = raw[group];
+                  if (!CASE_KEYS.has(group) || !isPlainObject(inner)) continue;
+                  for (const key of Object.keys(inner)) {
+                     if (allowed.has(key)) continue;
+                     const near = nearestKey(key, allowed);
+                     invalid(
+                        `case \`${id}\` sets \`${group}.${key}=\`, which is not a key \`#(test)\` reads${near ? ` (did you mean \`${group}.${near}=\`?)` : ""}`,
+                        `write one of ${[...allowed]
+                           // malloy-text: key names shown in a finding's message, never compiled
+                           .map((k) => `\`${group}.${k}\``)
+                           .join(", ")}`,
+                     );
+                  }
+               }
                const merged = { ...value, ...raw };
-               const caseSetup = mergeSetup(setup, readSetup(raw, invalid));
+               const caseSetup = mergeSetup(
+                  setup,
+                  readSetup(raw, invalid),
+                  raw.fixture_rows !== undefined,
+               );
                const expect = readExpectation(
                   merged,
                   invalid,
@@ -576,11 +612,15 @@ function readSetup(
                isPlainObject(r) &&
                typeof r.table === "string" &&
                Array.isArray(r.rows) &&
-               r.rows.every((row) => isPlainObject(row)),
+               r.rows.every(
+                  (row) =>
+                     isPlainObject(row) &&
+                     Object.values(flatRow(row)).every(isScalar),
+               ),
          );
       if (!ok) {
          invalid(
-            '`fixture_rows=` takes a list of `{ table="<connection>.<table>" rows=[{ col=1 }] }`',
+            '`fixture_rows=` takes a list of `{ table="<connection>.<table>" rows=[{ col=1 }] }`, each cell one value, not a list',
          );
       } else {
          setup.fixtureRows = (rows as Record<string, unknown>[]).map((r) => ({
@@ -597,10 +637,12 @@ function readSetup(
          now instanceof Date
             ? now.getTime()
             : typeof now === "string"
-              ? Date.parse(now)
+              ? (parseInstant(now) ?? NaN)
               : NaN;
       if (Number.isNaN(ms)) {
-         invalid('`now=` takes an ISO timestamp: `now="2026-03-01T09:00:00Z"`');
+         invalid(
+            '`now=` takes an ISO timestamp with its zone: `now="2026-03-01T09:00:00Z"`',
+         );
       } else setup.now = new Date(ms).toISOString();
    }
    if (value.timezone !== undefined) {
@@ -636,13 +678,20 @@ function readSetup(
    return setup;
 }
 
-/** A case's setup over its test's: a case's own key replaces the default. */
-function mergeSetup(base: TestSetup, over: TestSetup): TestSetup {
+/**
+ * A case's setup over its test's: a case's own key replaces the default.
+ * `rowsWritten` says the case wrote `fixture_rows=`, so an empty list there
+ * replaces the test's rows rather than inheriting them.
+ */
+function mergeSetup(
+   base: TestSetup,
+   over: TestSetup,
+   rowsWritten: boolean,
+): TestSetup {
    return {
       givens: { ...base.givens, ...over.givens },
       fixtures: over.fixtures ?? base.fixtures,
-      fixtureRows:
-         over.fixtureRows.length > 0 ? over.fixtureRows : base.fixtureRows,
+      fixtureRows: rowsWritten ? over.fixtureRows : base.fixtureRows,
       now: over.now ?? base.now,
       timezone: over.timezone ?? base.timezone,
       skip: over.skip ?? base.skip,
