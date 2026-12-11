@@ -277,19 +277,21 @@ The steps:
   live. Analysts see only their state, coordinators see everything, and nobody sees a
   participant's exact home location. **You decide** with one question. Choose "Let me choose" to
   set each part yourself.
-- The agent writes the rules and shows you each line with one sentence on what it does.
-- It tests a rule: it asks for something hidden, and tells you that Publisher refused. The
-  package page lists only what the model offers.
-- Then you open your app as different people. A "Viewing as" menu in the app picks who you are.
-  The app is the same for everyone. The rows differ because the rules are in the model, not in
-  the app. The agent shows a small table: who saw everything, who saw only some rows, and who
-  was refused.
+- The agent writes the rules and says in one sentence what changed.
+- You see it in your app: its **Viewing as** menu picks who you are. Pick an analyst role, and
+  the rows change to that state's. The app is the same for everyone; the rows differ because the
+  rule is in the model.
+- The agent shows the few lines of Malloy that enforce the rule, including the `#(secure)` mark
+  on the values that say who you are: the ones a login system must always set. The menu is
+  testing them, and every app, report and agent gets the same rule.
+- When you type *done*, the agent sums up Lab 1 and offers Lab 2.
 
 Publisher logs no one in. Instead, each request says who it is for, for example "analyst, New
 York". Publisher calls these values givens. On your laptop, the app's "Viewing as" menu fills
 them in, so anyone can pick anyone. That shows how the rules behave. It does not lock anything.
 In a real deployment, the login system in front of Publisher fills them in from the person's
-account, and the person cannot change them.
+verified account and replaces anything the app or agent sent, so the person cannot change them.
+That holds only while it is the only way to reach Publisher.
 
 Skills: malloy-model, its access-control section; malloy-html-data-apps for the app's "Viewing
 as" menu. Look at: the package page, your app.

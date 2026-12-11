@@ -53,7 +53,11 @@ the top of `modeling-notes.md`, keeping each bullet's type (Finding, Decision, A
 Open question), and rewrite each in plain words (see "Plain words"). Then ask with the question
 tool, never as typed text: the next step's line as the recommended option, "Ask something else
 first" as another. Lab 1's last checkpoint (after step 6) is the lab's summary: what the person
-built, in four or five lines, ending on the app opened as two different people side by side.
+built, in four or five lines.
+
+**Never offer the next step, or a recap, in a message that gives the person something to do.**
+End that message on the numbered list and wait until they type *done* or *skip this*. The
+checkpoint and the choice of the next step come in a message of their own after that.
 
 ## How to conduct
 
@@ -264,12 +268,38 @@ Then name them.
 Ask one question with the question tool: "Use the usual setup? Analysts see only their own
 state's data. Coordinators see everything. Nobody sees a participant's exact home location."
 (recommended) or "Let me choose". Ask about the people, rows and fields one by one only after "Let
-me choose". When the app opens as different people, name its "Viewing as" menu and say that it
-picks whose view you see, in the tour bar's summary and in your message.
+me choose".
 
-When you report what each person may see, link the model page of every source you name
-(`…/index.malloy?source=<source>`) and the app as each person (the app's "Viewing as" menu sets it
-in the address), so the person can check every row of your table themselves.
+Write the rules with malloy-model's access-control section. Mark the givens that say who the
+caller is (such as the role and the states they may see) `#(secure)`: the givens the login
+system in front of Publisher must always set, whose values Publisher's logs leave out. For
+instance, checked on Publisher 0.23.1 (no `STATES`, a 403; one state, only its rows):
+
+```malloy
+#(secure)
+given:
+  ROLE :: string
+  STATES :: string[]
+
+#(access_filter) state_province in $STATES
+source: observations_secured is observations extend {}
+```
+
+When the rules are written, keep the message short, in this shape (intent, not wording):
+
+1. One sentence on what changed, such as "analysts now see only their own state's rows".
+2. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
+   change. No test table and no list of addresses; offer more only if the person asks.
+3. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
+   source), quoted in the chat, with a phrase saying what `#(secure)` marks, and one line saying
+   the menu is testing this rule, and the rule lives in the model, so every app, report and agent
+   gets it.
+4. Two short lines of caveat, in your own words: on a laptop anyone can pick any role. Served for
+   real, the caller never sets these values: the login system in front of Publisher sets the
+   givens from the person's verified account, replacing anything the app or agent sent, and it
+   must be the only way to reach Publisher.
+5. Stop: "In Claude Code, type *done* when you've looked." The Lab 1 recap and the offer of Lab 2
+   come in a separate message after that.
 
 ## Lab 2: walk through a real optimization
 

@@ -222,8 +222,8 @@ logs app; show the logs model page instead:
   3. Find an `execute_query` row: its `arguments` hold the Malloy I ran.
 
 Say that every agent's search and query is recorded like this, so a person can check how an
-answer was found. The rows appear within a few seconds of each call. Then end the step: offer
-step 5, not another question.
+answer was found. The rows appear within a few seconds of each call. End this message on the
+list; when the person types *done*, close the step and offer step 5, not another question.
 
 ## Step 5: build a data app
 
@@ -247,9 +247,8 @@ model compiles, not before. Tell the person in one line when it is built, and ch
 
 As in SKILL.md, "Step 6: who sees what", and `labs.md`. Curate first: `index.malloy` exports
 only the sources people should use. Then the access rules (`#(authorize)`, `#(access_filter)`,
-with givens). Each page shown, the package page, a model page or the app as one person, gets its
-numbered list. For the app as two people:
+with givens). Then show the app, with this list:
 
-1. In the app's **Viewing as** menu, pick an analyst.
-2. In the same menu, pick a coordinator.
-3. Compare the rows: the app is the same; the model decides what each sees.
+1. In the app's **Viewing as** menu, pick an analyst role.
+2. Watch the rows change: only that state's.
+3. In Claude Code, type *done* when you've looked.
