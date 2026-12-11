@@ -7,7 +7,10 @@ import type { MemoryGovernorConfig } from "../config";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { logger } from "../logger";
+import { QuerySlots } from "../query_concurrency";
 import {
+   inFlightProbe,
+   type InFlightWork,
    MEMORY_STUCK_EXIT_CODE,
    PackageMemoryGovernor,
 } from "./package_memory_governor";
@@ -535,5 +538,68 @@ describe("PackageMemoryGovernor stuck rule", () => {
          wall.mockRestore();
          mono.mockRestore();
       }
+   });
+
+   it("does not count requests that arrive under back-pressure, which admission refuses, so the window still trips", () => {
+      const { gov, at } = stuckRig();
+      const slots = new QuerySlots();
+      slots.countRunningWhen(() => !gov.isBackpressured());
+      gov.setInFlightProbe(
+         inFlightProbe({ ...NO_WORK, queries: () => slots.running }),
+      );
+      at(0);
+      expect(gov.isBackpressured()).toBe(true);
+      // A request open at every sample, each one arriving under back-pressure.
+      for (let i = 0; i < 4; i++) {
+         const refused = slots.tryAcquire("refused");
+         at(150_000);
+         refused.release();
+      }
+      expect(gov.isStuck()).toBe(true);
+   });
+
+   it("still counts a query admitted before back-pressure", () => {
+      const { state, gov, at } = stuckRig();
+      state.rss = 0.5 * ONE_GB;
+      const slots = new QuerySlots();
+      slots.countRunningWhen(() => !gov.isBackpressured());
+      gov.setInFlightProbe(
+         inFlightProbe({ ...NO_WORK, queries: () => slots.running }),
+      );
+      at(0);
+      const admitted = slots.tryAcquire("admitted");
+      state.rss = 0.9 * ONE_GB;
+      at(5_000);
+      at(30 * MINUTE);
+      expect(gov.isStuck()).toBe(false);
+      admitted.release();
+      at(5_000);
+      at(10 * MINUTE);
+      expect(gov.isStuck()).toBe(true);
+   });
+});
+
+const NO_WORK: InFlightWork = {
+   queries: () => 0,
+   packageLoads: () => 0,
+   adminTableLoads: () => 0,
+   materializationRuns: () => 0,
+   backgroundWork: () => 0,
+   retrievalJobs: () => 0,
+};
+
+describe("inFlightProbe", () => {
+   it("sums every kind of work, so each one alone keeps the process busy", () => {
+      expect(inFlightProbe(NO_WORK)()).toBe(0);
+      for (const kind of Object.keys(NO_WORK) as (keyof InFlightWork)[]) {
+         expect(inFlightProbe({ ...NO_WORK, [kind]: () => 2 })()).toBe(2);
+      }
+      expect(
+         inFlightProbe({
+            ...NO_WORK,
+            queries: () => 1,
+            retrievalJobs: () => 1,
+         })(),
+      ).toBe(2);
    });
 });

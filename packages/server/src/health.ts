@@ -302,8 +302,14 @@ export function exitStuckProcess(
       draining?: () => boolean;
       exit?: (code: number) => void;
       setTimer?: (fn: () => void, ms: number) => void;
+      setExitCode?: (code: number) => void;
    } = {},
 ): void {
+   const setExitCode =
+      deps.setExitCode ??
+      ((c: number) => {
+         process.exitCode = c;
+      });
    const draining = deps.draining ?? (() => operationalState === "draining");
    const exit = deps.exit ?? ((c: number) => process.exit(c));
    const setTimer =
@@ -317,6 +323,9 @@ export function exitStuckProcess(
       );
       return;
    }
+   // Should anything end the process before shutdown's own exit (the
+   // backstop is unref'd), it still exits non-zero.
+   setExitCode(code);
    // The graceful wait, the store's close bound, and the rest of shutdown.
    setTimer(
       () => exit(code),

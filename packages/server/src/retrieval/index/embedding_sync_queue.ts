@@ -14,12 +14,20 @@ import { logger } from "../../logger";
 export class SerialQueue {
    private tail: Promise<void> = Promise.resolve();
    private waiting = 0;
+   private active = 0;
 
    /** Queue `job`. The returned promise settles when the job has finished. */
    enqueue(job: () => Promise<void>): Promise<void> {
       this.waiting++;
       const run = this.tail
-         .then(job)
+         .then(async () => {
+            this.active++;
+            try {
+               await job();
+            } finally {
+               this.active--;
+            }
+         })
          .catch((error: unknown) => {
             logger.warn("[Embedding sync] A queued sync job failed", {
                error: error instanceof Error ? error.message : String(error),
@@ -30,6 +38,14 @@ export class SerialQueue {
          });
       this.tail = run;
       return run;
+   }
+
+   /**
+    * Jobs running now (0 or 1): what the memory governor's stuck rule reads,
+    * so a long index build is not taken for an idle process.
+    */
+   get running(): number {
+      return this.active;
    }
 
    /** Jobs queued or running. */

@@ -102,9 +102,11 @@ The governor counts itself stuck when all of these hold for `PUBLISHER_MEMORY_ST
 
 - back-pressure is active;
 - native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
-- no work is in flight at any sample: a query, until its handler ends the response (even after its
-  client went away), a package load, dry run, build-plan re-derivation or manifest bind, an admin table
-  load, or a materialization run from its start until it settles;
+- no work is in flight at any sample: a query that began before back-pressure, until its handler
+  ends the response (even after its client went away), a package load, dry run, build-plan
+  re-derivation or manifest bind, an admin table load, a materialization run from its start until it
+  settles, or a retrieval index build. A request that arrives under back-pressure does not count:
+  admission refuses it, so traffic a load balancer keeps sending cannot hold the pod in the window;
 - RSS has not fallen 5% below where the window began.
 
 Any sample that breaks one starts the window again. Stuck, it:

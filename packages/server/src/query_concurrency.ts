@@ -118,6 +118,7 @@ const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
 export class QuerySlots {
    #active = 0;
    #running = 0;
+   #countRunning: () => boolean = () => true;
 
    /** Slots currently held. */
    get active(): number {
@@ -125,8 +126,19 @@ export class QuerySlots {
    }
 
    /**
+    * Which queries {@link running} counts: those that began while `when`
+    * answered true. The composition root passes "not under memory
+    * back-pressure", so a request that arrives under back-pressure, which
+    * admission refuses moments later, is never taken for work in flight.
+    */
+   countRunningWhen(when: () => boolean): void {
+      this.#countRunning = when;
+   }
+
+   /**
     * Queries running now, counted under the cap and with the cap off (`0`)
-    * alike: what the memory governor's stuck rule reads.
+    * alike: what the memory governor's stuck rule reads. Only those that
+    * began while {@link countRunningWhen} allowed it.
     */
    get running(): number {
       return this.#running;
@@ -199,6 +211,13 @@ export class QuerySlots {
 
    /** Count one running query until its handle is released. */
    #run(): QuerySlotHandle {
+      let counted: boolean;
+      try {
+         counted = this.#countRunning();
+      } catch {
+         counted = true; // Unknown counts: never idle on a guess.
+      }
+      if (!counted) return { release: () => undefined };
       this.#running += 1;
       let released = false;
       return {

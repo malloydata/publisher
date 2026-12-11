@@ -98,7 +98,10 @@ import {
 import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { backgroundWorkInFlight } from "./service/background_work";
-import { PackageMemoryGovernor } from "./service/package_memory_governor";
+import {
+   inFlightProbe,
+   PackageMemoryGovernor,
+} from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
@@ -405,14 +408,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // This only queues the build. The build runs with or without an embedding
    // provider: without one it still builds the catalog, the keyword index and
    // the value index of #(index) dimensions, and skips only the vectors.
+   const retrievalRegistry = new RetrievalRegistry({
+      querySlots,
+      // A gated value lookup words a refused model the way execute_query does.
+      queryModelResolver: getModelForQuery,
+   });
    const retrieval = new RetrievalService(
       environmentStore,
       environmentStore.storageManager,
-      new RetrievalRegistry({
-         querySlots,
-         // A gated value lookup words a refused model the way execute_query does.
-         queryModelResolver: getModelForQuery,
-      }),
+      retrievalRegistry,
    );
    // A deleted package or environment takes what retrieval derived from it along.
    environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
@@ -432,16 +436,18 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
    // The work the memory governor's stuck rule waits on: while any of it runs,
-   // memory may still be in use or about to be freed. Queries until their
-   // handler ends, package loads, admin table loads, materialization runs from
-   // hand-off to settlement, and dry runs, plan re-derivations and binds.
+   // memory may still be in use or about to be freed. A query counts only if
+   // it began before back-pressure, since admission refuses every one after.
+   querySlots.countRunningWhen(() => !memoryGovernor?.isBackpressured());
    memoryGovernor?.setInFlightProbe(
-      () =>
-         querySlots.running +
-         environmentStore.packageLoadsInFlight() +
-         (ADMIN_CATALOGS?.slots.active ?? 0) +
-         materializationService.runsInFlight +
-         backgroundWorkInFlight(),
+      inFlightProbe({
+         queries: () => querySlots.running,
+         packageLoads: () => environmentStore.packageLoadsInFlight(),
+         adminTableLoads: () => ADMIN_CATALOGS?.slots.active ?? 0,
+         materializationRuns: () => materializationService.runsInFlight,
+         backgroundWork: backgroundWorkInFlight,
+         retrievalJobs: () => retrievalRegistry.embeddingSyncQueue.running,
+      }),
    );
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       retrieval.onPackageLoaded(environmentName, pkg);

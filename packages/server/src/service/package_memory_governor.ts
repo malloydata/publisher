@@ -80,6 +80,30 @@ export interface MemoryGovernorProbes {
    exit?: (code: number) => void;
 }
 
+/**
+ * Each kind of work the stuck rule waits on. Every one is required, so the
+ * composition root cannot leave one out.
+ */
+export interface InFlightWork {
+   /** Queries that began before back-pressure, until their handler ends. */
+   queries: () => number;
+   /** Package loads, across environments. */
+   packageLoads: () => number;
+   /** Admin table loads, table PUTs and compactions holding a load slot. */
+   adminTableLoads: () => number;
+   /** Materialization runs, from hand-off until they settle. */
+   materializationRuns: () => number;
+   /** Dry runs, build-plan re-derivations and manifest binds. */
+   backgroundWork: () => number;
+   /** The retrieval index job running (catalog, values, embeddings). */
+   retrievalJobs: () => number;
+}
+
+/** The in-flight probe that sums every kind of {@link InFlightWork}. */
+export function inFlightProbe(work: InFlightWork): () => number {
+   return () => Object.values(work).reduce((total, read) => total + read(), 0);
+}
+
 /** The exit code of a process the stuck rule ends. */
 export const MEMORY_STUCK_EXIT_CODE = 1;
 
@@ -185,7 +209,7 @@ export class PackageMemoryGovernor {
          ),
          gauge(
             "publisher_memory_native_bytes",
-            "Process RSS less the JS heap in use: memory held by native allocators (DuckDB and the runtime). Compare with publisher_heap_used_bytes to tell native from heap pressure.",
+            "Process RSS less the JS heap in use: memory held by native allocators (DuckDB and the runtime). Under Bun, Buffer and ArrayBuffer memory counts here too. Compare with publisher_heap_used_bytes to tell native from heap pressure.",
             (g) => g.nativeBytesNow(),
             "By",
          ),
