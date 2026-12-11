@@ -139,10 +139,25 @@ Either way it covers the compile and its schema reads, and the work after it.
 Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
 stopped.
 
-At either bound everything the load is doing is cancelled: the git clone or object-store download, the
-worker job (taken off the queue, or its worker terminated), and each Postgres statement it sent, which
-the database cancels. Nothing is committed, so a package that was serving keeps serving what it served
-before. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+At either bound the load is cancelled: the git clone is killed and an S3 request aborted, the worker
+job is taken off the queue or its worker terminated, and each Postgres statement it sent is cancelled on
+the database. Nothing is committed, so a package that was serving keeps serving what it served before.
+
+Some work is not cancelled, and is only no longer waited on, or still waited on:
+
+- **A GCS download** is no longer waited on, but its request runs on until it finishes: the GCS client
+  takes no cancel.
+- **A `.zip` archive's extraction** (from S3, GCS or a local path) and **a local directory's copy** run
+  to the end, and the load answers once they have finished.
+- **Work a failed load does to keep what serves safe** runs to the end before the load answers: reading
+  the upstream tables a refresh found changed, and a published version reclaiming what a deleted
+  predecessor of the same id owed.
+- **A changed upstream withdrawn before the cancel stays withdrawn.** A reload that has already found an
+  upstream table changed, and stopped serving the stored tables built from it, keeps that withdrawal
+  when it is cancelled before it installs its models. The old models keep serving, answering those
+  sources live until a reload or a rebuild, because serving the stale stored tables would be wrong.
+
+None of these commits anything. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
 `loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`

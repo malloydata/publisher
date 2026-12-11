@@ -12334,10 +12334,11 @@ components:
             within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from the
             request's arrival to the commit (from when a worker took its job,
             for a load no request waits on), or its compile ran past twice
-            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS. Everything it was doing was
-            cancelled (the fetch of its location, its package-load worker job,
-            its Postgres statements, on the database) and nothing was
-            committed: the package serves what it served before. The message
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS. It was cancelled (a git
+            clone killed, an S3 request aborted, its package-load worker job,
+            its Postgres statements, on the database; a GCS download is only
+            no longer waited on) and nothing was committed: the package serves
+            what it served before. The message
             names the phase the load was in and the setting, and ends
             `[package-load-timeout]`. A retry meets the same deadline unless
             the database it reads gets faster or the setting is raised.
