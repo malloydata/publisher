@@ -4,7 +4,13 @@
 import { describe, expect, it } from "bun:test";
 import net from "node:net";
 import { Client } from "pg";
-import { BrokeredPgPool, postgresTarget } from "./postgres_sessions";
+import {
+   BrokeredPgPool,
+   postgresGroupKey,
+   postgresGroupKeyCount,
+   postgresTarget,
+   retirePostgresGroupKey,
+} from "./postgres_sessions";
 import { NestedSessionLeaseError, SessionBroker } from "./broker";
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
@@ -39,6 +45,20 @@ describe("the database a Postgres connection reaches", () => {
          port: 5432,
          database: "alice",
       });
+   });
+});
+
+describe("a session group's key", () => {
+   it("is forgotten once its group retires, a rotated password with it", () => {
+      const before = postgresGroupKeyCount();
+      const key = postgresGroupKey(
+         { host: "h", user: "u", password: "old-password" },
+         undefined,
+         "none",
+      );
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      retirePostgresGroupKey(key);
+      expect(postgresGroupKeyCount()).toBe(before);
    });
 });
 

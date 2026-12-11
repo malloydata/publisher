@@ -343,14 +343,30 @@ export function postgresGroupKey(
    // is made that could be read or logged.
    let key = groupKeys.get(parts);
    if (key === undefined) {
-      key = `pg-group-${groupKeys.size + 1}`;
+      key = `pg-group-${++groupKeyCount}`;
       groupKeys.set(parts, key);
+      groupParts.set(key, parts);
    }
    return key;
 }
 
-/** Each distinct session identity seen, by its parts, to its group key. */
+/** Each distinct session identity seen, by its parts, to its group key, while its group lives. */
 const groupKeys = new Map<string, string>();
+const groupParts = new Map<string, string>();
+let groupKeyCount = 0;
+
+/** Forget a group's key once the broker retired it, a rotated password with it. */
+export function retirePostgresGroupKey(key: string): void {
+   const parts = groupParts.get(key);
+   if (parts === undefined) return;
+   groupParts.delete(key);
+   groupKeys.delete(parts);
+}
+
+/** How many group keys are held now (a spec's). */
+export function postgresGroupKeyCount(): number {
+   return groupKeys.size;
+}
 
 /**
  * On a client {@link BrokeredPgPool.connect} lends: the lane settings it was
@@ -487,11 +503,13 @@ export function brokeredPgPool(args: {
    pooler?: "none" | "transaction";
 }): BrokeredPgPool {
    const pooler = args.pooler ?? "none";
+   const groupKey = postgresGroupKey(args.clientConfig, args.setupSQL, pooler);
    const member = sessionBroker().register<PgSession>({
       databaseKey:
          args.databaseKey ??
          postgresDatabaseKey(postgresTarget(args.clientConfig)),
-      groupKey: postgresGroupKey(args.clientConfig, args.setupSQL, pooler),
+      groupKey,
+      onGroupRetired: () => retirePostgresGroupKey(groupKey),
       connectionName: args.connectionName,
       ...(args.sessionLimit !== undefined
          ? { sessionLimit: args.sessionLimit }

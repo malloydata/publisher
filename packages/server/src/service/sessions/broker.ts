@@ -102,6 +102,8 @@ export interface MemberSpec<S> {
    driver: SessionDriver<S>;
    /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
    longLivedAttach?: true;
+   /** Called once no connection uses its group and the group holds no session. */
+   onGroupRetired?: () => void;
 }
 
 /** A session lent to one caller. */
@@ -192,6 +194,9 @@ interface Group<S> {
    idle: Entry<S>[];
    /** Sessions given back and being reset now. */
    resetting: Entry<S>[];
+   /** Its sessions open now (and logins in flight). */
+   open: number;
+   onRetired?: () => void;
 }
 
 interface Waiter<S> {
@@ -356,6 +361,8 @@ export class SessionBroker {
             members: 0,
             idle: [],
             resetting: [],
+            open: 0,
+            ...(spec.onGroupRetired ? { onRetired: spec.onGroupRetired } : {}),
          };
          db.groups.set(spec.groupKey, group);
       }
@@ -422,6 +429,7 @@ export class SessionBroker {
                   for (const entry of owning.idle.splice(0)) {
                      this.closeEntry(database, entry, "drained");
                   }
+                  this.retireIfUnused(database, owning);
                }
                this.forget(database);
                this.pumpAll();
@@ -852,6 +860,7 @@ export class SessionBroker {
       const group = waiter.group;
       db.opening++;
       this.totalOpening++;
+      group.open++;
       let session: S;
       try {
          session = await this.bounded(
@@ -864,6 +873,8 @@ export class SessionBroker {
       } catch (err) {
          db.opening--;
          this.totalOpening--;
+         group.open--;
+         this.retireIfUnused(db, group);
          const refused = group.driver.isRefusal(err);
          recordSessionLogin(db.label, refused ? "refused" : "failed");
          if (refused) {
@@ -1153,8 +1164,18 @@ export class SessionBroker {
       entry.group.driver.close(entry.session);
       db.open--;
       this.totalOpen--;
+      entry.group.open--;
       recordSessionClosed(db.label, reason);
+      this.retireIfUnused(db, entry.group);
       this.forget(db);
+   }
+
+   /** Drop a group no connection uses and no session is left in. */
+   private retireIfUnused<S>(db: Database<S>, group: Group<S>): void {
+      if (group.members > 0 || group.open > 0) return;
+      if (db.groups.get(group.key) !== group) return;
+      db.groups.delete(group.key);
+      group.onRetired?.();
    }
 
    /** Whether `db` holds an idle session that could be closed to make room. */

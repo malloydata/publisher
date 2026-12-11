@@ -749,4 +749,24 @@ describe("SessionBroker", () => {
       lease.release();
       await m.close();
    });
+
+   it("retires a group once no connection uses it and its sessions are closed", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits());
+      let retired = 0;
+      const m = broker.register<FakeSession>({
+         databaseKey: "db1",
+         groupKey: "rotated",
+         connectionName: "pg",
+         reuse: true,
+         driver: f.driver,
+         onGroupRetired: () => retired++,
+      });
+      const lease = await m.acquire("query", "q");
+      const closing = m.close();
+      expect(retired).toBe(0);
+      lease.release();
+      await closing;
+      expect(retired).toBe(1);
+   });
 });
