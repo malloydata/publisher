@@ -44,6 +44,7 @@ import {
    currentSessionScope,
    isHolding,
    type Lane,
+   type ReservationGrant,
    LANES,
    withSessionScope,
 } from "./scope";
@@ -207,6 +208,8 @@ interface Waiter<S> {
    path: string;
    k: number;
    reservation: boolean;
+   /** The reservation of this database the caller's build holds, if any. */
+   grant?: ReservationGrant;
    enqueuedAt: number;
    blockedOn: ExhaustionCause;
    /** Whether the caller was answered already. */
@@ -637,6 +640,9 @@ export class SessionBroker {
             blockedOn: "cap",
             serving: false,
             done: () => settled,
+            ...(!reservation && scope?.reservations?.has(db.key)
+               ? { grant: scope.reservations.get(db.key)! }
+               : {}),
             signal,
             observer: scope?.observer,
             settle: (outcome) => {
@@ -740,7 +746,13 @@ export class SessionBroker {
       const db = waiter.db;
       const cap = this.effectiveCap(db);
       const { lane, k } = waiter;
-      if (!laneAdmits(lane, k, cap, db.inUse)) {
+      if (waiter.grant) {
+         // A build's own statement on a database it holds a reservation on:
+         // admitted under the reservation, as many at once as it reserved,
+         // whatever its lane's ceiling; a real session, so still under the
+         // cap.
+         if (waiter.grant.active >= waiter.grant.k) return "lane";
+      } else if (!laneAdmits(lane, k, cap, db.inUse)) {
          const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
          if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
             return cap < this.configuredCap(db) ? "breaker" : "cap";
@@ -765,7 +777,7 @@ export class SessionBroker {
          if (!waiter.settle({ lease })) lease.release();
          return "served";
       }
-      if (!this.statementRoom(waiter)) return "statements";
+      if (!waiter.grant && !this.statementRoom(waiter)) return "statements";
       let idle = waiter.group.idle.pop();
       // One the database ended while it sat idle is closed, never lent.
       while (idle && waiter.group.driver.broken(idle.session)) {
@@ -831,13 +843,16 @@ export class SessionBroker {
       db.inUse[waiter.lane]++;
       db.statements++;
       if (waiter.lane === "metadata") db.metadataStatements++;
+      if (waiter.grant) waiter.grant.active++;
    }
 
    /** Give back a statement's slot. */
-   private untake<S>(db: Database<S>, lane: Lane): void {
-      db.inUse[lane]--;
+   private untake<S>(waiter: Waiter<S>): void {
+      const db = waiter.db;
+      db.inUse[waiter.lane]--;
       db.statements--;
-      if (lane === "metadata") db.metadataStatements--;
+      if (waiter.lane === "metadata") db.metadataStatements--;
+      if (waiter.grant) waiter.grant.active--;
    }
 
    private served<S>(waiter: Waiter<S>): void {
@@ -908,7 +923,7 @@ export class SessionBroker {
             waiter.blockedOn = this.limits().breaker ? "breaker" : "cap";
             this.requeue(waiter, err);
          } else {
-            this.untake(db, waiter.lane);
+            this.untake(waiter);
             waiter.settle({ error: err });
          }
          this.pumpAll();
@@ -944,7 +959,7 @@ export class SessionBroker {
                // Its connection went under it: the waiter asks again.
                this.requeue(waiter, err);
             } else {
-               this.untake(db, waiter.lane);
+               this.untake(waiter);
                waiter.settle({ error: err });
             }
             this.closeEntry(db, entry, "error");
@@ -993,7 +1008,7 @@ export class SessionBroker {
             if (released) return;
             released = true;
             signal?.removeEventListener("abort", onAbort);
-            this.untake(db, waiter.lane);
+            this.untake(waiter);
             this.giveBack(db, entry, destroy, cancelled);
             this.leaseBack(waiter.member);
          },
@@ -1122,7 +1137,7 @@ export class SessionBroker {
 
    /** A waiter whose claimed session failed: first in its lane's queue again. */
    private requeue<S>(waiter: Waiter<S>, error?: unknown): void {
-      this.untake(waiter.db, waiter.lane);
+      this.untake(waiter);
       if (waiter.member.closed) {
          // Its connection closed meanwhile: nothing to ask again on.
          waiter.settle({ error: error ?? closedError(waiter.member) });

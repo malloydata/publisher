@@ -836,4 +836,31 @@ describe("SessionBroker", () => {
       for (const l of held) l.release();
       await m.close();
    });
+
+   it("runs a build's own statements under its attach's reservation at cap 5", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      const reservations = new Map<string, { k: number; active: number }>();
+      await withSessionScope({ lane: "build", reservations }, async () => {
+         // The build's federated attach: the build lane's one session.
+         const release = await m.reserve("build", 1, "attach");
+         reservations.set("db1", { k: 1, active: 0 });
+         // Another build's statement waits behind it: the lane is full.
+         const other = await withSessionScope({ reservations: undefined }, () =>
+            m.acquire("build", "b").catch((e) => e),
+         );
+         expect((other as ConnectionPoolExhaustedError).pool?.cause).toBe(
+            "lane",
+         );
+         // The build's own statement runs under its reservation, a real
+         // session within the cap.
+         const own = await m.acquire("build", "b");
+         expect(broker.status()[0]).toMatchObject({ open: 2, cap: 5 });
+         own.release();
+         reservations.delete("db1");
+         release();
+      });
+      await m.close();
+   });
 });

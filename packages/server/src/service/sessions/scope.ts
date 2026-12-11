@@ -20,6 +20,12 @@ export type Lane = "query" | "metadata" | "build";
 /** Every lane, in the order a free session goes to them when they compete. */
 export const LANES: readonly Lane[] = ["query", "metadata", "build"];
 
+/** A reservation a build holds: its size, and its own statements running under it now. */
+export interface ReservationGrant {
+   k: number;
+   active: number;
+}
+
 export interface SessionScope {
    lane?: Lane;
    /** What sent the statement, as `application_name` names it: `collation`, `upstream`. */
@@ -32,7 +38,14 @@ export interface SessionScope {
     * stream), cleared as the lease comes back.
     */
    holding?: boolean | { active: boolean };
-   /** Set by the broker while a statement of this scope waits for a session. */
+   /**
+    * A build's reservations, by database: the sessions its DuckDB attaches
+    * hold. The build's own statements on such a database are admitted
+    * under that reservation, beside the lane's ceiling, so the build never
+    * waits behind its own attach (docs/database-sessions.md §5).
+    */
+   reservations?: Map<string, ReservationGrant>;
+      /** Set by the broker while a statement of this scope waits for a session. */
    observer?: { waitingForSession: boolean };
 }
 
