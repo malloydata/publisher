@@ -5922,5 +5922,46 @@ class KeptUnservedFilesTest(unittest.TestCase):
         self.assertIn("kept_unserved", record.State.load(self.out))
 
 
+class SetIntegrityTest(Base):
+    """The set rows a run writes: numbered from storage, complete for each
+    run, resolvable, and checked against the newest stored keys."""
+
+    def stored(self, table, qid, revision, question=None, golden=None):
+        """A row storage already holds, shaped as set_store shapes it, at a
+        revision the set file does not know."""
+        import set_store
+        c = {"qid": qid, "question": question or f"what is {qid}?", "split": "dev",
+             "caseRevision": revision, "goldenRevision": revision, "golden": golden}
+        at = "2026-12-01T00:00:00+00:00"
+        row = (set_store.case_row(c, TARGET, "earlier", at) if table == "case"
+               else set_store.golden_row(c, None, TARGET, "earlier", at))
+        record.write(self.out, table, f"earlier_{table}_{qid}_{revision}", [row])
+
+    def test_every_writer_numbers_a_new_revision_from_storage(self):
+        # Seen on a run: a changed case written at revision 1 under a stored
+        # revision 2, so the older content read as the newest.
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev", "caseRevision": 1, "goldenRevision": 1,
+             "golden": {"kind": "scalar", "status": "needs_review", "value": {"n": 1}}}) + "\n" for q in QIDS))
+        self.stored("case", "q1", 2, question="an older wording")
+        self.stored("golden", "q2", 5, golden={"kind": "scalar", "status": "verified", "value": {"n": 9}})
+        self.stored("case", "q3", 7)  # the same content as the set file's
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        mine = lambda t, q: [r for r in self.rows(f"opt_{t}__") if r["qid"] == q and r["workflow_run_id"] != "earlier"]
+        self.assertEqual([r["revision"] for r in mine("case", "q1")], ["3"])
+        self.R("end")
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("repair", "--qid", "q2", "--hold", "--reason", RepairTest.REASON)
+        # The measured set's key went in above the stored 5, and the hold above that.
+        got = sorted(mine("golden", "q2"), key=lambda r: int(r["revision"]))
+        self.assertEqual([r["revision"] for r in got], ["6", "7"])
+        self.assertTrue(json.loads(got[-1]["golden_json"])["repair"]["held"])
+        self.R("end")
+        self.R("begin", "--task", "review-set", "--target", TARGET)
+        self.R("review", "--retire", "q3")
+        self.assertEqual([r["revision"] for r in mine("case", "q3") if r["state"] == "retired"], ["8"])
+
+
 if __name__ == "__main__":
     unittest.main()

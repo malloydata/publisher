@@ -38,7 +38,10 @@ Rules, each defined here once:
   `rows_from_set` reads them back from there (ledger.read_cases).
 
 `pull_set.py` reads the rows through the history package's Malloy model and calls
-`write_set`; `record.py` calls `rows_from_set` to store new cases.
+`write_set`; `record.py` calls `rows_from_set` to store new cases. A row
+`rows_from_set` builds carries the set file's revision; `record.py` numbers
+it from storage (`record.new_revisions`, `record.next_revision`) before it
+writes it, because a set file can be behind what is stored.
 """
 from __future__ import annotations
 

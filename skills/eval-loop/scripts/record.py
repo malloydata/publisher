@@ -3319,9 +3319,12 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     write(a.out, "set_member", batch, list(members.values()))
     # A row the set was pulled from (it names its hash) is in storage already.
     for t, col, pulled in (("case", "case_sha", "caseSha"), ("golden", "golden_sha", "goldenSha")):
-        have = {(r.get("qid"), r.get("content_sha")) for r in stored_rows(a, t)}
-        write(a.out, t, batch, [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
-                                and (r["qid"], members[r["qid"]][col]) not in have])
+        stored = stored_rows(a, t)
+        have = {(r.get("qid"), r.get("content_sha")) for r in stored}
+        fresh = [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
+                 and (r["qid"], members[r["qid"]][col]) not in have]
+        # Numbered from storage, never from the set file (new_revisions).
+        write(a.out, t, batch, new_revisions(t, fresh, stored, keep_stored=True)[0])
     # Marked stored only once every row is written: a run killed part way
     # writes them all again (the same batch names) the next time.
     st["sets_seen"] = seen
@@ -6095,29 +6098,69 @@ def stored_rows(a, table: str) -> list[dict]:
     return pull_set.from_csv([d for d in dirs if d.is_dir()], tables={table: None}).get(table, [])
 
 
-def new_revisions(table: str, rows: list[dict], stored: list[dict]) -> tuple[list[dict], list[str]]:
-    """The rows to store: a row the same as the latest stored one for its
-    qid is left out; a changed row whose revision is not above the stored
-    one gets the next revision, so the two can be ordered (a status changed
-    by hand keeps its goldenRevision). Returns (rows, the qids bumped)."""
+def same_row(x: dict, y: dict) -> bool:
+    """Two rows of a case or a golden hold the same content (ROW_IDENTITY_SKIP aside)."""
+    norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))  # noqa: E731
+                      for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
+    nx, ny = norm(x), norm(y)
+    return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+
+
+def of_question(stored: list[dict], target: str, qid: str) -> list[dict]:
+    return [s for s in stored if str(s.get("target") or "") == str(target or "")
+            and str(s.get("qid") or "") == str(qid or "")]
+
+
+def next_revision(stored: list[dict], target: str, qid: str, floor: int = 0) -> int:
+    """The revision a new row of one question gets: one above every stored
+    revision of it, and above `floor` (the set file's number: storage R
+    cannot read, such as a command loader's, may be ahead of what it sees).
+    Every writer of a new case or golden revision numbers it here, never
+    from the set file alone: a file that fell behind wrote a changed row
+    under a stored higher revision, and the older content read as newest."""
     import set_store
-    def same(x: dict, y: dict) -> bool:
-        norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))
-                          for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
-        nx, ny = norm(x), norm(y)
-        return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+    return max([floor, *(set_store.revision(s) for s in of_question(stored, target, qid))]) + 1
+
+
+def stored_revision(stored: list[dict], target: str, qid: str, sha: str | None) -> int | None:
+    """The revision storage gave the content `sha` of one question, or None
+    when that content is not stored."""
+    import set_store
+    got = [set_store.revision(s) for s in of_question(stored, target, qid) if sha and s.get("content_sha") == sha]
+    return max(got) if got else None
+
+
+def new_revisions(table: str, rows: list[dict], stored: list[dict],
+                  keep_stored: bool = False) -> tuple[list[dict], list[str]]:
+    """The rows to store, numbered from storage (next_revision).
+
+    A changed row whose revision is not above every stored one gets the
+    next revision, so the two can be ordered (a status changed by hand keeps
+    its goldenRevision). A row the same as the latest stored one is left out,
+    unless `keep_stored`: a run stores every row of the set it measured, and
+    a row whose content is stored at any revision keeps that revision, so a
+    keyed load (the content is in the key) never renumbers the stored row.
+    Returns (rows, the qids bumped)."""
+    import set_store
     latest = set_store.latest(stored)
     out, bumped = [], []
     for r in rows:
-        prev = latest.get((str(r.get("target") or ""), str(r.get("qid") or "")))
+        target, qid = str(r.get("target") or ""), str(r.get("qid") or "")
+        mine = of_question(stored, target, qid)
+        prev = latest.get((target, qid))
         if prev is None:
             out.append(r)
             continue
-        if same(r, prev):
+        if keep_stored:
+            had = [s for s in mine if same_row(r, s)]
+            if had:
+                out.append({**r, "revision": max(set_store.revision(s) for s in had)})
+                continue
+        elif same_row(r, prev):
             continue
         if set_store.revision(r) <= set_store.revision(prev):
-            r = {**r, "revision": set_store.revision(prev) + 1}
-            bumped.append(str(r.get("qid")))
+            r = {**r, "revision": next_revision(mine, target, qid)}
+            bumped.append(qid)
         out.append(r)
     return out, bumped
 
@@ -6171,13 +6214,19 @@ def cmd_review(a) -> int:
     st["review_n"] = n
     st.save()
     batch = f"{wf}_rv{n}{resumed_tag(st)}"
+    # A review names the revision storage gave the content the person saw;
+    # a new case revision is one above every stored one (next_revision).
+    goldens, stored_cases = stored_rows(a, "golden"), stored_rows(a, "case")
     write(a.out, "review", batch, [
-        {"target": target, "qid": q, "revision": int(measured[q].get("goldenRevision") or 1),
+        {"target": target, "qid": q,
+         "revision": stored_revision(goldens, target, q, measured[q].get("goldenSha"))
+         or int(measured[q].get("goldenRevision") or 1),
          "golden_sha": measured[q].get("goldenSha") or "",
          "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at}
         for d, qids in (("accept", accept), ("reject", reject)) for q in qids])
     write(a.out, "case", batch, [
-        set_store.case_row({**src[q], "caseRevision": int(src[q].get("caseRevision") or 1) + 1},
+        set_store.case_row({**src[q], "caseRevision": next_revision(stored_cases, target, q,
+                                                                    int(src[q].get("caseRevision") or 1))},
                            target, wf, at, state=state)
         for state, qids, src in (("retired", retire, measured), ("selected", select, held)) for q in qids])
     print(f"# {target}: {len(accept)} accepted, {len(reject)} rejected, {len(retire)} retired, "
@@ -6638,7 +6687,9 @@ def cmd_repair(a) -> int:
     case = dict(old)
     rows_golden, rows_case = [], []
     if a.retire or question:
-        case["caseRevision"] = int(old.get("caseRevision") or 1) + 1
+        # One above every stored revision (next_revision), not the set file's number plus one.
+        case["caseRevision"] = next_revision(stored_rows(a, "case"), target, a.qid,
+                                             int(old.get("caseRevision") or 1))
         case["repair"] = note
         if question:
             case["question"] = question
@@ -6648,12 +6699,17 @@ def cmd_repair(a) -> int:
                 stamp = str(old["questionSha"])
                 case["repair"] = {**note, "fromQuestionSha": stamp}
                 case["questionSha"] = hashlib.sha256(question.encode()).hexdigest()[:max(16, len(stamp))]
-        rows_case.append(set_store.case_row(case, target, wf, at, state="retired" if a.retire else None))
+        row = set_store.case_row(case, target, wf, at, state="retired" if a.retire else None)
+        case["caseSha"] = check_row("case", dict(row))["content_sha"]
+        rows_case.append(row)
     if not a.retire:
-        rev = int(old.get("goldenRevision") or 1) + 1
+        stored_goldens = stored_rows(a, "golden")
+        was = (stored_revision(stored_goldens, target, a.qid, old.get("goldenSha"))
+               or int(old.get("goldenRevision") or 1))
+        rev = next_revision(stored_goldens, target, a.qid, was)
         golden = {k: v for k, v in new.items() if k not in ("status", "repair")}
         golden.update(status="needs_review" if a.hold else "repaired",
-                      repair={**note, "fromRevision": rev - 1, **({"held": True} if a.hold else {})})
+                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})})
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
