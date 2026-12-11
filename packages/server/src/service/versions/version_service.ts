@@ -158,6 +158,11 @@ export interface VersionHost<P> {
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
    /** Record where a host keeps a version's contract, named on a placement of a version already published. */
+   /** Forget the contract a publish refused after its load recorded. */
+   discardVersionContract?(
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
    recordContractLocation?(
       packageName: string,
       version: Version,
@@ -798,6 +803,8 @@ export class VersionService<P = unknown> {
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }
+            // What its load recorded of its contract goes with it.
+            await host.discardVersionContract?.(packageName, versionId);
             await store.remove(packageName, dirName);
             if (held) {
                await store

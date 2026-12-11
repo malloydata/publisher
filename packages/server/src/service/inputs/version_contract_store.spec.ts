@@ -140,13 +140,40 @@ describe("a version's input contract, standalone", () => {
       );
    });
 
+   it("is not kept for a publish refused after its load", async () => {
+      const env = await newEnvironment();
+      const location = source("1.0.0");
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               validate: () => "refused by the publish checks",
+            },
+         ),
+      ).rejects.toThrow(/refused by the publish checks/);
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+   });
+
+   it("goes with its package, in the delete's own transaction", async () => {
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0"));
+      expect(
+         await store.getVersionContract(ENV_ID, PKG, "1.0.0"),
+      ).not.toBeNull();
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+   });
+
    it("goes with its version", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0"));
       await publish(env, source("2.0.0"));
       await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
-      // The delete's hook runs after it returns.
-      await new Promise((r) => setTimeout(r, 50));
       expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
       expect(
          await store.getVersionContract(ENV_ID, PKG, "2.0.0"),

@@ -3555,16 +3555,6 @@ export class Environment {
                this.versionInputFindings.delete(
                   JSON.stringify([packageName, versionId]),
                );
-               // Its contract goes with it.
-               void this.contractStore
-                  ?.deleteVersionContract(environmentId, packageName, versionId)
-                  .catch((error) =>
-                     logger.warn("Could not delete a version's contract", {
-                        packageName,
-                        versionId,
-                        error: errMessage(error),
-                     }),
-                  );
                // A version published again under this id starts unmarked.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
                this.versionDeletedHook?.(packageName, versionId);
@@ -3576,6 +3566,22 @@ export class Environment {
                ? (packageName, tx) =>
                     hooks.purgeWithPackageRow!(packageName, tx)
                : undefined,
+            discardVersionContract: async (packageName, versionId) => {
+               const store = this.contractStore;
+               if (!store) return;
+               await store
+                  .deleteVersionContract(environmentId, packageName, versionId)
+                  .catch((error) =>
+                     logger.warn(
+                        "Could not discard a refused publish's contract",
+                        {
+                           packageName,
+                           versionId,
+                           code: errorCodeOf(error),
+                        },
+                     ),
+                  );
+            },
             recordContractLocation: (packageName, version, location) =>
                this.recordVersionContractLocation(
                   packageName,
@@ -3583,15 +3589,6 @@ export class Environment {
                   location,
                ),
             packageRemoved: (packageName, purgeAttempted) => {
-               // Its versions' contracts go with it.
-               void this.contractStore
-                  ?.deletePackageContracts(environmentId, packageName)
-                  .catch((error) =>
-                     logger.warn("Could not delete a package's contracts", {
-                        packageName,
-                        code: errorCodeOf(error),
-                     }),
-                  );
                for (const [key, v] of this.versionInputFindings) {
                   if (v.packageName === packageName) {
                      this.versionInputFindings.delete(key);
