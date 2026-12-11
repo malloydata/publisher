@@ -45,9 +45,13 @@ info:
     that carries an `Origin` other than its own, or a `Sec-Fetch-Site` other
     than `same-origin` or `none`, is refused too: both answer 403 on every
     route. A request with neither header is not a browser's and passes, as
-    the control plane's, `curl`'s and a script's do. Only `/health*`, and
-    `/metrics` on an admin-only process, answer any `Host`. A proxy that rewrites `Host` owns the host
-    check, and a browser behind one is refused.
+    the control plane's, `curl`'s and a script's do. A request with no `Host`
+    is refused: `403` for an empty one or HTTP/1.0, and `400` from the HTTP
+    parser for HTTP/1.1 with none at all. A request to `/health*`, or to
+    `/metrics` on an admin-only process, that carries neither browser header
+    answers any `Host`, for probes and scrapes by pod IP; with one, the host
+    check applies there too. A proxy that rewrites `Host` owns the host check,
+    and a browser behind one is refused.
   version: v0
 servers:
   - url: http://localhost:4050/api/v0
@@ -85,6 +89,8 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Catalog"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -117,6 +123,8 @@ paths:
                 $ref: "#/components/schemas/Catalog"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
         "503":
@@ -141,6 +149,8 @@ paths:
                 $ref: "#/components/schemas/Catalog"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -172,6 +182,8 @@ paths:
                 $ref: "#/components/schemas/Catalog"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -221,6 +233,8 @@ paths:
                 $ref: "#/components/schemas/Schema"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -251,6 +265,8 @@ paths:
           description: The schema is dropped, or did not exist
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -286,6 +302,8 @@ paths:
                   $ref: "#/components/schemas/CatalogTableSummary"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -315,6 +333,8 @@ paths:
                   $ref: "#/components/schemas/TableSummary"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -343,6 +363,8 @@ paths:
                 $ref: "#/components/schemas/Table"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -474,6 +496,8 @@ paths:
                 $ref: "#/components/schemas/Table"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -530,6 +554,8 @@ paths:
           description: The table is dropped, or did not exist
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -737,6 +763,8 @@ paths:
                 $ref: "#/components/schemas/LoadNoOp"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -813,6 +841,8 @@ paths:
                 $ref: "#/components/schemas/LoadList"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: "No such catalog (`CATALOG_NOT_FOUND`). A missing schema or table is not a 404: a table that never existed lists nothing, and a dropped one lists its loads while their snapshots are kept."
           content:
@@ -853,6 +883,8 @@ paths:
                 $ref: "#/components/schemas/LoadRead"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: No such catalog (`CATALOG_NOT_FOUND`), or no load of this table has that id (`LOAD_NOT_FOUND`)
           content:
@@ -919,6 +951,8 @@ paths:
                 $ref: "#/components/schemas/Compaction"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: No such catalog, schema or table (`CATALOG_NOT_FOUND`, `SCHEMA_NOT_FOUND`, `TABLE_NOT_FOUND`)
           content:
@@ -974,6 +1008,8 @@ paths:
                   $ref: "#/components/schemas/Snapshot"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1011,6 +1047,8 @@ paths:
                 $ref: "#/components/schemas/SnapshotDeletion"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1040,6 +1078,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WatchMode"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalServerError"
     put:
@@ -1069,6 +1109,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: No such environment, or one with no packages
           content:
@@ -1087,6 +1129,8 @@ paths:
       responses:
         "204":
           description: Watch mode is off
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/SimulationActive"
         "500":
@@ -1187,6 +1231,12 @@ components:
             $ref: "#/components/schemas/Error"
     NotConfigured:
       description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The request was refused before it reached the route, with the `reason` `HOST_NOT_ALLOWED` (its `Host` is empty, absent on HTTP/1.0, or not loopback and not in `PUBLISHER_ADMIN_ALLOWED_HOSTS`) or `CROSS_ORIGIN_REFUSED` (it carries an `Origin` that is not the listener's own, or a `Sec-Fetch-Site` other than `same-origin` or `none`). Every route can answer it
       content:
         application/json:
           schema:
@@ -1765,9 +1815,11 @@ components:
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
             TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
-            `HOST_NOT_ALLOWED` (403): the `Host` header is missing, empty or
-            names a host that is not loopback and not in
-            `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message echoes it.
+            `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
+            on HTTP/1.0) or names a host that is not loopback and not in
+            `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message echoes it. HTTP/1.1
+            with no `Host` at all never reaches the listener's checks: the
+            HTTP parser answers it `400`.
             `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that
             is not the listener's own, or a `Sec-Fetch-Site` other than
             `same-origin` or `none`, as a browser sends from another page.

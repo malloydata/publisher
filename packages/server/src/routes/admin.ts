@@ -17,7 +17,11 @@ import {
    type UnrecoverableProblem,
 } from "../health";
 import { frameAncestorsMiddleware } from "../frame_ancestors";
-import { hostOriginGuard, normalizeAllowedHost } from "../host_origin_guard";
+import {
+   hostOriginGuard,
+   LOOPBACK_HOSTS,
+   normalizeAllowedHost,
+} from "../host_origin_guard";
 import { httpMetricsMiddleware } from "../instrumentation";
 import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
@@ -322,14 +326,22 @@ export function registerWatchModeRoutes(
    );
 }
 
+const ALLOWED_HOSTS_SETTING = "admin.allowedHosts";
+
 /** The allowed hosts, normalized: a bad entry fails startup here, before anything opens, and a listener off loopback with none listed warns once. */
 export function resolveAdminAllowedHosts(
    bindHost: string,
    allowedHosts: readonly string[],
 ): readonly string[] {
-   const hosts = allowedHosts.map(normalizeAllowedHost);
-   const loopback = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(bindHost);
-   if (!loopback && hosts.length === 0) {
+   const hosts = allowedHosts.map((entry) =>
+      normalizeAllowedHost(entry, ALLOWED_HOSTS_SETTING),
+   );
+   // The guard's own loopback names, so a bind it would refuse a Host for still warns.
+   const bound =
+      bindHost.includes(":") && !bindHost.startsWith("[")
+         ? `[${bindHost}]`
+         : bindHost;
+   if (!LOOPBACK_HOSTS.includes(bound.toLowerCase()) && hosts.length === 0) {
       logger.warn(
          `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
       );
@@ -356,19 +368,34 @@ export function createAdminApp(
 ): express.Express {
    const adminApp = express();
    adminApp.use(frameAncestorsMiddleware("'none'"));
+   const guard = hostOriginGuard(
+      allowedHosts,
+      (req, res, reason, message) =>
+         sendAdminRefusal(
+            req,
+            res,
+            new CatalogAdminError(
+               403,
+               reason,
+               reason === "HOST_NOT_ALLOWED"
+                  ? `${message} Name it in ${ALLOWED_HOSTS_SETTING} (PUBLISHER_ADMIN_ALLOWED_HOSTS).`
+                  : message,
+            ),
+         ),
+      ALLOWED_HOSTS_SETTING,
+   );
+   // Probes and scrapes send no browser header and answer any Host; a page reading them does send one.
+   adminApp.use(["/health", "/metrics"], (req, res, next) =>
+      req.headers.origin === undefined &&
+      req.headers["sec-fetch-site"] === undefined
+         ? next()
+         : guard(req, res, next),
+   );
    registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);
-   adminApp.use(
-      hostOriginGuard(allowedHosts, (req, res, reason, message) =>
-         sendAdminRefusal(
-            req,
-            res,
-            new CatalogAdminError(403, reason, message),
-         ),
-      ),
-   );
+   adminApp.use(guard);
    adminApp.use(bodyParser.json({ limit: "1mb" }));
    registerAdminRoutes(adminApp, ADMIN_API_PREFIX, catalogs);
    if (watchMode)

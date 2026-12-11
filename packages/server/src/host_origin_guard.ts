@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import type { TLSSocket } from "tls";
 
-export type Refusal = "HOST_NOT_ALLOWED" | "CROSS_ORIGIN_REFUSED";
+export const REFUSAL_REASONS = [
+   "HOST_NOT_ALLOWED",
+   "CROSS_ORIGIN_REFUSED",
+] as const;
+export type Refusal = (typeof REFUSAL_REASONS)[number];
 
-const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+export const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
 // A hostname (labels of letters, digits, `-`, `_`; no trailing dot) or a bracketed IPv6 literal: no scheme, port, path, or leading `.` or `*`.
 const ENTRY = /^(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*|\[[0-9A-Fa-f:.]+\])$/;
@@ -38,14 +43,14 @@ function originOf(url: string): string | null {
    }
 }
 
-/** An `admin.allowedHosts` entry in the form a request's Host is compared in; throws on one outside the grammar. */
-export function normalizeAllowedHost(entry: string): string {
+/** A `setting` entry in the form a request's Host is compared in; throws on one outside the grammar. */
+export function normalizeAllowedHost(entry: string, setting: string): string {
    const hostname = ENTRY.test(entry) ? hostnameOf(entry) : null;
    // The URL parser reads `10.0.5` as 10.0.0.5 and `0` as 0.0.0.0, so a name it rewrites is refused, not allowed as another address.
    const rewritten = !entry.startsWith("[") && hostname !== entry.toLowerCase();
    if (hostname === null || rewritten) {
       throw new Error(
-         `admin.allowedHosts: '${entry}' is not a hostname, IPv4 address or bracketed IPv6 address; give no scheme, port or path, and no leading '.' or '*'.`,
+         `${setting}: '${entry}' is not a hostname, IPv4 address or bracketed IPv6 address; give no scheme, port or path, and no leading '.' or '*'.`,
       );
    }
    return hostname;
@@ -60,10 +65,11 @@ export function hostOriginGuard(
       reason: Refusal,
       message: string,
    ) => void,
+   setting: string,
 ): RequestHandler {
    const allowed = new Set([
       ...LOOPBACK_HOSTS,
-      ...allowedHosts.map(normalizeAllowedHost),
+      ...allowedHosts.map((entry) => normalizeAllowedHost(entry, setting)),
    ]);
    return (req: Request, res: Response, next: NextFunction) => {
       // The raw header: X-Forwarded-Host is the caller's to set.
@@ -74,15 +80,19 @@ export function hostOriginGuard(
             req,
             res,
             "HOST_NOT_ALLOWED",
-            `Host '${(host ?? "").slice(0, HOST_ECHO_LIMIT)}' is not allowed on this listener. Name it in admin.allowedHosts (PUBLISHER_ADMIN_ALLOWED_HOSTS).`,
+            `Host '${(host ?? "").slice(0, HOST_ECHO_LIMIT)}' is not allowed on this listener.`,
          );
          return;
       }
+      // Not `req.protocol`: a later trust-proxy setting would let X-Forwarded-Proto count.
+      const scheme = (req.socket as Partial<TLSSocket>).encrypted
+         ? "https"
+         : "http";
       const origin = req.headers.origin;
       const siteMode = req.headers["sec-fetch-site"];
       if (
          (origin !== undefined &&
-            originOf(origin) !== originOf(`${req.protocol}://${host}`)) ||
+            originOf(origin) !== originOf(`${scheme}://${host}`)) ||
          (siteMode !== undefined &&
             siteMode !== "same-origin" &&
             siteMode !== "none")

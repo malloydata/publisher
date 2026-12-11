@@ -231,7 +231,9 @@ than its own, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is `403 
 a request with neither header, as `curl`, a script or the control plane sends, passes. So a deployment
 that widens `PUBLISHER_ADMIN_HOST` lists the names its callers use (a Kubernetes service name, or
 `host.docker.internal` when a container reaches the host's listener); startup warns when it widens and
-lists none. `/health*`, and `/metrics` on an admin-only process, answer any `Host`, for probes and scrapes by pod IP. A browser
+lists none. An empty `Host` is refused the same way, and HTTP/1.1 with no `Host` at all gets `400` from the HTTP parser. A request to
+`/health*`, or to `/metrics` on an admin-only process, with neither header answers any `Host`, for probes and scrapes by pod IP; with one, the
+host check applies there too. A browser
 behind a TLS-terminating proxy is always refused, because its `Origin` is `https` and the listener's is
 `http`, and a proxy that rewrites `Host` owns the host check.
 

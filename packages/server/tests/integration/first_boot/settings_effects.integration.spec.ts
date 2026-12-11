@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import fs from "fs";
+import http from "http";
 import {
    getFreePort,
    pollUntil,
@@ -24,6 +25,26 @@ import {
  */
 
 setDefaultTimeout(150_000);
+
+/** The status of a GET to `127.0.0.1:port` that names `host` in its Host header, which `fetch` will not send. */
+function statusWithHost(port: number, host: string): Promise<number> {
+   return new Promise((resolve, reject) => {
+      http
+         .get(
+            {
+               host: "127.0.0.1",
+               port,
+               path: "/api/v0/catalogs",
+               headers: { Host: host },
+            },
+            (res) => {
+               res.resume();
+               resolve(res.statusCode ?? 0);
+            },
+         )
+         .on("error", reject);
+   });
+}
 
 describe("settings in a running server", () => {
    const servers: SpawnedServer[] = [];
@@ -309,6 +330,34 @@ describe("settings in a running server", () => {
             `http://127.0.0.1:${adminPort}/health/liveness`,
          );
          expect(res.status).toBe(200);
+      });
+
+      it("answers the Hosts of admin.allowedHosts and refuses another", async () => {
+         const adminPort = await getFreePort();
+         await boot({
+            env: {
+               PUBLISHER_ADMIN_PORT: String(adminPort),
+               PUBLISHER_ADMIN_ALLOWED_HOSTS: "publisher-admin",
+            },
+         });
+         // No catalog database is configured, so a route that is reached answers 503.
+         expect(await statusWithHost(adminPort, "publisher-admin")).toBe(503);
+         expect(await statusWithHost(adminPort, "other")).toBe(403);
+      });
+
+      it("refuses to start on a bad admin.allowedHosts entry", async () => {
+         const server = await spawnServer({
+            env: {
+               PUBLISHER_ADMIN_PORT: String(await getFreePort()),
+               PUBLISHER_ADMIN_ALLOWED_HOSTS: "http://publisher-admin",
+            },
+         });
+         servers.push(server);
+         expect(await server.waitForExit()).not.toBe(0);
+         // Logged as an uncaught exception, after the logger loads, so on stdout.
+         expect(server.output()).toContain(
+            "admin.allowedHosts: 'http://publisher-admin' is not a hostname",
+         );
       });
 
       it("refuses to start on a port that is not one", async () => {

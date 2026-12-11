@@ -9,6 +9,7 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
+import http from "http";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -22,6 +23,26 @@ async function answers(url: string): Promise<number | null> {
    } catch {
       return null;
    }
+}
+
+/** The status of a GET to `127.0.0.1:port` that names `host` in its Host header, which `fetch` will not send. */
+function statusWithHost(port: number, host: string): Promise<number> {
+   return new Promise((resolve, reject) => {
+      http
+         .get(
+            {
+               host: "127.0.0.1",
+               port,
+               path: "/api/v0/catalogs",
+               headers: { Host: host },
+            },
+            (res) => {
+               res.resume();
+               resolve(res.statusCode ?? 0);
+            },
+         )
+         .on("error", reject);
+   });
 }
 
 describe("servingApiEnabled and adminApiEnabled", () => {
@@ -94,6 +115,27 @@ describe("servingApiEnabled and adminApiEnabled", () => {
       expect(await answers(`${admin}/api/v0/watch-mode`)).toBe(404);
       expect(await answers(`http://127.0.0.1:${ports.main}/health`)).toBeNull();
       expect(await answers(`http://127.0.0.1:${ports.mcp}/mcp`)).toBeNull();
+   });
+
+   it("with serving off, answers the Hosts of admin.allowedHosts and refuses another", async () => {
+      const port = await freePort();
+      await boot(
+         {
+            PUBLISHER_ADMIN_PORT: String(port),
+            PUBLISHER_ADMIN_ALLOWED_HOSTS: "publisher-admin",
+         },
+         JSON.stringify({ servingApiEnabled: false }),
+      );
+      const deadline = Date.now() + 30_000;
+      while (
+         (await answers(`http://127.0.0.1:${port}/health/readiness`)) !== 200
+      ) {
+         if (Date.now() > deadline) throw new Error("admin never became ready");
+         await Bun.sleep(250);
+      }
+      // No catalog database is configured, so a route that is reached answers 503.
+      expect(await statusWithHost(port, "publisher-admin")).toBe(503);
+      expect(await statusWithHost(port, "other")).toBe(403);
    });
 
    it("with serving off, refuses a config that declares environments", async () => {

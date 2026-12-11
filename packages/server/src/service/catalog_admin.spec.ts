@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError, ConflictError } from "../errors";
+import { REFUSAL_REASONS } from "../host_origin_guard";
 import { logger } from "../logger";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -1327,6 +1328,8 @@ describe("the admin API's documented reasons", () => {
          thrown.add(match[1]);
       }
    }
+   // The guard passes its reasons to the admin routes as variables, which the patterns above cannot see.
+   for (const reason of REFUSAL_REASONS) thrown.add(reason);
    // Parsed, not searched: a spec that does not parse documents nothing.
    const doc = parse(read(resolve(REPO_ROOT, "admin-api-doc.yaml")));
    const documented: string =
@@ -1348,6 +1351,8 @@ describe("the admin API's documented reasons", () => {
             "LOAD_REPLACE_LIMIT_EXCEEDED",
             "OBJECT_UNREADABLE",
             "SCHEMA_IS_DESTINATION",
+            "HOST_NOT_ALLOWED",
+            "CROSS_ORIGIN_REFUSED",
          ]),
       );
    });

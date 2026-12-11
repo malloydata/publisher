@@ -921,7 +921,7 @@ describe("the admin listener's Host and Origin guard", () => {
       }
    });
 
-   it("answers probes and metrics on a pod-IP Host", async () => {
+   it("answers header-less probes and scrapes on a pod-IP Host", async () => {
       const app = guardedApp();
       for (const path of ["/health", "/health/liveness", "/metrics"]) {
          const res = await request(app).get(path).set("Host", "10.1.2.3:8080");
@@ -931,6 +931,57 @@ describe("the admin listener's Host and Origin guard", () => {
          .get("/health/readiness")
          .set("Host", "10.1.2.3:8080");
       expect(readiness.status).not.toBe(403);
+   });
+
+   it("applies the Host check to a probe or scrape that carries a browser header", async () => {
+      const app = guardedApp();
+      for (const path of [
+         "/health",
+         "/health/liveness",
+         "/health/readiness?strict=true",
+         "/metrics",
+      ]) {
+         for (const headers of [
+            { Origin: "http://evil.example:4050" },
+            { "Sec-Fetch-Site": "same-origin" },
+         ]) {
+            const res = await request(app)
+               .get(path)
+               .set("Host", "evil.example:4050")
+               .set(headers);
+            expect([path, res.status, res.body.reason]).toEqual([
+               path,
+               403,
+               "HOST_NOT_ALLOWED",
+            ]);
+         }
+         const loopback = await request(app)
+            .get(path)
+            .set("Host", "localhost:4050")
+            .set("Sec-Fetch-Site", "same-origin");
+         expect([path, loopback.status]).not.toEqual([path, 403]);
+      }
+   });
+
+   it("refuses a Host with whitespace inside it, which the URL parser would strip", async () => {
+      const res = await request(guardedApp())
+         .get(CATALOGS)
+         .set("Host", "local\thost");
+      expect([res.status, res.body.reason]).toEqual([403, "HOST_NOT_ALLOWED"]);
+   });
+
+   it("takes the Origin's scheme from the socket, not from X-Forwarded-Proto", async () => {
+      const app = guardedApp();
+      app.set("trust proxy", true);
+      const res = await request(app)
+         .get(CATALOGS)
+         .set("Host", "localhost:4050")
+         .set("Origin", "https://localhost:4050")
+         .set("X-Forwarded-Proto", "https");
+      expect([res.status, res.body.reason]).toEqual([
+         403,
+         "CROSS_ORIGIN_REFUSED",
+      ]);
    });
 
    it("sends frame-ancestors 'none' and no CORS header on a pass, a refusal and a cross-origin preflight", async () => {
@@ -1010,10 +1061,14 @@ describe("the admin listener's Host and Origin guard", () => {
          resolveAdminAllowedHosts("127.0.0.1", []);
          resolveAdminAllowedHosts("localhost", []);
          resolveAdminAllowedHosts("::1", []);
+         resolveAdminAllowedHosts("[::1]", []);
          resolveAdminAllowedHosts("0.0.0.0", ["publisher-admin"]);
          expect(warn).not.toHaveBeenCalled();
          resolveAdminAllowedHosts("0.0.0.0", []);
          expect(warn).toHaveBeenCalledTimes(1);
+         // The guard allows only 127.0.0.1, so another 127.x address needs the list.
+         resolveAdminAllowedHosts("127.0.0.2", []);
+         expect(warn).toHaveBeenCalledTimes(2);
          expect(String(warn.mock.calls[0]?.[0])).toContain(
             "PUBLISHER_ADMIN_ALLOWED_HOSTS",
          );

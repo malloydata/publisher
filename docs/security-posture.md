@@ -137,8 +137,9 @@ Concretely:
   whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
   DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
   network. A request with neither header (a script, `curl`, the control plane) passes: this is not
-  authentication. What stays readable on any `Host` is `/health*`, with strict readiness's package
-  names, and, on an admin-only process, `/metrics`. The main API and MCP have no Host check, so a
+  authentication. What stays readable on any `Host`, to a request with neither header, is `/health*`,
+  with strict readiness's package names, and, on an admin-only process, `/metrics`; a browser page
+  sends one, so it is checked there too. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
@@ -648,6 +649,16 @@ without serving it, leave the store off and send the events to a collector with
 `OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
 the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
 drops tool arguments only.
+
+**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
+operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
+boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
+(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+that rebinds a name to the main port can therefore reach them. The main listener is deliberately
+not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
+is the same guard on every listener, each with its own allowed list, and those deprecated copies
+removed in v1, so the operations an operator uses exist only where the guard already is.
 
 ## If isolation gets built
 
