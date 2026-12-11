@@ -47,7 +47,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -1477,7 +1477,6 @@ const askedLine = (w) => { const t = shortAsk(w); return t ? `“${/[.!?]$/.test
 // A latency run asked to make named workload queries fast: which of them are still slow when it ended, from the
 // rows. "Still slow" is over 1 second at its last replay of the model it left in use (its kept change's, else its
 // baseline). A request that names no workload query shows nothing.
-const STILL_SLOW_MS = 1000
 function askedMet(w, ms, cands) {
   const replays = ms.filter((m) => m.kind === 'latency' && m.run_id).sort((x, y) => new Date(x.started_at) - new Date(y.started_at))
   if (!replays.length) return null
@@ -1491,14 +1490,17 @@ function askedMet(w, ms, cands) {
     const named = arr(z).filter((t) => t.query_id && new RegExp(`(^|[^\\w-])${String(t.query_id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(text))
     if (!named.length) return
     const before = new Map(arr(a).map((t) => [t.query_id, t.median_ms]))
-    const slow = named.filter((t) => Number(t.median_ms) > STILL_SLOW_MS)
-    const was = (t) => (before.has(t.query_id) ? Number(before.get(t.query_id)) : null)
+    // Three groups (words.js askedSplit): a query that failed or has no time is in neither of the other two.
+    const { slow, fast, unmeasured } = askedSplit(named)
+    const was = (t) => (before.has(t.query_id) && before.get(t.query_id) != null ? Number(before.get(t.query_id)) : null)
     const say = (t) => [link('query', t.query_id, t.query_id), ` (${was(t) === null ? secs(t.median_ms) : movedBy(was(t), Number(t.median_ms)) === 'same' ? `${secs(t.median_ms)}, about the same as at its start` : secsChange(was(t), t.median_ms)})`]
-    const list = (xs) => xs.flatMap((t, i) => [i ? (i === xs.length - 1 ? ' and ' : ', ') : '', ...say(t)])
-    el.replaceChildren(...[slow.length
-      ? [`It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast. At its end, ${slow.length === named.length ? (named.length === 1 ? 'it is' : 'all are') : `${slow.length} of them ${slow.length === 1 ? 'is' : 'are'}`} still over 1 s: `, ...list(slow), '.',
-        named.length > slow.length ? [' Made fast: ', ...list(named.filter((t) => !slow.includes(t))), '.'] : '']
-      : [`It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast. At its end each takes under 1 s: `, ...list(named), '.']].flat(Infinity))
+    const list = (xs, sayOne = say) => xs.flatMap((t, i) => [i ? (i === xs.length - 1 ? ' and ' : ', ') : '', ...sayOne(t)])
+    const asked = `It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast.`
+    const failed = unmeasured.length ? [` ${unmeasured.length === named.length ? (named.length === 1 ? 'It' : 'All of them') : `${unmeasured.length} of them`} failed or ${unmeasured.length === 1 ? 'was' : 'were'} not measured at its end: `, ...list(unmeasured, (t) => [link('query', t.query_id, t.query_id)]), '.'] : ''
+    el.replaceChildren(...[asked,
+      slow.length ? [` At its end, ${slow.length === named.length ? (named.length === 1 ? 'it is' : 'all are') : `${slow.length} of them ${slow.length === 1 ? 'is' : 'are'}`} still over 1 s: `, ...list(slow), '.'] : '',
+      fast.length ? (slow.length || unmeasured.length ? [' Made fast or already fast: ', ...list(fast), '.'] : [' At its end each takes under 1 s: ', ...list(fast), '.']) : '',
+      failed].flat(Infinity))
     el.hidden = false
   }, () => {})
   return el

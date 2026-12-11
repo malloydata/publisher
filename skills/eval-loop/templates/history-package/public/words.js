@@ -1405,6 +1405,24 @@ export function movedBy(beforeMs, afterMs) {
   if (Math.abs(delta) <= MIN_DELTA_MS || Math.abs(afterMs / beforeMs - 1) <= LATENCY_BAND) return 'same'
   return delta < 0 ? 'faster' : 'slower'
 }
+/** The time a query asked to be made fast must be under at a run's end. */
+export const STILL_SLOW_MS = 1000
+/**
+ * The queries a run was asked to make fast, split by how they ended: `slow` still over STILL_SLOW_MS, `fast` made fast
+ * or already fast, and `unmeasured`, failed or not measured. A row with an error, or with no time, is never fast:
+ * Number(null) is 0, so a bare compare would have called it fast. `rows` are timings.by_query rows.
+ */
+export function askedSplit(rows, stillSlowMs = STILL_SLOW_MS) {
+  const out = { slow: [], fast: [], unmeasured: [] }
+  for (const t of rows || []) {
+    const ms = t?.median_ms
+    const timed = ms !== null && ms !== undefined && ms !== '' && Number.isFinite(Number(ms))
+    if (!timed || (t.error != null && t.error !== '')) out.unmeasured.push(t)
+    else if (Number(ms) > stillSlowMs) out.slow.push(t)
+    else out.fast.push(t)
+  }
+  return out
+}
 /** The keep rule for a latency change, as the loop applies it (record.py confirm_outcome). */
 export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower, or faster, only when its time moves by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise. A change that makes no query faster is kept only with a written reason from the agent running the loop. A query whose rows vary from one run to the next on their own is not compared.`
 export function latencySentence(p) {

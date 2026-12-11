@@ -1179,6 +1179,16 @@ test('a run is said in a sentence, a measurement of two tries as their average',
   assert.equal(runLead([]), null)
 })
 
+test('the queries a run was asked to make fast: a failed or unmeasured one is never called fast', async () => {
+  const { askedSplit } = await import('./words.js')
+  const rows = [{ query_id: 'slow', median_ms: 2400 }, { query_id: 'fast', median_ms: '120' }, { query_id: 'none', median_ms: null },
+    { query_id: 'broke', median_ms: 0, error: 'HTTP 500: boom' }, { query_id: 'edge', median_ms: 1000 }]
+  const ids = (xs) => xs.map((t) => t.query_id)
+  const s = askedSplit(rows)
+  assert.deepEqual([ids(s.slow), ids(s.fast), ids(s.unmeasured)], [['slow'], ['fast', 'edge'], ['none', 'broke']])
+  assert.deepEqual(ids(askedSplit(rows, 100).slow), ['slow', 'fast', 'edge'])
+  assert.deepEqual(askedSplit(null), { slow: [], fast: [], unmeasured: [] })
+})
 test('a change is said in one sentence, and a query inside the noise is about the same', async () => {
   const { changeLead, storedWords } = await import('./words.js')
   assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
