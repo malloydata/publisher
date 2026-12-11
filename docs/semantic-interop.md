@@ -218,12 +218,14 @@ a set's `fixture-set.json` defaults, a test's inline `fixture_rows`). A tested s
 misses one of its handles is a test-setup error, and one with no fixture at all resolves through
 the provider instead, reading real data ([inputs §3](inputs.md#the-resolution-order)). The importer
 never writes under `tests/fixtures/` or into test files, which the author owns. It reports a finding
-(code name pending: Kyle) whose `fix` lists every reference to the old handle to copy under the new
-one (`shop.main.orders` to `shop.model.jaffle_shop.orders`), keeping the old key wherever another
-source still reads it (a Snowflake import over the same table keeps reading `shop.main.orders`).
-It switches the generated file to the virtual form only once that finding is clear, so no fixture
-test runs against the new handle before its data has moved.
-For a Snowflake, Databricks or Ossie import there is no such step:
+(code name pending: Kyle) that names, in its `why`, every reference to the old handle to copy under
+the new one (`shop.main.orders` to `shop.model.jaffle_shop.orders`), keeping the old key wherever
+another source still reads it (a Snowflake import over the same table keeps reading
+`shop.main.orders`). The finding carries no `fix`: the check format's edit kinds cannot express a
+file copy, so the advice goes in `why`, as the [check format](check-format.md#a-problem) says for a
+problem with no edit to offer. The importer switches the generated file to the virtual form only
+once that finding is clear, so no fixture test runs against the new handle before its data has
+moved. For a Snowflake, Databricks or Ossie import there is no such step:
 `conn.table('<path>')::T` is final, because inputs has no `virtual()` spelling for a plain table
 read ([inputs §2](inputs.md#2-contracts)).
 
