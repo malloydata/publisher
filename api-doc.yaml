@@ -5462,7 +5462,10 @@ components:
             the query floor only, so direct queries keep their floor, and an
             attach past that room is refused at load. The message names the
             cap that would hold every attach. Each of the environment's
-            packages carries it too. Absent when there is none.
+            packages carries it too when the environment's own attaches are
+            past the room; one refused because another environment's attaches
+            hold it is reported here and in the log only. Absent when there is
+            none.
           items:
             type: object
             required: [code, connection, cap, message]
