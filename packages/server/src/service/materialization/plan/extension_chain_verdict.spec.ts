@@ -419,6 +419,113 @@ describe("an incremental extension's plan", () => {
    );
 });
 
+/**
+ * Two timestamps, so a computed watermark can be declared over either: an
+ * extension that redeclares the parent's computed watermark over the other
+ * one has a column of the parent's name holding other values.
+ */
+const TWO_TIMES = `source: ev2 is duckdb.sql("select 1 as id, timestamp '2026-01-02' as ingest_time, timestamp '2026-01-01' as event_time, 2.0 as amount")
+`;
+
+const PARENT_COMPUTED = `#(materialize) refresh="incremental" watermark="loaded_at"
+source: p is ev2 extend { dimension: loaded_at is ingest_time }
+`;
+
+describe("an incremental extension on a computed watermark of its parent's name", () => {
+   const modeOf = (c: Awaited<ReturnType<typeof packages.plan>>["c"]) =>
+      new Map(generatedPlans(c).map((p) => [p.sourceName, p.buildsOver?.mode]));
+   const DELTA = {
+      incremental: { coordinate: "delta", parentWatermark: "loaded_at" },
+   } as const;
+   const RESEED = {
+      incremental: {
+         coordinate: "reseed_on_parent_change",
+         parentWatermark: "loaded_at",
+      },
+   } as const;
+
+   it(
+      "deltas only when the extension computes it as the parent does",
+      async () => {
+         const { c } = await packages.plan(`${TWO_TIMES}
+${PARENT_COMPUTED}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: other_expr is p extend {
+  rename: parent_loaded_at is loaded_at
+  dimension: loaded_at is event_time
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: same_expr is p extend {
+  rename: parent_loaded_at is loaded_at
+  dimension: loaded_at is ingest_time
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: inherited is p extend { dimension: big is amount > 1 }
+`);
+         const modes = modeOf(c);
+         // A delta here would start at the parent's start, an ingest_time,
+         // over a column of event_times: a late event a refresh ingested
+         // would be missed.
+         expect(modes.get("other_expr")).toEqual(RESEED);
+         expect(modes.get("same_expr")).toEqual(DELTA);
+         expect(modes.get("inherited")).toEqual(DELTA);
+         const warned = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-extension-full-refresh",
+         );
+         expect(warned.map((f) => f.subject)).toEqual(["other_expr"]);
+         expect(warned[0].message).toContain(
+            `its watermark "loaded_at" has the name of the parent's watermark but not its definition`,
+         );
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "reseeds when a field the watermark reads is redefined",
+      async () => {
+         const { c } = await packages.plan(`${TWO_TIMES}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: p is ev2 extend {
+  dimension: stamp is ingest_time
+  dimension: loaded_at is stamp
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: other_input is p extend {
+  rename: parent_stamp is stamp
+  rename: parent_loaded_at is loaded_at
+  dimension: stamp is event_time
+  dimension: loaded_at is stamp
+}
+`);
+         expect(modeOf(c).get("other_input")).toEqual(RESEED);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "compares across files too",
+      async () => {
+         const { c } = await packages.plan({
+            "p.malloy": `${TWO_TIMES}
+${PARENT_COMPUTED}`,
+            "m.malloy": `import "p.malloy"
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: other_expr is p extend {
+  rename: parent_loaded_at is loaded_at
+  dimension: loaded_at is event_time
+}
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: inherited is p extend { dimension: big is amount > 1 }
+`,
+         });
+         const modes = modeOf(c);
+         expect(modes.get("other_expr")).toEqual(RESEED);
+         expect(modes.get("inherited")).toEqual(DELTA);
+      },
+      { timeout: 60000 },
+   );
+});
+
 describe("an extension of a parent whose incremental refresh is not built here", () => {
    const strict = planPackages({});
    it(

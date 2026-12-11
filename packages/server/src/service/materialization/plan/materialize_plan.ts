@@ -2769,7 +2769,10 @@ function chainExtensionTables(
       ) {
          continue;
       }
-      const verdict = chainVerdict(plan, parent);
+      const verdict = chainVerdict(plan, parent, {
+         own: map.node(plan.sourceID)?.def,
+         parent: map.node(parent.sourceID)?.def,
+      });
       if ("refuse" in verdict) {
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
@@ -2991,8 +2994,9 @@ export function persistParentOf(
 export function chainVerdict(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs = {},
 ): ChainVerdict {
-   const incrementalMode = chainIncremental(plan, parent);
+   const incrementalMode = chainIncremental(plan, parent, defs);
    if ("refuse" in incrementalMode) return incrementalMode;
    const terms = parentTermsLeftOut(plan, parent);
    if ("refuse" in terms) return terms;
@@ -3070,6 +3074,7 @@ function isIncremental(p: MaterializePlan): boolean {
 function chainIncremental(
    plan: MaterializePlan,
    parent: StoredParent,
+   defs: ChainDefs,
 ): { incremental?: ChainMode["incremental"] } | { refuse: string } {
    const own = isIncremental(plan);
    const theirs = parent.incremental !== undefined;
@@ -3093,7 +3098,7 @@ function chainIncremental(
       incremental: {
          coordinate:
             parentWatermark !== undefined &&
-            sameStoredColumn(plan, parent, ownWatermark, parentWatermark)
+            sameStoredColumn(plan, parent, ownWatermark, parentWatermark, defs)
                ? "delta"
                : "reseed_on_parent_change",
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
@@ -3103,29 +3108,107 @@ function chainIncremental(
 }
 
 /**
+ * The compiled sources a chain's incremental rule compares a computed
+ * watermark on ({@link sameStoredColumn}): the extension's and its
+ * parent's. One that is missing proves no computed watermark the same.
+ */
+export interface ChainDefs {
+   own?: unknown;
+   parent?: unknown;
+}
+
+/**
  * Whether the extension's field `own` is its parent's field `theirs` read
  * through: one name, stored under it on both tables, computed on both or
- * neither (an extension that renames the parent's field away and declares
- * another of the name computes it). A watermark renamed on the way is not
- * proven the same column, so it reseeds: correct, at a full rebuild's cost.
+ * neither, and, when computed, by the same expression. An extension that
+ * renames the parent's field away and declares another of the name computes
+ * it too, from whatever it likes: `loaded_at is event_time` over a parent's
+ * `loaded_at is ingest_time` is another column, and a delta bounded by the
+ * parent's start would read the wrong range. A watermark renamed on the way,
+ * or one whose definition cannot be read, is not proven the same column, so
+ * it reseeds: correct, at a full rebuild's cost.
  */
 function sameStoredColumn(
    plan: MaterializePlan,
    parent: StoredParent,
    own: string | undefined,
    theirs: string,
+   defs: ChainDefs,
 ): boolean {
    if (own !== theirs) return false;
    const ours = plan.columns.find((c) => c.dimension === own && !c.join);
    const parents = parent.columns.find(
       (c) => c.dimension === theirs && !c.join,
    );
+   if (
+      ours === undefined ||
+      parents === undefined ||
+      ours.column !== parents.column ||
+      ours.computed !== parents.computed
+   ) {
+      return false;
+   }
+   if (!ours.computed) return true;
+   const definition = computedDefinition(defs.own, own);
    return (
-      ours !== undefined &&
-      parents !== undefined &&
-      ours.column === parents.column &&
-      ours.computed === parents.computed
+      definition !== undefined &&
+      definition === computedDefinition(defs.parent, theirs)
    );
+}
+
+/**
+ * The definition of `def`'s computed field `name`, as text two sources
+ * compare to tell whether they compute it alike: its type and expression,
+ * less where the source text wrote it, with each field it reads by a bare
+ * name replaced by what that field is (another computed field's definition,
+ * or the column a plain one reads), so a redefined input differs too.
+ * Undefined when the field is not a computed field of `def`.
+ */
+export function computedDefinition(
+   def: unknown,
+   name: string,
+): string | undefined {
+   const fields = (def as SourceDefLike | undefined)?.fields;
+   if (!Array.isArray(fields)) return undefined;
+   const byName = new Map<string, FieldLike>();
+   for (const raw of fields) {
+      const field = raw as FieldLike;
+      const as = typeof field.as === "string" ? field.as : field.name;
+      if (typeof as === "string") byName.set(as, field);
+   }
+   const resolving = new Set<string>();
+   const definitionOf = (field: string): unknown => {
+      const f = byName.get(field);
+      if (f === undefined) return { unknown: field };
+      if (f.e === undefined) return { column: f.name };
+      if (resolving.has(field)) return { cycle: field };
+      resolving.add(field);
+      const out = { type: f.type, e: canonical(f.e) };
+      resolving.delete(field);
+      return out;
+   };
+   const canonical = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(canonical);
+      if (node === null || typeof node !== "object") return node;
+      const n = node as Record<string, unknown>;
+      if (
+         n.node === "field" &&
+         Array.isArray(n.path) &&
+         n.path.length === 1 &&
+         typeof n.path[0] === "string"
+      ) {
+         return { field: definitionOf(n.path[0]) };
+      }
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(n).sort()) {
+         if (key === "at" || key === "location") continue;
+         out[key] = canonical(n[key]);
+      }
+      return out;
+   };
+   const field = byName.get(name);
+   if (field?.e === undefined) return undefined;
+   return JSON.stringify(definitionOf(name));
 }
 
 /**
@@ -3510,6 +3593,22 @@ export function extensionFullRefreshFinding(
    const incremental = parent?.mode.incremental;
    if (incremental?.coordinate !== "reseed_on_parent_change") return undefined;
    const own = plan.persist.watermark;
+   // One name on both sides, so the extension declares the field again: it
+   // computes it another way than the parent does (sameStoredColumn).
+   const redefined = own !== undefined && own === incremental.parentWatermark;
+   const why = redefined
+      ? `its watermark "${own}" has the name of the parent's watermark but ` +
+        `not its definition (the extension declares "${own}" again, with ` +
+        `another expression), so it is another column and a delta of its ` +
+        `own cannot tell which of its rows the parent's refresh moved. ` +
+        `Watermark the extension on the parent's "${own}" as it inherits ` +
+        `it, or name its own field differently, to refresh it by delta.`
+      : `its watermark ${own !== undefined ? `"${own}"` : "(none)"} is not ` +
+        `the same stored column as the parent's watermark ` +
+        `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
+        `cannot tell which of its rows the parent's refresh moved. Declare ` +
+        `the parent's watermark on the extension, unrenamed, to refresh it ` +
+        `by delta.`;
    return {
       route: MATERIALIZE_ROUTE,
       outcome: "unservable",
@@ -3517,13 +3616,8 @@ export function extensionFullRefreshFinding(
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but it is rebuilt in full over its parent ` +
-         `"${parent!.sourceName}"'s table whenever that table changes: its ` +
-         `watermark ${own !== undefined ? `"${own}"` : "(none)"} is not the ` +
-         `same stored column as the parent's watermark ` +
-         `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
-         `cannot tell which of its rows the parent's refresh moved. Declare ` +
-         `the parent's watermark on the extension, unrenamed, to refresh it ` +
-         `by delta.`,
+         `"${parent!.sourceName}"'s table whenever that table changes: ` +
+         why,
       subject: plan.sourceName,
       model,
    };
