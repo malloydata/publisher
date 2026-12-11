@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
    internalErrorToHttpError,
+   PackageLoadTimeoutError,
    PackageVersionError,
    type PackageVersionErrorReason,
    VersionFilesMissingError,
@@ -21,6 +22,10 @@ import {
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
 import { restoredSpies } from "../../test_helpers/restored_spies";
+import {
+   runExclusiveUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
 
 const spied = restoredSpies();
 
@@ -48,6 +53,8 @@ let heldLoads: Map<string, Promise<void>>;
 /** Called when a load of that version starts, before any hold (see loadStarts). */
 let loadStarted: Map<string, () => void>;
 let failBind: boolean;
+/** Runs inside each bind, before it records what it bound. */
+let duringBind: (() => Promise<void>) | undefined;
 let throwOnArchive: boolean;
 /** Each deleted version's row, read when its cleanup started. */
 let rowsAtCleanup: Promise<unknown>[];
@@ -69,6 +76,7 @@ function host(): VersionHost<Loaded> {
       },
       releaseVersion: (_pkg, versionId) => log.push(`release ${versionId}`),
       bindVersionManifest: async (loaded, manifestPath) => {
+         await duringBind?.();
          if (failBind) throw new Error("bind failed");
          loaded.manifest = manifestPath;
          log.push(`bind ${loaded.versionId} ${manifestPath}`);
@@ -156,6 +164,7 @@ beforeEach(async () => {
    heldLoads = new Map();
    loadStarted = new Map();
    failBind = false;
+   duringBind = undefined;
    throwOnArchive = false;
    rowsAtCleanup = [];
 });
@@ -1119,6 +1128,130 @@ describe("the registry records requests read", () => {
    });
 });
 
+describe("a same-version publish whose load runs out of time after it recorded a new manifest", () => {
+   it("says the manifest location stays recorded, not that nothing was committed", async () => {
+      await publish(service(), "1.0.0");
+      // A server that has not loaded the version: the publish's load runs
+      // after the row is written.
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            loadVersion: async () => {
+               throw new PackageLoadTimeoutError(
+                  PKG,
+                  "compiling",
+                  "packageLoad.jobTimeoutMs",
+                  240_000,
+               );
+            },
+         },
+      );
+      const dir = path.join(root, "src", "1.0.0");
+      const failure = await svc
+         .publish(
+            PKG,
+            async (staging) => {
+               await fs.promises.cp(dir, staging, { recursive: true });
+            },
+            {
+               sourceLocation: dir,
+               promotion: "on-publish",
+               manifestLocation: "gs://bucket/build-3/manifest.json",
+            },
+         )
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      const message = (failure as Error).message;
+      expect(message).not.toContain("and nothing was committed");
+      expect(message).toContain("gs://bucket/build-3/manifest.json");
+      expect(message).toContain("[package-load-timeout]");
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.manifestPath).toBe("gs://bucket/build-3/manifest.json");
+   });
+});
+
+describe("a publish of a new version that rolls back", () => {
+   it("tells the host, so a mark its load set (host-owned) does not outlive it", async () => {
+      const rolledBack: string[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            publishRolledBack: (pkg, versionId) =>
+               rolledBack.push(`${pkg}@${versionId}`),
+         },
+      );
+      await publish(svc, "1.0.0");
+      expect(rolledBack).toEqual([]);
+      failLoad.add("2.0.0");
+      await expect(publish(svc, "2.0.0")).rejects.toThrow("cannot load 2.0.0");
+      expect(rolledBack).toEqual([`${PKG}@2.0.0`]);
+   });
+});
+
+describe("deleting the last version while a publish that is then cancelled", () => {
+   it("deletes the package once the cancelled publish settles, though its lock wait would be cancelled with it", async () => {
+      const lock = new Mutex();
+      // The package lock as the environment takes it: a cancelled load's
+      // wait for it ends at once.
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            withPackageLock: (_pkg, fn) =>
+               runExclusiveUnlessAborted(
+                  lock,
+                  "waiting for the package lock",
+                  fn,
+               ),
+         },
+      );
+      await publish(svc, "1.0.0");
+      let release!: () => void;
+      heldLoads.set(
+         "2.0.0",
+         new Promise<void>((resolve) => (release = resolve)),
+      );
+      const started = loadStarts("2.0.0");
+      const disconnect = new AbortController();
+      const dir = path.join(root, "src", "2.0.0");
+      writePackageFiles(
+         dir,
+         { "model.malloy": "// 2.0.0" },
+         { manifest: { name: PKG, version: "2.0.0" } },
+      );
+      const publishing = withPackageLoadDeadline(
+         PKG,
+         () =>
+            svc.publish(
+               PKG,
+               async (staging) => {
+                  await fs.promises.cp(dir, staging, { recursive: true });
+               },
+               { sourceLocation: dir, promotion: "on-publish" },
+            ),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      await started;
+      expect((await svc.deleteVersion(PKG, "1.0.0")).packageRemoved).toBe(
+         false,
+      );
+      // The client goes; the publish fails at its commit check and settles.
+      disconnect.abort(new Error("client disconnected"));
+      release();
+      await expect(publishing).rejects.toThrow("client disconnected");
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      expect(log).toContain(`removed ${PKG}`);
+   });
+});
+
 describe("versions being published", () => {
    it("are listed from staging until the publish settles, committed or refused", async () => {
       const svc = service();
@@ -1181,5 +1314,41 @@ describe("versions being published", () => {
          "served 1.0.0",
          `end ${PKG}`,
       ]);
+   });
+});
+
+describe("a same-version publish that binds a new manifest", () => {
+   it("finishes the bind once its row is written, though its client goes away", async () => {
+      const svc = service();
+      await publish(svc, "1.0.0");
+      const dir = path.join(root, "src", "1.0.0");
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      // The client goes while the bind recompiles, after the row is written.
+      duringBind = async () => {
+         disconnect.abort(gone);
+         await new Promise((r) => setTimeout(r, 100));
+      };
+      const result = await withPackageLoadDeadline(
+         PKG,
+         () =>
+            svc.publish(
+               PKG,
+               async (staging) => {
+                  await fs.promises.cp(dir, staging, { recursive: true });
+               },
+               {
+                  sourceLocation: dir,
+                  promotion: "on-publish",
+                  manifestLocation: "gs://bucket/build-2/manifest.json",
+               },
+            ),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      expect(result.created).toBe(false);
+      // The row and what serves agree.
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.manifestPath).toBe("gs://bucket/build-2/manifest.json");
+      expect(result.loaded.manifest).toBe("gs://bucket/build-2/manifest.json");
    });
 });

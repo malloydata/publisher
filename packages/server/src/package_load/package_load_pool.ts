@@ -54,6 +54,8 @@ import {
    duckDBRefusalOfMessage,
    isLoadRefusal,
    type LoadRefusal,
+   PackageLoadTimeoutError,
+   type PackageLoadTimeoutSetting,
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
@@ -121,7 +123,14 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
-import { inMetadataLane } from "../service/sessions/scope";
+import { inMetadataLane, withSessionScope } from "../service/sessions/scope";
+import {
+   loadDispatchHandle,
+   loadPhaseSetter,
+   scheduleAt,
+   outsideAnyLoad,
+   packageLoadSignal,
+} from "../service/package_load_deadline";
 import {
    outsidePackageSandboxUse,
    withPackageSandboxUse,
@@ -158,10 +167,11 @@ export function getPackageLoadSchemaCacheBytes(): number {
 const MAIN_THREAD_WORK_BUDGET_SHARE = 0.75;
 
 /**
- * How many times `packageLoad.jobTimeoutMs` the pool lets a job run. The
- * timeout bounds the compile; the main-thread work interleaved with it starts
- * no new piece past MAIN_THREAD_WORK_BUDGET_SHARE, so a job whose compile fits
- * the timeout finishes within twice it.
+ * How many times `packageLoad.jobTimeoutMs` the pool lets a job run when its
+ * load's deadline (`packageLoad.timeoutMs`) leaves it longer. The timeout
+ * bounds the compile; the main-thread work interleaved with it starts no new
+ * piece past MAIN_THREAD_WORK_BUDGET_SHARE, so a job whose compile fits the
+ * timeout finishes within twice it.
  */
 const JOB_LIMIT_FACTOR = 2;
 
@@ -214,7 +224,8 @@ interface JobContext {
     * database.
     */
    busyConnections?: Map<string, string>;
-   timeout: ReturnType<typeof setTimeout>;
+   /** Stops the job's limit timer. */
+   clearTimer: () => void;
    /**
     * When a refreshing load was requested, on `performance.now()`: a refetch
     * begun since answers it (see SchemaRefetches).
@@ -224,6 +235,14 @@ interface JobContext {
    upstreamSchemas?: UpstreamSchemaReader;
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
+   /**
+    * The job's signal, its load's joined with {@link cancel}: its worker
+    * requests are answered under it, so a schema read the job sent is
+    * cancelled with the load, or when the job is stopped.
+    */
+   signal: AbortSignal;
+   /** Aborted when the job is stopped (its limit, a cancel), whatever its load. */
+   cancel: AbortController;
    /** A load's package, which its unreturned plan findings name. */
    packageName?: string;
    /**
@@ -276,6 +295,16 @@ type QueuedJob =
         enqueuedAt?: number;
         resolve: (result: LoadPackageOutcome) => void;
         reject: (err: Error) => void;
+        /** See {@link LoadPackageJob.signal}. */
+        signal?: AbortSignal;
+        /**
+         * Told when a worker takes the job: the load's phase moves on, a
+         * load nobody waits on starts its deadline, and it answers when the
+         * deadline passes (on `performance.now()`).
+         */
+        onDispatched?: () => number | undefined;
+        /** Its job id once dispatched, so an abort finds the running job. */
+        jobId?: string;
      }
    | {
         kind: "served-copy";
@@ -377,6 +406,12 @@ export interface LoadPackageJob {
     * {@link LoadPackageRequest.refreshTimestamp}).
     */
    refreshSchemas?: boolean;
+   /**
+    * Cancels the job: a queued one leaves the queue, a running one has its
+    * worker terminated, and the load rejects with the signal's reason. The
+    * current package load's (package_load_deadline.ts) when absent.
+    */
+   signal?: AbortSignal;
 }
 
 /** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
@@ -471,6 +506,23 @@ function resolveWorkerScript(): URL {
    return pathToFileURL(tsCandidate);
 }
 
+/**
+ * When a job started at `now` is stopped, and which setting that is: twice
+ * the compile budget (`jobLimitMs`), or its load's deadline (`deadlineAt`)
+ * when that comes first. Absolute times on `performance.now()`, so a budget
+ * longer than a timer takes is still compared as it is.
+ */
+export function jobCutoffOf(
+   now: number,
+   jobLimitMs: number,
+   deadlineAt: number | undefined,
+): { at: number; setting: PackageLoadTimeoutSetting } {
+   const jobCutoff = now + jobLimitMs;
+   return deadlineAt !== undefined && deadlineAt < jobCutoff
+      ? { at: deadlineAt, setting: "packageLoad.timeoutMs" }
+      : { at: jobCutoff, setting: "packageLoad.jobTimeoutMs" };
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // The pool
 // ──────────────────────────────────────────────────────────────────────
@@ -555,12 +607,19 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
+      const signal = request.signal ?? packageLoadSignal();
+      const dispatched = loadDispatchHandle();
+      const setPhase = loadPhaseSetter();
+      signal?.throwIfAborted();
       const compiled = await compileConnections(request);
       const { connections, adopt, mapNames } = compiled;
       request = compiled.request;
+      signal?.throwIfAborted();
+      setPhase?.("waiting for a package-load worker");
+      let onAbort: (() => void) | undefined;
       const outcome = await new Promise<LoadPackageOutcome>(
          (resolve, reject) => {
-            this.queue.push({
+            const queued: QueuedJob & { kind: "load" } = {
                kind: "load",
                request,
                connections,
@@ -572,12 +631,23 @@ export class PackageLoadPool {
                ...(request.refreshSchemas
                   ? { refreshRequestedAt: performance.now() }
                   : {}),
-            });
+               ...(signal ? { signal } : {}),
+               ...(dispatched ? { onDispatched: dispatched } : {}),
+            };
+            if (signal) {
+               onAbort = () => this.cancelLoad(queued, signal.reason);
+               signal.addEventListener("abort", onAbort, { once: true });
+            }
+            this.queue.push(queued);
             this.tryDispatch();
          },
-      ).catch((error: unknown) => {
-         throw mapNames ? withNamesMapped(error, mapNames) : error;
-      });
+      )
+         .catch((error: unknown) => {
+            throw mapNames ? withNamesMapped(error, mapNames) : error;
+         })
+         .finally(() => {
+            if (onAbort) signal?.removeEventListener("abort", onAbort);
+         });
       adopt?.();
       return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
@@ -641,6 +711,35 @@ export class PackageLoadPool {
       await Promise.all(exits);
    }
 
+   /**
+    * A load's signal aborted: a job still queued leaves the queue, and one
+    * running has its worker terminated as a timed-out job's is, so no
+    * compile keeps burning CPU for a load nobody waits on. Either way the
+    * load rejects with `reason`.
+    */
+   private cancelLoad(
+      queued: QueuedJob & { kind: "load" },
+      reason: unknown,
+   ): void {
+      const error =
+         reason instanceof Error ? reason : new Error(String(reason));
+      const index = this.queue.indexOf(queued);
+      if (index >= 0) {
+         this.queue.splice(index, 1);
+         queued.reject(error);
+         return;
+      }
+      const jobId = queued.jobId;
+      const ctx = jobId === undefined ? undefined : this.jobs.get(jobId);
+      if (!ctx || jobId === undefined) {
+         // Between leaving the queue and its job's start (a worker still
+         // starting up): it rejects here, and its dispatch finds it settled.
+         queued.reject(error);
+         return;
+      }
+      this.terminateJob(ctx.pw, jobId, queued.request.packagePath, error);
+   }
+
    // ────────────────────────────────────────────────────────────────
    // Internals: dispatch / queue
    // ────────────────────────────────────────────────────────────────
@@ -681,6 +780,7 @@ export class PackageLoadPool {
       this.nextJobId += 1;
       const jobId = `job-${this.nextJobId}`;
       pw.inFlight.add(jobId);
+      if (qj.kind === "load") qj.jobId = jobId;
       try {
          await pw.ready;
       } catch (err) {
@@ -691,27 +791,56 @@ export class PackageLoadPool {
          this.tryDispatch();
          return;
       }
+      if (qj.kind === "load" && qj.signal?.aborted) {
+         // Cancelled while its worker started: it was rejected then.
+         pw.inFlight.delete(jobId);
+         this.tryDispatch();
+         return;
+      }
+      const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
 
-      const timeout = setTimeout(() => {
-         this.handleJobTimeout(pw, jobId, qj.request.packagePath);
-      }, this.jobLimitMs);
+      // A load's job runs for twice the compile budget, or until its load's
+      // deadline when that comes first: the earlier cutoff, and the setting
+      // it belongs to, are chosen here, then waited for in steps a timer
+      // takes (scheduleAt), however long either budget is.
+      const cutoff = jobCutoffOf(
+         performance.now(),
+         this.jobLimitMs,
+         deadlineAt,
+      );
+      let timeout!: ReturnType<typeof setTimeout>;
+      scheduleAt(
+         cutoff.at,
+         () => this.handleJobTimeout(pw, jobId, qj, cutoff.setting),
+         (handle) => (timeout = handle),
+      );
+      const clearJobTimer = () => clearTimeout(timeout);
+      // Stopped with its worker: the statements its reads sent are
+      // cancelled on the database, whichever bound stopped it.
+      const cancel = new AbortController();
+      const signal =
+         qj.kind === "load" && qj.signal
+            ? AbortSignal.any([qj.signal, cancel.signal])
+            : cancel.signal;
 
       if (qj.kind === "served-copy") {
          this.jobs.set(jobId, {
             jobId,
             pw,
+            signal,
+            cancel,
             connections: qj.request.malloyConfig.connections,
             urlReader: defaultUrlReader,
             resolve: (result) => {
-               clearTimeout(timeout);
+               clearJobTimer();
                qj.resolve(checkCompileServedCopyResult(result));
             },
             reject: (err) => {
-               clearTimeout(timeout);
+               clearJobTimer();
                qj.reject(err);
             },
             kind: "served-copy",
-            timeout,
+            clearTimer: clearJobTimer,
          });
          const message: CompileServedCopyRequest = {
             type: "compile-served-copy",
@@ -742,6 +871,8 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
+         signal,
+         cancel,
          connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
@@ -751,18 +882,18 @@ export class PackageLoadPool {
             ? { targetContainers: qj.request.targetContainers }
             : {}),
          resolve: (result) => {
-            clearTimeout(timeout);
+            clearJobTimer();
             const checked = checkLoadPackageResult(result);
             this.forgetElsewhere(pw, checked.refreshedSchemaKeys);
             qj.resolve(adaptResult(checked));
          },
          reject: (err) => {
-            clearTimeout(timeout);
+            clearJobTimer();
             qj.reject(err);
          },
          kind: "load",
          packageName: qj.request.packageName,
-         timeout,
+         clearTimer: clearJobTimer,
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
             : {}),
@@ -828,27 +959,73 @@ export class PackageLoadPool {
       }
    }
 
-   /**
-    * Terminate the worker and reject the caller. Never fall back to compiling
-    * on this thread: the worker would keep burning CPU on the same compile.
-    */
+   /** A job past its limit: terminate its worker and reject the caller. */
    private handleJobTimeout(
       pw: PoolWorker,
       jobId: string,
-      packagePath: string,
+      qj: QueuedJob,
+      setting: PackageLoadTimeoutSetting,
    ): void {
+      const packagePath = qj.request.packagePath;
       logger.error(
-         `PackageLoadPool: job ${jobId} (${packagePath}) timed out after ${this.jobLimitMs}ms; terminating worker #${pw.id}`,
+         `PackageLoadPool: job ${jobId} (${packagePath}) reached its limit (${setting}); terminating worker #${pw.id}`,
       );
-      // Before the caller hears of the timeout: a load it retries must not be
-      // sent to this worker, which is about to exit and would fail it.
+      this.terminateJob(pw, jobId, packagePath, this.timeoutError(qj, setting));
+   }
+
+   /**
+    * Why a job past its limit failed. A load's is a 504 naming the setting
+    * that ran out: its load's deadline when that came first (the load's
+    * signal says so too), else twice the compile budget. A served copy's
+    * pass is compiled again inline, so its failure stays a plain error.
+    */
+   private timeoutError(
+      qj: QueuedJob,
+      setting: PackageLoadTimeoutSetting,
+   ): Error {
+      if (qj.kind !== "load") {
+         return new Error(
+            `Package-load worker timed out after ${this.jobLimitMs}ms (package=${qj.request.packagePath})`,
+         );
+      }
+      if (qj.signal?.aborted && qj.signal.reason instanceof Error) {
+         return qj.signal.reason;
+      }
+      return setting === "packageLoad.timeoutMs"
+         ? new PackageLoadTimeoutError(
+              qj.request.packageName,
+              "compiling",
+              "packageLoad.timeoutMs",
+              settings.get("packageLoad.timeoutMs"),
+           )
+         : new PackageLoadTimeoutError(
+              qj.request.packageName,
+              "compiling",
+              "packageLoad.jobTimeoutMs",
+              this.jobLimitMs,
+           );
+   }
+
+   /**
+    * Fail a running job with `error` and terminate its worker. Never fall
+    * back to compiling on this thread: the worker would keep burning CPU on
+    * the same compile.
+    */
+   private terminateJob(
+      pw: PoolWorker,
+      jobId: string,
+      packagePath: string,
+      error: Error,
+   ): void {
+      logger.warn(
+         `PackageLoadPool: terminating worker #${pw.id}, its job ${jobId} (${packagePath}) was stopped`,
+         // The error's class, never its text (never_log_rule.spec.ts).
+         { reason: error.name, code: errorCodeOf(error) },
+      );
+      // Before the caller hears of it: a load it retries must not be sent to
+      // this worker, which is about to exit and would fail it.
       pw.retiring = true;
-      this.failJob(
-         jobId,
-         new Error(
-            `Package-load worker timed out after ${this.jobLimitMs}ms (package=${packagePath})`,
-         ),
-      );
+      this.failJob(jobId, error, true);
       void pw.worker.terminate();
       // The exit handler fails any residual jobs and redispatches.
    }
@@ -863,8 +1040,12 @@ export class PackageLoadPool {
     * RPC would inherit the trigger of the lookup that spawned it.
     */
    private spawnWorker(): PoolWorker {
-      return outsidePackageSandboxUse(() =>
-         withMetrics(() => this.spawnWorkerMetered()),
+      // Outside any load and its signal too: the worker's messages arrive in
+      // the context it was made in, and it outlives the load that made it.
+      return outsideAnyLoad(() =>
+         outsidePackageSandboxUse(() =>
+            withMetrics(() => this.spawnWorkerMetered()),
+         ),
       );
    }
 
@@ -1003,15 +1184,17 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               withPackageSandboxUse(
-                  {
-                     upkeep: true,
-                     trigger: msg.defaulted ? "unnamed_default" : undefined,
-                  },
-                  () =>
-                     inMetadataLane("load", () =>
-                        this.handleConnectionMetadata(pw, msg),
-                     ),
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse(
+                     {
+                        upkeep: true,
+                        trigger: msg.defaulted ? "unnamed_default" : undefined,
+                     },
+                     () =>
+                        inMetadataLane("load", () =>
+                           this.handleConnectionMetadata(pw, msg),
+                        ),
+                  ),
                ),
             );
             return;
@@ -1019,9 +1202,11 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               withPackageSandboxUse({ upkeep: true }, () =>
-                  inMetadataLane("load", () =>
-                     this.handleSchemaForTables(pw, msg),
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("load", () =>
+                        this.handleSchemaForTables(pw, msg),
+                     ),
                   ),
                ),
             );
@@ -1030,9 +1215,11 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               withPackageSandboxUse({ upkeep: true }, () =>
-                  inMetadataLane("load", () =>
-                     this.handleSchemaForSql(pw, msg),
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("load", () =>
+                        this.handleSchemaForSql(pw, msg),
+                     ),
                   ),
                ),
             );
@@ -1041,9 +1228,11 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               withPackageSandboxUse({ upkeep: true }, () =>
-                  inMetadataLane("upstream", () =>
-                     this.handleUpstreamSchemas(pw, msg),
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("upstream", () =>
+                        this.handleUpstreamSchemas(pw, msg),
+                     ),
                   ),
                ),
             );
@@ -1052,9 +1241,11 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               withPackageSandboxUse({ upkeep: true }, () =>
-                  inMetadataLane("container", () =>
-                     this.handleTargetContainers(pw, msg),
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("container", () =>
+                        this.handleTargetContainers(pw, msg),
+                     ),
                   ),
                ),
             );
@@ -1084,6 +1275,15 @@ export class PackageLoadPool {
             return;
          }
       }
+   }
+
+   /**
+    * `fn` under the job's signal, which is the load's: a statement it sends
+    * is cancelled with the load. Set even when the job has none, so a
+    * signal of the context the worker was made in never applies.
+    */
+   private inJobScope<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+      return withSessionScope({ signal: this.jobs.get(jobId)?.signal }, fn);
    }
 
    private completeJob(
@@ -1170,14 +1370,23 @@ export class PackageLoadPool {
       });
    }
 
-   /** Fail a job out-of-band (timeout, worker exit). */
-   private failJob(jobId: string, error: Error): void {
+   /**
+    * Fail a job out-of-band (timeout, cancel, worker exit). A job stopped
+    * (`stopped`: its limit, its load's deadline, a cancel) answers why it was
+    * stopped, not a refusal one of its reads recorded earlier: the load did
+    * not end because the database was busy. A worker that exited keeps the
+    * refusal, as a job that completes does.
+    */
+   private failJob(jobId: string, error: Error, stopped = false): void {
       const ctx = this.jobs.get(jobId);
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
+      // Its reads still running are cancelled with it (a timeout, a worker
+      // that exited): nothing waits on them now.
+      ctx.cancel.abort(error);
       handOnPlanFindings(ctx);
-      ctx.reject(ctx.refusal ?? error);
+      ctx.reject(stopped ? error : (ctx.refusal ?? error));
    }
 
    /**

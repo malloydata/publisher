@@ -16,6 +16,10 @@
  *   the `environments`-keyed payload.
  */
 
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "./service/package_load_deadline";
 import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
@@ -371,26 +375,49 @@ export function registerLegacyRoutes(
 
    app.post(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages`,
-      apiRoute(async (req) => {
-         const _package = await packageController.addPackage(
-            req.params.projectName,
-            req.body,
-         );
-         return _package?.getPackageMetadata();
-      }),
+      apiRoute(
+         async (req, _res, disconnect) => {
+            // The same deadline and cancel as /environments' publish.
+            const _package = await withRequestLoadDeadline(
+               loadLabelOf(req.body?.name),
+               disconnect,
+               () =>
+                  packageController.addPackage(
+                     req.params.projectName,
+                     req.body,
+                  ),
+            );
+            return _package?.getPackageMetadata();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
 
    app.get(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
-      apiRoute(async (req) => {
-         const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.projectName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
-         );
-      }),
+      apiRoute(
+         async (req, _res, disconnect) => {
+            const startedAt = performance.now();
+            const reload = booleanParam(req, "reload");
+            const get = () =>
+               packageController.getPackage(
+                  req.params.projectName,
+                  req.params.packageName,
+                  reload,
+                  versionRefOf(req),
+               );
+            // The same deadline and cancel as /environments' reload.
+            return reload
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
+                    startedAt,
+                 )
+               : get();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
 
    app.patch(

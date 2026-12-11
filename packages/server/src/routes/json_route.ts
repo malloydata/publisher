@@ -8,11 +8,14 @@ import {
    WriteRollbackFailedError,
    WriteRolledBackError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 
 type RouteHandler = (
    req: express.Request,
    res: express.Response,
+   /** With `cancelOnDisconnect`: aborted when the client goes away. */
+   disconnect?: AbortSignal,
 ) => Promise<unknown> | unknown;
 
 /**
@@ -46,13 +49,36 @@ export function apiRoute(
    {
       status = 200,
       errorBody,
-   }: { status?: number; errorBody?: ErrorBodyShape } = {},
+      cancelOnDisconnect = false,
+   }: {
+      status?: number;
+      errorBody?: ErrorBodyShape;
+      /**
+       * Hand the handler a {@link disconnectSignal}, for work it cancels when
+       * the client goes away (a package load). The cancel itself (the
+       * signal's own reason) is logged as cancelled and answered nothing:
+       * nobody is waiting. Any other failure is answered as usual.
+       */
+      cancelOnDisconnect?: boolean;
+   } = {},
 ): express.RequestHandler {
    return async (req, res) => {
+      const disconnect = cancelOnDisconnect ? disconnectSignal(res) : undefined;
       try {
-         const result = await handler(req, res);
+         const result = await handler(req, res, disconnect);
          if (!res.headersSent) res.status(status).json(result);
       } catch (error) {
+         // Only the cancel itself: any other failure (a 5xx after the load
+         // committed, say) is answered and logged as it always is.
+         if (disconnect?.aborted && error === disconnect.reason) {
+            logger.info("Request cancelled: the client disconnected", {
+               method: req.method,
+               path: req.path,
+               packageName: req.params.packageName ?? req.body?.name,
+               code: errorCodeOf(error),
+            });
+            return;
+         }
          sendRouteError(
             res,
             error as Error,

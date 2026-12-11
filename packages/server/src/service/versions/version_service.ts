@@ -1,10 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   commitLoad,
+   outsideLoadSignal,
+   runExclusiveUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
 import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
    refuseVersionDelete,
@@ -156,6 +163,13 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
+   /**
+    * A publish of a version new to this server rolled back before its
+    * commit (refused, failed or cancelled): forget what its load marked in
+    * memory for a version that now has no row, such as being host-owned
+    * after its manifest bound, so a publish of it again starts unmarked.
+    */
+   publishRolledBack?(packageName: string, versionId: string): void;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -553,9 +567,12 @@ export class VersionService<P = unknown> {
             await store.stage(packageName, downloader),
             options,
          );
-      return host.trackPublish
-         ? host.trackPublish(packageName, publish)
-         : publish();
+      // One deadline from the fetch to the commit (package_load_deadline.ts).
+      return withPackageLoadDeadline(packageName, () =>
+         host.trackPublish
+            ? host.trackPublish(packageName, publish)
+            : publish(),
+      );
    }
 
    /**
@@ -626,8 +643,12 @@ export class VersionService<P = unknown> {
             this.publishesInFlight.delete(packageName);
             // A delete of its last version waited for this publish: delete
             // the package now if this publish left it with no versions.
+            // Not this publish's own work, so outside its load: a cancelled
+            // publish must not cancel the removal its delete left to it.
             if (this.packagesToRemove.has(packageName)) {
-               await this.removePackageIfEmpty(packageName).catch((error) =>
+               await outsideLoadSignal(() =>
+                  this.removePackageIfEmpty(packageName),
+               ).catch((error) =>
                   logger.warn(
                      "Could not delete a package left with no versions",
                      { packageName, error },
@@ -696,7 +717,11 @@ export class VersionService<P = unknown> {
                `publishing version ${versionId} of package ${packageName}, whose deleted predecessor of the same id left run records to reclaim,`,
             );
          }
-         await host.reclaimOwedBy?.(packageName, versionId);
+         // Not the publish's own work: a cancel of the publish must not stop
+         // it halfway, as it would stop its statements.
+         await outsideLoadSignal(
+            async () => await host.reclaimOwedBy?.(packageName, versionId),
+         );
 
          // Only the package's first version moves an unversioned tree aside,
          // and only while holding the package lock, with reads of the
@@ -734,6 +759,9 @@ export class VersionService<P = unknown> {
             );
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
+            // Inside the rollback below: a load cancelled by now removes its
+            // placement, and one that passes commits.
+            commitLoad();
             // A package new to this server gets its row in the same
             // transaction as its first version, so a crash before the commit
             // leaves no package without a version. Only under the package
@@ -773,6 +801,7 @@ export class VersionService<P = unknown> {
                },
             );
          } catch (err) {
+            host.publishRolledBack?.(packageName, versionId);
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }
@@ -851,6 +880,10 @@ export class VersionService<P = unknown> {
       // reports no bound manifest, so the second would read it again.
       const loaded = await this.sharingManifestFetches(async () => {
          if (newManifest) {
+            // The publish commits as it writes the row: a cancel past here
+            // waits for the bind below, so the row never names a binding the
+            // served copy did not adopt.
+            commitLoad();
             version = await this.registry.setVersionManifestPath(
                this.environmentId,
                packageName,
@@ -865,7 +898,22 @@ export class VersionService<P = unknown> {
 
          // Loaded before `latest` can point at it: a version that cannot load
          // must never become what every request without a version reaches.
-         const loaded = await this.cache.get(packageName, versionId);
+         // A load that runs out of time after the row was written says so:
+         // the new manifest location stays recorded.
+         const loaded = await this.cache
+            .get(packageName, versionId)
+            .catch((error: unknown) => {
+               if (newManifest && error instanceof PackageLoadTimeoutError) {
+                  throw new PackageLoadTimeoutError(
+                     error.packageName,
+                     error.phase,
+                     error.setting,
+                     error.limitMs,
+                     `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
+                  );
+               }
+               throw error;
+            });
          // A load already running when the manifest was written binds the
          // one it read before; bring it up to the row.
          if (
@@ -877,6 +925,8 @@ export class VersionService<P = unknown> {
          }
          return loaded;
       });
+      // A publish that bound nothing commits here, before its first write.
+      commitLoad();
       if (options.description !== undefined) {
          // Never creates the row, as after a commit.
          await this.registry.setPackageDescription(
@@ -1541,10 +1591,15 @@ export class VersionService<P = unknown> {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return lockFor(
-         this.versionLocks,
-         `${packageName}@${versionSpellingKey(versionId)}`,
-      ).runExclusive(fn);
+      // Inside a package load (a publish), the wait ends when it is cancelled.
+      return runExclusiveUnlessAborted(
+         lockFor(
+            this.versionLocks,
+            `${packageName}@${versionSpellingKey(versionId)}`,
+         ),
+         "waiting for the version's lock",
+         fn,
+      );
    }
 
    /**
@@ -1578,10 +1633,11 @@ export class VersionService<P = unknown> {
       dirName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return lockFor(
-         this.filesLocks,
-         `${packageName}@${dirName.toLowerCase()}`,
-      ).runExclusive(fn);
+      return runExclusiveUnlessAborted(
+         lockFor(this.filesLocks, `${packageName}@${dirName.toLowerCase()}`),
+         "waiting for the version's files",
+         fn,
+      );
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */

@@ -1472,6 +1472,24 @@ export function codesOfLines(text: string): string[] {
    return [...new Set(codes)];
 }
 
+/**
+ * Load-failure messages joined into one, as `loadErrors` and a stale entry
+ * compose them: with a space, except after a part whose last line is a
+ * {@link codedLine}, which keeps its line so {@link codesOfLines} still finds
+ * its code wherever the part lands.
+ */
+export function joinLoadMessages(parts: readonly string[]): string {
+   return parts
+      .filter((part) => part !== "")
+      .reduce(
+         (joined, part) =>
+            joined === ""
+               ? part
+               : `${joined}${/ \[[a-z][a-z0-9-]*\]$/.test(joined) ? "\n" : " "}${part}`,
+         "",
+      );
+}
+
 /** One diagnostic about an annotation, with its outcome under the outcome rule. */
 export interface AnnotationFinding {
    route: string;

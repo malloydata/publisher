@@ -17,11 +17,14 @@ Each row cites the pull request that made the change. The release notes on the
 
 ## What 0.25.0 includes
 
-Each row below cites the pull request that made it: #2461.
+Each row below cites the pull request that made it: #2461, #2473.
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails to load on 0.25.0, and no model reports anything differently.
+No model is validated or reported differently on 0.25.0. A load that took longer than four minutes on
+0.24.x, counting its fetch and its waits for the package's lock and for a worker, now fails with 504
+`PACKAGE_LOAD_TIMEOUT` at the default `packageLoad.timeoutMs`: raise the setting for such a package
+([section 3](#3-operators)).
 
 ## 2. API clients and hosts
 
@@ -33,6 +36,7 @@ Nothing that loads on 0.24.x fails to load on 0.25.0, and no model reports anyth
 | A package load whose schema read waits out every session this server may open on the database | `503 DATABASE_BUSY` | `503 CONNECTION_POOL_EXHAUSTED`; `DATABASE_BUSY` stays for the database's own refusals | #2461 |
 | A statement whose own login to the database is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | #2461 |
 | A query request (REST body or MCP `execute_query`) with `timeoutMs` | — | New, optional: the query's own timeout, up to `query.maxTimeoutMs`. A value over the cap, or not a whole number of milliseconds, answers 400 (MCP `InvalidParams`) | #2461 |
+| A package load that runs out of time: a publish, a dry run or a reload (REST, the legacy `/projects` routes, MCP `reload_package`) whose compile ran past twice `packageLoad.jobTimeoutMs`, or now one that runs past the new `packageLoad.timeoutMs` | 503 `ADMISSION_REFUSED`, `Retry-After: 5` | 504 `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`; the message names the phase the load was in and the setting. A boot or watch load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed, so the package serves what it served before, with one exception: publishing a version the server already holds with a new `manifestLocation` records the location before the version loads, and a load that then runs out of time leaves it recorded (the message says so). Treat it as a failure of that request, and do not retry it automatically or at once: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation held the package, a database was slow). If loads legitimately take longer, raise `packageLoad.timeoutMs` (or `packageLoad.jobTimeoutMs` when the message names the compile) | #2473 |
 
 ### Response fields
 
@@ -54,6 +58,12 @@ Nothing that loads on 0.24.x fails to load on 0.25.0, and no model reports anyth
 | New settings | — | `sessions.perDatabase`, `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`, `sessions.metadataStatementTimeoutMs`, `sessions.buildStatementTimeoutMs` and `query.maxTimeoutMs` ([configuration.md](configuration.md)) | Nothing; the defaults hold | #2461 |
 | A DuckDB connection's attached Postgres database | Opened sessions outside any cap | Holds one query session of its database, from those above the query floor only; one past that room is refused at load (`sessions-cap-too-small`) | Raise `sessions.perDatabase` to the cap the warning names | #2461 |
 
+### Package loads
+
+| Setting | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `packageLoad.timeoutMs` (`PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, `--package-load-timeout-ms`) | None: only a load's compile was bounded, at twice `packageLoad.jobTimeoutMs`; its fetch, its waits and the work after the compile were not | One deadline per package load, until it commits: from a request's arrival for a publish, a dry run or a reload, and from when a worker takes its job for a boot, watch or background load. At the deadline the load is cancelled (its fetch, its worker job, its Postgres statements) and answers 504 `PACKAGE_LOAD_TIMEOUT`. Defaults to twice `packageLoad.jobTimeoutMs` (4 minutes) | Nothing at the default. Raise it if packages legitimately take longer to load, a fetch from a slow location or a database slow to answer schema reads, say ([deployment.md](deployment.md#a-load-that-runs-out-of-time)) | #2473 |
+
 ## 4. Check before you upgrade
 
 1. **Find databases several connections reach.** Each one now shares one cap of `sessions.perDatabase`
@@ -65,3 +75,6 @@ Nothing that loads on 0.24.x fails to load on 0.25.0, and no model reports anyth
    the cap that would hold them.
 3. **Update clients** that read `503 DATABASE_BUSY` from a package load, or that retried after 30 s:
    see [section 2](#2-api-clients-and-hosts).
+4. **Update clients** that retry a 503 from a publish or a reload: a load timeout is now a 504, a
+   failure of that request not to retry automatically or at once (a retry later can succeed when
+   the time went to waiting).

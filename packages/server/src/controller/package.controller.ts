@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { loadCancelledByClient } from "../service/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -436,7 +437,11 @@ export class PackageController {
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failed");
+         // A reload its client went away from did not fail.
+         recordPackageReload(
+            trigger,
+            loadCancelledByClient() ? "cancelled" : "failed",
+         );
          throw error;
       }
    }

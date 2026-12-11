@@ -30,6 +30,7 @@ import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
+import { withPackageLoadDeadline } from "./package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"
@@ -193,6 +194,130 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
             ]);
          },
       );
+
+      it("keeps nothing and binds nothing when the reload is cancelled while it falls back", async () => {
+         loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockRejectedValue(new DatabaseBusyError("duckdb", "busy"));
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         const proto = Object.getPrototypeOf(pkg) as {
+            withdrawChangedUpstreams: (...args: unknown[]) => Promise<unknown>;
+         };
+         const original = proto.withdrawChangedUpstreams;
+         // The cancel lands during the fallback's own reads.
+         const withdraws = spyOn(
+            proto,
+            "withdrawChangedUpstreams",
+         ).mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+         ) {
+            disconnect.abort(gone);
+            return original.apply(this, args);
+         });
+         try {
+            await expect(
+               withPackageLoadDeadline("pkg", () => pkg.reloadAllModels({}), {
+                  disconnect: disconnect.signal,
+               }),
+            ).rejects.toBe(gone);
+         } finally {
+            withdraws.mockRestore();
+         }
+         expect(recompileWarnings()).toEqual([]);
+         expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();
+      });
+
+      it("keeps a withdrawal held when a reload is cancelled after it withdrew and before it installs", async () => {
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         const plan = (
+            pkg as unknown as {
+               mz: {
+                  plan: {
+                     withdraw(ids: readonly string[]): void;
+                     withdrawn: ReadonlySet<string>;
+                     holdingWithdrawn: boolean;
+                     servingPlan(): { sources: Record<string, unknown> } | null;
+                  };
+               };
+            }
+         ).mz.plan;
+         const proto = Object.getPrototypeOf(pkg) as {
+            withdrawChangedUpstreams: (...args: unknown[]) => Promise<unknown>;
+         };
+         const original = proto.withdrawChangedUpstreams;
+         // The reload's refetch finds an upstream changed and withdraws its
+         // stored table; then its client goes, before it installs.
+         const withdraws = spyOn(
+            proto,
+            "withdrawChangedUpstreams",
+         ).mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+         ) {
+            const result = await original.apply(this, args);
+            const [id] = Object.keys(plan.servingPlan()!.sources);
+            plan.withdraw([id]);
+            disconnect.abort(gone);
+            return result;
+         });
+         try {
+            await expect(
+               withPackageLoadDeadline("pkg", () => pkg.reloadAllModels({}), {
+                  disconnect: disconnect.signal,
+               }),
+            ).rejects.toBe(gone);
+         } finally {
+            withdraws.mockRestore();
+         }
+         expect(plan.withdrawn.size).toBeGreaterThan(0);
+         // Held, so a derivation before the next reload keeps it withdrawn.
+         expect(plan.holdingWithdrawn).toBe(true);
+      });
+
+      it("keeps a withdrawal held when a rebind without a recompile is cancelled after its reread withdrew", async () => {
+         type Plan = {
+            withdraw(ids: readonly string[], unread?: readonly string[]): void;
+            withdrawnUnread: ReadonlySet<string>;
+            holdingWithdrawn: boolean;
+            servingPlan(): { sources: Record<string, unknown> } | null;
+         };
+         const plan = (pkg as unknown as { mz: { plan: Plan } }).mz.plan;
+         // Compiled for these entries, with one upstream withdrawn as unread:
+         // the rebind skips the recompile and reads that upstream again.
+         await pkg.reloadAllModels({});
+         const [id] = Object.keys(plan.servingPlan()!.sources);
+         plan.withdraw([], [id]);
+         expect(plan.holdingWithdrawn).toBe(false);
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         // The reread finds the upstream changed; then the client goes.
+         const rereads = spyOn(
+            Object.getPrototypeOf(pkg) as {
+               rereadWithdrawnUpstreams: () => Promise<void>;
+            },
+            "rereadWithdrawnUpstreams",
+         ).mockImplementation(async () => {
+            plan.withdraw([id]);
+            disconnect.abort(gone);
+         });
+         try {
+            await expect(
+               withPackageLoadDeadline(
+                  "pkg",
+                  () => pkg.reloadAllModels({}, { ifChanged: true }),
+                  { disconnect: disconnect.signal },
+               ),
+            ).rejects.toBe(gone);
+            expect(rereads).toHaveBeenCalled();
+         } finally {
+            rereads.mockRestore();
+         }
+         expect(plan.holdingWithdrawn).toBe(true);
+      });
 
       it("rethrows the refusal when a file a kept model read changed since it compiled, so the caller answers it", async () => {
          await fs.writeFile(

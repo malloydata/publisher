@@ -37,9 +37,11 @@ export class GitPackageSource implements PackageSource {
    async fetch(
       githubUrl: string,
       absoluteDirPath: string,
-      opts?: Pick<PackageFetchOptions, "progress">,
+      opts?: Pick<PackageFetchOptions, "progress" | "signal">,
    ): Promise<void> {
       const progressContext = opts?.progress;
+      const signal = opts?.signal;
+      signal?.throwIfAborted();
       assertSafeEnvironmentPath(absoluteDirPath);
       // Clone the whole repo, then hoist the package subdirectory (if any).
       const githubInfo = parseGitHubUrl(githubUrl);
@@ -76,8 +78,14 @@ export class GitPackageSource implements PackageSource {
          return new Promise<void>((resolve, reject) => {
             this.git({
                progress: (event) => reporter.onProgress(event),
+               // Kills the clone's git process when the load is cancelled.
+               ...(signal ? { abort: signal } : {}),
             }).clone(repoUrl, absoluteDirPath, options, (err) => {
                reporter.done();
+               if (signal?.aborted) {
+                  reject(signal.reason);
+                  return;
+               }
                if (err) {
                   err.message = stripGitProgressNoise(err.message);
                   if (err.stack) {
@@ -101,6 +109,7 @@ export class GitPackageSource implements PackageSource {
          // branch, `tree/main` on a repository whose default is `master`)
          // loaded from the default branch before refs were honored, and still
          // does, with a warning.
+         if (signal?.aborted) throw signal.reason;
          const notFound =
             ref !== undefined &&
             err instanceof Error &&

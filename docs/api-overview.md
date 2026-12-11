@@ -153,6 +153,12 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
   wait and retry.
+- **504 with `reason: PACKAGE_LOAD_TIMEOUT`:** a package load (a publish, a dry run, a reload) did not finish
+  within `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, or its compile ran past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`.
+  It was cancelled (its git clone or S3 request, its worker job, its Postgres statements; a GCS download is
+  only no longer waited on) and nothing was committed, so the package serves what it served before. The message names the phase it was in and the
+  setting. No `Retry-After`: do not retry at once in a loop, since the same load usually meets the same bound; a
+  retry later can succeed when the time went to waiting (another operation held the package, a database was slow).
 - **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
   message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
   connection down. Report it to the operator with the request.
@@ -232,6 +238,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
+| `PACKAGE_LOAD_TIMEOUT`            | 504                | A package load ran past `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (or its compile past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`) and was cancelled, nothing committed; the message names the phase and the setting. No `Retry-After`. |
 | `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
 | `EXTRACT_DECLARATIONS_UNREADABLE` | 503                | A route on a managed connection was refused because the package's `#(extract)` declarations could not be read. No `Retry-After`: only a package reload clears it. |
 | `STORAGE_ACCESS_DENIED`           | 403                | The object store under an operator-configured data path refused the read. |

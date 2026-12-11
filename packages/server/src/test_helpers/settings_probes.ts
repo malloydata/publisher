@@ -177,6 +177,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getMemoryGovernorConfig()?.backpressureEnabled,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
+   "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),

@@ -157,6 +157,11 @@ export type ErrorReason =
    // lost its session. The database is shared, so another server meets the
    // same database: wait and retry. The message names the connection.
    | "DATABASE_BUSY"
+   // 504 (no Retry-After): a package load (a publish, a reload, a boot or
+   // watch load) did not finish within packageLoad.timeoutMs, or its compile
+   // ran past twice packageLoad.jobTimeoutMs, and was cancelled with nothing
+   // committed. The message names the phase it was in and the setting.
+   | "PACKAGE_LOAD_TIMEOUT"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -3283,6 +3288,47 @@ export class QueryTimeoutError extends Error {
    }
 }
 
+/** The settings that bound a package load, as {@link PackageLoadTimeoutError} names them. */
+export type PackageLoadTimeoutSetting =
+   | "packageLoad.timeoutMs"
+   | "packageLoad.jobTimeoutMs";
+
+/**
+ * A package load ran out of time and was cancelled, with nothing committed:
+ * the load's deadline (`packageLoad.timeoutMs`) passed, or its compile ran
+ * past twice `packageLoad.jobTimeoutMs`. A 504, as a query timeout is: a
+ * retry meets the same bound unless the database or the package changes.
+ * `phase` is what the load was doing then, in words.
+ */
+export class PackageLoadTimeoutError extends Error {
+   get kind(): "package_load_timeout" {
+      return "package_load_timeout";
+   }
+
+   constructor(
+      readonly packageName: string,
+      readonly phase: string,
+      readonly setting: PackageLoadTimeoutSetting,
+      readonly limitMs: number,
+      /**
+       * What the request committed before the load that ran out of time
+       * (a same-version publish's new manifest location), which stays.
+       * Absent: nothing was committed.
+       */
+      readonly retained?: string,
+   ) {
+      const committed = retained
+         ? `nothing else was committed, but ${retained}`
+         : "nothing was committed";
+      super(
+         setting === "packageLoad.timeoutMs"
+            ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`
+            : `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`,
+      );
+      this.name = "PackageLoadTimeoutError";
+   }
+}
+
 // ---------------------------------------------------------------------------
 // The error table: one row per error kind, read by both transports.
 //
@@ -3440,6 +3486,7 @@ interface ErrorByKind {
    payload_too_large: PayloadTooLargeError;
    response_unserializable: ResponseUnserializableError;
    query_timeout: QueryTimeoutError;
+   package_load_timeout: PackageLoadTimeoutError;
    // Foreign errors: no class of ours, so recognized by what they are.
    /** A MalloyError from @malloydata/malloy that is not our QueryCompileError. */
    malloy: MalloyError;
@@ -3565,6 +3612,7 @@ const ERROR_CLASSES: {
    payload_too_large: PayloadTooLargeError,
    response_unserializable: ResponseUnserializableError,
    query_timeout: QueryTimeoutError,
+   package_load_timeout: PackageLoadTimeoutError,
 };
 
 /** Every class kind's class, for a spec that checks each declares its own `kind`. */
@@ -4451,6 +4499,23 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    query_timeout: {
       status: 504,
       mcp: TOO_LARGE.mcp,
+   },
+   // A 504 like a query timeout, with no Retry-After: the same load meets the
+   // same bound. Its message is composed here and names the phase and the
+   // setting, so it is answered as it is.
+   package_load_timeout: {
+      status: 504,
+      reason: "PACKAGE_LOAD_TIMEOUT",
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            error.retained
+               ? "The package serves what it served before, but what the message says the request recorded stays recorded."
+               : "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+            "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names.",
+         ],
+      },
+      mcpSetup: "resource",
    },
    // A feature the server does not have (e.g. `versionId`) is not an
    // internal failure; the OpenAPI spec documents 501 on those routes.

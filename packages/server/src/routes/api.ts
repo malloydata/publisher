@@ -8,6 +8,10 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -595,41 +599,71 @@ function registerPackageRoutes(
    );
    app.post(
       `${env}/packages`,
-      apiRoute(async (req) => {
-         const dryRun = booleanParam(req, "dryRun");
-         if (dryRun) {
-            return packageController.dryRunPackage(
-               req.params.environmentName,
-               req.body,
+      apiRoute(
+         async (req, _res, disconnect) => {
+            // One deadline from the request's arrival to the commit, which
+            // the client's going away also cancels (package_load_deadline.ts).
+            const startedAt = performance.now();
+            const dryRun = booleanParam(req, "dryRun");
+            // Only a label for the load's messages: the controller validates
+            // the name itself, so a body that is not a string answers 400.
+            const packageName = loadLabelOf(req.body?.name);
+            const load = <T>(fn: () => Promise<T>) =>
+               withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
+            if (dryRun) {
+               return load(() =>
+                  packageController.dryRunPackage(
+                     req.params.environmentName,
+                     req.body,
+                  ),
+               );
+            }
+            const added = await load(() =>
+               packageController.addPackage(
+                  req.params.environmentName,
+                  req.body,
+               ),
             );
-         }
-         const added = await packageController.addPackage(
-            req.params.environmentName,
-            req.body,
-         );
-         // The same metadata as before for a package with no versions; a
-         // published version also carries the package's current `latest`.
-         if (!added) return undefined;
-         const environment = await environmentStore.getEnvironment(
-            parseEnvironmentName(req.params.environmentName),
-            false,
-         );
-         return environment.describePackage(added);
-      }),
+            // The same metadata as before for a package with no versions; a
+            // published version also carries the package's current `latest`.
+            if (!added) return undefined;
+            const environment = await environmentStore.getEnvironment(
+               parseEnvironmentName(req.params.environmentName),
+               false,
+            );
+            return environment.describePackage(added);
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // A package's published versions, their lifecycle and its `latest`.
    registerVersionRoutes(app, pkg, versionController);
    app.get(
       pkg,
-      apiRoute((req) => {
-         const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.environmentName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
-         );
-      }),
+      apiRoute(
+         (req, _res, disconnect) => {
+            const startedAt = performance.now();
+            const reload = booleanParam(req, "reload");
+            const get = () =>
+               packageController.getPackage(
+                  req.params.environmentName,
+                  req.params.packageName,
+                  reload,
+                  versionRefOf(req),
+               );
+            // A reload is a load: one deadline from the request's arrival,
+            // which the client's going away also cancels.
+            return reload
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
+                    startedAt,
+                 )
+               : get();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.
    app.patch(

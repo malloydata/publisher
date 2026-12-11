@@ -1,0 +1,85 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A version's load is shared by every caller that asks while it runs, so no
+ * one caller's cancel (its deadline, its client gone) stops it: that caller
+ * stops waiting, and the others get the version.
+ */
+import { describe, expect, it } from "bun:test";
+import {
+   packageLoadSignal,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
+import { PackageLoadTimeoutError } from "../../errors";
+import { installSettings } from "../../test_helpers/settings_env";
+import { VersionCache } from "./version_cache";
+
+describe("a shared version load", () => {
+   it("keeps running for the other callers when the caller that started it is cancelled", async () => {
+      let loadSignal: AbortSignal | undefined;
+      const cache = new VersionCache<string>({
+         load: async () => {
+            // A load that stops when the package load it runs under is
+            // cancelled, as a real one does at its next phase.
+            loadSignal = packageLoadSignal();
+            await new Promise<void>((resolve, reject) => {
+               const timer = setTimeout(resolve, 200);
+               loadSignal?.addEventListener("abort", () => {
+                  clearTimeout(timer);
+                  reject(loadSignal!.reason);
+               });
+            });
+            return "1.0.0 loaded";
+         },
+         release: () => undefined,
+      });
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      // A reload request starts the load; a plain read joins it.
+      const starter = withPackageLoadDeadline(
+         "pkg",
+         () => cache.get("pkg", "1.0.0"),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      const joiner = cache.get("pkg", "1.0.0");
+      await new Promise((r) => setTimeout(r, 50));
+      disconnect.abort(gone);
+      await expect(starter).rejects.toBe(gone);
+      await expect(joiner).resolves.toBe("1.0.0 loaded");
+      // It ran under a load of its own, which the starter's cancel left alone.
+      expect(loadSignal).toBeDefined();
+      expect(loadSignal!.aborted).toBe(false);
+      expect(cache.isLoaded("pkg", "1.0.0")).toBe(true);
+   });
+
+   it("runs under a deadline of its own from its start, so a restore that stalls before the compile is cancelled", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "200" },
+      });
+      try {
+         let restoreSignal: AbortSignal | undefined;
+         const cache = new VersionCache<string>({
+            // A restore of the version's missing files that never finishes
+            // on its own: only the load's deadline ends it.
+            load: async () => {
+               restoreSignal = packageLoadSignal();
+               await new Promise<void>((_, reject) =>
+                  restoreSignal?.addEventListener("abort", () =>
+                     reject(restoreSignal!.reason),
+                  ),
+               );
+               return "never";
+            },
+            release: () => undefined,
+         });
+         const failure = await cache
+            .get("pkg", "1.0.0")
+            .catch((error: unknown) => error);
+         expect(restoreSignal).toBeDefined();
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      } finally {
+         restore();
+      }
+   });
+});
