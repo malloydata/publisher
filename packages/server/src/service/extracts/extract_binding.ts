@@ -5444,9 +5444,9 @@ export class ExtractBinder {
                   `its file calls it at the head of a definition (one that starts ${d.sourceName} -> ${d.viewName}), where the copy has one line and each note needs a line of its own. Make that call from a file that imports ${d.modelPath} whole.`,
                );
             }
-            // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
             return {
                ...d.reroot,
+               // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
                text: ` query: ${name} is ${stage.text}${generatedExport(d.generatedQuery!, !!d.exportList)}`,
             };
          }
