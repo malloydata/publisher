@@ -1904,6 +1904,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--memory-check-interval-ms",
    "--package-load-workers",
    "--package-load-job-timeout-ms",
+   "--package-load-timeout-ms",
    "--package-load-schema-cache-bytes",
    "--duckdb-extension-fetch-policy",
    "--duckdb-memory-limit",

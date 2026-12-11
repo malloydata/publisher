@@ -147,3 +147,53 @@ describe("S3PackageSource", () => {
       expect(unhandled).toEqual([]);
    });
 });
+
+describe("S3PackageSource cancellation", () => {
+   it("aborts each request with the load's signal", async () => {
+      const options: unknown[] = [];
+      const s3 = () =>
+         ({
+            listObjectsV2: async (_input: unknown, opts: unknown) => {
+               options.push(opts);
+               return { Contents: [{ Key: "pkg/model.malloy" }] };
+            },
+            send: async (_command: unknown, opts: unknown) => {
+               options.push(opts);
+               return {
+                  Body: body("source: x is duckdb.sql('select 1')\n", false),
+               };
+            },
+         }) as unknown as S3;
+      const controller = new AbortController();
+      await new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         {
+            environmentName: "env",
+            packageName: "pkg",
+            signal: controller.signal,
+         },
+      );
+      expect(options).toEqual([
+         { abortSignal: controller.signal },
+         { abortSignal: controller.signal },
+      ]);
+   });
+
+   it("does not start a fetch for a load already cancelled", async () => {
+      const controller = new AbortController();
+      const why = new Error("cancelled");
+      controller.abort(why);
+      await expect(
+         new S3PackageSource(client(false)).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            {
+               environmentName: "env",
+               packageName: "pkg",
+               signal: controller.signal,
+            },
+         ),
+      ).rejects.toBe(why);
+   });
+});

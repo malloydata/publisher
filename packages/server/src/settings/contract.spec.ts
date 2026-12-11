@@ -1769,6 +1769,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PACKAGE_LOAD_JOB_TIMEOUT_MS"),
       },
    ],
+   "packageLoad.timeoutMs": [
+      { name: "unset: twice packageLoad.jobTimeoutMs", expect: value(240_000) },
+      {
+         name: "follows packageLoad.jobTimeoutMs",
+         env: { PACKAGE_LOAD_JOB_TIMEOUT_MS: "5000" },
+         expect: value(10_000),
+      },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "600000" },
+         expect: value(600_000),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS"),
+      },
+   ],
    "packageLoad.schemaCacheBytes": [
       { name: "unset", expect: value(16 * 1024 * 1024) },
       {

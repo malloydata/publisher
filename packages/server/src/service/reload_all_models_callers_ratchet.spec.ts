@@ -96,7 +96,8 @@ describe("Package.reloadAllModels", () => {
       const find = (node: ts.Node): void => {
          if (
             ts.isMethodDeclaration(node) &&
-            node.name.getText() === "reloadAllModels"
+            // reloadAllModels runs this under its deadline.
+            node.name.getText() === "reloadAllModelsBounded"
          ) {
             body = node.body;
          }

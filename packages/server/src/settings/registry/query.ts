@@ -166,9 +166,18 @@ export const query = [
       type: integer({ min: 1 }),
       default: 120_000,
       description: "Compile budget of one package load, in ms.",
-      notes: "Bounds a package-load job's compile. A job may run to twice it before its worker is recycled, because the work it does for the main thread (render-tag results, pre-aggregation companions and the build plan) comes on top. The worker starts none of that work after three quarters of the timeout, and leaves what remains to the main thread.",
+      notes: "The compile budget of one package load, in its package-load worker. The worker starts none of the work it does for the main thread (render-tag results, pre-aggregation companions and the build plan) after three quarters of it, and leaves what remains to the main thread. A job still running at twice it has its worker stopped, and the load fails with HTTP 504 `PACKAGE_LOAD_TIMEOUT`. The whole load, its fetch, its waits and the main thread's work after the compile included, is bounded by {packageLoad.timeoutMs}, which stops the job sooner when the load runs out of time first.",
       defaultText: "`120000` (2 min)",
       aliases: { env: ["PACKAGE_LOAD_JOB_TIMEOUT_MS"] },
+   }),
+   setting({
+      key: "packageLoad.timeoutMs",
+      type: integer({ min: 1 }),
+      default: (resolving) =>
+         2 * (resolving.get("packageLoad.jobTimeoutMs") as number),
+      description: "Deadline of one whole package load, in ms.",
+      notes: "Bounds a package load end to end: a publish, a reload (`?reload=true` or `reload_package`), a watch-mode recompile, a boot load and a manifest bind's recompile, from the request's arrival (or the load's start) until the package is committed. It covers the fetch of the package's location, the wait for the package's lock and for a package-load worker, the compile, the schema reads it makes and the main thread's work after it. At the deadline everything still running is cancelled: the fetch, the queued or running worker job, and every Postgres statement the load sent, on the database. Nothing is committed, the package keeps serving what it served before, and the load fails with HTTP 504 `PACKAGE_LOAD_TIMEOUT`, its message naming the phase it was in; a boot or watch load reports it in `/status` `loadErrors` with the code `package-load-timeout`. A publish, a reload or a `reload_package` whose client disconnects is cancelled the same way. Defaults to twice {packageLoad.jobTimeoutMs}, the longest a load's compile could already run.",
+      defaultText: "twice {packageLoad.jobTimeoutMs}",
    }),
    setting({
       key: "packageLoad.schemaCacheBytes",

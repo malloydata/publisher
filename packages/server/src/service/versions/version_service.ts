@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { commitLoad, withPackageLoadDeadline } from "../package_load_deadline";
 import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
@@ -553,9 +554,12 @@ export class VersionService<P = unknown> {
             await store.stage(packageName, downloader),
             options,
          );
-      return host.trackPublish
-         ? host.trackPublish(packageName, publish)
-         : publish();
+      // One deadline from the fetch to the commit (package_load_deadline.ts).
+      return withPackageLoadDeadline(packageName, () =>
+         host.trackPublish
+            ? host.trackPublish(packageName, publish)
+            : publish(),
+      );
    }
 
    /**
@@ -734,6 +738,9 @@ export class VersionService<P = unknown> {
             );
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
+            // Inside the rollback below: a load cancelled by now removes its
+            // placement, and one that passes commits.
+            commitLoad();
             // A package new to this server gets its row in the same
             // transaction as its first version, so a crash before the commit
             // leaves no package without a version. Only under the package

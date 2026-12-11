@@ -1171,6 +1171,11 @@ paths:
           $ref: "#/components/responses/Unavailable"
         "504":
           $ref: "#/components/responses/GatewayTimeout"
+          description: "The database did not answer in time (`GATEWAY_TIMEOUT`), or the publish did not finish within
+            `packageLoad.timeoutMs` from the request's arrival, or its compile ran past twice `packageLoad.jobTimeoutMs`
+            (`PACKAGE_LOAD_TIMEOUT`): it was cancelled, its fetch, worker job and Postgres statements included, with
+            nothing committed, and the message names the phase it was in. A client that disconnects cancels it the same
+            way."
 
 
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}:reload:
@@ -1231,6 +1236,10 @@ paths:
           $ref: "#/components/responses/Unavailable"
         "504":
           $ref: "#/components/responses/GatewayTimeout"
+          description: "The database did not answer in time (`GATEWAY_TIMEOUT`), or the reload did not finish within
+            `packageLoad.timeoutMs` from the request's arrival, or its compile ran past twice `packageLoad.jobTimeoutMs`
+            (`PACKAGE_LOAD_TIMEOUT`): it was cancelled with nothing committed, the version keeps serving what it served
+            before, and the message names the phase it was in. A client that disconnects cancels it the same way."
       parameters:
         - $ref: "#/components/parameters/requestId"
 
@@ -6070,7 +6079,10 @@ components:
         database was busy for the whole wait; the message names the connection, and the server's other connections are
         unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
         database itself out of room or lost its session; another server meets the same database, so wait and retry.
-        ADMISSION_REFUSED is for server-wide causes only. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        ADMISSION_REFUSED is for server-wide causes only. PACKAGE_LOAD_TIMEOUT (504, no `Retry-After`) means a package
+        load (a publish, a reload) ran past `packageLoad.timeoutMs`, or its compile past twice
+        `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed; the message names the phase and the
+        setting. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
@@ -6138,6 +6150,7 @@ components:
         - CONNECTION_NOT_FOUND
         - TABLE_NOT_FOUND
         - GATEWAY_TIMEOUT
+        - PACKAGE_LOAD_TIMEOUT
         - PACKAGE_VERSION_MISSING
         - PACKAGE_VERSION_INVALID
         - VERSION_ID_INVALID

@@ -173,6 +173,14 @@ import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
 import {
+   commitLoad,
+   enterLoadPhase,
+   outsideLoadSignal,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
+import {
    ownedVersionOf,
    ServingReader,
    servingReaderOf,
@@ -2035,7 +2043,19 @@ export class Environment {
       fn: () => Promise<T>,
    ): Promise<T> {
       assertSafePackageName(packageName);
-      return this.getOrCreatePackageMutex(packageName).runExclusive(fn);
+      const mutex = this.getOrCreatePackageMutex(packageName);
+      // Inside a package load, the wait ends when the load is cancelled: a
+      // lock acquired after that is released at once, never held.
+      const release = await waitUnlessAborted(
+         "waiting for the package lock",
+         mutex.acquire(),
+         (late) => late(),
+      );
+      try {
+         return await fn();
+      } finally {
+         release();
+      }
    }
 
    /** Every copy of the package in memory: its single slot and its versions. */
@@ -4341,23 +4361,25 @@ export class Environment {
          options.allowAdmission === true,
       );
 
-      return this.withPackageLock(packageName, async () => {
-         // Re-checked under the lock: a first versioned publish
-         // may have committed while this waited, and its folder now holds
-         // versions, not a package.
-         if (this.versionService && !this.packages.has(packageName)) {
-            const versioned = await this.versionService.getLoaded(
+      return withPackageLoadDeadline(packageName, () =>
+         this.withPackageLock(packageName, async () => {
+            // Re-checked under the lock: a first versioned publish
+            // may have committed while this waited, and its folder now holds
+            // versions, not a package.
+            if (this.versionService && !this.packages.has(packageName)) {
+               const versioned = await this.versionService.getLoaded(
+                  packageName,
+                  options.versionId?.requested(),
+               );
+               if (versioned) return versioned.loaded;
+            }
+            return this._loadOrGetPackageLocked(
                packageName,
-               options.versionId?.requested(),
+               reload,
+               options.refreshSchemas === true,
             );
-            if (versioned) return versioned.loaded;
-         }
-         return this._loadOrGetPackageLocked(
-            packageName,
-            reload,
-            options.refreshSchemas === true,
-         );
-      });
+         }),
+      );
    }
 
    /** Load (or reload) a package from disk. Caller holds the package mutex. */
@@ -4428,6 +4450,7 @@ export class Environment {
                      },
                   );
                   this.attachDeploymentFacts(created);
+                  await this.commitOrRelease(created, packageName);
                   await this.commitLoadedPackage(packageName, created, {
                      bindServeState: true,
                      replaces: existingPackage,
@@ -4454,10 +4477,12 @@ export class Environment {
                // background: withdrawing it would send its queries to the
                // database that just refused a read.
                const withdrawn = refreshSchemas
-                  ? await existingPackage.withdrawChangedUpstreams({
-                       hold: true,
-                       keepUnread: true,
-                    })
+                  ? await outsideLoadSignal(() =>
+                       existingPackage.withdrawChangedUpstreams({
+                          hold: true,
+                          keepUnread: true,
+                       }),
+                    )
                   : undefined;
                const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
@@ -4560,6 +4585,10 @@ export class Environment {
          reportSurfaceChange?: boolean;
       },
    ): Promise<void> {
+      // The load commits here: a cancelled one stops before any change, and
+      // one that passes is no longer bound by its deadline (a bind below
+      // that recompiles runs as a load of its own).
+      commitLoad();
       const { replaces } = options;
       if (options.bindServeState) {
          await this.bindManifestIfConfigured(pkg);
@@ -4622,11 +4651,13 @@ export class Environment {
          },
       );
 
-      return this.withPackageLock(packageName, () =>
-         this._addPackageLocked(
-            packageName,
-            options.refreshSchemas === true,
-            options.validate,
+      return withPackageLoadDeadline(packageName, () =>
+         this.withPackageLock(packageName, () =>
+            this._addPackageLocked(
+               packageName,
+               options.refreshSchemas === true,
+               options.validate,
+            ),
          ),
       );
    }
@@ -4670,6 +4701,7 @@ export class Environment {
                );
                throw new BadRequestError(refusal);
             }
+            await this.commitOrRelease(addedPackage, packageName);
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
@@ -4717,9 +4749,11 @@ export class Environment {
             : "install a package",
          options.allowAdmission === true,
       );
-      return measurePackageOperation("install", () =>
-         this.trackPackageLoad(packageName, () =>
-            this._installPackageTracked(packageName, downloader, options),
+      return withPackageLoadDeadline(packageName, () =>
+         measurePackageOperation("install", () =>
+            this.trackPackageLoad(packageName, () =>
+               this._installPackageTracked(packageName, downloader, options),
+            ),
          ),
       );
    }
@@ -4757,10 +4791,8 @@ export class Environment {
       }
       Environment.dryRunsInFlight++;
       try {
-         return await this.dryRunInstallAdmitted(
-            packageName,
-            downloader,
-            options,
+         return await withPackageLoadDeadline(packageName, () =>
+            this.dryRunInstallAdmitted(packageName, downloader, options),
          );
       } finally {
          Environment.dryRunsInFlight--;
@@ -4837,7 +4869,9 @@ export class Environment {
       });
       const downloadStartedAt = performance.now();
       try {
+         enterLoadPhase("fetching the package");
          await downloader(stagingPath);
+         throwIfLoadAborted();
       } catch (err) {
          await fs.promises
             .rm(stagingPath, { recursive: true, force: true })
@@ -4905,6 +4939,25 @@ export class Environment {
          throw new BadRequestError(validationMsg);
       }
       return pkg;
+   }
+
+   /**
+    * Commit the current load ({@link commitLoad}), or, when it was cancelled,
+    * close `pkg`'s connections, which nothing will serve, and throw why.
+    */
+   private async commitOrRelease(
+      pkg: Package,
+      packageName: string,
+   ): Promise<void> {
+      try {
+         commitLoad();
+      } catch (error) {
+         await Environment.releasePackageConnections(
+            pkg,
+            `cancelled load of ${packageName}`,
+         );
+         throw error;
+      }
    }
 
    /** Close a package's own connections now; for a package nothing serves. */
@@ -4991,6 +5044,9 @@ export class Environment {
             if (gateMsg) {
                throw new BadRequestError(gateMsg);
             }
+            // Inside the rollback window: a load cancelled by now puts the
+            // old tree back, and one that passes commits below.
+            await this.commitOrRelease(newPackage, packageName);
             logger.debug("install.phase2.committed", {
                environmentName: this.environmentName,
                packageName,
@@ -5012,10 +5068,12 @@ export class Environment {
             ) {
                // One it could not read keeps serving, read again in the
                // background (see the failed reload above).
-               const withdrawn = await oldPackage.withdrawChangedUpstreams({
-                  hold: true,
-                  keepUnread: true,
-               });
+               const withdrawn = await outsideLoadSignal(() =>
+                  oldPackage.withdrawChangedUpstreams({
+                     hold: true,
+                     keepUnread: true,
+                  }),
+               );
                if (withdrawn.sources.length > 0) {
                   logger.warn(
                      "A failed publish found upstream tables changed; their stored tables answer live",

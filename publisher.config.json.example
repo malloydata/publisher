@@ -55,7 +55,8 @@
   },
   "packageLoad": {
     "workers": 1,
-    "jobTimeoutMs": 120000,
+    "jobTimeoutMs": null,
+    "timeoutMs": null,
     "schemaCacheBytes": 16777216
   },
   "sessions": {

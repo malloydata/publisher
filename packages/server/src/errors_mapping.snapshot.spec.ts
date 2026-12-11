@@ -81,6 +81,7 @@ import {
    PublisherConfigError,
    QueryCompileError,
    QueryTimeoutError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
    ResponseUnserializableError,
    ServerConfigurationError,
@@ -877,6 +878,26 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "PackageLoadTimeoutError at the load's deadline",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "waiting for a package-load worker",
+            "packageLoad.timeoutMs",
+            240000,
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError past the compile budget",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+         ),
+   ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
       "AuthorizeGrammarError (service/authorize_grammar.ts)",

@@ -1,0 +1,224 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * One deadline per package load (`packageLoad.timeoutMs`), carried through the
+ * load's async call chain the way the session scope is: from the request's
+ * arrival or the load's start until the package is committed. At the deadline,
+ * or when the client of a publish or reload goes away, the load's signal
+ * aborts, and everything the load is doing stops:
+ *
+ * - its fetch (git, GCS, S3), which takes the signal;
+ * - its wait for the package lock ({@link waitUnlessAborted});
+ * - its package-load job, removed from the queue or its worker terminated
+ *   (`PackageLoadPool.loadPackage`);
+ * - every Postgres statement it sent, cancelled on the database by the
+ *   session broker, since the load runs under `withSessionScope({ signal })`;
+ * - the main thread's work after the compile, which checks the signal between
+ *   phases ({@link enterLoadPhase});
+ * - and its commit ({@link commitLoad}), which refuses once aborted, so a
+ *   cancelled load never commits.
+ *
+ * Nested entries share the outermost load's deadline: a publish route's wraps
+ * the environment's, which wraps `Package.create`'s. A load started after the
+ * enclosing one committed (a manifest bind's recompile) gets its own.
+ */
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import { PackageLoadTimeoutError } from "../errors";
+import { settings } from "../settings";
+import { withSessionScope } from "./sessions/scope";
+
+/** One load's deadline, shared by every entry nested in it. */
+interface LoadDeadline {
+   readonly packageName: string;
+   readonly signal: AbortSignal;
+   /** When it passes, on `performance.now()`. */
+   readonly deadlineAt: number;
+   /** What the load is doing now, in words, for the timeout's message. */
+   phase: string;
+   /** Set by {@link commitLoad}: the deadline no longer applies. */
+   committed: boolean;
+   /** Stops the deadline's timer and the disconnect listener. */
+   disarm(): void;
+}
+
+const frames = new AsyncLocalStorage<LoadDeadline>();
+
+/** The load the current call runs in, while it has not committed. */
+function activeLoad(): LoadDeadline | undefined {
+   const load = frames.getStore();
+   return load && !load.committed ? load : undefined;
+}
+
+/** The signal of the load the current call runs in, if any. */
+export function packageLoadSignal(): AbortSignal | undefined {
+   return activeLoad()?.signal;
+}
+
+/** When the current load's deadline passes (on `performance.now()`), if any. */
+export function packageLoadDeadlineAt(): number | undefined {
+   return activeLoad()?.deadlineAt;
+}
+
+/**
+ * `fn` as one package load, bounded by `packageLoad.timeoutMs` from
+ * `startedAt` (a request's arrival; now by default). Inside a load that has
+ * not committed, `fn` runs under that load's deadline instead. `disconnect`
+ * is a client's: its abort cancels the load as the deadline does, with its
+ * own reason, which the caller recognizes to log the load as cancelled.
+ */
+export async function withPackageLoadDeadline<T>(
+   packageName: string,
+   fn: () => Promise<T>,
+   options: { disconnect?: AbortSignal; startedAt?: number } = {},
+): Promise<T> {
+   const outer = activeLoad();
+   if (outer) return fn();
+
+   const timeoutMs = settings.get("packageLoad.timeoutMs");
+   const startedAt = options.startedAt ?? performance.now();
+   const deadlineAt = startedAt + timeoutMs;
+   const controller = new AbortController();
+   const { disconnect } = options;
+   const onDisconnect = () => {
+      if (!load.committed) controller.abort(disconnect?.reason);
+   };
+   const timer = setTimeout(
+      () => {
+         if (load.committed) return;
+         controller.abort(
+            new PackageLoadTimeoutError(
+               packageName,
+               load.phase,
+               "packageLoad.timeoutMs",
+               timeoutMs,
+            ),
+         );
+      },
+      Math.max(0, deadlineAt - performance.now()),
+   );
+   const load: LoadDeadline = {
+      packageName,
+      signal: controller.signal,
+      deadlineAt,
+      phase: "starting",
+      committed: false,
+      disarm: () => {
+         clearTimeout(timer);
+         disconnect?.removeEventListener("abort", onDisconnect);
+      },
+   };
+   if (disconnect?.aborted) onDisconnect();
+   else disconnect?.addEventListener("abort", onDisconnect, { once: true });
+   try {
+      return await frames.run(load, () =>
+         withSessionScope({ signal: controller.signal }, async () => {
+            load.signal.throwIfAborted();
+            return await fn();
+         }),
+      );
+   } catch (error) {
+      // A step the abort stopped fails with its own error (a cancelled
+      // statement, a terminated worker): the load answers why it stopped.
+      if (controller.signal.aborted && !load.committed) {
+         throw controller.signal.reason;
+      }
+      throw error;
+   } finally {
+      load.disarm();
+   }
+}
+
+/**
+ * Enter `phase` of the current load, unless it was cancelled: then throws
+ * why. Called between the load's phases, so a cancelled load stops at the
+ * next one rather than running to its end.
+ */
+export function enterLoadPhase(phase: string): void {
+   const load = activeLoad();
+   if (!load) return;
+   load.signal.throwIfAborted();
+   load.phase = phase;
+}
+
+/**
+ * Throws why the current load was cancelled, if it was. For a step that
+ * does not change the phase.
+ */
+export function throwIfLoadAborted(): void {
+   activeLoad()?.signal.throwIfAborted();
+}
+
+/**
+ * The current load commits now: throws why if it was cancelled, else the
+ * deadline stops applying, so a load is either cancelled or committed, never
+ * both. Call it synchronously before the commit's first change.
+ */
+export function commitLoad(): void {
+   const load = activeLoad();
+   if (!load) return;
+   load.signal.throwIfAborted();
+   load.committed = true;
+   load.phase = "committed";
+   load.disarm();
+}
+
+/**
+ * `waiting`, unless the current load is cancelled first: then rejects with
+ * why, and `abandon` gets the value if it arrives later (a lock, to release).
+ * While it waits the load's phase is `phase`, and is restored after.
+ */
+export async function waitUnlessAborted<T>(
+   phase: string,
+   waiting: Promise<T>,
+   abandon: (value: T) => void,
+): Promise<T> {
+   const load = activeLoad();
+   if (!load) return waiting;
+   load.signal.throwIfAborted();
+   const before = load.phase;
+   load.phase = phase;
+   let onAbort: (() => void) | undefined;
+   const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(load.signal.reason);
+      load.signal.addEventListener("abort", onAbort, { once: true });
+   });
+   try {
+      return await Promise.race([waiting, aborted]);
+   } catch (error) {
+      if (load.signal.aborted) {
+         waiting.then(abandon, () => undefined);
+      }
+      throw error;
+   } finally {
+      if (onAbort) load.signal.removeEventListener("abort", onAbort);
+      if (!load.signal.aborted) load.phase = before;
+   }
+}
+
+/** `fn` outside any load: for work a load starts that outlives it (a worker). */
+export function outsideAnyLoad<T>(fn: () => T): T {
+   return frames.exit(fn);
+}
+
+/**
+ * A setter of the current load's phase, for a step that changes it later from
+ * another async context (a queued job its dispatch starts).
+ */
+export function loadPhaseSetter(): ((phase: string) => void) | undefined {
+   const load = activeLoad();
+   if (!load) return undefined;
+   return (phase) => {
+      if (!load.committed && !load.signal.aborted) load.phase = phase;
+   };
+}
+
+/**
+ * `fn` outside the current load and its signal: for a failed load's own
+ * cleanup, which must run whole even though the load was cancelled (a read
+ * that decides what the copy still serving keeps serving).
+ */
+export function outsideLoadSignal<T>(fn: () => Promise<T>): Promise<T> {
+   return frames.exit(() => withSessionScope({ signal: undefined }, fn));
+}

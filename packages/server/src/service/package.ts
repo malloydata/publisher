@@ -1,6 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   commitLoad,
+   enterLoadPhase,
+   packageLoadSignal,
+   throwIfLoadAborted,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
 import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
@@ -654,6 +661,19 @@ function boundedWait<T>(
          timer = setTimeout(() => reject(timedOut()), ms);
       }),
    ]).finally(() => clearTimeout(timer));
+}
+
+/** See {@link Package.reloadAllModels}. */
+interface ReloadAllModelsOptions {
+   ifChanged?: boolean;
+   /**
+    * A manifest bind over a binding that serves: a table at an address
+    * served from a stored table now whose read failed on a transient
+    * database error stops the reload before it changes anything
+    * (TransientTableReadError), so the tables bound before keep
+    * serving instead of answering live.
+    */
+   refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
 export class Package implements LoadGatedPackage, ReportViewPackage {
@@ -1427,20 +1447,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             "publisher.package.dry_run": options.dryRun === true,
          },
          () =>
-            // A failed load's message names the package's files
-            // package-relative, whichever path loaded it.
-            withPackageRelativeErrors(packagePath, () =>
-               Package.load(
-                  environmentName,
-                  packageName,
-                  packagePath,
-                  environmentMalloyConfig,
-                  cleanupDirectoryOnFailure,
-                  options.dryRun === true,
-                  options.versionId,
-                  options.database,
-                  options.refreshSchemas === true,
-                  options.extracts,
+            // Under the load's deadline: the caller's, or one of its own
+            // for a load no entry bounds (a version restored from its row).
+            withPackageLoadDeadline(packageName, () =>
+               // A failed load's message names the package's files
+               // package-relative, whichever path loaded it.
+               withPackageRelativeErrors(packagePath, () =>
+                  Package.load(
+                     environmentName,
+                     packageName,
+                     packagePath,
+                     environmentMalloyConfig,
+                     cleanupDirectoryOnFailure,
+                     options.dryRun === true,
+                     options.versionId,
+                     options.database,
+                     options.refreshSchemas === true,
+                     options.extracts,
+                  ),
                ),
             ),
       );
@@ -1460,6 +1484,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
+      enterLoadPhase("reading the package manifest");
       await Package.validatePackageManifestExistsOrThrowError(packagePath);
       const manifestValidationTime = performance.now();
       logger.info("Package manifest validation completed", {
@@ -1976,6 +2001,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
          await Package.refuseLoad(
@@ -2000,6 +2026,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
            }
          | undefined;
       if (databaseEntries && Object.keys(databaseEntries).length > 0) {
+         enterLoadPhase("quoting the bound table names");
          compiledFor = {
             key: Package.compileKeyOf(databaseEntries),
             requested: JSON.stringify(databaseEntries),
@@ -2072,6 +2099,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       let hydrationTimings: { hydrateMs: number; renderValidationMs: number };
       const nameProblems: PersistNameProblem[] = [];
       try {
+         enterLoadPhase("hydrating the compiled models");
          ({
             models,
             renderTagWarnings,
@@ -2139,6 +2167,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       let entitiesMs: number;
       let indexUpstreamsMs: number;
       try {
+         enterLoadPhase("discovering reports");
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
          pkg.renderTagWarnings =
@@ -2151,6 +2180,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // No manifest is bound yet, so this serves live until a bind.
          pkg.mz.wireServingResolvers();
 
+         enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
@@ -2166,15 +2196,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             pkg.storedUpstreamRefusal(address),
          );
          // What the build plan and `/status` say of each extract.
+         enterLoadPhase("reading the package's extracts");
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
+         enterLoadPhase("checking the load gates");
          await applyLoadGates(pkg);
          pkg.gatedDigests = Package.readDigestsOf(outcome);
+         enterLoadPhase("computing entities");
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
+         enterLoadPhase("recording index upstreams");
          indexUpstreamsMs = await pkg.recordIndexUpstreams(outcome.indexReach);
+         throwIfLoadAborted();
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -4566,18 +4601,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
-      options: {
-         ifChanged?: boolean;
-         /**
-          * A manifest bind over a binding that serves: a table at an address
-          * served from a stored table now whose read failed on a transient
-          * database error stops the reload before it changes anything
-          * (TransientTableReadError), so the tables bound before keep
-          * serving instead of answering live.
-          */
-         refuseTransientlyUnread?: ReadonlySet<string>;
-      } = {},
+      options: ReloadAllModelsOptions = {},
    ): Promise<boolean> {
+      // A load of its own, under its own deadline, unless it runs inside a
+      // load (a bind before that load commits), whose deadline bounds it and
+      // which commits it.
+      const ownLoad = packageLoadSignal() === undefined;
+      return withPackageLoadDeadline(this.packageName, () =>
+         this.reloadAllModelsBounded(entries, options, ownLoad),
+      );
+   }
+
+   /** {@link reloadAllModels} under its deadline; `ownLoad`: it commits it. */
+   private async reloadAllModelsBounded(
+      entries: FreshnessManifest,
+      options: ReloadAllModelsOptions,
+      ownLoad: boolean,
+   ): Promise<boolean> {
+      const commit = () => (ownLoad ? commitLoad() : throwIfLoadAborted());
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
       if (options.ifChanged && this.isCompiledFor(compiledFor)) {
@@ -4612,6 +4653,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
          await this.rereadWithdrawnUpstreams();
+         commit();
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
@@ -4630,6 +4672,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return false;
       }
       // Quote BEFORE any projection: everything downstream reads these entries.
+      enterLoadPhase("reading the bound tables");
       entries = await this.quoteBoundTableNames(entries);
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
@@ -4684,9 +4727,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          throw error;
       }
 
+      enterLoadPhase("hydrating the compiled models");
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
       if (!this.readsGatedText(outcome)) {
+         commit();
          await this.bindOverGatedModels(entries, observed);
          return false;
       }
@@ -4730,9 +4775,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               );
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
+      enterLoadPhase("discovering reports");
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
+      // Nothing has changed yet: a cancelled reload stops here, and one that
+      // passes installs.
+      commit();
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);

@@ -125,6 +125,29 @@ entry's environment and package (the causes stay on `/status`), while anything i
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 
+### A load that runs out of time
+
+One deadline bounds each package load, `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (by default twice
+`PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes): a boot load, a watch-mode recompile, a publish, a
+dry run, a reload, and a manifest bind's recompile. It runs from the request's arrival, or the load's
+start, until the package is committed, and covers the fetch of the package's location, the wait for the
+package's lock and for a package-load worker, the compile and its schema reads, and the work after it.
+Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
+stopped.
+
+At either bound everything the load is doing is cancelled: the git clone or object-store download, the
+worker job (taken off the queue, or its worker terminated), and each Postgres statement it sent, which
+the database cancels. Nothing is committed, so a package that was serving keeps serving what it served
+before. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
+worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
+`loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
+whose client disconnects is cancelled the same way, logged as cancelled and answered nothing.
+
+A package that needs longer, or a database that answers its schema reads slowly, needs a higher
+`PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`; raise `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` too when the message
+says the compile ran out.
+
 ### Recovering from a fatal DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces it

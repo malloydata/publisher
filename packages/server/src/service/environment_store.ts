@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   enterLoadPhase,
+   packageLoadSignal,
+   throwIfLoadAborted,
+} from "./package_load_deadline";
 import { codesOfLines } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
@@ -1730,12 +1735,16 @@ export class EnvironmentStore
       packageLocation: string,
       targetPath: string,
    ): Promise<void> {
+      // A package load's fetch, cancelled with the load.
+      enterLoadPhase("fetching the package");
       await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
          targetPath,
+         packageLoadSignal(),
       );
+      throwIfLoadAborted();
    }
 
    /**

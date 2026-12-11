@@ -58,8 +58,11 @@ export class S3PackageSource implements PackageSource {
    async fetch(
       s3Path: string,
       absoluteDirPath: string,
-      { environmentName }: PackageFetchOptions,
+      { environmentName, signal }: PackageFetchOptions,
    ): Promise<void> {
+      signal?.throwIfAborted();
+      // Each request is aborted with the load.
+      const abort = signal ? { abortSignal: signal } : {};
       const isCompressedFile = s3Path.endsWith(".zip");
       assertSafeEnvironmentPath(absoluteDirPath);
       const trimmedPath = s3Path.slice(5);
@@ -78,7 +81,7 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: prefix,
             });
-            const item = await s3Client.send(command);
+            const item = await s3Client.send(command, abort);
             if (!item.Body) {
                throw new EnvironmentNotFoundError(
                   `Environment ${environmentName} not found in ${s3Path}`,
@@ -90,10 +93,13 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      const objects = await s3Client.listObjectsV2({
-         Bucket: bucketName,
-         Prefix: prefix,
-      });
+      const objects = await s3Client.listObjectsV2(
+         {
+            Bucket: bucketName,
+            Prefix: prefix,
+         },
+         abort,
+      );
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
@@ -126,7 +132,7 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: key,
             });
-            const item = await s3Client.send(command);
+            const item = await s3Client.send(command, abort);
             if (!item.Body) {
                return;
             }
