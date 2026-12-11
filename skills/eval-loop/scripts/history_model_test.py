@@ -209,6 +209,33 @@ class LatencyBase(unittest.TestCase):
         self.assertEqual(out, "same_run")
 
 
+class Timeline(unittest.TestCase):
+    def test_a_keep_a_later_check_overturned_says_so(self):
+        """readthrough T-2: a latency change confirmed, then refused as slower by a later check, read "kept" and
+        then "not kept" with nothing between. Its status stays the latest outcome; the timeline says both."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wf = "t_2612100000"
+        write(d, "workflow", [{"workflow_run_id": wf, "task": "improve_latency"}])
+        write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
+                                "title": f"edit {n}"} for n in (1, 2)])
+        write(d, "candidate_event", [
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:00:54+00:00", "event": "confirmed"},
+            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "confirmed"},
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "slower"}])
+        out = run_sql(d, "timeline", "select status, status_label from {x} where what = 'candidate' order by \"at\"")
+        self.assertEqual(out.splitlines(), ["confirmed,\"kept at first, then set aside\"",
+                                            "confirmed,\"kept, built and checked\"",
+                                            "slower,\"set aside, not kept\""])
+        out = run_sql(d, "timeline", "select label from {x} where status = 'confirmed' order by \"at\" limit 1")
+        self.assertIn("kept at first, built and checked by a replay; set aside at 16:23 when a later check found a "
+                      "call slower with its tables", out)
+        self.assertEqual(run_sql(d, "candidate_status", f"select status from {{x}} where candidate_id = '{wf}_c1'"),
+                         "slower")
+
+
 class BeforeAndAfter(unittest.TestCase):
     """The first and latest full measurement of the model people use, for
     quality and for query time, each saying which model it measured."""

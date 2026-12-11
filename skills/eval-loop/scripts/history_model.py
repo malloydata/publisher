@@ -1336,9 +1336,17 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
           when 'merged' then 'merged' when 'published' then 'published'
-          when 'confirmed' then 'kept, built and checked by a replay'
-          when 'answers_changed' then 'tried, not kept: an answer changed with its tables'
-          when 'slower' then 'tried, not kept: a call ran slower with its tables'
+          when 'confirmed' then (case when e.next_outcome is not null and e.next_outcome <> 'confirmed'
+            then 'kept at first, built and checked by a replay; set aside at ' || strftime(try_cast(e.next_at as timestamp), '%H:%M')
+                 || ' when a later check ' || (case e.next_outcome when 'slower' then 'found a call slower with its tables'
+                   when 'answers_changed' then 'found an answer changed with its tables' else 'settled nothing' end)
+            else 'kept, built and checked by a replay' end)
+          when 'answers_changed' then (case when e.prev_outcome = 'confirmed'
+            then 'set aside, not kept: a later check found an answer changed with its tables'
+            else 'tried, not kept: an answer changed with its tables' end)
+          when 'slower' then (case when e.prev_outcome = 'confirmed'
+            then 'set aside, not kept: a later check found a call slower with its tables'
+            else 'tried, not kept: a call ran slower with its tables' end)
           when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
           when 'reopened' then 'reopened: what it was decided on changed'
@@ -1348,9 +1356,17 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
                    when 'key_read' then e.reason
                    when 'pr_opened' then e.pr_url when 'published' then nullif(e.version, '') end,
       null, null, null, null,
-      e.event, {event_label}, null, 'candidate', e.candidate_id,
+      e.event, (case when e.event = 'confirmed' and e.next_outcome is not null and e.next_outcome <> 'confirmed' then 'kept at first, then set aside'
+                     when e.prev_outcome = 'confirmed' and e.event in ('slower', 'answers_changed') then 'set aside, not kept'
+                     else {event_label} end), null, 'candidate', e.candidate_id,
       false, null, null, null, null, null, null, null
-    from ({candidate_event}) e
+    -- A candidate may be checked by a replay more than once, and the latest outcome is its status (record.py
+    -- EVENTS). An earlier outcome a later one overturned says so, so the timeline never reads kept, then not kept.
+    from (select *,
+            case when {is_outcome} then lead(event) over (partition by candidate_id, {is_outcome} order by "at") end as next_outcome,
+            case when {is_outcome} then lead("at") over (partition by candidate_id, {is_outcome} order by "at") end as next_at,
+            case when {is_outcome} then lag(event) over (partition by candidate_id, {is_outcome} order by "at") end as prev_outcome
+          from ({candidate_event})) e
     left join ({candidate}) c on c.candidate_id = e.candidate_id
     left join (select candidate_id, {candidate_number} as name from ({candidate})) cn on cn.candidate_id = e.candidate_id) t
     left join (select workflow_run_id, target from ({workflow})) w using (workflow_run_id)"""
@@ -3212,7 +3228,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
          undecided_label=label("e.reason", UNDECIDED_LABEL),
          reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL),
-         candidate_number=CANDIDATE_NUMBER)
+         candidate_number=CANDIDATE_NUMBER, is_outcome=IS_OUTCOME)
     part("targets", TARGETS, "workflow case steps target")
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow",
