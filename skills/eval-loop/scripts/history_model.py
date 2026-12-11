@@ -1397,12 +1397,18 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
         as stored_table,
       m.started_at as measured_at, m.label as measurement_label,
       m.host as measured_host, m.environment as measured_environment,
-      -- the target's newest replay: what the Latency page opens on
-      (m.started_at is not distinct from max(m.started_at) over (partition by t.target)) as in_latest_replay,
+      -- the target's latest replay of the model people use (latency_history's is_latest): what the
+      -- Latency page opens on. A target with no usable replay of it falls back to its newest replay.
+      case when bool_or(coalesce(lh.is_latest, false)) over (partition by t.target) then coalesce(lh.is_latest, false)
+           else m.started_at is not distinct from max(m.started_at) over (partition by t.target) end
+        as in_latest_replay,
+      -- its first: "before" on the Latency page
+      coalesce(lh.is_first, false) as in_first_replay,
       -- the named view it runs (`run: src -> by_day`), else empty when it names none
       nullif(regexp_extract(t.query_text, '->\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*$', 1), '') as view_name
     from ({timing}) t
-    left join ({measurement_labelled}) m on m.run_id = t.run_id"""
+    left join ({measurement_labelled}) m on m.run_id = t.run_id
+    left join (select run_id, is_first, is_latest from ({latency_history})) lh on lh.run_id = t.run_id"""
 
 # A latency candidate's effect per query: each confirm replay against the
 # base replayed beside it (record.py names it after the confirm, with `b`),
@@ -1943,8 +1949,8 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     order_by: weighted_ms desc
     limit: 5000
   }}
-  // The newest replay's rows, the same columns as by_query: what the Latency
-  // page opens on, with no replay to look up first.
+  // The latest replay of the model people use, the same columns as by_query:
+  // what the Latency page opens on, with no replay to look up first.
   view: latest_replay is {{
     where: in_latest_replay
     select: run_id, query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable, error, times_run,
@@ -1952,7 +1958,7 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     order_by: weighted_ms desc
     limit: 5000
   }}
-  // What people run, from the newest replay's workload (the queries the logs
+  // What people run, from the latest replay's workload (the queries the logs
   // held, each with how often it ran): one row per source.
   view: traffic_by_source is {{
     where: in_latest_replay
@@ -1970,6 +1976,20 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     select: query_id, source_name, view_name, times_run, median_ms, stored_table, query_text
     order_by: times_run desc, median_ms desc
     limit: 500
+  }}
+  #(doc) The workload before and after, one row per query: its typical time at the first replay of the model people use (first_ms) and at the latest (latest_ms), and the same times how often it runs a day (first_day_ms, latest_day_ms). A query only one of the two replays ran has the other side null.
+  view: workload_before_after is {{
+    where: in_first_replay or in_latest_replay
+    group_by: query_id, source_name
+    aggregate:
+      times_run_a_day is times_run.max()
+      first_ms is median_ms.max() {{ where: in_first_replay }}
+      latest_ms is median_ms.max() {{ where: in_latest_replay }}
+      first_day_ms is weighted_ms.max() {{ where: in_first_replay }}
+      latest_day_ms is weighted_ms.max() {{ where: in_latest_replay }}
+      latest_stored_table is stored_table.max() {{ where: in_latest_replay }}
+    order_by: first_day_ms desc
+    limit: 5000
   }}
   // One query in every replay that ran it, filtered by query_id.
   view: query_history is {{
@@ -3130,7 +3150,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          selection_label=label("coalesce(nullif(m.selection, ''), 'all')", SELECTION_LABEL),
          reason_label=label("nullif(m.selection_reason, '')", FALLBACK_LABEL))
     part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)
-    part("timing_detail", TIMING_DETAIL, "timing measurement_labelled")
+    part("timing_detail", TIMING_DETAIL, "timing measurement_labelled latency_history")
     part("entity_needs", ENTITY_NEEDS, "answer case")
     part("set_events", SET_EVENTS, "case_all golden_all review")
     part("set_measured", SET_MEASURED, "check")

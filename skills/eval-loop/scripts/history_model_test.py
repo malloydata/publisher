@@ -254,5 +254,23 @@ class BeforeAndAfter(unittest.TestCase):
         self.assertEqual(out, f"1,{wf}_c2,l-{wf}-3")
 
 
+    def test_the_latency_pages_latest_replay_is_never_a_rejected_one(self):
+        """The Latency page opened on the target's newest replay, whatever it measured: a rejected change's
+        replay at the end of a run made it the workload's "now" (audit N-7, N-10)."""
+        latency_run(self.d)
+        wf = "t_2612100000"
+        write(self.d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3}])
+        write(self.d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf,
+                                           "at": "2026-12-10T05:30:00+00:00", "event": "slower"}])
+        write(self.d, "measurement", [{"run_id": f"l-{wf}-4", "workflow_run_id": wf, "kind": "latency",
+                                       "role": "confirm", "candidate_id": f"{wf}_c3", "selection": "all",
+                                       "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
+        write(self.d, "timing", [{"run_id": f"l-{wf}-4", "workflow_run_id": wf, "query_id": "q1", "median_ms": 900.0,
+                                  "served_from": "database", "times_run": 1}])
+        out = run_sql(self.d, "timing_detail", "select run_id, in_first_replay, in_latest_replay from {x}"
+                                                " where in_first_replay or in_latest_replay order by run_id")
+        self.assertEqual(out.splitlines(), [f"l-{wf}-1,true,false", f"l-{wf}-3,false,true"])
+
+
 if __name__ == "__main__":
     unittest.main()
