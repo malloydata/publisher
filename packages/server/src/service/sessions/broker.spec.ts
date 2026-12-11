@@ -5,8 +5,15 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as metrics from "./metrics";
 import {
    ConnectionPoolExhaustedError,
+   SessionLoginTimeoutError,
+   databaseBusyMarker,
    internalErrorToHttpError,
 } from "../../errors";
+import { isTransientDatabaseMessage } from "../../transient_database_errors";
+import {
+   brokerRefusalFields,
+   classifyBuildError,
+} from "../materialization/run/build_failure_class";
 import {
    type BrokerLimits,
    NestedSessionLeaseError,
@@ -297,7 +304,13 @@ describe("SessionBroker", () => {
    });
 
    it("spends a token per login, refused ones included", async () => {
-      const f = fakeDriver({ failOpen: () => true });
+      let attempts = 0;
+      const f = fakeDriver({
+         failOpen: () => {
+            attempts += 1;
+            return true;
+         },
+      });
       const m = member(
          new SessionBroker(
             limits({ loginsPerSecond: 20, loginBurst: 2, perDatabase: 10 }),
@@ -312,14 +325,26 @@ describe("SessionBroker", () => {
       );
       // Two from the burst at once, two more at 20 a second: at least ~100 ms.
       expect(performance.now() - started).toBeGreaterThanOrEqual(80);
-      expect(results.every((r) => r instanceof Error)).toBe(true);
+      // Every one reached the database and failed there, none in the queue.
+      expect(attempts).toBe(4);
+      for (const r of results) {
+         expect((r as Error).message).toBe("password authentication failed");
+      }
       m.close();
    });
 
    it("lowers the cap on a refused login and raises it as logins succeed", async () => {
       let refuse = false;
+      let clock = 0;
       const f = fakeDriver({ refuse: () => refuse });
-      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 30 }));
+      // A clock the test moves: the cool-down's timers (10 s) never fire, so
+      // only a login that succeeds can raise the cap.
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 30 }),
+         "throw",
+         () => clock,
+         { breakerCooldownMs: 10_000 },
+      );
       const m = member(broker, f.driver);
       const held = await Promise.all([
          m.acquire("query", "q"),
@@ -339,8 +364,18 @@ describe("SessionBroker", () => {
       refuse = false;
       for (const l of held) l.release();
       await tick();
-      // Two kept, one closed as over the cap; a login that succeeds raises it.
+      // Two kept, one closed as over the cap.
       expect(f.open()).toBe(2);
+      // Past the cool-down's hold, with the idle sessions broken, a caller
+      // logs in; the login succeeds and raises the cap by one.
+      clock += 10_001;
+      for (const idle of f.opened) idle.broken = true;
+      const fresh = await m.acquire("query", "q");
+      expect(broker.status()[0]).toMatchObject({
+         capEffective: 3,
+         breaker: "open",
+      });
+      fresh.release();
       m.close();
    });
 
@@ -375,6 +410,10 @@ describe("SessionBroker", () => {
       again.release();
       const third = await m.acquire("query", "q");
       expect(third.session.id).not.toBe(first.session.id);
+      // Not only set aside: closed on the database.
+      expect(f.opened.find((o) => o.id === first.session.id)?.closed).toBe(
+         true,
+      );
       third.release();
       m.close();
    });
@@ -412,6 +451,28 @@ describe("SessionBroker", () => {
       await tick();
       expect(f.open()).toBe(0);
       m.close();
+   });
+
+   it("closes no idle session for a reservation that could not fit anyway", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 10, total: 6, waitMs: 50 }),
+      );
+      const m = member(broker, f.driver);
+      const held = await Promise.all(
+         Array.from({ length: 6 }, () => m.acquire("query", "q")),
+      );
+      held.pop()!.release();
+      await tick();
+      // Two more than the total's room, even with the idle one closed.
+      const refused = await m.reserve("query", 2, "attach").catch((e) => e);
+      expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // The idle session is still there for a statement to reuse.
+      const reused = await m.acquire("query", "q");
+      expect(f.opened).toHaveLength(6);
+      reused.release();
+      for (const l of held) l.release();
+      await m.close();
    });
 
    it("counts a reservation against the cap until it is released", async () => {
@@ -690,7 +751,7 @@ describe("SessionBroker", () => {
       const broker = new SessionBroker(limits({ waitMs: 30 }));
       const m = member(broker, slow);
       const err = await m.acquire("query", "q").catch((e) => e);
-      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(err).toBeInstanceOf(SessionLoginTimeoutError);
       // The login's session goes back to the pool, its slot with it.
       finishLogin();
       await tick();
@@ -819,7 +880,7 @@ describe("SessionBroker", () => {
          limits({ perDatabase: 3, waitMs: 50 }),
          "throw",
          undefined,
-         { breakerCooldownMs: 20 },
+         { breakerCooldownMs: 200 },
       );
       const m = member(broker, f.driver);
       const held = [await m.acquire("query", "q")];
@@ -829,13 +890,76 @@ describe("SessionBroker", () => {
          breaker: "open",
          capEffective: 1,
       });
-      await new Promise((r) => setTimeout(r, 80));
+      // One step per cool-down, never all at once.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(broker.status()[0]).toMatchObject({
+         breaker: "open",
+         capEffective: 2,
+      });
+      await new Promise((r) => setTimeout(r, 200));
       expect(broker.status()[0]).toMatchObject({
          breaker: "closed",
          capEffective: 3,
       });
       for (const l of held) l.release();
       await m.close();
+   });
+
+   describe("a caller whose own login outlasts sessions.waitMs", () => {
+      const slowDriver = (f: ReturnType<typeof fakeDriver>, fail: boolean) => {
+         let finish: () => void = () => undefined;
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            open: async () => {
+               await new Promise<void>((r) => (finish = r));
+               if (fail) throw new Error("connect ETIMEDOUT 10.0.0.1:5432");
+               return f.driver.open();
+            },
+         };
+         return { driver, finish: () => finish() };
+      };
+
+      it("is told the database did not finish its login, not that the pool is full, and the session still joins the pool", async () => {
+         const f = fakeDriver();
+         const slow = slowDriver(f, false);
+         const broker = new SessionBroker(limits({ waitMs: 30 }));
+         const m = member(broker, slow.driver);
+         const err = await m.acquire("query", "q").catch((e) => e);
+         expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+         expect(err).not.toBeInstanceOf(ConnectionPoolExhaustedError);
+         expect((err as Error).message).toBe(
+            "Connection 'pg' did not finish logging in to its database within 0.03 s (sessions.waitMs)",
+         );
+         // Answered as the database being unreachable, with this message.
+         const answer = internalErrorToHttpError(err, { log: false });
+         expect(answer.json.reason).toBe("CONNECTION_FAILED");
+         expect(answer.json.message).toBe((err as Error).message);
+         // A build reads it as retryable, not as the broker's refusal; a
+         // load reads it as a transient database failure, not the cap.
+         expect(classifyBuildError(err)).toBe(true);
+         expect(brokerRefusalFields(err)).toBeUndefined();
+         expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+         expect(databaseBusyMarker((err as Error).message)).toBeUndefined();
+         // The login carries on, and its session goes to the pool.
+         slow.finish();
+         await tick();
+         expect(broker.status()[0]).toMatchObject({ open: 1, inUse: 0 });
+         expect(f.opened).toHaveLength(1);
+         await m.close();
+      });
+
+      it("gives its slot back when the login it outlasted then fails", async () => {
+         const f = fakeDriver();
+         const slow = slowDriver(f, true);
+         const broker = new SessionBroker(limits({ waitMs: 30 }));
+         const m = member(broker, slow.driver);
+         const err = await m.acquire("query", "q").catch((e) => e);
+         expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+         slow.finish();
+         await tick();
+         expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
+         await m.close();
+      });
    });
 
    describe("a round trip the database never answers", () => {
@@ -1127,7 +1251,13 @@ describe("SessionBroker", () => {
    });
 
    it("fails a caller that needs a login during the cool-down at once", async () => {
-      const f = fakeDriver({ refuse: () => true });
+      let attempts = 0;
+      const f = fakeDriver({
+         refuse: () => {
+            attempts += 1;
+            return true;
+         },
+      });
       const broker = new SessionBroker(
          limits({ perDatabase: 5, waitMs: 5_000 }),
          "throw",
@@ -1152,8 +1282,8 @@ describe("SessionBroker", () => {
          expect(answer.status).toBe(503);
          expect(answer.headers?.["Retry-After"]).toBe("3");
       }
-      // And no login was tried for the second.
-      expect(f.opened).toHaveLength(0);
+      // One login, the first's: none was tried for the second.
+      expect(attempts).toBe(1);
       await m.close();
    });
 

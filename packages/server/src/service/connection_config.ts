@@ -51,6 +51,12 @@ export type EnvironmentConnectionMetadata = {
    databasePath?: string;
    workingDirectory: string;
    proxy?: ApiConnection["proxy"];
+   /**
+    * A connection test's probe: its sessions log in fresh and are never
+    * lent from, or kept in, the connection's pool, so a test proves the
+    * credentials it was given.
+    */
+   probe?: boolean;
 };
 
 export type AssembledEnvironmentConnections = {

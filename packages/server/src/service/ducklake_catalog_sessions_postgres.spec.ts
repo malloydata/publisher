@@ -27,15 +27,21 @@ describe.skipIf(!url)("a DuckLake catalog in Postgres, capped", () => {
    const dirs: string[] = [];
 
    afterAll(async () => {
+      // Every database is dropped, then any drop that failed is reported, so
+      // a run that leaves one behind says so.
+      const failures: unknown[] = [];
       const admin = new Client({ connectionString: url });
       await admin.connect();
       for (const db of created) {
          await admin
             .query(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
-            .catch(() => undefined);
+            .catch((error: unknown) => failures.push(error));
       }
       await admin.end();
       for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+      if (failures.length > 0) {
+         throw new AggregateError(failures, "a test database was not dropped");
+      }
    });
 
    /** A transaction that writes the lake and reads its catalog, at `sessions`. */
@@ -56,8 +62,20 @@ describe.skipIf(!url)("a DuckLake catalog in Postgres, capped", () => {
       try {
          await duck.runSQL("INSTALL postgres; LOAD postgres;");
          await duck.runSQL("INSTALL ducklake; LOAD ducklake;");
+         // Each libpq value quoted, then the whole string as a SQL literal,
+         // so a password with a quote or a backslash still attaches.
+         const value = (v: string) =>
+            `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+         const conninfo = [
+            `host=${value(parsed.hostname)}`,
+            `port=${value(parsed.port || "5432")}`,
+            `user=${value(decodeURIComponent(parsed.username))}`,
+            `password=${value(decodeURIComponent(parsed.password))}`,
+            `dbname=${value(database)}`,
+         ].join(" ");
+         const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
          await duck.runSQL(
-            `ATTACH 'ducklake:postgres:host=${parsed.hostname} port=${parsed.port || 5432} user=${decodeURIComponent(parsed.username)} password=${decodeURIComponent(parsed.password)} dbname=${database}' AS lake (DATA_PATH '${dataPath}/')`,
+            `ATTACH ${literal(`ducklake:postgres:${conninfo}`)} AS lake (DATA_PATH ${literal(`${dataPath}/`)})`,
          );
          await capPostgresAttachPool(
             duck,

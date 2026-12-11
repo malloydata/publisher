@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { installSettings } from "../../test_helpers/settings_env";
 import { sessionCapFindings } from "./cap_findings";
 
@@ -27,6 +27,15 @@ const duck = {
 const duck2 = { ...duck, name: "duck2" };
 
 describe("sessions-cap-too-small", () => {
+   // The default cap of 5, whatever the shell running the spec sets.
+   let restoreCap: (() => void) | undefined;
+   beforeEach(() => {
+      restoreCap = installSettings({
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "5" },
+      }).restore;
+   });
+   afterEach(() => restoreCap?.());
+
    it("names the second long-lived attach on one database at cap 5, and the cap that holds both", () => {
       const [finding, ...rest] = sessionCapFindings([
          duck as never,

@@ -782,6 +782,11 @@ that names it, and by every kind of work: queries, schema and catalog reads, con
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
 The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
 
+A connection test always logs in fresh, under its database's cap: it is never lent an idle session
+of a live connection with the same login, so it proves the credentials it was given, and its
+session is closed after the test. A `sessionLimit` on the connection being tested does not lower
+the cap while it runs.
+
 A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
 for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
 a scan wants more), and the build's own statements on that database run under that reservation, so
@@ -829,7 +834,12 @@ write on the admin catalog's database).
   elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
   too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
   cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
-  database). The message always starts `Connection '<name>' has no free database session`.
+  database). The message always starts `Connection '<name>' has no free database session`. A
+  statement whose own login to the database is still running at the deadline is not short of a
+  session: it fails with `502 CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to
+  its database within 10 s (sessions.waitMs)`, as an unreachable database does (a package load
+  stops with `503 DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and
+  its session joins the pool if it succeeds.
 - **Refusals.** When the database refuses a login for lack of connections (Postgres `53300`, a
   role's `CONNECTION LIMIT` included, or a pooler's refusal; SQL Server 17809 for its `user
   connections` limit, and Azure SQL's resource limits 10928, 10929 and 10936), the breaker opens (`sessions.breaker`): the
