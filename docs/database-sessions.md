@@ -150,7 +150,6 @@ lent and reset when it comes back, so one group's sessions serve every lane.
 not take another; if it would need one, it gives back the first before it asks. So two holders can
 never each wait for a session the other has.
 
-
 **The escape hatch.** A connection that declares a transaction-mode pooler gets one session per
 statement, as today ([§9](#9-external-poolers-and-sizing)). There, `DISCARD ALL` resets whichever
 server session the pooler lent, not the one the next statement gets.
@@ -230,7 +229,6 @@ time. The breaker is on by default; `sessions.breaker` turns it off.
 **Decided.** Each session gets limits by lane, set when it is lent and reset when it comes back
 (§3):
 
-
 - `statement_timeout`, per lane: shorter for metadata, the query timeout for queries, longer for
   builds. A connection's own `statementTimeoutMilliseconds` still applies: when it is lower than
   the lane's, it wins;
@@ -275,7 +273,6 @@ The cheapest session is the one never opened. Three changes cut statements:
 - The broker's `503 CONNECTION_POOL_EXHAUSTED` answers with `Retry-After`, so well-behaved clients
   back off rather than re-send at once. Not every `503` does: `QUERY_RESOURCES_EXHAUSTED` carries
   none, by design, since a query that alone needs more memory than it may use fails every time.
-
 
 ## 9. External poolers and sizing
 
@@ -349,11 +346,19 @@ New steps:
 
 Few, large PRs, in order:
 
-1. **The broker core, for Postgres:** one pool per database with reuse and reset (§3), admission,
-   lanes, the statement cap, the queue and the breaker (§5), per-session protection with real
-   cancel (§6), retries (§8) and metrics (§10). The session budget spec moves to invariants (§12).
-2. **Rate and fleet:** the login token bucket (§4), pooler mode, and the sizing guidance in [configuration.md](configuration.md) and [deployment.md](deployment.md) (§9).
+1. **The broker core, for Postgres:** one pool per database with reuse and reset, the per-database
+   key (SSH tunnels included) and `sessionLimit` (§3); the reservations for every DuckDB Postgres
+   attach and for the DuckLake advisory lock (§3); the login token bucket (§4), which is the control
+   aimed at the incident; admission, lanes, the statement cap, the queue and the breaker (§5);
+   per-session protection with real cancel (§6); retries (§8) and metrics (§10). The session budget
+   spec moves to invariants (§12).
+2. **Poolers and fleet:** the pooler declaration (§9), and the sizing guidance in
+   [configuration.md](configuration.md) and [deployment.md](deployment.md).
 3. **Other drivers** (§11).
+
+The release that ships PR 1 carries a release note: `postgres.poolMax` becomes a deprecated alias
+of `sessions.perDatabase`, which is per database and covers every driver. Three connections to one
+database at 5 each used to open up to 15 sessions; now they share 5.
 
 Inputs PR 1 (#2452) waits on PR 1 here for its session budget. The fewer-statements changes (§7)
 land with their own designs.
@@ -364,21 +369,22 @@ Decided:
 
 1. One process-wide pool per database, with a cap per database and per server. Sessions are reused
    (`ROLLBACK`, `DISCARD ALL`, setup again; destroyed on a connection error, a cancel or a failed
-   reset), with one session per statement on a connection that declares a transaction-mode pooler. `min` 0, an idle timeout near 10 s, a life near 30 min. A DuckDB
-   Postgres attach, the DuckLake lock, connection tests and edits count against the cap.
-2. A token bucket on logins per database: 5 a second, burst 5.
+   reset), with one session per statement on a connection that declares a transaction-mode
+   pooler. `min` 0, an idle timeout near 10 s, a life near 30 min. Every DuckDB Postgres attach,
+   the DuckLake lock, connection tests and edits count against the cap.
+2. A token bucket on logins per database: 5 a second, burst 5. A failed login spends a token.
 3. Admission by lane (`query`, `metadata`, `build`, each with a floor and ceiling), a separate cap
    on concurrent statements, a bounded queue with a deadline, then `503 CONNECTION_POOL_EXHAUSTED`
    with `Retry-After`, and a breaker that lowers the cap on a refused login.
 4. Per-session `statement_timeout` by lane, `lock_timeout`,
    `idle_in_transaction_session_timeout`, read-only metadata, real server-side cancel,
    `application_name` per lane and path, and row and byte caps.
-5. Fewer statements: batched catalog reads, contract-compiled versions, a shared catalog cache.
+5. Fewer statements, as direction: batched catalog reads, contract-compiled versions, a shared
+   catalog cache. Each lands with its own design, not in this one's phases.
 6. Retries with jittered exponential backoff, a budget per database, waiting rather than logging
    in again, and no automatic retry of a statement that is not idempotent.
-7. Pooler mode, declared by one connection field, turns off reuse and session-state features; the sizing rule
-
-   in §9.
+7. Pooler mode, declared by one connection field, turns off reuse and session-state features; the
+   sizing rule in §9.
 8. Metrics per database and lane, and a `databases` block in status.
 9. The other drivers as §11 says.
 10. The session budget spec as invariants against the cap.
@@ -393,8 +399,8 @@ Decided:
     broker, 1 for a long-lived attach and 2 for each build or extract attach. It is capped per
     catalog at `max_connections = k` with `pg_pool_acquire_mode = 'wait'`, parallel scans are
     bounded so the pool cannot overshoot, and the pool's connection cache stays on.
-
-15. **Three lanes now.** Builds keep running in serving workers for the next releases, and the
+15.
+ **Three lanes now.** Builds keep running in serving workers for the next releases, and the
     `build` lane is the per-database cap on concurrent builds. When builds move to per-build
     runners, serving workers drop to two lanes; a runner has its own broker with a cap of 3 per
     database by default. The host budgets runners per connection, and the sizing formula counts
