@@ -4,28 +4,29 @@
 // (eval-loop/workflows/concepts.md, "The words"). A page explains any other word where it uses it.
 export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
-  { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
-  { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A quality number counts only from a valid check.' },
-  { term: 'Key', match: ['keys', 'golden'], plain: 'The right answer to a question, found by two different queries that returned the same rows. Only a verified key is scored.' },
-  { term: 'Split', match: ['dev', 'holdout', 'test split'], plain: 'Each question’s one use, chosen once: dev (read to choose a candidate), holdout (catches a candidate that breaks something else) or test (never used to decide, so its number is the honest one).' },
-  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, near match (counted as wrong), or none when the answer was cut off or errored.' },
+  { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or left for a person to decide. Only right counts as right.' },
+  { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It counts as not right.' },
+  { term: 'Right answer', match: ['key', 'keys', 'answer key', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
+  { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
+  { term: 'Holdout', match: ['held-out', 'holdout questions'], plain: 'Questions the loop never looks at while choosing a change. They check that a change helps beyond the questions it studied.' },
+  { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
-  { term: 'Candidate', match: ['candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). It is kept or not kept by the rules on its page.' },
-  { term: 'Keep rule', plain: 'A quality candidate is kept only when the questions it targets pass more often with it and no question that always passed starts to fail.' },
-  { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a candidate is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
+  { term: 'Change', match: ['candidate', 'candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). The app numbers them: Quality change 2, Latency change 1.' },
+  { term: 'Keep rule', plain: 'A quality change is kept only when the questions it targets pass more often with it and no question that always passed starts to fail.' },
+  { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
+  { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
+  { term: 'After', plain: 'One change’s own after: the measurement taken with it in place, compared against the one before it.' },
+  { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
+  { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
+  { term: 'A voided run', plain: 'Thrown out and not counted: the measurement could not be trusted, for example because answers were cut off.' },
   { term: 'Replay', match: ['replays'], plain: 'A latency measurement: each workload query run cold (no result cache) three times. Its time is the middle of the three.' },
   { term: 'Typical query', match: ['p50', 'typical'], plain: 'The time half the queries finish within (p50). A query the workload runs ten times counts ten times.' },
   { term: 'Slowest 5%', match: ['p95'], plain: 'The time one query in twenty takes or exceeds (p95).' },
   { term: 'Noise band', match: ['band'], plain: 'The fastest to the slowest of a query’s three timed runs. A change smaller than the band is noise.' },
   { term: 'Stored table', match: ['stored copy', 'rollup'], plain: 'A table Publisher builds ahead of time, so a query reads it instead of computing its answer in the database. A rollup stores a measure already added up by a few fields.' },
   { term: 'Build budget', plain: 'The most database time a day’s table builds may take. A set of tables over it is not chosen.' },
-  { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
-  { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the sources, fields and views its key names) the search tool returned to the agent.' },
-  { term: 'Holdout', match: ['held-out'], plain: 'Questions set aside: never read to choose a candidate, only scored, to catch a candidate that breaks other answers.' },
-  { term: 'Baseline', plain: 'The measurement of the model before a candidate, that the measurement with it is compared against.' },
-  { term: 'After', plain: 'The measurement taken with a candidate in place, compared against the one before it.' },
-  { term: 'A voided run', plain: 'Thrown out and not counted: the measurement could not be trusted, for example because answers were cut off.' },
   { term: 'Materialize', match: ['materialized'], plain: 'Build a stored copy of a source ahead of time, so queries read the copy instead of the raw data.' },
   { term: 'Persist', match: ['persisted'], plain: 'Store the result of a view or a named query as a table, so a later run of it reads the table.' },
 ]
@@ -40,8 +41,9 @@ export const GLOSSARY = [
 export const TERMS = [
   { re: /\b(holdout|held-out)\b/i, term: 'Holdout' },
   { re: /\bkeep rule\b/i, term: 'Keep rule' },
-  { re: /\b(answer keys?|golden|keys?)\b/i, term: 'Key' },
-  { re: /\bcandidates?\b/i, term: 'Candidate' },
+  { re: /\b(answer keys?|golden|keys?)\b/i, term: 'Right answer' },
+  { re: /\bcandidates?\b/i, term: 'Change' },
+  { re: /\bnear match(es)?\b/i, term: 'Near match' },
   { re: /\bAfter(?=:|\)| replay| check)/, term: 'After' },
   { re: /\b(typical query|p50)\b/i, term: 'Typical query' },
   { re: /\b(slowest 5%|p95)/i, term: 'Slowest 5%' },
@@ -82,7 +84,7 @@ export const LATENCY_LOOP = [
   { say: 'Keep only if faster and every answer is the same', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when queries got faster and every query returned the same rows as before. Otherwise they are removed.' },
 ]
 /** The words How it works defines before the reader meets them, in the order the loops use them. */
-export const HOW_WORDS = ['Key', 'Candidate', 'Keep rule', 'Holdout', 'Baseline', 'After', 'A voided run', 'Typical query', 'Slowest 5%', 'Stored table', 'Materialize', 'Persist']
+export const HOW_WORDS = ['Right answer', 'Change', 'Keep rule', 'Holdout', 'Baseline', 'After', 'A voided run', 'Typical query', 'Slowest 5%', 'Stored table', 'Materialize', 'Persist']
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const two = (n) => String(n).padStart(2, '0')
@@ -580,7 +582,7 @@ function candidateCounts(cands) {
   const out = []
   for (const kind of ['quality', 'latency']) {
     const mine = cands.filter((c) => c.kind === kind)
-    const word = ['candidate', 'candidates']
+    const word = ['change', 'changes']
     const say = (n, what) => n && out.push(`${n === 1 ? 'one' : n} ${word[n === 1 ? 0 : 1]} ${what}`)
     say(mine.filter((c) => KEPT.includes(c.status)).length, 'kept')
     say(mine.filter((c) => c.status === 'predicted').length, 'proposed')
@@ -614,14 +616,15 @@ export function runOutcome(w) {
   }
   const improved = (kind) => kinds.some((k) => k.kind === kind)
   const out = []
-  const base = between(w.baseline_low, w.baseline_high, w.baseline_out_of)
-  const q = between(w.quality_low, w.quality_high, w.quality_out_of)
-  if (improved('improve_quality') && base) out.push(`baseline ${base} right${w.baseline_valid ? '' : ' (not a valid check)'}`)
-  else if (q) out.push(`${q} right`)
+  // Two tries of one model are said as their average, with the tries beside it.
+  const base = rightOnAverage(w.baseline_low, w.baseline_high, w.baseline_out_of)
+  const q = rightOnAverage(w.quality_low, w.quality_high, w.quality_out_of)
+  if (improved('improve_quality') && base) out.push(`before its change: ${base}${w.baseline_valid ? '' : ' (not a valid check)'}`)
+  else if (q) out.push(q)
   else if (w.checks_invalid) out.push('its check was not valid, so it gave no quality number')
   if (w.latency_p50_ms != null) out.push(`typical query ${secs(w.latency_p50_ms)}, slowest 5% ${secs(w.latency_p95_ms)}`)
   out.push(...candidateCounts(cands))
-  if (improved('improve_quality') && !cands.some((c) => c.kind === 'quality') && (base || q)) out.push('no candidate was tried')
+  if (improved('improve_quality') && !cands.some((c) => c.kind === 'quality') && (base || q)) out.push('no change was tried')
   if (improved('improve_latency') && !cands.some((c) => c.kind === 'latency')) {
     out.push(!w.options_scored ? 'no set of tables was scored' : !w.options_faster ? `none of the ${plural(w.options_scored, 'set of tables', 'sets of tables')} scored was predicted to make a query faster` : `none of the ${plural(w.options_scored, 'set of tables', 'sets of tables')} scored was chosen`)
   }

@@ -58,7 +58,7 @@ test('the glossary defines each word once, in a sentence', () => {
   const terms = GLOSSARY.map((g) => g.term.toLowerCase())
   assert.equal(new Set(terms).size, terms.length)
   for (const g of GLOSSARY) assert.match(g.plain, /\.$/, g.term)
-  for (const word of ['run', 'step', 'measurement', 'check', 'candidate', 'split', 'flip', 'key', 'verdict']) assert.ok(terms.some((t) => t.startsWith(word)), word)
+  for (const word of ['run', 'step', 'measurement', 'check', 'change', 'split', 'flip', 'right answer', 'verdict', 'near match', 'holdout']) assert.ok(terms.some((t) => t.startsWith(word)), word)
 })
 test('a range of times carries its unit once, and never runs into the next word', () => {
   assert.equal(secsRange(5820, 7603), '5.82–7.60 s')
@@ -184,17 +184,17 @@ test('what a run was asked is one line: the workflow, the target and its limits'
 test('what a run found is one plain sentence', () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
-    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'Nothing kept: baseline 18 to 19 of 20 right; one candidate not kept.')
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
     'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,
-    candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'predicted' }] }), 'Typical query 1.08 s, slowest 5% 4.17 s; one candidate proposed.')
-  assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'done']), checks_total: 1, measurements_taken: 2, quality_low: 70, quality_high: 75, quality_out_of: 82, candidates: [] }), '70 to 75 of 82 right.')
+    candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'predicted' }] }), 'Typical query 1.08 s, slowest 5% 4.17 s; one change proposed.')
+  assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'done']), checks_total: 1, measurements_taken: 2, quality_low: 70, quality_high: 75, quality_out_of: 82, candidates: [] }), '72.5 of 82 right on average (two tries: 70 and 75).')
   // A run that ended without doing anything says so, and is one the Runs list folds away.
   const lost = { kinds: kinds(['improve_quality', 'lost']), candidates: [] }
   assert.equal(runOutcome(lost), 'Stopped early: it was cut off before it recorded anything.')
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
-    'Nothing kept: baseline 19 of 20 right; no candidate was tried. Then it was cut off: improve quality never recorded an end.')
+    'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
   assert.equal(stoppedEarly({ kinds: kinds(['report', 'done']), workflows_done: 1, candidates: [] }), false)   // it rebuilt the app
@@ -1125,8 +1125,8 @@ test('every word a page defines on first use has a plain meaning, and each jargo
   for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
   for (const w of HOW_WORDS) assert.ok(plainOf(w), `How it works lists "${w}", which GLOSSARY does not define`)
   const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
-  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Key'], ['answer key', 'Key'],
-    ['a candidate', 'Candidate'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
+  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['answer key', 'Right answer'],
+    ['a candidate', 'Change'], ['a near match', 'Near match'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
     ['a rollup', 'Stored table'], ['#@ persist', 'Persist'], ['#(materialize)', 'Materialize'], ['the baseline', 'Baseline'], ['voided', 'A voided run']]) assert.equal(caught(text), term, text)
   // "After" only where it names the measurement, never a sentence that starts with it.
   assert.equal(caught('After a build, the tables answer.'), null)

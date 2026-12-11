@@ -226,7 +226,8 @@ const fullText = (text) => h('p', { class: 'text text--prose text--full', text }
  */
 function plainTable(rows, columns, { open = null, limit = null, rest = null } = {}) {
   const value = (c, r) => { const v = c.cell ? c.cell(r) : r[c.key]; return v === null || v === undefined ? '' : v }
-  const cols = columns.filter(Boolean).filter((c) => !c.optional || rows.some((r) => value(c, r) !== ''))
+  // `hideSame` leaves out a column that says the same thing on every row ("This machine" on each run).
+  const cols = columns.filter(Boolean).filter((c) => (!c.optional || rows.some((r) => value(c, r) !== '')) && (!c.hideSame || rows.length < 2 || new Set(rows.map((r) => String(value(c, r)))).size > 1))
   const row = (r) => h('tr', {}, cols.map((c, i) => {
     const shown = value(c, r)
     return h('td', { class: c.num ? 'num' : null }, i === 0 && open && open(r) ? link(...open(r), shown) : shown)
@@ -317,7 +318,7 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
   // `plain` draws a plain table instead of the kit's: a column may then hold a node (`cell(row)`), and the rows past
   // `pageSize` wait under a closed toggle.
   const draw = (into, list) => (plain
-    ? into.append(plainTable(list, columns.map((c) => ({ label: c.label, cell: c.cell || ((r) => (c.format ? c.format(r[c.key]) : r[c.key])), num: c.align === 'right' })), { open: open ? (r) => [open.entity, r[open.key]] : null, limit: pageSize }))
+    ? into.append(plainTable(list, columns.map((c) => ({ label: c.label, cell: c.cell || ((r) => (c.format ? c.format(r[c.key]) : r[c.key])), num: c.align === 'right', optional: c.optional, hideSame: c.hideSame })), { open: open ? (r) => [open.entity, r[open.key]] : null, limit: pageSize }))
     : dataTable(into, list, { columns, open, sort, pageSize }))
   // The rows as a table, with the folded ones under a toggle after it.
   const table = (into, list) => {
@@ -1613,15 +1614,15 @@ function runsTable({ kicker, limit = null }) {
   return tableBlock({
     kicker, queries: () => [Q.runs, Q.runTotal], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
     cut: limit ? null : ([rows, total]) => listedOf(rows.length, arr(total)[0]?.runs, 'run'),
-    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A quality number is counted only from a valid check, as the lower to the higher of its two tries; an improve run says its baseline. A latency number is its replay’s typical query and slowest 5%. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
-    rows: ([rows]) => rows.slice(0, limit ?? rows.length).map((w) => ({ ...w, result: runOutcome(w), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })),
+    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A quality number is counted only from a valid check: the average of its two tries, with the tries beside it; an improve run says the model before its change. A latency number is its replay’s typical query and slowest 5%. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
+    rows: ([rows]) => [...rows].sort((x, y) => new Date(y.started_at) - new Date(x.started_at)).slice(0, limit ?? rows.length).map((w) => ({ ...w, result: runOutcome(w), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })), plain: true,
     empty: 'No run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',
     fold: { test: stoppedEarly, summary: (n) => `Show ${plural(n, 'run')} that stopped early` },
     filter: limit ? null : { label: 'Show runs that', initial: 'all', none: (o) => `No run ${o.label.toLowerCase()} yet.`, options: [{ key: 'all', label: 'Did anything', test: () => true },
       ...['measure_quality', 'improve_quality', 'measure_latency', 'improve_latency'].map((k) => ({ key: k, label: KIND_WORDS[k], test: (w) => w.kinds_run.includes(k) }))] },
     columns: [
       { key: 'workflow_run_id', label: 'Run, and when it started (UTC)', format: runName },
-      { key: 'where', label: 'Where it ran' }, { key: 'base_version', label: 'Package version' }, { key: 'result', label: 'What it found' },
+      { key: 'where', label: 'Where it ran', hideSame: true }, { key: 'base_version', label: 'Package version', hideSame: true, optional: true }, { key: 'result', label: 'What it found' },
     ],
   })
 }
@@ -2849,7 +2850,7 @@ const glossaryPage = () => [h('p', { class: 'backlink' }, h('a', { href: backFro
 // An entity is a thing with a page. Its filter's values are given empty, so the kit asks the model for nothing at
 // load; an id from the address reaches a query only as an escaped literal.
 const ENTITIES = { run: ['workflow_run_id', 'Run', runName], measurement: ['run_id', 'Measurement', measurementName], answer: ['answer_key', 'Answer', answerName], question: ['qid', 'Question', questionText],
-  candidate: ['candidate_id', 'Candidate', candidateName], query: ['query_id', 'Query', (id) => `Query ${id}`], option: ['option_key', 'Tables', (id) => `Tables ${optionName(id)}`] }
+  candidate: ['candidate_id', 'Change', candidateName], query: ['query_id', 'Query', (id) => `Query ${id}`], option: ['option_key', 'Tables', (id) => `Tables ${optionName(id)}`] }
 // The app starts at once: nothing is asked of the model before the first page is drawn. The names every page uses
 // are one query, sent beside the page's first ones. With no target in the address, one query first asks which
 // targets there are, and the page opens on the most recently run one.
@@ -2884,7 +2885,7 @@ function draw() {
       // The old pages' addresses, still linked from older replies: each opens the page that holds it now.
       page('set', 'Quality', qualityPage, { hidden: true }), page('questions', 'Quality', qualityPage, { hidden: true }), page('use', 'Latency', latencyPage, { hidden: true }), page('domains', 'Latency', latencyPage, { hidden: true }),
       page('run', 'Run', runPage, { entity: 'run' }), page('measurement', 'Measurement', measurementPage, { entity: 'measurement' }), page('answer', 'Answer', answerPage, { entity: 'answer' }),
-      page('question', 'Question', questionPage, { entity: 'question' }), page('candidate', 'Candidate', candidatePage, { entity: 'candidate' }), page('query', 'Query', queryPage, { entity: 'query' }),
+      page('question', 'Question', questionPage, { entity: 'question' }), page('candidate', 'Change', candidatePage, { entity: 'candidate' }), page('query', 'Query', queryPage, { entity: 'query' }),
       page('option', 'Tables', optionPage, { entity: 'option' }),
       // Each card's detail page (words.js DETAIL_PAGES), reached from the Quality and Latency pages.
       ...DETAIL_PAGES.map((d) => page(d.id, crumbText(d), DETAIL_RENDER[d.id], { hidden: true })),
