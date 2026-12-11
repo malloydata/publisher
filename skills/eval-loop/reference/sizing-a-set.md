@@ -193,6 +193,16 @@ reason: `R begin ... --skip-set-audit "<why this run goes ahead>"`. The reason
 is stored on the run's `set_audit` row, the same way the keep rule stores an
 `--explain`, and the history app shows it beside the audit.
 
+**A set behind storage refuses the run too.** After the audit, `R begin`
+compares the set's cases and keys with the newest case and golden rows
+stored for the target. It reads its out folder and a local store; it does
+not read other storage, and prints a line saying so. A question is named
+when its file holds an older revision than the newest stored one, or when
+storage holds it as selected and the set does not hold it at all. The fix
+is to pull the set again (`pull_set.py`). To go on with the older set,
+give a reason: `R begin ... --stale-set "<why this run uses the older set>"`.
+That reason is printed, not stored.
+
 **The thresholds are ours.** The tiers, the group shares, 2 questions per
 pattern, 95% alike words, p below 0.10 and a distance above 0.2 come from our reading of
 the sources in the design research, not from any source's own numbers. The

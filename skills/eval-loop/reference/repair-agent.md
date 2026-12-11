@@ -117,10 +117,11 @@ something to check, not a fact.
         rubric if one passes.
 
       Then `R repair --qid <qid> --golden <file> [--record <file>]
-      [--reading "..." --still-wrong ...] --reason "..."`.
+      [--reading "..." --still-wrong ...] --needs "<ids>" | --needs-unchanged
+      --reason "..."`.
    2. For a wrong question (never an ambiguous one): `R repair --qid <qid>
-      --question "<new wording>" --reason "..."`, with `--golden <file>`
-      when the rubric changes too.
+      --question "<new wording>" --needs "<ids>" | --needs-unchanged
+      --reason "..."`, with `--golden <file>` when the rubric changes too.
    3. When you cannot settle it (the evidence does not pick a reading, a key
       cannot be derived independently, or `R` refuses a repair):
       `R repair --qid <qid> --hold --reason "..."`. The question is not scored
@@ -141,9 +142,19 @@ something to check, not a fact.
    A repair can change what the question needs: the fields, sources and
    views its right answer uses (`expectedEntities` on the case). Search is
    scored on whether it returned them. `R repair` prints the current needs
-   and asks you to say which applies: `--needs "<list>"` with the new list,
-   or `--needs-unchanged` when the repair leaves them right. Read the new
+   and refuses a change of key, rubric or wording that does not say which
+   applies: `--needs "<list>"` with the new list, or `--needs-unchanged`
+   when the repair leaves them right. A list is entity ids
+   (`kind:source:name`) joined by a comma; ` | ` joins alternatives within
+   one need; `--needs none` says the answer needs no field. Read the new
    key's query to decide. Choosing is yours; `R` only refuses to guess.
+   A `--hold` or a `--retire` takes neither flag.
+
+   When `R decide` starts you on its own, it passes your reply's `needs`
+   field: as `--needs` when you name some, and as `--needs-unchanged` when
+   you name none, with a printed warning that the needs were kept as they
+   were and should be checked before the pull request. So name the needs
+   in your reply whenever the repair changes them.
 
    A repair is scored from the next measurement on, and a person approves it
    with the run's pull request, which lists each repair and its reason.
@@ -156,9 +167,9 @@ something to check, not a fact.
    `R push` stores it. The next `R begin` compares the set on disk with the
    newest stored keys. When the set is behind (a repair stored from another
    folder or machine), it stops, names the questions, and offers the pull
-   (`pull_set.py`). Pulling, or going on with a written reason, is the
-   conductor's call. The new run's baseline scores the question against
-   that revision, with status `repaired`, as it would a verified key. Its
+   (`pull_set.py`). Pulling, or going on with a written reason
+   (`R begin ... --stale-set "<why>"`), is the conductor's call. The new
+   run's baseline scores the question against that revision, with status `repaired`, as it would a verified key. Its
    baseline and its candidates then share one revision, so the keep rule
    counts the question again. It is set aside only when compared with a run
    scored before the repair. Until a person reviews it, `R check` also
