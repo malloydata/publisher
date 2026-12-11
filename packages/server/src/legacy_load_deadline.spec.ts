@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import express from "express";
 import request from "supertest";
 import { registerLegacyRoutes } from "./server-old";
-import { packageLoadSignal } from "./service/package_load_deadline";
+import { BadRequestError } from "./errors";
+import {
+   loadLabelOf,
+   packageLoadSignal,
+} from "./service/package_load_deadline";
 import { installSettings } from "./test_helpers/settings_env";
 
 /** The legacy routes' prefix (server-old.ts). */
@@ -66,5 +70,31 @@ describe("the legacy /projects package routes", () => {
       );
       expect(res.status).toBe(504);
       expect(res.body.reason).toBe("PACKAGE_LOAD_TIMEOUT");
+   });
+
+   it("lets the controller answer a name that is not a string with 400, not a 500 from labelling it", async () => {
+      const app = express();
+      app.use(express.json());
+      registerLegacyRoutes(app, {
+         packageController: {
+            addPackage: async (_env: string, body: { name: unknown }) => {
+               if (typeof body.name !== "string") {
+                  throw new BadRequestError("Package name must be a string.");
+               }
+               return undefined;
+            },
+         },
+         querySlots: {
+            middleware: (_req: unknown, _res: unknown, next: () => void) =>
+               next(),
+            tryAcquire: () => () => undefined,
+         },
+      } as unknown as Parameters<typeof registerLegacyRoutes>[1]);
+      const res = await request(app)
+         .post(`${LEGACY_API_PREFIX}/projects/p/packages`)
+         .send({ name: { toString: 0 }, location: "/tmp/pkg" });
+      expect(res.status).toBe(400);
+      expect(loadLabelOf({ toString: 0 })).toBe("");
+      expect(loadLabelOf("pkg")).toBe("pkg");
    });
 });

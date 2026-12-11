@@ -398,3 +398,13 @@ export function loadCancelledByClient(): boolean {
       !(load.signal.reason instanceof PackageLoadTimeoutError)
    );
 }
+
+/**
+ * A request body's package name as a load's label, for its messages only:
+ * never coerced (an object's own `toString` would run, or throw), since the
+ * controller validates the name and answers 400 for one that is not a
+ * string.
+ */
+export function loadLabelOf(name: unknown): string {
+   return typeof name === "string" ? name : "";
+}

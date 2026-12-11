@@ -8,7 +8,10 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
-import { withRequestLoadDeadline } from "../service/package_load_deadline";
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -602,7 +605,9 @@ function registerPackageRoutes(
             // the client's going away also cancels (package_load_deadline.ts).
             const startedAt = performance.now();
             const dryRun = booleanParam(req, "dryRun");
-            const packageName = String(req.body?.name ?? "");
+            // Only a label for the load's messages: the controller validates
+            // the name itself, so a body that is not a string answers 400.
+            const packageName = loadLabelOf(req.body?.name);
             const load = <T>(fn: () => Promise<T>) =>
                withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
             if (dryRun) {

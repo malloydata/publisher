@@ -16,7 +16,10 @@
  *   the `environments`-keyed payload.
  */
 
-import { withRequestLoadDeadline } from "./service/package_load_deadline";
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "./service/package_load_deadline";
 import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
@@ -376,7 +379,7 @@ export function registerLegacyRoutes(
          async (req, _res, disconnect) => {
             // The same deadline and cancel as /environments' publish.
             const _package = await withRequestLoadDeadline(
-               String(req.body?.name ?? ""),
+               loadLabelOf(req.body?.name),
                disconnect,
                () =>
                   packageController.addPackage(
