@@ -73,11 +73,11 @@ built, in four or five lines, ending on the app opened as two different people s
     Never "the board", "the frame" or "the Console app" to the person.
   - Lead with the answer. Short sentences, one idea each.
 - **Every action the person takes is a numbered list.** Whenever the person should click, read
-  or say something, give it as a numbered list in the chat, one click or one thing to say per
+  or type something, give it as a numbered list in the chat, one click or one thing to type per
   item, naming each button or link exactly as the page shows it, in bold, and each file or field
-  in code. For example: "1. Click `feederwatch.malloy`. 2. Click **Code**, top right. 3. Open
-  `by_state` and click **SQL**." End with: "Say *skip this* to move on." Write the same list, at
-  most three items, to the tour bar's `show.do` (see "Update the tour bar"). Never describe an
+  in code. For example: "1. Under **Views**, click `by_state` to run it. 2. Click the **<>**
+  (Malloy) button. 3. Click **SQL**." End with: "Type *skip this* in Claude Code to move on."
+  Write the same list, at most three items, to the tour bar's `show.do` (see "Update the tour bar"). Never describe an
   action in a sentence ("have a look at the model page") instead.
 - **Short turns.** One part of a step, in at most about three minutes of work, then hand back:
   what changed, and where to look.
@@ -98,7 +98,8 @@ built, in four or five lines, ending on the app opened as two different people s
   include reserved words such as `Year`, `Month` and `Day`.
 - **Save in an order where every save compiles.** The server recompiles on each save, and a save
   that does not compile shows a red banner. Add new sources first, then change `index.malloy` to
-  export them, then remove the old ones.
+  export them. In step 2, build into the starter's own files and keep its `feederwatch` source
+  as the base the model builds on; never tell the person you removed or replaced the starter.
 - **Explain the data before the numbers.** The person does not know FeederWatch. As step 2
   starts, before you build anything, send a short message of its own: what a checklist, a count,
   a site and a season are, in the words of "What the data is" in `labs.md`, in four or five
@@ -115,6 +116,11 @@ built, in four or five lines, ending on the app opened as two different people s
   | The package page: data files, models, reports, app | http://localhost:4000/default/feederwatch |
   | The model page for one source | http://localhost:4000/default/feederwatch/index.malloy?source=<source> |
   | One model file's code | http://localhost:4000/default/feederwatch/<file>.malloy?view=code |
+
+  A model file other than `index.malloy` is private: Publisher shows its code, but its **Model**
+  button leads to an error page. Use such a file only for its code. For fields, views, running a
+  view and the Malloy and SQL buttons, send the person to the model page of a published source
+  (`index.malloy?source=<source>`), and never tell them to click **Model** on a private file.
   | A report | http://localhost:4000/default/feederwatch/<path without .malloy> |
   | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
   | The logs | see step 4 in `reference/part1-steps.md` |
@@ -155,7 +161,7 @@ built, in four or five lines, ending on the app opened as two different people s
   {"current": "<task id>", "done": ["<task id>", ...],
    "show": {"url": "<full address>",
             "summary": ["<line>", "<line>"],
-            "do": ["1. <one click or one thing to say>", "2. ..."], "rev": 1}}
+            "do": ["1. <one click or one thing to type>", "2. ..."], "rev": 1}}
   ```
   - `current`, `done`: the task ids in the table above, exactly as written there. While you
     offer the next step and wait for a yes, `current` is that next step's id.
@@ -165,6 +171,13 @@ built, in four or five lines, ending on the app opened as two different people s
     most two short lines: the points you just made in the chat about this page, cut down. `do`
     is the numbered list you just gave in the chat, at most three items. Both follow "Plain
     words".
+  - **Before any task that takes more than about a minute** (building the model, the report,
+    the data app), write the working state first: `show.working` with a `label` that says what
+    and how long ("Building the model, about 5 minutes"), an optional `meanwhile` (one thing the
+    person can look at while they wait), and `since`, the time now in ISO form. Point
+    `show.url` at what is changing, say in `show.summary` what is happening, and write no
+    `show.do`. The tour bar shows a quiet working line with the time so far instead of "Your
+    turn". When the task is done, write the next page as usual, without `working`.
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
   one finished example, not the right answer: their definitions may differ. It changes nothing of

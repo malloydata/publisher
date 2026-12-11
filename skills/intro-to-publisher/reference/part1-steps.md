@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT
 # Steps 2 to 6, page by page
 
 Each part below is one page shown on the tour bar and one message in the chat. Each message
-gives the person a numbered list, one click or one thing to say per item, ending with "Say
-*skip this* to move on." Write the same list to `show.do` and up to two lines to
+gives the person a numbered list, one click or one thing to type per item, ending with "Type
+*skip this* in Claude Code to move on." Name the place for anything typed: "In Claude Code,
+type *done*.", never "Say *done*". Write the same list to `show.do` and up to two lines to
 `show.summary` (see `tour-bar.md`). The addresses are for a package named `feederwatch` in the
 `default` environment, on port 4000. Use the names your model and `get_context` return in place
 of the ones below; they are examples, and step 2 says which to build.
@@ -17,7 +18,7 @@ of the ones below; they are examples, and step 2 says which to build.
 ### 2a. The raw data
 
 Send the "What the data is" message first (SKILL.md, "Explain the data before the numbers").
-Start building (2c) and show this page while you work.
+Build nothing yet: the person sees the data, then the starter, before anything changes.
 
 - `show.url`: the package page, http://localhost:4000/default/feederwatch
 - Say: this is the data as it arrived. Three files, one table each. `observations.parquet` has
@@ -30,20 +31,34 @@ Start building (2c) and show this page while you work.
 ### 2b. The starter model
 
 - `show.url`: the package page, http://localhost:4000/default/feederwatch
-- Say: this is all the starter knows. One source over the file, and one count of rows. A
-  source is one table as the model describes it.
+- Say: this is where we start. One source over the file, and one count of rows. A source is
+  one table as the model describes it. Next, I build the model into this same file.
 - The list:
   1. Under **Models**, click `feederwatch.malloy`.
-  2. Read the code: one `source:`, one `measure:` that counts rows, and one `view:`.
-  3. Say *done* when you have read it.
+  2. Read the code: one `source:` and a count of rows.
+  3. In Claude Code, type *build it* when you have read it.
 - If the package page lists only `index.malloy`, show
   http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code instead, and drop item 1.
 
-### 2c. Build the model
+### 2c. Build the model, while the person watches
+
+Before you start, write the working state (SKILL.md, "Update the tour bar"):
+
+- `show.url`: http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code . In watch
+  mode the code view reloads on each save, so the person watches the file fill in. This file is
+  private, so its page is for code only: never point the person at its **Model** button.
+- `show.summary`: "I'm building the model into feederwatch.malloy." and "Watch the code fill in
+  as I save."
+- `show.working`: `label` "Building the model, about 5 minutes", `meanwhile` "Open
+  data/species.parquet and data/sites.parquet to see the other two tables.", `since` now.
 
 Build with malloy-modeling and the skills it routes to (SKILL.md, "Show it first, explain
-after"). Tell the person in one line when the model is done. Whatever else the data suggests,
-include these, because 2d and step 4 point at them:
+after"), into the starter's own files: grow `feederwatch.malloy`, keep its `feederwatch` source
+as the base (`source: observations is feederwatch extend { ... }`), and add files it imports if
+it grows long. Change `index.malloy` to export the new sources. Save in an order where every save
+compiles. Never say you removed or replaced the starter. Tell the person in one line when the
+model is done. Whatever else the data suggests, include these, because 2d and step 4 point at
+them:
 
 - **Joins:** `observations` to `species` on the species code, and to `sites` on the site and
   season.
@@ -94,7 +109,12 @@ description Publisher shows on the model page, and it is what an agent's search 
 the right field. A good description is how a question in plain words finds the right measure;
 step 4 shows that search.
 
-### 2d. Look at the model
+### 2d. A tour of the finished model
+
+Write the next page without `working`, on the model page of the published `observations`
+source, not on `feederwatch.malloy` (a private file, whose **Model** button is an error page).
+Give the plain words, the four fields by name and the
+`#(doc)` lines above in the chat as you show this page.
 
 - `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=observations
 - `show.summary`, for example: "Dimensions slice, measures total, joins connect tables, views
@@ -103,20 +123,23 @@ step 4 shows that search.
   1. Under **Views**, click `top_species_by_state` to run it.
   2. On the open view, click the **<>** (Malloy) button, then **SQL**: about 7 lines of Malloy,
      about 50 of SQL.
-  3. Say *show me the file*, and I open the whole model file.
+  3. In Claude Code, type *show me the file*, and I open the whole model file.
 - If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
   in the chat instead.
-- On "show me the file", show
+- On *show me the file*, show
   http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code , with the list: "1.
   Find `housing_density`, `birds_per_checklist` and `join_one: sites`. 2. Read the `#(doc)` line
   above each."
 
 ## Step 3: build a report
 
-Write a grid report with malloy-reports: a `.malloy` file at the package root with an
-`## artifact` tag, `layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's
-views (a report with no `tiles=` loads with a warning and shows nothing). Check it compiles, then
-show it.
+Write the working state first: `label` "Building the report, about 2 minutes", `show.url` the
+package page, `show.summary` what the report will show. Then write a grid report with
+malloy-reports: a `.malloy` file at the package root with an `## artifact` tag,
+`layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's views (a report
+with no `tiles=` loads with a warning and shows nothing). Once the file compiles, point
+`show.url` at the report, which updates as you save. When it is done, show it without
+`working`.
 
 - `show.url`: http://localhost:4000/default/feederwatch/<path without .malloy>
 - Before the builder, copy the report to `<name>.malloy.before` in
@@ -187,8 +210,10 @@ The rows appear within a few seconds of each call.
 
 ## Step 5: build a data app
 
-Build it with malloy-html-data-apps, on the model's views. Set the app's title, its `<title>`
-and its first heading, from the data before anything else (for example "Winter birds at
+Write the working state first: `label` "Building the data app, about 10 minutes", `show.url`
+the package page until the app's first page exists, then the app, and `show.summary` what the
+app will show. Build it with malloy-html-data-apps, on the model's views. Set the app's title,
+its `<title>` and its first heading, from the data before anything else (for example "Winter birds at
 feeders"), so no template's placeholder title ever shows. Read malloy-html-data-apps once the
 model compiles, not before. Tell the person in one line when it is built, and check it with
 `?check=1` (SKILL.md, "Checking a page yourself").

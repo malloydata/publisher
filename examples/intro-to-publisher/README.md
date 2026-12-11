@@ -13,7 +13,7 @@ model's answers more often right and its queries faster. About an hour, on a lap
 
 ## Start
 
-Clone this repository, start Claude Code in its root and say **"run the intro to Publisher"**.
+Clone this repository, start Claude Code in its root and type **"run the intro to Publisher"**.
 You need Node.js 24, Claude Code and the DuckDB command-line tool. The agent downloads the data,
 creates your package, starts Publisher and opens it in your browser. You reconnect `/mcp` once.
 [labs.md](labs.md) has every step.

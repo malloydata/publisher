@@ -10,8 +10,9 @@ feeders across the US and Canada. You work only in Claude Code. You never edit a
 code. You make the decisions. The agent does the work, shows you what it wrote, and tells you
 where to look.
 
-The tour runs in steps. Each starts with one line you say to Claude Code. The agent ends each
-step by offering the next one. Say "yes" to go on, or say the next line yourself.
+The tour runs in steps. Each starts with one line you type in Claude Code, shown in the step's
+heading. The agent ends each step by offering the next one. Pick it, or type the next line in
+Claude Code yourself.
 
 The tour has two labs.
 
@@ -142,7 +143,7 @@ Skills: malloy-getting-started.
 
 The bar along the top of Publisher says which step you're on and what to do next. Under the
 steps, the agent writes a line or two on what it just told you in the chat, and under **Your
-turn**, a numbered list of what to do now: one click, or one thing to say, per line. Below the
+turn**, a numbered list of what to do now: one click, or one thing to type in Claude Code, per line. Below the
 bar is the Publisher page the agent is showing you. You can click around in it.
 
 The bar has two tabs. **This step** is the page the agent is showing. **All steps** lists every
@@ -174,15 +175,16 @@ part of a step for you on your own model, and tell you what it did.
 **Goal:** you see the raw data become a model, and you see what a model is made of. The agent
 builds it in several minutes, and tells you when it is done.
 
-1. **The raw data.** While the agent builds, you look at the data as it arrived: on the package
-   page, under **Data**, click `data/observations.parquet` to see its columns. They are codes,
-   such as `SUBNATIONAL1_CODE` for the state and `HOW_MANY` for the count.
+1. **The raw data.** You look at the data as it arrived: on the package page, under **Data**,
+   click `data/observations.parquet` to see its columns. They are codes, such as
+   `SUBNATIONAL1_CODE` for the state and `HOW_MANY` for the count.
 2. **The starter model.** On the package page, under **Models**, click `feederwatch.malloy`: one
-   source, and one count of rows. That is all the starter knows.
-3. **The model.** The agent builds the model without stopping to ask. The data raises choices,
-   such as whether to keep counts FeederWatch's reviewers have not yet checked. For each, the
-   agent takes the default its skills recommend, and writes the choice into the description of
-   the field it affects. Then it says what the model is made of:
+   source, and a count of rows. This is where you start.
+3. **The model.** The agent builds the model into that same file, without stopping to ask. The
+   page shows the file's code, which fills in as the agent saves, and the tour bar says it is
+   working and for how long. The data raises choices, such as whether to keep counts
+   FeederWatch's reviewers have not yet checked. For each, the agent takes the default its
+   skills recommend, and writes the choice into the description of the field it affects. Then it says what the model is made of:
    - **Dimensions** are what you slice by: state, season, species. Some are computed, such as
      the housing density around a site, in words.
    - **Measures** are totals and counts, such as birds counted, or birds per checklist.
@@ -192,9 +194,10 @@ builds it in several minutes, and tells you when it is done.
 
    Every field has a description. Publisher shows it on the model page, and it is what an
    agent's search reads to find the right field when you ask a question in plain words (step 4).
-4. **Look at it.** On the model page you run the nested view, and see its Malloy, about 7 lines,
-   beside the SQL Publisher wrote for it, about 50: the **<>** (Malloy) and **SQL** buttons on
-   the open view.
+4. **Look at it.** On the model page of `observations`,
+   http://localhost:4000/default/feederwatch/index.malloy?source=observations, you run the
+   nested view, and see its Malloy, about 7 lines, beside the SQL Publisher wrote for it, about
+   50: the **<>** (Malloy) and **SQL** buttons on the open view.
 
 Skills: malloy-modeling and the skills it routes to, malloy-queries, malloy-charts. Look at: the
 package page, http://localhost:4000/default/feederwatch, and the model page,
@@ -340,7 +343,7 @@ Skills: eval-report, malloy-materialization. Look at: the optimization app.
 
 ## Wrap up
 
-Say "Review it and wrap up." The agent reviews your model, then the tour bar opens its **All
+Type in Claude Code: "Review it and wrap up." The agent reviews your model, then the tour bar opens its **All
 steps** page, where you can click back through every step. The agent and lists what you built, with the page to open for
 each. It leaves the server running so the links work, and tells you how to stop
 it and how to start it again (`npm start` in `examples/intro-to-publisher/work/`). Your package
