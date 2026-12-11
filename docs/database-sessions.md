@@ -150,13 +150,13 @@ lent and reset when it comes back, so one group's sessions serve every lane.
 not take another; if it would need one, it gives back the first before it asks. So two holders can
 never each wait for a session the other has.
 
-**The escape hatch.** A connection that declares a transaction-mode pooler gets one session per
+**The escape hatch.** A connection with `pooler: "transaction"` gets one session per
 statement, as today ([§9](#9-external-poolers-and-sizing)). There, `DISCARD ALL` resets whichever
 server session the pooler lent, not the one the next statement gets.
 
-**Pool shape.** `min` 0: an idle server holds no sessions. An idle session closes after about 10 s.
-A session is closed after about 30 min of life, even if busy, at its next return, so a failover or
-a credential rotation is picked up.
+**Pool shape.** `min` 0: an idle server holds no sessions. An idle session closes after 10 s
+(`sessions.idleMs`). A session is closed after 30 min of life (`sessions.maxLifetimeMs`), even if
+busy, at its next return, so a failover or a credential rotation is picked up.
 
 **Everything counts.** The cap covers every path that opens a session on the database:
 
@@ -174,7 +174,8 @@ a credential rotation is picked up.
   scans are bounded (DuckDB's threads, or the extension's scan parallelism) so the pool cannot
   overshoot. The pool's connection cache stays on: turning it off logs in once per transaction;
 - the admin API's DuckLake advisory-lock session. It is on the admin catalog's database, not a
-  connection's, and holds its own small fixed reservation there: one session per lock held.
+  connection's, and holds its own small fixed reservation there: one session per lock held, drawn
+from that database's `metadata` lane (§5).
 
 ## 4. Login rate
 
@@ -191,17 +192,29 @@ out, the host's control plane does it, by how it rolls out.
 
 **Decided.** Every statement is admitted before it gets a session.
 
-**Lanes.** Each lane has a floor and a ceiling, as a share of the cap. The floor is held for that
-lane: other lanes may not take it. The ceiling is the most that lane may use. So queries keep
-running while metadata reads saturate, and a burst of loads cannot take every session from users.
-A sketch, for a cap of 10: `query` floor 4, ceiling 10; `metadata` floor 1, ceiling 4; `build`
-floor 0, ceiling 3.
+**Lanes.** Each lane has a floor and a ceiling. The floor is held for that lane: other lanes may not
+take it. The ceiling is the most that lane may use, and never more than the cap less the other
+lanes' floors. So queries keep running while metadata reads saturate, and a burst of loads cannot
+take every session from users. The rule:
+
+- **A cap of 3 or more:** the `query` floor is half the cap, rounded up; the `metadata` floor is 1;
+  the `build` floor is 0. The ceilings: `query` the whole cap less the other floors, `metadata` 4,
+  `build` 3. For a cap of 10: `query` floor 5, ceiling 9; `metadata` floor 1, ceiling 4; `build`
+  floor 0, ceiling 3. For the default cap of 5: `query` floor 3, ceiling 4; `metadata` floor 1,
+  ceiling 2; `build` floor 0, ceiling 1.
+- **A cap of 1 or 2:** no floors. A free session goes by priority: `query`, then `metadata`, then
+  `build`.
+
+**Reservations draw from a lane.** A DuckDB attach's reservation draws from the `build` lane, and
+the DuckLake advisory lock's from `metadata`. A reservation that would exceed its lane's ceiling
+waits, then answers `503` like any other borrower.
 
 **Three lanes, for now.** Builds keep running in serving workers for the next releases, so a
 serving worker has all three lanes. The `build` lane's ceiling is also the per-database cap on
 concurrent builds, which is missing today. When builds move to per-build runners (the
 [build runner design](build-runner.md)), serving workers drop to two lanes, `query` and `metadata`.
-A runner has its own broker, with a small cap per database: 3 by default.
+A runner has its own broker, with a small cap per database: `sessions.runnerPerDatabase`, 3 by
+default.
 
 **Concurrent statements.** Separate from sessions, a cap on statements in flight per database
 (`sessions.statementsPerDatabase`). A Postgres session runs one statement at a time, so for
@@ -230,9 +243,9 @@ time. The breaker is on by default; `sessions.breaker` turns it off.
 (§3):
 
 - `statement_timeout`, per lane: shorter for metadata, the query timeout for queries, longer for
-  builds. A connection's own `statementTimeoutMilliseconds` still applies: when it is lower than
-  the lane's, it wins;
-
+  builds. The query lane's is `sessions.queryStatementTimeoutMs` and the metadata lane's is
+  `sessions.metadataStatementTimeoutMs`. A connection's own `statementTimeoutMilliseconds` still
+  applies: when it is lower than the lane's, it wins;
 - `lock_timeout`, so a catalog read never waits behind a long DDL lock;
 - `idle_in_transaction_session_timeout`, so a session a client abandoned mid-transaction is ended
   by the database;
@@ -244,8 +257,9 @@ time. The breaker is on by default; `sessions.breaker` turns it off.
 for that statement, and destroys the session if the cancel does not land. Today a timed-out
 statement keeps running on the server.
 
-**Result caps.** A row cap and a byte cap per result, by lane. A statement over either is cancelled
-and fails, rather than filling the server's memory.
+**Result caps.** A row cap and a byte cap per result. They reuse the existing `query.maxRows` and
+`query.maxResponseBytes`; there are no new keys. A statement over either is cancelled and fails,
+rather than filling the server's memory.
 
 ## 7. Fewer statements
 
@@ -278,8 +292,9 @@ The cheapest session is the one never opened. Three changes cut statements:
 
 **Decided.** A connection may sit behind a pooler (PgBouncer in transaction mode, a cloud proxy).
 Detection is not reliable: PgBouncer passes `DISCARD ALL` through and does not identify itself. So
-the connection declares it, in one connection field (name pending) that both declares the pooler
-and turns off session reuse; there is no separate reuse flag. In pooler mode, session reuse is off,
+the connection declares it, in one connection field, `pooler: "none" | "transaction"` (default
+`"none"`). `"transaction"` both declares the pooler and turns off session reuse; there is no
+separate reuse flag. In pooler mode, session reuse is off,
 and so is every feature that relies on session state: held sessions, `SET` in setup that must
 outlive a statement, and session advisory locks. A DuckLake catalog behind a transaction-mode pooler is refused with a clear error, since its
 lock cannot hold.
@@ -310,8 +325,8 @@ and let it hold the connections.
 - exhaustions (`CONNECTION_POOL_EXHAUSTED`) and refusals;
 - breaker state, and the effective cap.
 
-`GET /api/v0/status` gains a `databases` block with the same numbers per database, by a name that
-leaves out credentials. Alert guidance: logins per second well above the steady rate; a breaker
+`GET /api/v0/status` gains a `databases` block, one entry per database, by a name that leaves out
+credentials: sessions open, in use and waiting, the effective cap, and the breaker's state. Alert guidance: logins per second well above the steady rate; a breaker
 open; exhaustions above zero for a sustained window; waits approaching `sessions.waitMs`.
 
 ## 11. Other drivers
@@ -369,8 +384,8 @@ Decided:
 
 1. One process-wide pool per database, with a cap per database and per server. Sessions are reused
    (`ROLLBACK`, `DISCARD ALL`, setup again; destroyed on a connection error, a cancel or a failed
-   reset), with one session per statement on a connection that declares a transaction-mode
-   pooler. `min` 0, an idle timeout near 10 s, a life near 30 min. Every DuckDB Postgres attach,
+   reset), with one session per statement on a connection with `pooler: "transaction"`. `min` 0,
+   an idle timeout of 10 s, a life of 30 min. Every DuckDB Postgres attach,
    the DuckLake lock, connection tests and edits count against the cap.
 2. A token bucket on logins per database: 5 a second, burst 5. A failed login spends a token.
 3. Admission by lane (`query`, `metadata`, `build`, each with a floor and ceiling), a separate cap
@@ -383,8 +398,8 @@ Decided:
    catalog cache. Each lands with its own design, not in this one's phases.
 6. Retries with jittered exponential backoff, a budget per database, waiting rather than logging
    in again, and no automatic retry of a statement that is not idempotent.
-7. Pooler mode, declared by one connection field, turns off reuse and session-state features; the
-   sizing rule in §9.
+7. Pooler mode, declared by the connection field `pooler: "none" | "transaction"`, turns off reuse
+   and session-state features; the sizing rule in §9.
 8. Metrics per database and lane, and a `databases` block in status.
 9. The other drivers as §11 says.
 10. The session budget spec as invariants against the cap.
@@ -406,16 +421,27 @@ Decided:
     database by default. The host budgets runners per connection, and the sizing formula counts
     them.
 16. **The breaker is on by default**, with `sessions.breaker` to turn it off.
-17. **The concurrent-statement cap defaults to the session cap.** The `metadata` lane runs at most
-    2 catalog statements at once per database.
+17. **The concurrent-statement cap** (`sessions.statementsPerDatabase`) **defaults to the session
+    cap**, and for HTTP drivers (BigQuery, Trino) to `query.maxConcurrent` (32). The `metadata`
+    lane runs at most 2 catalog statements at once per database.
 18. **The login rate:** 5 new sessions a second per database, burst 5 (`sessions.loginsPerSecond`,
     `sessions.loginBurst`).
 19. **No staggered or jittered package loads.** If a fleet ever needs its loads spread out, the
     host's control plane does it.
+20. **The lane rule.** At a cap of 3 or more, the `query` floor is half the cap rounded up, the
+    `metadata` floor 1 and the `build` floor 0; at a cap of 1 or 2 there are no floors and a free
+    session goes by priority, `query`, `metadata`, then `build`. DuckDB attach reservations draw
+    from `build` and the DuckLake lock from `metadata`; a reservation past its lane's ceiling waits,
+    then answers `503`.
+21. **Names:** `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`,
+    `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`,
+    `sessions.runnerPerDatabase`, `sessions.queryStatementTimeoutMs` and
+    `sessions.metadataStatementTimeoutMs`; the connection field `pooler`; result caps reuse
+    `query.maxRows` and `query.maxResponseBytes`; `/status` gains a `databases` block.
 
 No design item is open.
 
-## Appendix A: settings sketch
+## Appendix A: settings and fields
 
 Names follow the settings registry; each gets its `PUBLISHER_` variable and its flag from the key.
 
@@ -426,16 +452,29 @@ Names follow the settings registry; each gets its `PUBLISHER_` variable and its 
 | `sessions.waitMs` | 10000 | how long a caller waits in the queue before `503` |
 | `sessions.queueMax` | 100 | callers that may wait per database and lane |
 | `sessions.idleMs` | 10000 | an idle session closes after this |
-| `sessions.maxLifetimeMs` | 1800000 | a session closes at its next return after this |
+| `sessions.maxLifetimeMs` | 1800000 (30 min) | a session closes at its next return after this |
 | `sessions.loginsPerSecond` | 5 | new sessions a second per database (the token bucket's rate) |
 | `sessions.loginBurst` | 5 | logins a database may take at once above the rate (the bucket's size) |
-| `sessions.statementsPerDatabase` | the session cap | statements in flight per database |
+| `sessions.statementsPerDatabase` | the session cap; `query.maxConcurrent` (32) for BigQuery and Trino | statements in flight per database |
 | `sessions.breaker` | `true` | the refusal breaker; `false` turns it off |
+| `sessions.runnerPerDatabase` | 3 | a build runner's per-database cap |
+| `sessions.queryStatementTimeoutMs` | `query.timeoutMs` | the `query` lane's `statement_timeout` |
+| `sessions.metadataStatementTimeoutMs` | shorter than the query lane's; the value is set in PR 1 | the `metadata` lane's `statement_timeout` |
+| `postgres.poolMax` | (alias) | deprecated alias of `sessions.perDatabase` |
 
-`postgres.poolMax` is a deprecated alias of `sessions.perDatabase`. A connection's optional
-`sessionLimit` overrides `sessions.perDatabase` for its database, and the lowest among connections
-that share one wins. A build runner's broker defaults its per-database cap to 3. The `metadata`
-lane's limit of 2 catalog statements per database is not a setting.
+| `query.maxRows`, `query.maxResponseBytes` | as today | the result caps (§6); no new keys |
+
+Connection fields, both optional and additive to the API:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `sessionLimit` | none | overrides `sessions.perDatabase` for this connection's database; the lowest among connections that share one wins |
+| `pooler` | `"none"` | `"transaction"` declares a transaction-mode pooler and turns off session reuse and session-state features |
+
+Fixed, not settings: the `metadata` lane's limit of 2 catalog statements per database, the lane
+floors and ceilings (§5), and the DuckDB attach reservations (1, or 2 per build or extract).
+
+`GET /api/v0/status` gains a `databases` block (§10).
 
 Codes: `503 CONNECTION_POOL_EXHAUSTED` (with `Retry-After`) for a request that waited out the queue;
 `503 DATABASE_BUSY` for a load's metadata read, as today. Both exist on main.
