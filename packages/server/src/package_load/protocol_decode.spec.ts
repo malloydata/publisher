@@ -106,6 +106,22 @@ describe("decodeSerializedModel", () => {
       ).not.toThrow();
    });
 
+   it("accepts declaredParents that are empty, null or a parent", () => {
+      for (const declaredParents of [
+         [],
+         [["orders", null]],
+         [["recent", { name: "orders", hop: "extend", arguments: false }]],
+      ]) {
+         expect(() =>
+            decodeSerializedModel({
+               modelPath: "m.malloy",
+               modelType: "model",
+               declaredParents,
+            }),
+         ).not.toThrow();
+      }
+   });
+
    it("accepts a minimal model and a failed one", () => {
       expect(() =>
          decodeSerializedModel({
@@ -145,6 +161,20 @@ describe("decodeSerializedModel", () => {
          "a filterMap entry that is not a pair",
          { modelPath: "m.malloy", modelType: "model", filterMap: [["x"]] },
          /filterMap entry that is not a \[sourceName, filters\[\]\] pair/,
+      ],
+      [
+         "a declaredParents entry that is null",
+         { modelPath: "m.malloy", modelType: "model", declaredParents: [null] },
+         /declaredParents entry that is not a \[sourceName, parent \| null\] pair/,
+      ],
+      [
+         "a declaredParents parent without its hop",
+         {
+            modelPath: "m.malloy",
+            modelType: "model",
+            declaredParents: [["recent", { name: "orders", arguments: false }]],
+         },
+         /declaredParents entry that is not a \[sourceName, parent \| null\] pair/,
       ],
       [
          "gateWarnings that are not an array",
