@@ -161,4 +161,43 @@ describe("a published version's inferred contract", () => {
          .getModel();
       expect(model.problems.filter((p) => p.severity === "error")).toEqual([]);
    });
+
+   it("covers every column a build stores, in a source the package does not export", async () => {
+      const curated = writeTempPackage(
+         {
+            "index.malloy": `import "built.malloy"\nexport { by_id }\n`,
+            "built.malloy": `#(materialize)
+source: base is lake.table('orders') extend {
+   accept: id, amount, cid, note
+}
+source: by_id is base -> { group_by: id; aggregate: total is amount.sum() }
+`,
+         },
+         { name: "built" },
+      );
+      try {
+         const pkg = await Package.create(
+            "env",
+            "built",
+            curated.dir,
+            malloyConfig,
+            false,
+            { versionId: "1.0.0" },
+         );
+         loaded.push(pkg);
+         const orders = pkg
+            .getInputContract()!
+            .inputs.find((i) => i.handle === "orders")!;
+         // The build of `base` stores all four, though only id and amount
+         // are read by what the package exports.
+         expect(orders.columns.map((c) => c.name)).toEqual([
+            "id",
+            "amount",
+            "cid",
+            "note",
+         ]);
+      } finally {
+         curated.cleanup();
+      }
+   });
 });

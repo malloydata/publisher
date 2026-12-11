@@ -34,7 +34,9 @@
  * Pure: reads only what it is handed.
  */
 
+import { publisherRouteOf } from "../../annotation_reader";
 import { holdsRawSqlExpression } from "./source_reads";
+import { annotationTexts } from "./source_root";
 
 /** How an input is read: a table path, a `virtual()` handle, or an `.sql()` source. */
 export type InputKind = "table" | "virtual" | "sql";
@@ -150,7 +152,10 @@ export class ColumnReads {
          }
          if (!isSourceStruct(entry)) continue;
          this.walkStruct(entry, contents, name, 0);
-         if (surface === "all" || surface.has(name)) {
+         // A surfaced source's every field is a caller's to name; a built
+         // one's (#(materialize), #@ persist, a rollup, an extract) its
+         // build stores, exported or not.
+         if (surface === "all" || surface.has(name) || isBuilt(entry)) {
             this.surface(entry, contents, name, 0);
          }
       }
@@ -518,6 +523,17 @@ export class ColumnReads {
          }
       }
    }
+}
+
+/** The routes a build reads a source's every column for. */
+const BUILD_ROUTES = new Set(["materialize", "rollup", "extract", "@"]);
+
+/** Whether `struct` carries a note a build is declared by. */
+function isBuilt(struct: Obj): boolean {
+   return annotationTexts(struct.annotations).some((text) => {
+      const route = publisherRouteOf(text);
+      return route !== undefined && BUILD_ROUTES.has(route);
+   });
 }
 
 function isSourceStruct(entry: Obj): boolean {
