@@ -1887,3 +1887,40 @@ export function readableValue(v) {
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
   : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+
+// ---- A run, in a sentence ----
+/** The average of a measurement's tries: "77.5", or "81" when it is whole. Null with no try. */
+export function averageOfTries(a, b) {
+  const xs = [a, b].filter((x) => x !== null && x !== undefined).map(Number)
+  if (!xs.length) return null
+  const m = xs.reduce((s, x) => s + x, 0) / xs.length
+  return Number.isInteger(m) ? String(m) : m.toFixed(1)
+}
+/** "77.5 of 88 right on average (two tries: 81 and 74)"; "81 of 88 right" for one try or two that agree. */
+export function rightOnAverage(a, b, n) {
+  const avg = averageOfTries(a, b)
+  if (avg === null) return null
+  const out = n === null || n === undefined ? avg : `${avg} of ${n}`
+  return a !== null && a !== undefined && b !== null && b !== undefined && Number(a) !== Number(b) ? `${out} right on average (two tries: ${a} and ${b})` : `${out} right`
+}
+/**
+ * What an improve run did, in a sentence or two: the model before its change, how many changes it tried, which it
+ * kept and what they did. `cands` are its candidate rows; `name(c)` names one ("Quality change 1").
+ */
+export function runLead(cands, name = (c) => c.title || c.candidate_id) {
+  const list = (cands || []).filter((c) => c.candidate_id)
+  if (!list.length) return null
+  const kept = list.filter((c) => KEPT_STATUSES.includes(c.status))
+  const first = list[0]
+  const out = []
+  if (first.kind === 'quality' && first.base_a != null) out.push(`Before its change the model got ${rightOnAverage(first.base_a, first.base_b, first.out_of)}.`)
+  if (first.kind === 'latency' && first.baseline_p50_ms != null) out.push(`Before its change the typical query took ${secs(first.baseline_p50_ms)}.`)
+  const tried = `It tried ${plural(list.length, 'change')}`
+  if (!kept.length) out.push(`${tried} and kept none.`)
+  else {
+    const said = kept.map((c) => (c.kind === 'quality' && c.cand_a != null ? `${name(c)}, which got ${rightOnAverage(c.cand_a, c.cand_b, c.out_of)}`
+      : c.kind === 'latency' && c.confirm_p50_ms != null ? `${name(c)}, with which the typical query took ${secs(c.confirm_p50_ms)}` : name(c)))
+    out.push(`${tried} and kept ${kept.length === list.length ? (list.length > 1 ? 'all of them' : 'it') : kept.length === 1 ? 'one' : kept.length}: ${said.join('; ')}.`)
+  }
+  return out.join(' ')
+}

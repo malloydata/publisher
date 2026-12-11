@@ -1138,9 +1138,9 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     union all
     select k.workflow_run_id, k."at", null, 'check', k.check_n::varchar, null,
       'Compared the two tries on ' || (case when cf.run_id is not null then
-            'every question, with the kept changes (After)' else (case coalesce(k.role, '')
-          when 'baseline' then 'the published model'
-          when 'candidate' then 'candidate ' || coalesce(kc.n::varchar, '?')
+            'every question, with the kept changes' else (case coalesce(k.role, '')
+          when 'baseline' then 'the model before the change'
+          when 'candidate' then coalesce(kcn.name, 'the change')
           when 'confirm' then 'the published version' else 'the model' end) end),
       coalesce(k.passed_a::varchar, '?') || ' and ' || coalesce(k.passed_b::varchar, '?') || ' of '
         || coalesce(k.cases::varchar, '?') || ' right'
@@ -1151,11 +1151,12 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
       false, null, null, null, null, null, null, null
     from ({check}) k
     left join ({candidate}) kc on kc.candidate_id = k.candidate_id
+    left join (select candidate_id, {candidate_number} as name from ({candidate})) kcn on kcn.candidate_id = k.candidate_id
     left join (select distinct run_id from ({candidate_run}) where role = 'confirm') cf
       on cf.run_id = k.first_run
     union all
     select e.workflow_run_id, e."at", null, 'candidate', e.candidate_id || ' ' || e.event, null,
-      'Candidate ' || coalesce(c.n::varchar, '?') || ' ' || (case e.event
+      coalesce(cn.name, 'A change') || ' ' || (case e.event
           when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'tried, not kept'
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
@@ -1175,7 +1176,8 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
       e.event, {event_label}, null, 'candidate', e.candidate_id,
       false, null, null, null, null, null, null, null
     from ({candidate_event}) e
-    left join ({candidate}) c on c.candidate_id = e.candidate_id) t
+    left join ({candidate}) c on c.candidate_id = e.candidate_id
+    left join (select candidate_id, {candidate_number} as name from ({candidate})) cn on cn.candidate_id = e.candidate_id) t
     left join (select workflow_run_id, target from ({workflow})) w using (workflow_run_id)"""
 
 # An answer as the history reads it: a person's override (record.py's
@@ -2896,7 +2898,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("timeline", TIMELINE, "steps_labelled measurement_totals check candidate_event candidate candidate_run workflow",
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
          undecided_label=label("e.reason", UNDECIDED_LABEL),
-         reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL))
+         reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL),
+         candidate_number=CANDIDATE_NUMBER)
     part("targets", TARGETS, "workflow case steps target")
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")

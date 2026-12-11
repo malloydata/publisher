@@ -446,8 +446,8 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   for (const [code, label] of labels) assert.doesNotMatch(label, banned, `STATUS_LABEL["${code}"] = "${label}"`)
   assert.deepEqual(Object.fromEntries(labels.filter(([c]) => ['kept', 'rejected', 'key_read'].includes(c))),
     { kept: 'kept', rejected: 'tried, not kept', key_read: 'not measured: the run was voided, because an agent of it read a held-out answer key' })
-  // history_model.py's run timeline: "Candidate 1 tried, not kept".
-  const timeline = read('../../../scripts/history_model.py').match(/'Candidate ' \|\|[\s\S]*?else e\.event end\)/)?.[0]
+  // history_model.py's run timeline: "Quality change 1 tried, not kept".
+  const timeline = read('../../../scripts/history_model.py').match(/coalesce\(cn\.name, 'A change'\) \|\|[\s\S]*?else e\.event end\)/)?.[0]
   assert.ok(timeline, 'history_model.py writes a candidate line into the run timeline')
   for (const m of timeline.matchAll(/then '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
   // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
@@ -1202,4 +1202,19 @@ test('an answer’s needs say what search returned, and the right answer reads p
   assert.equal(readableValue([{ name: 'a', value: 1 }, { name: 'b', value: 2 }]), null)
   assert.equal(workedOutLine(true), 'Worked out two ways from the raw data, without the model. Both agree.')
   assert.equal(workedOutLine(false), 'Worked out two ways from the raw data, without the model, and the two disagree.')
+})
+
+test('a run is said in a sentence, a measurement of two tries as their average', async () => {
+  const { averageOfTries, rightOnAverage, runLead } = await import('./words.js')
+  assert.equal(averageOfTries(81, 74), '77.5')
+  assert.equal(averageOfTries(84, 84), '84')
+  assert.equal(averageOfTries(null, null), null)
+  assert.equal(rightOnAverage(81, 74, 88), '77.5 of 88 right on average (two tries: 81 and 74)')
+  assert.equal(rightOnAverage(81, null, 88), '81 of 88 right')
+  const q = [{ candidate_id: 'c1', kind: 'quality', status: 'kept', base_a: 81, base_b: 74, cand_a: 84, cand_b: 83, out_of: 88 }]
+  assert.equal(runLead(q, () => 'Quality change 1'), 'Before its change the model got 77.5 of 88 right on average (two tries: 81 and 74). It tried 1 change and kept it: Quality change 1, which got 83.5 of 88 right on average (two tries: 84 and 83).')
+  const l = [{ candidate_id: 'a', kind: 'latency', status: 'slower', baseline_p50_ms: 25 }, { candidate_id: 'b', kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26 }]
+  assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 0.03 s. It tried 2 changes and kept one: b, with which the typical query took 0.03 s.')
+  assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'rejected' }]), 'It tried 1 change and kept none.')
+  assert.equal(runLead([]), null)
 })

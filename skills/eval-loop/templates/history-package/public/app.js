@@ -42,7 +42,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, readableValue, workedOutLine } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, readableValue, workedOutLine, runLead, rightOnAverage, averageOfTries } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -287,7 +287,7 @@ function head({ crumbs, title, sub }) {
 function rate(name, s) {
   const r = s.scored ? s.passed / s.scored : null
   return h('div', { class: 'rate' }, h('div', { class: 'rate__name', text: name }),
-    h('div', { class: 'rate__value' }, r === null ? 'none scored' : `${pct(r)} `, r === null ? null : h('span', { text: `${of(s.passed, s.scored)}${s.low == null ? '' : `, ${range(s.low, s.high)}`}` })),
+    h('div', { class: 'rate__value' }, r === null ? 'none scored' : `${pct(r)} `, r === null ? null : h('span', { text: `${of(s.passed, s.scored)}${s.low == null ? '' : `; the true rate is likely between ${range(s.low, s.high).replace(' to ', ' and ')}`}` })),
     r === null ? null : h('div', { class: 'rate__track', role: 'img', 'aria-label': `${pct(r)}, 95% range ${range(s.low, s.high)}` },
       s.low == null ? null : h('i', { class: 'rate__range', style: { left: `${s.low * 100}%`, width: `${Math.max(0.5, (s.high - s.low) * 100)}%` } }),
       h('i', { class: 'rate__mark', style: { left: `${r * 100}%` } })))
@@ -470,8 +470,9 @@ function searchFigure(p) {
     p.not_checkable ? h('p', { class: 'missing', text: `${plural(p.not_checkable, 'answer')} could not be checked: the key names nothing in the model, or the search was not recorded.` }) : null,
     p.not_scored ? h('p', { class: 'missing', text: `${plural(p.not_scored, 'answer')} had no verdict, so ${p.not_scored === 1 ? 'it is' : 'they are'} in no group.` }) : null)
 }
-/** A run's try the run page leads with: its last try of a model people use, else its last try. */
-const runSearchPoint = (rows) => arr(rows).filter((r) => isTrue(r.in_use)).at(-1) || arr(rows).at(-1)
+
+/** A run's first measurement of a model people use, before any change it tried; else its first. */
+const runFirstPoint = (rows) => arr(rows).filter((r) => isTrue(r.in_use))[0] || arr(rows)[0]
 const searchFrom = (p) => h('p', { class: 'asked' }, 'From ', link('measurement', p.run_id, measurementName(p.run_id)), p.parts > 1 ? `, measured in ${p.parts} parts` : '', '.')
 
 /** Which target the app shows, and a choice of the others: every target with history or on the list. */
@@ -1628,7 +1629,7 @@ const measuredWhat = (m) => (isTrue(m.confirms_kept) ? 'After: every question, w
   : m.selection_reason_label ? `The whole set (focus fell back: ${m.selection_reason_label})` : 'The whole set')
 // The confirm check is a candidate check of every question; its first measurement says so.
 const isConfirmCheck = (k, ms) => arr(ms).some((m) => isTrue(m.confirms_kept) && m.run_id === String(k.run_a || '').split(',')[0])
-const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'After: every question, with the kept changes' : k.role === 'candidate' ? candidateName(k.candidate_id) : k.role === 'confirm' ? 'The published version, after the candidate was merged' : k.role === 'baseline' ? 'The published model, before any candidate' : 'The published model')
+const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'Every kept change, on every question' : k.role === 'candidate' ? `With ${candidateName(k.candidate_id)}` : k.role === 'confirm' ? 'The published version, after the change was merged' : k.role === 'baseline' ? 'Before the run’s change' : 'The model')
 const TRY = { a: 'try 1', b: 'try 2' }
 // One measurement's result in a few words.
 const measurementResult = (m) => (m.kind === 'quality' ? (m.passed == null ? 'Not scored' : `${of(m.passed, m.questions)} right`) : !usable(m) ? cap(notMeasured(m)) : `${cap(latencyWords(m) ?? 'no time recorded')}${m.failed ? `; ${m.failed} of ${m.queries} failed` : ''}`)
@@ -1651,15 +1652,39 @@ function runPage(s) {
   const id = s.id
   const detail = (rs) => ({ run: rs[0], measurements: rs[1], checks: rs[2], check_splits: rs[3], samples: rs[4], flips: rs[5] })
   const mine = () => Q.run(id)
+  const shortName = (c) => candidateName(c.candidate_id).split(':')[0]
   return [
     head({ crumbs: () => [['runs', null, 'Runs']], title: () => runName(id) }),
     blocks(
       block({
-        kicker: SEARCH_KICKER, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id), Q.runModes(id)],
-        what: `${SEARCH_WHAT} The numbers are from this run’s last scored try of a model people use, else its last try (a candidate’s draft, say). Every try of the run is under the toggle.`,
-        headline: ([rows]) => { const p = runSearchPoint(rows); return p ? [b(searchHead(p))] : null },
+        kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story, Q.runEdits(id)],
+        what: 'The run in a sentence: the model before its change, the changes it tried, and which it kept. A measurement of quality is two tries of the same model, so a number is their average, with the two tries beside it. A change’s own page says what it changed, and why it was kept or not.',
+        headline: (rs) => { const w = arr(detail(rs).run)[0]; if (!w) return 'This run is not in the history.'; return runLead(w.candidates, shortName) || [b(w.title), `. ${runOutcome(w)}`] },
+        draw: (rs, body) => {
+          const d = detail(rs)
+          const w = arr(d.run)[0]
+          if (!w) return put(body, state('This run is not in the history this version of the app reads. It may have been recorded after this version was built: open the newest version of the app.'))
+          const ms = arr(d.measurements).filter((m) => m.run_id)
+          const evals = ms.filter((m) => m.kind === 'quality')
+          const cands = arr(w.candidates).filter((c) => c.candidate_id).sort((x, y) => Number(isKept(y)) - Number(isKept(x)))
+          const stopped = arr(w.kinds).filter((k) => k.status === 'stopped' || k.status === 'lost')
+          put(body, runCaveat(w.caveat), arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))),
+            stopped.length ? h('p', { class: 'asked' }, stopped.map((k) => `${cap(stopWords(k))}.`).join(' ')) : null,
+            cands.length ? part(cands.length === 1 ? 'The change it tried' : 'The changes it tried', h('ul', { class: 'story' }, cands.map((c) => h('li', {}, status(c.status, isKept(c) ? 'Kept' : c.undecided || c.status === 'undecided' || c.status === 'open' ? 'Undecided' : 'Not kept'), ': ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), '. ',
+              firstThenMore(cap(String(candidateWhy(c, candidateStory(c.candidate_id, rs[6])) || c.status_label || '').replace(/^(Not kept|Kept)[:;,]? /, ''))))))) : null,
+            w.request ? h('p', { class: 'lead2__say', text: `Asked: ${requestSummary(w)}` }) : null,
+            more('Everything it did, in sentences, and what it took', h('ul', { class: 'story' }, runStory(d, w, rs[6])),
+              w.request ? more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null) : null,
+              facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
+                ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Agent turns', sum(evals, 'turns_total')], ['Agent tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null], ['Id', w.workflow_run_id]])))
+        },
+      }),
+      block({
+        kicker: 'Why answers were wrong before the change', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id), Q.runModes(id)],
+        what: `${SEARCH_WHAT} The numbers are from this run’s first measurement of the model, before any change it tried. Every try of the run is under the toggle.`,
+        headline: ([rows]) => { const p = runFirstPoint(rows); return p ? [b(searchHead(p))] : null },
         draw: ([rows, modes], body) => {
-          const p = runSearchPoint(rows)
+          const p = runFirstPoint(rows)
           const warn = lexicalWarning(arr(modes))
           if (!p && !warn) return hide(body)
           put(body, warn ? h('p', { class: 'missing', text: warn }) : null)
@@ -1668,27 +1693,13 @@ function runPage(s) {
           if (rows.length > 1) {
             put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },
               ...SEARCH_GROUPS.map((g) => ({ label: g.label, head: groupChip(g.key, g.label), cell: (r) => String(r[g.key] ?? 0), num: true })),
-              { label: 'Not checkable', cell: (r) => String(r.not_checkable ?? 0), num: true }, { label: 'Entities found', cell: (r) => (r.entities_needed ? `${pct(r.entity_share)} (${r.entities_found} of ${r.entities_needed})` : ''), num: true },
-              { label: 'Pass rate', cell: (r) => (r.scored ? `${of(r.passed, r.scored)} (${pct(r.pass_rate)})` : 'Not scored') }], { open: (r) => ['measurement', r.run_id] })))
+              { label: 'Not checked', cell: (r) => String(r.not_checkable ?? 0), num: true }, { label: 'Search found', cell: (r) => (r.entities_needed ? `${pct(r.entity_share)} (${r.entities_found} of ${r.entities_needed})` : ''), num: true },
+              { label: 'Right', cell: (r) => (r.scored ? `${of(r.passed, r.scored)} (${pct(r.pass_rate)})` : 'Not scored') }], { open: (r) => ['measurement', r.run_id] })))
           }
         },
       }),
-      block({
-        kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story, Q.runEdits(id)],
-        what: 'The run’s story, written from its rows: what it was asked (in one line, with the full text behind a toggle), what it measured, what it tried, and what became of each candidate, with the reason written from the keep rule’s evidence. What it took is in time, turns and tokens.',
-        headline: (rs) => { const w = arr(detail(rs).run)[0]; return w ? [b(w.title), `. ${runOutcome(w)}`] : 'This run is not in the history.' },
-        draw: (rs, body) => {
-          const d = detail(rs)
-          const w = arr(d.run)[0]
-          if (!w) return put(body, state('This run is not in the history this version of the app reads. It may have been recorded after this version was built: open the newest version of the app.'))
-          const ms = arr(d.measurements).filter((m) => m.run_id)
-          const evals = ms.filter((m) => m.kind === 'quality')
-          put(body, runCaveat(w.caveat), arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))), w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
-            facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
-              ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Answerer turns', sum(evals, 'turns_total')], ['Answerer tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null]]),
-            h('ul', { class: 'story' }, runStory(d, w, rs[6])))
-        },
-      }),
+    ),
+    fold('More about this run: its timeline, each measurement, the questions whose two tries disagreed', blocks(
       block({
         kicker: 'Timeline', period: false, allowEmpty: true, reserve: 320, headline: null, queries: () => [Q.timeline(id), Q.run(id)[0], Q.story],
         what: 'Everything the run did, oldest first, in plain words: each workflow as it started, each measurement and command, each pair of tries as it was compared, and each move of a candidate. A row with a link opens the measurement or candidate it is about. A try that was measured in parts is one row, with its parts inside it. A command that failed and passed when it was run again says so; it is not a stop. A step that stopped says why, when the run recorded a reason. Commands an older run did not name are under a toggle at the end. Times are UTC.',
@@ -1718,7 +1729,7 @@ function runPage(s) {
         },
       }),
       tableBlock({
-        kicker: 'Candidates of this run', queries: () => [...Q.run(id), Q.story], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
+        kicker: 'The changes of this run', queries: () => [...Q.run(id), Q.story], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' }, plain: true,
         what: 'Each attempt this run made to improve the package, in the order it tried them, with where it got to, its effect over the whole set on each try, and why, written from the keep rule’s evidence.',
         rows: (rs) => arr(arr(detail(rs).run)[0]?.candidates).filter((c) => c.candidate_id).map((c) => candidateRow(c, rs[6])),
         columns: CANDIDATE_COLUMNS,
@@ -1736,12 +1747,12 @@ function runPage(s) {
         },
       }),
       tableBlock({
-        kicker: 'Questions that flipped', queries: mine, hideEmpty: true, open: { entity: 'question', key: 'qid' },
+        kicker: 'Questions whose two tries disagreed', queries: mine, hideEmpty: true, open: { entity: 'question', key: 'qid' },
         what: 'Questions the two tries on the same model disagreed about. The class says who fixes it: the model (it allows two readings), a person in the set (the question, rubric or key), the harness (a failed run), or nobody (the answerer slipped).',
         rows: (rs) => { const ks = arr(detail(rs).checks); return arr(detail(rs).flips).filter((f) => f.qid).map((f) => ({ ...f, on: triedModel(ks.find((k) => k.check_n === f.check_n) || {}, detail(rs).measurements), verdicts: `${verdictWord(f.verdict_a)} → ${verdictWord(f.verdict_b)}`, why: `${cap(f.cause_label || 'not classified')}${f.dimension ? ` (${f.dimension})` : ''}`, who: OWNER[f.owner] || f.owner || '' })) },
-        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'on', label: 'Measured on' }, { key: 'split', label: 'Split' }, { key: 'verdicts', label: 'Try 1 → try 2' }, { key: 'why', label: 'Why' }, { key: 'who', label: 'Who fixes it' }],
+        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'on', label: 'Measured on' }, { key: 'split', label: 'Split', format: (v) => SPLIT_LEAD[v] || v }, { key: 'verdicts', label: 'Try 1 → try 2' }, { key: 'why', label: 'Why' }, { key: 'who', label: 'Who fixes it' }],
       }),
-    ),
+    )),
   ]
 }
 const verdictWord = (v) => ({ match: 'right', no_match: 'wrong', near_match: 'near match' }[v] || (v ? String(v).replace(/_/g, ' ') : 'no verdict'))
@@ -1861,7 +1872,7 @@ function candidateWhy(c, st) {
 const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: candidateWhy(c, candidateStory(c.candidate_id, evidence)), effect: effectWithTokens(c) || '', pr: c.pr_number ? `Pull request ${c.pr_number}` : '', run: runName(c.workflow_run_id) })
 // A long reason in a cell: its first sentence, and the rest behind a closed "more".
 const firstThenMore = (text) => { const [first, rest] = firstSentence(text); return rest ? h('div', { class: 'why' }, first, ' ', h('details', { class: 'why__more' }, h('summary', { text: 'more' }), h('p', { text: rest }))) : first }
-const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Candidate', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2, on the questions its tries answered)' }, { key: 'why', label: 'Why', cell: (r) => firstThenMore(r.why) }, { key: 'pr', label: 'Pull request' }]
+const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Change', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2)' }, { key: 'why', label: 'Why', cell: (r) => firstThenMore(r.why) }, { key: 'pr', label: 'Pull request' }]
 function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
   return [pageHead('Candidates', 'A candidate is one change the loop tried. Open one to see what it changed and why it was kept or not.'),
