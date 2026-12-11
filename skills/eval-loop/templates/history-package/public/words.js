@@ -85,6 +85,14 @@ export const LATENCY_LOOP = [
   { say: 'Keep only if faster and every answer is the same', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when queries got faster and every query returned the same rows as before. Otherwise they are removed.' },
 ]
 
+/** Under each ring, before a reader has touched it. One wording for a mouse, a keyboard and a touch screen. */
+export const RING_HINT = 'Point at a step, or tap it, to read it.'
+/**
+ * The step a ring's middle shows: the one under the pointer while there is one, else the one picked (by a click, a
+ * tap, Enter or Space, or keyboard focus). Each ring keeps its own pair, so the two rings never move together.
+ */
+export const ringShown = (picked, pointed) => (Number.isInteger(pointed) ? pointed : picked)
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const two = (n) => String(n).padStart(2, '0')
 /** "Dec 2, 19:08" (UTC), or "" for no time. */

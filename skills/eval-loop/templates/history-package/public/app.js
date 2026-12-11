@@ -45,7 +45,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP,
+  repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
   measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
@@ -2613,44 +2613,36 @@ const meetsWords = (r) => (isTrue(r.meets) ? tone('Yes', 'good') : [tone('No', '
 const measuredVerdict = (r) => (isTrue(r.measured_meets) ? tone('Meets', 'good') : isTrue(r.meets) ? tone('Forecast wrong', 'bad') : tone('Still misses', 'bad'))
 const measuredWords = (r) => (r.measured_p95_ms == null ? '' : [measuredVerdict(r), `: measured ${secs(r.measured_p95_ms)} slowest 5%${r.measured_report_load_ms == null ? '' : `, report about ${secs(r.measured_report_load_ms)}`}`])
 // ---- How it works: the landing page ----
-// The story first, then the two loops as rings of steps that light up in turn, each step a link to the page that
-// shows it for this target. The rings advance on a timer only when motion is allowed; a reader can pause and step
-// either way. Every word a newcomer may not know is defined below the rings, before the first number.
+// The story first, then the two loops as rings of steps. Nothing moves by itself: the two loops run at different
+// times and have different steps, so stepping them together would say they are linked. A step lights when the
+// pointer is over it; a click, a tap or keyboard focus picks it, so its words and link stay while the pointer moves
+// to the link. Every word a newcomer may not know is defined below the rings, before the first number.
 const HOW_IT_WORKS = 'how-it-works'
-const MOVES = typeof matchMedia === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches && !/[?&]motion=0\b/.test(location.search)
-const STEP_MS = 2600
-/** One loop as a ring: the steps around it, the lit step's words in the middle, and its controls. */
+/** One loop as a ring: the steps around it, the shown step's words in the middle, and a hint under it. */
 function loopRing(name, steps) {
-  let at = 0
-  let timer = null
-  const items = steps.map((s, i) => h('li', { class: 'ring__step', style: { '--i': i, '--n': steps.length } },
-    h('a', { href: store.linkTo(...s.page), class: 'ring__link', onfocus: () => { stop(); show(i) }, onmouseenter: () => { stop(); show(i) } },
-      h('span', { class: 'ring__n', text: String(i + 1) }), h('span', { class: 'ring__say', text: s.say }))))
+  let picked = 0
+  let pointed = null
+  const buttons = steps.map((s, i) => h('button', { type: 'button', class: 'ring__link', 'aria-pressed': 'false',
+    onclick: () => pick(i), onfocus: () => pick(i), onmouseenter: () => point(i) },
+  h('span', { class: 'ring__n', text: String(i + 1) }), h('span', { class: 'ring__say', text: s.say })))
+  const items = buttons.map((btn, i) => h('li', { class: 'ring__step', style: { '--i': i, '--n': steps.length } }, btn))
   const middle = h('div', { class: 'ring__middle', 'aria-live': 'polite' })
-  const play = h('button', { type: 'button', class: 'ring__btn', onclick: () => (timer ? stop() : go()) })
-  const back = h('button', { type: 'button', class: 'ring__btn', 'aria-label': `${name}: the step before`, text: '◀ Back', onclick: () => { stop(); show((at + steps.length - 1) % steps.length) } })
-  const next = h('button', { type: 'button', class: 'ring__btn', 'aria-label': `${name}: the next step`, text: 'Next ▶', onclick: () => { stop(); show((at + 1) % steps.length) } })
   const el = h('section', { class: 'ring', 'aria-label': name },
     h('h2', { class: 'ring__name', text: name }),
-    h('div', { class: 'ring__circle' }, h('ol', { class: 'ring__steps' }, items), middle),
-    h('p', { class: 'ring__controls' }, back, play, next))
-  function show(i) {
-    at = i
-    items.forEach((li, k) => li.classList.toggle('is-on', k === i))
-    const s = steps[i]
-    middle.replaceChildren(h('p', { class: 'ring__step-n', text: `Step ${i + 1} of ${steps.length}` }), h('p', { class: 'ring__more', text: s.more }),
+    h('div', { class: 'ring__circle' }, h('ol', { class: 'ring__steps', onmouseleave: () => point(null) }, items), middle),
+    h('p', { class: 'ring__hint', text: RING_HINT }))
+  function pick(i) { picked = i; pointed = null; paint() }
+  function point(i) { pointed = i; paint() }
+  function paint() {
+    const at = ringShown(picked, pointed)
+    items.forEach((li, k) => li.classList.toggle('is-on', k === at))
+    buttons.forEach((btn, k) => btn.setAttribute('aria-pressed', String(k === picked)))
+    const s = steps[at]
+    middle.replaceChildren(h('p', { class: 'ring__step-n', text: `Step ${at + 1} of ${steps.length}` }), h('p', { class: 'ring__more', text: s.more }),
       h('p', { class: 'ring__see' }, h('a', { href: store.linkTo(...s.page), text: `See it in this recording: ${s.pageName || pageTitle(s.page)} →` })))
   }
-  function stop() { clearInterval(timer); timer = null; play.textContent = '▶ Play'; play.setAttribute('aria-label', `${name}: play`) }
-  function go() {
-    clearInterval(timer)
-    play.textContent = 'Ⅱ Pause'; play.setAttribute('aria-label', `${name}: pause`)
-    // A page change takes the ring off the screen: its timer stops with it.
-    timer = setInterval(() => (el.isConnected ? show((at + 1) % steps.length) : stop()), STEP_MS)
-  }
-  show(0)
-  if (MOVES) go(); else stop()
-  el.refresh = () => show(at)
+  paint()
+  el.refresh = paint
   return el
 }
 /** A page's name for a step's link: "Quality › Questions", "Life of a question", a candidate's or a run's name. */
@@ -2674,8 +2666,6 @@ function howPage() {
     whenNamed().then(() => {
       for (const ring of rings) {
         if (!ring.isConnected) continue
-        const all = [...ring.querySelectorAll('.ring__link')]
-        ;(ring === rings[0] ? quality : latency).forEach((s, i) => { all[i].href = store.linkTo(...s.page) })
         ring.refresh()
       }
     })

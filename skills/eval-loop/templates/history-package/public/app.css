@@ -292,8 +292,8 @@
 .split-line { margin: 2px 0; color: var(--body); font-size: 14px; }
 .split-line:last-of-type { margin-bottom: 14px; }
 
-/* How it works: the story, then the two loops as rings. Each step sits on a circle (its angle from --i of --n); the lit
-   step is filled, and its words sit in the middle. On a narrow screen the ring becomes a numbered list. */
+/* How it works: the story, then the two loops as rings. Each step is a button on a circle (its angle from --i of --n);
+   the shown step is filled, and its words sit in the middle. On a narrow screen the ring becomes a numbered list. */
 .how__story { max-width: 72ch; font-size: 17px; line-height: 1.55; color: var(--ink); }
 .how__story p { margin: 0 0 10px; }
 .rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 28px; margin: 22px 0 8px; }
@@ -303,18 +303,16 @@
 .ring__circle::before { content: ''; position: absolute; inset: calc(50% - var(--r)); border: 2px dashed var(--rule-strong); border-radius: 50%; }
 .ring__steps { list-style: none; margin: 0; padding: 0; }
 .ring__step { --a: calc(var(--i) / var(--n) * 360deg - 90deg); position: absolute; left: calc(50% + cos(var(--a)) * var(--r)); top: calc(50% + sin(var(--a)) * var(--r)); transform: translate(-50%, -50%); width: 128px; }
-.ring__link { display: flex; gap: 6px; align-items: flex-start; padding: 7px 9px; border: 1.5px solid var(--rule-strong); border-radius: 8px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 12.5px; line-height: 1.3; }
-.ring__link:hover .ring__say, .ring__link:focus-visible .ring__say { text-decoration: underline; }
+.ring__link { display: flex; gap: 6px; align-items: flex-start; width: 100%; padding: 7px 9px; border: 1.5px solid var(--rule-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 12.5px; line-height: 1.3; text-align: left; cursor: pointer; }
+.ring__link:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.ring__link[aria-pressed="true"] { border-color: var(--accent); }
 .ring__n { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--hover); color: var(--ink); font-size: 11px; font-weight: 600; display: grid; place-items: center; }
 .ring__step.is-on .ring__link { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .ring__step.is-on .ring__n { background: var(--accent); color: var(--surface); }
 .ring__middle { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 188px; text-align: center; font-size: 13px; line-height: 1.45; color: var(--body); }
 .ring__middle p { margin: 0 0 6px; }
 .ring__step-n { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-.ring__controls { display: flex; justify-content: center; gap: 8px; margin: 6px 0 0; }
-.ring__btn { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; }
-.ring__btn:hover { background: var(--hover); }
-@media (prefers-reduced-motion: no-preference) { .ring__link, .ring__n { transition: background-color 0.35s, border-color 0.35s, box-shadow 0.35s; } }
+.ring__hint { margin: 6px 0 0; text-align: center; font-size: 13px; color: var(--muted); }
 @media (max-width: 760px) {
   .rings { grid-template-columns: 1fr; }
   .ring__circle { width: auto; height: auto; }
