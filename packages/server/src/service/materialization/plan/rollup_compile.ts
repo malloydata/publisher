@@ -452,9 +452,9 @@ export async function tryCompileRollupCompanion(args: {
  * files ({@link GeneratedRollups.overStoredBases}). A rollup whose base's copy
  * or build source is missing is left out, and builds from the warehouse.
  * Each copy is compile-checked on its own, and one that fails is left out
- * alone; when the copies still fail together, the companion is compiled
- * again with none of them, so the `#@ persist` rollups still read their
- * bases' tables; when that fails too, every rollup builds from the warehouse.
+ * alone; when none is left, or the copies still fail together, every rollup
+ * builds from the warehouse (a rollup reads a stored base only through its
+ * copy, so a compile with none would set nothing).
  */
 async function compileOverStoredBases(args: {
    files: GeneratedFiles;
@@ -522,15 +522,12 @@ async function compileOverStoredBases(args: {
          stored.delete(name);
       }
    }
+   if (stored.size === 0) return out;
    try {
       await compileOverStored(stored);
    } catch (error) {
-      if (stored.size === 0) {
-         warnWarehouse(args.modelPath, error);
-         return out;
-      }
-      // Together the copies still failed: the `#@ persist` rollups compile
-      // without any `#(materialize)` copy, as they would with none declared.
+      // Together the copies still failed: every rollup builds from the
+      // warehouse.
       reportPlanDiagnostic(
          "warn",
          "rollup_base_copy_failed",
@@ -542,11 +539,6 @@ async function compileOverStoredBases(args: {
          },
       );
       out.clear();
-      try {
-         await compileOverStored(new Map());
-      } catch (retryError) {
-         warnWarehouse(args.modelPath, retryError);
-      }
    }
    return out;
 
@@ -554,18 +546,14 @@ async function compileOverStoredBases(args: {
    async function compileOverStored(
       copies: ReadonlyMap<string, StoredBaseCopy>,
    ): Promise<void> {
-      const overlay = new Map(
-         copies.size === 0 ? (kept as Map<string, string>) : materializedFiles,
-      );
+      const overlay = new Map(materializedFiles);
       overlay.set(
          url.href,
-         copies.size === 0
-            ? args.text
-            : (generateRollupBuildFile(
-                 args.plans,
-                 path.basename(args.modelPath),
-                 new Set(copies.keys()),
-              ) as string),
+         generateRollupBuildFile(
+            args.plans,
+            path.basename(args.modelPath),
+            new Set(copies.keys()),
+         ) as string,
       );
       for (const copy of copies.values()) {
          for (const [file, fileText] of copy.overlay) {
