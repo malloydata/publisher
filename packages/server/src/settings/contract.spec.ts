@@ -340,6 +340,19 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "/srv/../etc" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       },
+      ...[
+         "gs://host//",
+         "gs://host/a//b",
+         "/",
+         "//srv",
+         "/srv?x",
+         "/srv#x",
+         "/srv/\u0001x",
+      ].map((root) => ({
+         name: `${JSON.stringify(root)} fails`,
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: root },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      })),
    ],
    contractLargeColumns: [
       { name: "unset is 5000", expect: value(5000) },

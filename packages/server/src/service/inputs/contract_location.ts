@@ -79,30 +79,28 @@ function within(root: string, child: string): boolean {
    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-/** An object-store location's parts: scheme, bucket and key segments. */
+/** An object-store location's parts: scheme, bucket and raw key. */
 function objectParts(
    location: string,
-): { scheme: string; bucket: string; key: string[] } | undefined {
+): { scheme: string; bucket: string; key: string } | undefined {
    const m = /^(gs|s3):\/\/([^/]+)\/(.*)$/.exec(location);
    if (!m) return undefined;
-   return {
-      scheme: m[1],
-      bucket: m[2],
-      key: m[3].split("/").filter((s) => s.length > 0),
-   };
+   return { scheme: m[1], bucket: m[2], key: m[3] };
 }
 
 /**
  * Whether `location` is in an object-store root: the same scheme and bucket,
- * and the root's key segments a prefix of the location's, whole segments
- * only (`gs://b/p` admits `gs://b/p/x`, never `gs://b/p2/x` or `gs://b-x/p/x`).
+ * and the location's key under the root's by whole segments (`gs://b/p`
+ * admits `gs://b/p/x`, never `gs://b/p2/x` or `gs://b-x/p/x`). The key is
+ * compared as it will be read, and the caller has refused one with an
+ * empty segment, which would name another object than it seems to.
  */
 function inObjectRoot(location: string, root: string): boolean {
    const l = objectParts(location);
    const r = objectParts(root);
    if (!l || !r || l.scheme !== r.scheme || l.bucket !== r.bucket) return false;
-   if (l.key.length <= r.key.length) return false;
-   return r.key.every((segment, i) => l.key[i] === segment);
+   const rootKey = r.key.replace(/\/+$/, "");
+   return rootKey === "" || l.key.startsWith(`${rootKey}/`);
 }
 
 /**
@@ -131,6 +129,12 @@ export async function assertContractLocationAllowed(
    }
    const roots = allowed.roots ?? [];
    if (bucketOf(location) !== undefined) {
+      // The key after the bucket's `/`, as the read takes it: an empty
+      // segment (`//`, a leading or trailing `/`) is refused.
+      const key = objectParts(location)?.key;
+      if (key === undefined || key.split("/").some((s) => s.length === 0)) {
+         refuse("has an empty path segment");
+      }
       if (!roots.some((root) => inObjectRoot(location, root))) {
          refuse("is in no configured object-store root");
       }

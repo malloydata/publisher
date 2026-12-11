@@ -19,7 +19,7 @@ for (const d of [storage, hostRoot, elsewhere]) fs.mkdirSync(d);
 
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-const ROOTS = ["gs://bucket/prefix", "s3://whole/", hostRoot];
+const ROOTS = ["gs://bucket/prefix", "gs://b/a/b", "s3://whole/", hostRoot];
 const check = (location: string, roots: readonly string[] = ROOTS) =>
    assertContractLocationAllowed(location, { storageRoot: storage, roots });
 
@@ -44,6 +44,10 @@ describe("a contractLocation under a configured root", () => {
       ["a prefix that only starts the same", "gs://bucket/prefix2/c.json"],
       ["the prefix itself, not under it", "gs://bucket/prefix"],
       ["another scheme", "s3://bucket/prefix/c.json"],
+      ["an empty segment inside the root's key", "gs://b/a//b/x.json"],
+      ["an empty first segment", "gs://b//a/b/x.json"],
+      ["a trailing /", "gs://b/a/b/x/"],
+      ["an empty segment under a whole bucket", "s3://whole//c.json"],
       ["a .. segment", "gs://bucket/prefix/../secret/c.json"],
       ["an encoded .. segment", "gs://bucket/prefix/%2e%2e/secret/c.json"],
       ["a backslash", "gs://bucket/prefix/..\\secret.json"],

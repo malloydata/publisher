@@ -85,10 +85,13 @@ export const server = [
          ordered: false,
          item: {
             // A gs:// or s3:// bucket with a `/` after it (the whole bucket is
-            // `gs://bucket/`, written so), or an absolute path; no `..` or
-            // `.` segment, no percent-encoding, no backslash.
+            // `gs://bucket/`, written so) and a key of non-empty segments, or
+            // an absolute path other than `/`; no `..` or `.` segment, no
+            // empty one, no percent-encoding, backslash, `?`, `#` or control
+            // character.
             pattern:
-               /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/[^%\\]*|\/[^%\\]*)$/,
+               // eslint-disable-next-line no-control-regex
+               /^(?![\s\S]*(?:^|\/)\.{1,2}(?:\/|$))(?![\s\S]*[%\\?#\u0000-\u001f\u007f])(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/(?:[^/]+(?:\/[^/]+)*\/?)?|\/[^/]+(?:\/[^/]+)*\/?)$/,
             expected:
                "gs://bucket/prefix, s3://bucket/prefix or absolute-path roots (a whole bucket written gs://bucket/)",
          },
@@ -96,7 +99,7 @@ export const server = [
       default: [],
       description:
          "Where a version's `contractLocation` may be, besides the environment's package storage.",
-      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment, percent-encoding or a backslash is refused, and a local one is resolved through its symlinks first and read at the resolved path. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, another scheme, or a bucket with no `/` after it fails startup.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..`, `.` or empty segment, percent-encoding or a backslash is refused, and a local one is resolved through its symlinks first and read at the resolved path. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` alone, another scheme, a bucket with no `/` after it, an empty segment, or a `?`, `#` or control character fails startup.",
    }),
    setting({
       key: "frameAncestors",
