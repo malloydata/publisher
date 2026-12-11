@@ -2119,7 +2119,10 @@ paths:
             PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
             `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was cancelled with
             nothing committed: a reloaded package keeps serving the model it
-            served before. A reload that timed out while it recompiled reports
+            served before, save that a stored table it found built from a
+            changed upstream before the cancel stays withdrawn, answering live
+            until a reload or a rebuild. A reload that timed out while it
+            recompiled reports
             the package stale in `/status` `loadErrors`; one that timed out
             before (fetching from its location, waiting for the package's
             lock) reports nothing there. The message names the phase it was
