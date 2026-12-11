@@ -204,8 +204,8 @@ export async function queryDistinctValues(
             environmentName: request.environmentName,
             packageName: request.packageName,
             modelPath: request.modelPath,
-            // Recorded as the source the lookup enters; the text runs alone.
-            sourceName: request.source,
+            // Recorded as the source the lookup enters; the text names it.
+            recordedSource: request.source,
             query: `run: ${quotedIdentifier(request.source)} -> { ${body} }`,
             filterParams: request.filterParams,
             givens: request.givens as Record<string, GivenValue> | undefined,
@@ -236,7 +236,6 @@ export async function queryDistinctValues(
             // MCP sends no #(authorize) bypass, ever; nor does value search.
             honorBypassAuthorize: false,
             querySlotLabel: request.routeLabel,
-            adHocRunsAlone: true,
             noLayersLogMessage:
                "No query-metadata layers for connection (value search)",
             system: request.system,
