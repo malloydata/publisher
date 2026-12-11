@@ -251,8 +251,9 @@ describe("a package load past its deadline", () => {
       expect(env.getRefusedReloads().has("pkg")).toBe(false);
       expect(packageLoadProblems("testEnv", env)).toEqual([]);
 
-      // An edit the cancelled reload never served: still reported stale.
-      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      // A file the served copy never had, every served model unchanged:
+      // still reported stale.
+      await fs.writeFile(path.join(pkgDir, "added.malloy"), NEW_MODEL);
       await reloadLeft();
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
    }, 30_000);

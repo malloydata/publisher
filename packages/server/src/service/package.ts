@@ -1525,7 +1525,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             extracts ? { packageName, environment: extracts } : undefined,
          );
 
-         return await Package.loadViaWorker(
+         // Read before the compile: what the served copy was loaded from.
+         const inventory = await Package.treeInventory(packagePath);
+         const loaded = await Package.loadViaWorker(
             environmentName,
             packageName,
             packagePath,
@@ -1537,6 +1539,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             database,
             refreshSchemas,
          );
+         loaded.treeInventoryAtLoad = inventory;
+         return loaded;
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own
          // connections (the package DuckDB the load opened) close here; the
@@ -5105,6 +5109,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * stale to report. False for a model with no record of its files.
     */
    public async servedFilesUnchanged(): Promise<boolean> {
+      // The whole tree first: a file added, removed or edited anywhere
+      // (a new model, publisher.json, a skill) since this copy loaded.
+      if (
+         this.treeInventoryAtLoad === undefined ||
+         (await Package.treeInventory(this.packagePath)) !==
+            this.treeInventoryAtLoad
+      ) {
+         return false;
+      }
       for (const modelPath of this.models.keys()) {
          const files = this.compiledFrom.get(modelPath);
          if (!files) return false;
@@ -5122,6 +5135,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
       return true;
    }
+
+   /**
+    * Every file of the package as it stands, by path, size and modification
+    * time, hashed: equal for an unchanged tree. Undefined when the tree
+    * cannot be listed.
+    */
+   private static async treeInventory(
+      packagePath: string,
+   ): Promise<string | undefined> {
+      try {
+         const files = (await listPackageTree(packagePath)).sort();
+         const hash = createHash("sha256");
+         for (const file of files) {
+            const stat = await fs.stat(file);
+            hash.update(`${file}\t${stat.size}\t${stat.mtimeMs}\n`);
+         }
+         return hash.digest("hex");
+      } catch {
+         return undefined;
+      }
+   }
+
+   /** {@link treeInventory} as this copy was loaded from, for {@link servedFilesUnchanged}. */
+   private treeInventoryAtLoad: string | undefined;
 
    /**
     * A reload that withdrew changed upstreams and then stopped before it
