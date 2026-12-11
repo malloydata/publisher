@@ -31,6 +31,7 @@ import {
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
 import type { BoundTableContract } from "../domain/plan_input";
+import type { ColumnContract } from "../domain/column_contract";
 import { installSettings } from "../../../test_helpers/settings_env";
 
 const dirs: string[] = [];
@@ -275,7 +276,8 @@ source: ext is orders extend { dimension: big is amount > 6 }
    for (const mode of MODES) {
       it(`is planned against the package's bound contract for that parent (${mode})`, async () => {
          // The parent's bound contract records no leaf key check, so the
-         // extension waits for the parent's rebuild.
+         // extension waits for the parent's rebuild. Only `orders` has a
+         // contract: a lookup by any other ID finds none.
          const parts = await planPackage(
             {
                ".shared/base.malloy": PAIR,
@@ -283,7 +285,10 @@ source: ext is orders extend { dimension: big is amount > 6 }
             },
             ["m.malloy"],
             mode,
-            () => ({}) as never,
+            (sourceID): ColumnContract | undefined =>
+               /^orders@file:.*\/\.shared\/base\.malloy$/.test(sourceID)
+                  ? { v: 1, dialect: "duckdb", columns: [] }
+                  : undefined,
          );
          const ext = Object.values(parts.tables).find(
             (t) => t.source.name === "ext",
