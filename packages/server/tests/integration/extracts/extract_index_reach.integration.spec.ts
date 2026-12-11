@@ -11,12 +11,19 @@
  * declares extracts only and in one that declares a `#(materialize)` source
  * too.
  *
+ * Standalone, a run that binds a new generation refreshes the values index
+ * with no reload: a value search finds the new generation's values, and a
+ * source that reads no bound table keeps the read it stored (a row added to
+ * its table since is not found).
+ *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
  */
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { PostgresConnection } from "@malloydata/db-postgres";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
    afterAll,
    beforeAll,
@@ -28,6 +35,7 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import {
+   pollUntil,
    spawnServer,
    tempDir,
    type SpawnedServer,
@@ -89,6 +97,7 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
    const catalogDb = `extract_index_catalog_${token}`;
    const originDb = `extract_index_origin_${token}`;
    let admin: PostgresConnection;
+   let origin: PostgresConnection;
    let pg: { host: string; port: number; userName: string; password: string };
    const cleanups: (() => void)[] = [];
    const dirs: Record<string, string> = {};
@@ -123,6 +132,59 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
       return found[1].sourceEntityId;
    }
 
+   /** Run a standalone materialization of `pkg` to its end. */
+   async function run(
+      pkg: string,
+   ): Promise<{ status: string; error?: string }> {
+      const created = await fetch(`${api(pkg)}/materializations`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: "{}",
+      });
+      const body = (await created.json()) as Record<string, unknown>;
+      expect([created.status, body.message ?? null]).toEqual([201, null]);
+      let settled: { status: string; error?: string } = { status: "" };
+      await pollUntil(async () => {
+         settled = (await (
+            await fetch(`${api(pkg)}/materializations/${String(body.id)}`)
+         ).json()) as typeof settled;
+         return [
+            "MANIFEST_FILE_READY",
+            "FAILED",
+            "CANCELLED",
+            "MANIFEST_FAILED",
+         ].includes(settled.status);
+      }, 240_000);
+      return settled;
+   }
+
+   /** The `sources` a get_context value search for `value` answers with, as text. */
+   async function valueSearch(pkg: string, value: string): Promise<string> {
+      const client = new Client({ name: "index-reach-spec", version: "1.0.0" });
+      await client.connect(
+         new StreamableHTTPClientTransport(
+            new URL(`http://127.0.0.1:${server.mcpPort}/mcp`),
+         ),
+      );
+      try {
+         const result = (await client.callTool({
+            name: "get_context",
+            arguments: {
+               search_targets: [
+                  { target_type: "dimensional_value", search_text: value },
+               ],
+               scopes: [{ environment: ENV, package: pkg }],
+            },
+         })) as { content?: { resource?: { text?: string } }[] };
+         const body = JSON.parse(
+            result.content?.[0]?.resource?.text ?? "{}",
+         ) as { sources?: unknown[] };
+         return JSON.stringify(body.sources ?? []);
+      } finally {
+         await client.close();
+      }
+   }
+
    beforeAll(async () => {
       const parsed = new URL(url!);
       pg = {
@@ -134,7 +196,7 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
       admin = new PostgresConnection({ name: "admin", connectionString: url! });
       await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
       await admin.runSQL(`CREATE DATABASE ${originDb}`);
-      const origin = new PostgresConnection({
+      origin = new PostgresConnection({
          name: "seed",
          connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
       });
@@ -148,7 +210,6 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
          "CREATE TABLE public.cities (id bigint primary key, name text)",
       );
       await origin.runSQL("INSERT INTO public.cities VALUES (1, 'Denver')");
-      await origin.close();
       const data = tempDir("extract-index-data-");
       cleanups.push(data.cleanup);
       const dataPath = data.dir + "/";
@@ -222,6 +283,7 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
 
    afterAll(async () => {
       await server?.stop();
+      await origin?.close();
       for (const db of [catalogDb, originDb]) {
          await admin
             ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
@@ -246,5 +308,47 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
    it("xmat: the stored source's index lists its own table, never the extract", async () => {
       const p = await plan("xmat");
       expect(reads(p, "stored", "stored_region")).toEqual([idOf(p, "stored")]);
+   });
+
+   it("standalone: a run that binds a new generation refreshes the values its readers index, and no other source's", async () => {
+      const first = await run("xonly");
+      expect([first.status, first.error ?? null]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      // The first generation's values, and the unrelated source's.
+      expect(
+         await pollUntil(
+            async () =>
+               (await valueSearch("xonly", "Eastmark")).includes("live_region"),
+            120_000,
+            500,
+         ),
+      ).toBe(true);
+      expect(await valueSearch("xonly", "Denver")).toContain("city_name");
+      // New data for both: only the extract's reaches the index through a
+      // run, and the unrelated source's stored read is not read again.
+      await origin.runSQL("INSERT INTO public.orders VALUES (3, 'Northvale')");
+      await origin.runSQL("INSERT INTO public.cities VALUES (2, 'Boulder')");
+      const second = await run("xonly");
+      expect([second.status, second.error ?? null]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      expect(
+         await pollUntil(
+            async () => {
+               const found = await valueSearch("xonly", "Northvale");
+               return (
+                  found.includes("live_region") &&
+                  found.includes("direct_region")
+               );
+            },
+            120_000,
+            500,
+         ),
+      ).toBe(true);
+      expect(await valueSearch("xonly", "Boulder")).not.toContain("city_name");
+      expect(await valueSearch("xonly", "Denver")).toContain("city_name");
    });
 });

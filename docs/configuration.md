@@ -849,6 +849,13 @@ names none is read once. A read is also redone when a connection is pointed at a
 account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from
 those of a package the config no longer lists.
 
+**A run's new data is read again.** A dimension that reads a stored table or an extract (the tables the
+build plan's `indexes` lists for it) keeps its read only while the same build of each is bound. When a
+run binds new data for one (a new extract generation, a rebuilt table), the index is built again in the
+background once the bind commits, with no reload, reading only the dimensions whose bound tables
+changed, while the old index keeps answering. A dimension whose reach the plan cannot say is read again
+after any such bind.
+
 **Access.** A value is data, and a gate applies to it as it does to `execute_query`.
 
 - **A source whose only gate splits rows by a given** is indexed for the values of that given you list

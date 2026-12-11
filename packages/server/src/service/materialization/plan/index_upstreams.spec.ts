@@ -14,6 +14,8 @@ import type {
 import type { BuildPlan } from "../domain/types";
 import {
    computeRootReaches,
+   indexedDataIdentity,
+   indexesReadAny,
    indexReaches,
    indexReachesYielding,
    planStoresNothing,
@@ -553,5 +555,94 @@ describe("planStoresNothing", () => {
       expect(planStoresNothing(true, null, [], { [R]: A }, false)).toBe(false);
       // An extract, planned or refused: an index reading it must be walked.
       expect(planStoresNothing(true, null, [], {}, true)).toBe(false);
+   });
+});
+
+describe("the bound data an index reads", () => {
+   const wire = (
+      sourceName: string,
+      fieldName: string,
+      reads: string[] | null,
+   ) => ({
+      modelPath: "m.malloy",
+      sourceName,
+      fieldName,
+      sqlHash: "h",
+      requiredFilterDimensions: [],
+      readsSourceEntityIds: reads,
+   });
+   const field = (sourceName: string, fieldName: string) => ({
+      modelPath: "m.malloy",
+      sourceName,
+      fieldName,
+   });
+   const indexes = [
+      wire("orders_live", "region", ["orders__x1"]),
+      wire("cities", "name", []),
+      wire("blind", "f", null),
+   ];
+   const identities = new Map([
+      ["orders__x1", "g1"],
+      ["other__x2", "t1"],
+   ]);
+
+   it("is the identity of each bound table a dimension's entry lists, and empty for one that lists none", () => {
+      const live = indexedDataIdentity(
+         indexes,
+         identities,
+         field("orders_live", "region"),
+      );
+      expect(live).toBe(JSON.stringify([["orders__x1", "g1"]]));
+      expect(
+         indexedDataIdentity(
+            indexes,
+            new Map([...identities, ["orders__x1", "g2"]]),
+            field("orders_live", "region"),
+         ),
+      ).not.toBe(live);
+      // Another table's new data leaves it as it was.
+      expect(
+         indexedDataIdentity(
+            indexes,
+            new Map([...identities, ["other__x2", "t2"]]),
+            field("orders_live", "region"),
+         ),
+      ).toBe(live);
+      expect(
+         indexedDataIdentity(indexes, identities, field("cities", "name")),
+      ).toBe("");
+   });
+
+   it("is every bound table's for a dimension whose reach is not known: null, not listed, or no plan", () => {
+      const all = JSON.stringify([
+         ["orders__x1", "g1"],
+         ["other__x2", "t1"],
+      ]);
+      expect(
+         indexedDataIdentity(indexes, identities, field("blind", "f")),
+      ).toBe(all);
+      expect(indexedDataIdentity(indexes, identities, field("gone", "f"))).toBe(
+         all,
+      );
+      expect(
+         indexedDataIdentity(undefined, identities, field("cities", "name")),
+      ).toBe(all);
+      // A field the plan does not list reads what its source's entries do.
+      expect(
+         indexedDataIdentity(
+            indexes,
+            identities,
+            field("orders_live", "other"),
+         ),
+      ).toBe(JSON.stringify([["orders__x1", "g1"]]));
+   });
+
+   it("says whether new data reaches any index", () => {
+      const known = indexes.slice(0, 2);
+      expect(indexesReadAny(known, new Set(["orders__x1"]))).toBe(true);
+      expect(indexesReadAny(known, new Set(["other__x2"]))).toBe(false);
+      expect(indexesReadAny(indexes, new Set(["other__x2"]))).toBe(true);
+      expect(indexesReadAny(undefined, new Set(["other__x2"]))).toBe(true);
+      expect(indexesReadAny([], new Set(["other__x2"]))).toBe(false);
    });
 });

@@ -44,6 +44,7 @@ import {
    fcjStateOf,
    fcjVectorProgressOf,
    kickFcjBuild,
+   refreshValuesAfterBind,
    VALUE_RETRY_MAX_DELAY_MS,
    valueRetryDelayMs,
 } from "../index/engine_state";
@@ -904,6 +905,100 @@ describe("a package removed while its index builds", () => {
          );
          expect([table, rows.length]).toEqual([table, 0]);
       }
+   });
+});
+
+describe("a bind that serves new data", () => {
+   // Reads an earlier spec stored would be reused, not read.
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   const ask = {
+      search_targets: [
+         { target_type: "measure", search_text: "number of flights" },
+      ],
+      scopes,
+   };
+
+   /**
+    * The fixture, its `cities` reading a bound extract generation
+    * (`generation.now`) and `flights` reading none, with a fetcher that
+    * counts each source's reads, waiting on `gate` while it is set.
+    */
+   async function bound() {
+      const { pkg } = await compileFcjFixture();
+      const generation = { now: "g1" };
+      (pkg as Record<string, unknown>).materialization = () => ({
+         indexedDataIdentity: (f: { sourceName: string }) =>
+            f.sourceName === "cities" ? generation.now : "",
+      });
+      const reads = { cities: 0, flights: 0 };
+      const control: { gate?: Promise<void> } = {};
+      harness.registry.valueFetcherOverride = async (req) => {
+         if (req.source === "cities" || req.source === "flights") {
+            reads[req.source] += 1;
+         }
+         await control.gate;
+         return fcjValueFetcher(req);
+      };
+      const environment = {
+         getPackage: async () => pkg,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+      };
+      const args = {
+         registry: harness.registry,
+         environmentStore: {
+            getEnvironment: async () => environment as unknown as Environment,
+         },
+         catalog: { getDuckDbConnection: () => harness.db },
+         environmentName: "env",
+         packageName: "fixture",
+         pkg: pkg as Package,
+      };
+      const landed = () =>
+         pollUntil(() => {
+            const state = fcjStateOf(harness.registry, pkg as Package);
+            return state?.status === "ready" && !state.rebuilding;
+         }, 5_000);
+      return { pkg, generation, reads, control, args, landed };
+   }
+
+   it("builds the index again behind the one serving, reading only the dimension whose bound data changed", async () => {
+      const { pkg, generation, reads, args, landed } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+
+      generation.now = "g2";
+      refreshValuesAfterBind(args);
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
+
+      // Nothing changed since: the rebuild reads nothing.
+      refreshValuesAfterBind(args);
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
+   });
+
+   it("builds again once a build that may have read before the bind lands", async () => {
+      const { generation, reads, control, args, landed } = await bound();
+      let open = () => {};
+      control.gate = new Promise((resolve) => (open = resolve));
+      kickFcjBuild(args);
+      expect(
+         await pollUntil(() => reads.cities + reads.flights > 0, 5_000),
+      ).toBe(true);
+      generation.now = "g2";
+      refreshValuesAfterBind(args);
+      control.gate = undefined;
+      open();
+      expect(await landed()).toBe(true);
+      expect(
+         await pollUntil(
+            () => reads.cities === 2 && reads.flights === 1,
+            5_000,
+         ),
+      ).toBe(true);
+      expect(await landed()).toBe(true);
    });
 });
 

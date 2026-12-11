@@ -574,3 +574,73 @@ function renderReach(
    }
    return [...ids].sort();
 }
+
+/** One `#(index)` dimension, as an entry of `BuildPlan.indexes` names it. */
+export interface IndexedField {
+   modelPath: string;
+   sourceName: string;
+   fieldName: string;
+}
+
+/**
+ * The entries of `indexes` that describe `field`: its own, or, when the plan
+ * lists none for it, every entry of its source in its model. Undefined when
+ * the plan is not known, lists nothing for its source, or lists one of them
+ * as `null`: its reach is not known.
+ */
+function entriesOf(
+   indexes: readonly WireIndexUpstreams[] | undefined,
+   field: IndexedField,
+): readonly WireIndexUpstreams[] | undefined {
+   if (!indexes) return undefined;
+   const ofSource = indexes.filter(
+      (e) =>
+         e.modelPath === field.modelPath && e.sourceName === field.sourceName,
+   );
+   const own = ofSource.filter((e) => e.fieldName === field.fieldName);
+   const entries = own.length > 0 ? own : ofSource;
+   if (entries.length === 0) return undefined;
+   return entries.some((e) => e.readsSourceEntityIds === null)
+      ? undefined
+      : entries;
+}
+
+/**
+ * Which bound data an `#(index)` dimension's values are read from, as text
+ * that changes exactly when a bind serves new data the dimension reads: the
+ * identity of each bound table its entries in `indexes` list (`identities`,
+ * by content address). A dimension whose reach is not known
+ * ({@link entriesOf}) reads every bound table. Empty when it reads none.
+ */
+export function indexedDataIdentity(
+   indexes: readonly WireIndexUpstreams[] | undefined,
+   identities: ReadonlyMap<string, string>,
+   field: IndexedField,
+): string {
+   const entries = entriesOf(indexes, field);
+   const ids = entries
+      ? new Set(entries.flatMap((e) => e.readsSourceEntityIds ?? []))
+      : new Set(identities.keys());
+   const read = [...ids]
+      .filter((id) => identities.has(id))
+      .sort()
+      .map((id) => [id, identities.get(id)!]);
+   return read.length === 0 ? "" : JSON.stringify(read);
+}
+
+/**
+ * Whether a bind that changed the data of `changed` (content addresses)
+ * changed what any `#(index)` dimension of `indexes` reads: one lists one of
+ * them, or one's reach is not known. With `indexes` not known, it may have.
+ */
+export function indexesReadAny(
+   indexes: readonly WireIndexUpstreams[] | undefined,
+   changed: ReadonlySet<string>,
+): boolean {
+   if (!indexes) return changed.size > 0;
+   return indexes.some(
+      (e) =>
+         e.readsSourceEntityIds === null ||
+         e.readsSourceEntityIds.some((id) => changed.has(id)),
+   );
+}

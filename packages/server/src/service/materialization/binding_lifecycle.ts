@@ -1669,6 +1669,38 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
+    * Which build of each bound table is bound, by content address: its
+    * table, its `dataAsOf` and its `builtAt`, and an extract's generation.
+    * A bind that serves new data for an address changes its identity, and
+    * one that binds the same tables again changes none.
+    */
+   boundDataIdentities(): ReadonlyMap<string, string> {
+      const out = new Map<string, string>();
+      for (const [address, e] of Object.entries(this.databaseEntries ?? {})) {
+         out.set(
+            address,
+            JSON.stringify([
+               e.tableName,
+               e.dataAsOf ?? null,
+               e.builtAt ?? null,
+            ]),
+         );
+      }
+      for (const [address, e] of Object.entries(this.extractEntries)) {
+         out.set(
+            address,
+            JSON.stringify([
+               e.physicalTableName,
+               e.extract?.generation ?? null,
+               e.dataAsOf ?? null,
+               e.builtAt ?? null,
+            ]),
+         );
+      }
+      return out;
+   }
+
+   /**
     * Drop the passed key checks bound for these content addresses: a run is
     * about to write their tables, so what a check found over the rows before
     * no longer describes them. They are stripped from the entries' contracts

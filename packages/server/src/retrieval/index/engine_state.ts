@@ -146,17 +146,18 @@ export function kickFcjBuild(args: {
             built = await buildFor(args, onProgress, undefined, spend);
          }
          if (await droppedDuringBuild(args, states)) return;
-         states.set(
-            pkg,
-            readyState(
-               built.index,
-               environmentName,
-               packageName,
-               0,
-               building.lastSyncedAt,
-               built.lacked,
-            ),
+         const ready = readyState(
+            built.index,
+            environmentName,
+            packageName,
+            0,
+            building.lastSyncedAt,
+            built.lacked,
          );
+         states.set(pkg, ready);
+         if (building.rebound && ready.status === "ready") {
+            rebuildBehind(args, ready);
+         }
       } catch (error) {
          const message = error instanceof Error ? error.message : String(error);
          logger.warn("[get_context fcj] The search index could not be built", {
@@ -167,6 +168,29 @@ export function kickFcjBuild(args: {
          states.set(pkg, { status: "error", message, failedAt: Date.now() });
       }
    });
+}
+
+/**
+ * A bind served new data an `#(index)` dimension of `pkg` reads: build its
+ * index again behind the one serving, so a value search finds the new
+ * values without a reload. Only the dimensions whose bound data changed are
+ * read again; every other read is reused (buildValueIndex's read key). A
+ * build or rebuild already running builds again once it lands, since it may
+ * have read before the bind. Nothing to do before the first build is queued,
+ * or after one failed: the next build reads the data bound then. Only
+ * schedules work, on the queue every build runs on, so it holds neither
+ * the bind nor a request, and the reads take query slots as any build's do.
+ */
+export function refreshValuesAfterBind(
+   args: Parameters<typeof kickFcjBuild>[0],
+): void {
+   const state = args.registry.engineStates.get(args.pkg);
+   if (!state || state.status === "error") return;
+   if (state.status === "building" || state.rebuilding) {
+      state.rebound = true;
+      return;
+   }
+   rebuildBehind(args, state);
 }
 
 /**
@@ -297,6 +321,7 @@ function rebuildBehind(
       rebuilding: true,
    };
    delete rebuilding.rebuildAt;
+   delete rebuilding.rebound;
    states.set(pkg, rebuilding);
    void registry.embeddingSyncQueue.enqueue(async () => {
       if (!stillServed(args)) {
@@ -356,17 +381,18 @@ function rebuildBehind(
             lackedAtStart,
          );
          if (await droppedDuringBuild(args, states)) return;
-         states.set(
-            pkg,
-            readyState(
-               index,
-               environmentName,
-               packageName,
-               state.valueFailures ?? 0,
-               undefined,
-               lacked,
-            ),
+         const ready = readyState(
+            index,
+            environmentName,
+            packageName,
+            state.valueFailures ?? 0,
+            undefined,
+            lacked,
          );
+         states.set(pkg, ready);
+         if (rebuilding.rebound && ready.status === "ready") {
+            rebuildBehind(args, ready);
+         }
       } catch (error) {
          const noKey = noCredentialIn(error);
          if (noKey) {
@@ -550,7 +576,17 @@ async function buildFor(
            }
          : {}),
       ...(storedSummaries ? { storedSummaries } : {}),
-      valueRead: { environmentStore, fetcher },
+      valueRead: {
+         environmentStore,
+         fetcher,
+         // Read for each dimension just before its values are.
+         boundData: (node) =>
+            pkg.materialization?.().indexedDataIdentity({
+               modelPath: node.modelPaths[0],
+               sourceName: node.source,
+               fieldName: node.name,
+            }) ?? "",
+      },
       budget,
       // A package removed mid-build stops reading values and embedding.
       shouldStop,

@@ -347,6 +347,51 @@ describe("value index build with stored reads", () => {
       }
    });
 
+   it("reads again only the dimensions whose bound data changed, and keeps a read of one that reads none", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      // The extract generation `cities` reads; `flights` reads no bound table.
+      let generation = "g1";
+      const bound = (f = fetcher) => ({
+         ...read(f),
+         boundData: (node: { source: string }) =>
+            node.source === "cities" ? `orders__x1:${generation}` : "",
+      });
+      const buildBound = () =>
+         buildValueIndex({
+            catalog: fixture.catalog,
+            parts: noParts,
+            cap: 100,
+            read: bound(),
+            db,
+         });
+      try {
+         // Stored with no boundData: one that reads none keeps that key.
+         await build(db);
+         asked.length = 0;
+         await buildBound();
+         expect(asked.map((r) => r.source)).toEqual(["cities"]);
+         // The same generation bound: every read is reused.
+         asked.length = 0;
+         const same = await buildBound();
+         expect(asked).toEqual([]);
+         expect(same.report).toMatchObject({
+            dimensionsRead: 0,
+            dimensionsReused: 2,
+         });
+         // A run bound a new generation: only its reader is read again.
+         generation = "g2";
+         asked.length = 0;
+         const next = await buildBound();
+         expect(asked.map((r) => r.source)).toEqual(["cities"]);
+         expect(next.report).toMatchObject({
+            dimensionsRead: 1,
+            dimensionsReused: 1,
+         });
+      } finally {
+         await close();
+      }
+   });
+
    it("checks the read budget before every read, and stores the reads it made", async () => {
       const { db, close } = await openTempDb(createCatalogTables);
       const cities = fixture.catalog.sources.get("cities@travel.malloy")!;

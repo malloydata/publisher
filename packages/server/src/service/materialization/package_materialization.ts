@@ -40,6 +40,9 @@ import {
 import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
 import { callerVisibleText } from "../../package_relative_text";
+import { logger } from "../../logger";
+import { outsideQueryPin } from "../extracts/extract_pin";
+import { errorCodeOf } from "../../error_code";
 import { type TableReadTrigger } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
@@ -77,6 +80,9 @@ import type {
 } from "./domain/index_upstreams";
 import {
    declaredSourceIn,
+   type IndexedField,
+   indexedDataIdentity,
+   indexesReadAny,
    indexReachesYielding,
    renderIndexes,
    workerRootReaches,
@@ -225,6 +231,10 @@ export class PackageMaterialization {
    private indexEntries: IndexUpstreamsEntry[] | undefined;
    /** Each wire plan with its `indexes`, rendered once. */
    private indexedPlans = new WeakMap<BuildPlan, BuildPlan>();
+   /** Told after each bind that changed the data bound ({@link onBoundDataChanged}). */
+   private readonly boundDataListeners = new Set<
+      (changed: ReadonlySet<string>) => void
+   >();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
       this.plan = new PlanLifecycle(owner, () => this.binding.publish());
@@ -647,9 +657,75 @@ export class PackageMaterialization {
       this.binding.markManifestBindFailed();
    }
 
-   /** See {@link BindingLifecycle.bindCompiled}. */
-   bindCompiled(update: BindUpdate): Promise<void> {
-      return this.binding.bindCompiled(update);
+   /**
+    * See {@link BindingLifecycle.bindCompiled}. Once it commits, each
+    * {@link onBoundDataChanged} listener is told which content addresses it
+    * bound new data for, if any.
+    */
+   async bindCompiled(update: BindUpdate): Promise<void> {
+      const before = this.binding.boundDataIdentities();
+      await this.binding.bindCompiled(update);
+      const after = this.binding.boundDataIdentities();
+      const changed = new Set<string>();
+      for (const [address, identity] of after) {
+         if (before.get(address) !== identity) changed.add(address);
+      }
+      for (const address of before.keys()) {
+         if (!after.has(address)) changed.add(address);
+      }
+      if (changed.size === 0) return;
+      for (const listener of this.boundDataListeners) {
+         try {
+            // What a listener starts outlives this bind, and reads the
+            // generations bound when it runs, never a query's pin.
+            outsideQueryPin(() => listener(changed));
+         } catch (error) {
+            logger.warn("A bound-data listener failed", {
+               packageName: this.owner.packageName(),
+               code: errorCodeOf(error),
+            });
+         }
+      }
+   }
+
+   /**
+    * Call `listener` after each bind that commits new data, with the content
+    * addresses whose bound table, generation or `dataAsOf` it changed: what
+    * an `#(index)` dimension's values may have changed with. Returns the
+    * unsubscribe.
+    */
+   onBoundDataChanged(
+      listener: (changed: ReadonlySet<string>) => void,
+   ): () => void {
+      this.boundDataListeners.add(listener);
+      return () => this.boundDataListeners.delete(listener);
+   }
+
+   /**
+    * Which bound data an `#(index)` dimension's values are read from now
+    * (`indexedDataIdentity`): changes exactly when a bind serves new data on
+    * its reach. Read just before the values are.
+    */
+   indexedDataIdentity(field: IndexedField): string {
+      return indexedDataIdentity(
+         this.servedIndexes(),
+         this.binding.boundDataIdentities(),
+         field,
+      );
+   }
+
+   /** Whether new data bound for `changed` reaches any `#(index)` dimension. */
+   boundDataReachesIndex(changed: ReadonlySet<string>): boolean {
+      return indexesReadAny(this.servedIndexes(), changed);
+   }
+
+   /** The served plan's `indexes`; undefined while it cannot be read. */
+   private servedIndexes(): BuildPlan["indexes"] | undefined {
+      try {
+         return this.getServedBuildPlan().indexes;
+      } catch {
+         return undefined;
+      }
    }
 
    /** See {@link BindingLifecycle.recordManifestBound}. */
