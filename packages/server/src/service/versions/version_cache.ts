@@ -181,16 +181,13 @@ export class VersionCache<T> {
       loaded: T;
       lastUsedAt: number;
    }[] {
-      return [...this.loaded]
-         .map(([k, loaded]) => {
-            const at = k.indexOf("@");
-            return {
-               packageName: k.slice(0, at),
-               versionId: k.slice(at + 1),
-               loaded,
-               lastUsedAt: this.lastUsed.get(k) ?? 0,
-            };
-         })
+      return this.entries()
+         .map(([packageName, versionId, loaded]) => ({
+            packageName,
+            versionId,
+            loaded,
+            lastUsedAt: this.lastUsed.get(key(packageName, versionId)) ?? 0,
+         }))
          .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
    }
 
