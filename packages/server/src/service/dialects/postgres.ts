@@ -137,23 +137,21 @@ async function attachPostgres(
       // the DETACH, or, when the DETACH fails, held with the connection
       // (released when it closes) and logged.
       if (attached) {
-         const detached = await connection
-            .runSQL(
+         let detached = false;
+         try {
+            await connection.runSQL(
                `DETACH DATABASE IF EXISTS ${quoteIdentifier(attachedDb.name, "duckdb")};`,
-            )
-            .then(
-               () => true,
-               (detachError: unknown) => {
-                  logger.warn(
-                     "Could not detach an attached Postgres database whose session cap failed; its session stays counted",
-                     {
-                        attachedDatabase: attachedDb.name,
-                        code: errorCodeOf(detachError),
-                     },
-                  );
-                  return false;
+            );
+            detached = true;
+         } catch (detachError: unknown) {
+            logger.warn(
+               "Could not detach an attached Postgres database whose session cap failed; its session stays counted",
+               {
+                  attachedDatabase: attachedDb.name,
+                  code: errorCodeOf(detachError),
                },
             );
+         }
          if (!detached) {
             holdAttachReservation(connection, attachedDb.name, reservation);
             throw err;
