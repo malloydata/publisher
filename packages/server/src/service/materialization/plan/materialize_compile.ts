@@ -188,6 +188,11 @@ export async function tryCompileMaterializeCompanion(args: {
    sourceRegistry?: unknown;
    /** The author model's imports, which the cross-file walk reads too. */
    imports?: unknown;
+   /**
+    * Only these sourceIDs, of the sources the file declares: a file under a
+    * dot-directory is planned for the sources a model reaches, never whole.
+    */
+   only?: ReadonlySet<string>;
 }): Promise<{
    generated?: GeneratedMaterialize;
    refused: MaterializeRefusal[];
@@ -202,7 +207,10 @@ export async function tryCompileMaterializeCompanion(args: {
    // planned; until then a failure cannot name them.
    let plannedIDs: string[] | undefined;
    try {
-      const planned = await planWithProbes(args, modelFile);
+      const planned = selected(
+         await planWithProbes(args, modelFile),
+         args.only,
+      );
       refused.push(...planned.refused);
       plannedIDs = planned.plans.map((p) => p.sourceID);
       const foreign = await crossFileParents(
@@ -316,6 +324,20 @@ export async function tryCompileMaterializeCompanion(args: {
 }
 
 type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
+
+/** `planned` kept to the sourceIDs `only` names; all of it without `only`. */
+function selected(
+   planned: ReturnType<typeof planModelMaterialize>,
+   only: ReadonlySet<string> | undefined,
+): ReturnType<typeof planModelMaterialize> {
+   if (!only) return planned;
+   return {
+      plans: planned.plans.filter((p) => only.has(p.sourceID)),
+      refused: planned.refused.filter(
+         (r) => r.sourceID === undefined || only.has(r.sourceID),
+      ),
+   };
+}
 
 /** One compile of the companion: the plans it holds, their build copies, and the model. */
 interface CompanionRound {

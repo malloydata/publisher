@@ -730,6 +730,8 @@ async function collectGeneratedMaterialize(
       keyCheckCompilers?: Map<string, KeyCheckCompiler>;
       crossFileCompanions?: CrossFileCompanions;
       boundTableContract?: BoundTableContract;
+      /** Only these of the file's sources (a dot-directory file's reached ones). */
+      only?: ReadonlySet<string>;
    },
 ): Promise<MaterializedBases | undefined> {
    const authorDef: ModelDef = modelDefOf(args.malloyModel);
@@ -1989,19 +1991,23 @@ function foldSharedAddressFreshness(
 /**
  * The files under a dot-directory of the package that declare a stored
  * source this model reaches (`#(materialize)` or its `#@ persist` synonym),
- * not yet planned: `listPackageTree` lists no such file, so no model's own
- * compile plans them.
+ * each with the reached sources not yet planned: `listPackageTree` lists no
+ * such file, so no model's own compile plans them, and only what a model
+ * reaches is planned.
  */
 function dotDirectoryFiles(
    args: Pick<CollectArgs, "malloyModel" | "packagePath">,
    parts: BuildPlanParts,
-): { href: string; modelPath: string }[] {
+): { href: string; modelPath: string; sourceIDs: Set<string> }[] {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
-   const files = new Map<string, string>();
+   const files = new Map<
+      string,
+      { modelPath: string; sourceIDs: Set<string> }
+   >();
    for (const node of SourceMap.of(authorDef).nodes()) {
       const at = parseSourceID(node.sourceID);
-      if (!at || !at.url.startsWith("file:") || files.has(at.url)) continue;
+      if (!at || !at.url.startsWith("file:")) continue;
       if (parts.tables[node.sourceID] !== undefined) continue;
       let relative: string;
       try {
@@ -2014,9 +2020,14 @@ function dotDirectoryFiles(
       if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
       const def = node.def as Parameters<typeof tableOwnerOf>[0];
       if (tableOwnerOf(def, contents) !== "materialize") continue;
-      files.set(at.url, segments.join("/"));
+      const file = files.get(at.url) ?? {
+         modelPath: segments.join("/"),
+         sourceIDs: new Set<string>(),
+      };
+      file.sourceIDs.add(node.sourceID);
+      files.set(at.url, file);
    }
-   return [...files].map(([href, modelPath]) => ({ href, modelPath }));
+   return [...files].map(([href, file]) => ({ href, ...file }));
 }
 
 /**
@@ -2204,6 +2215,7 @@ async function collectGeneratedTables(
                runtime: compiled.runtime,
                keyCheckCompilers,
                crossFileCompanions,
+               only: file.sourceIDs,
             });
          });
          recordLegOutcome(parts, dotMat, file.modelPath);
