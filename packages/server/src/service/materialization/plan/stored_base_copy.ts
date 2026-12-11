@@ -227,12 +227,19 @@ export async function storedBaseCopies(
       // The copies an import of the model itself was pointed at, by URL:
       // read from the callback, never back out of the generated literal.
       const rewritten = new Set<string>();
-      const rewrites = importRewrites(text, (written) => {
-         const to = copies.get(path.resolve(path.dirname(own), written));
-         if (to === undefined) return undefined;
-         rewritten.add(to);
-         return relativeImport(own, fileURLToPath(to));
-      });
+      // No other file's copy to point an import at: the model's imports
+      // stay as written, whatever they spell.
+      const rewrites =
+         copies.size === 0
+            ? []
+            : importRewrites(text, (written) => {
+                 const to = copies.get(
+                    path.resolve(path.dirname(own), written),
+                 );
+                 if (to === undefined) return undefined;
+                 rewritten.add(to);
+                 return relativeImport(own, fileURLToPath(to));
+              });
       // Every other file is imported by the model itself, or its copy is
       // not reached.
       if (

@@ -264,3 +264,32 @@ source: good is raw extend { primary_key: id }
       });
    }
 });
+
+describe("a rollup over a stored base in its own file, in a model with an escaped import", () => {
+   it("builds over that base's table", async () => {
+      const { c } = await packages.plan({
+         "other.malloy": `source: other is duckdb.sql("SELECT 1 AS x")
+`,
+         "m.malloy": `##! experimental { persistence }
+import "other\\u002emalloy"
+source: raw is duckdb.sql("""
+  select * from (values ('a', 'x', 1.5), ('b', 'y', 2.5)) as t(cat, region, amt)
+""")
+#(materialize)
+source: a is raw extend { dimension: cat2 is cat }
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      });
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
+   });
+});
