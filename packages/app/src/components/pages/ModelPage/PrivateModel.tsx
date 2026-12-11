@@ -26,6 +26,22 @@ export function publishedSourcesFor(
    return own.length > 0 ? own : [...published];
 }
 
+/**
+ * The published file's Model view, open on `source`, carrying the private
+ * page's query string: its givens filter the published sources the same way,
+ * so following the link keeps the values the reader set. Only `source` is
+ * replaced.
+ */
+export function publishedSourceHref(
+   publishedPath: string,
+   search: string,
+   source: string,
+): string {
+   const query = new URLSearchParams(search);
+   query.set("source", source);
+   return `${publishedPath}?${query.toString()}`;
+}
+
 export type PrivateFile =
    | { state: "loading" }
    /** Not a hidden file, or it could not be told: the Model view opens as before. */
@@ -134,7 +150,21 @@ export function PrivateModelNote({
                         <Link
                            href={href}
                            sx={{ fontFamily: MONO_FONT_FAMILY }}
-                           onClick={(event) => onNavigate(href, event)}
+                           onClick={(event) => {
+                              // A modified or non-primary click (a new tab, a
+                              // new window) is the browser's to follow; a plain
+                              // one is routed here, once.
+                              if (
+                                 event.button !== 0 ||
+                                 event.metaKey ||
+                                 event.ctrlKey ||
+                                 event.shiftKey ||
+                                 event.altKey
+                              )
+                                 return;
+                              event.preventDefault();
+                              onNavigate(href, event);
+                           }}
                         >
                            {source}
                         </Link>

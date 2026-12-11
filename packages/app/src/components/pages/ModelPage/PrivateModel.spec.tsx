@@ -47,9 +47,12 @@ mock.module("@malloy-publisher/sdk", () => ({
    }),
 }));
 
-const { publishedSourcesFor, PrivateModelNote, usePrivateFile } = await import(
-   "./PrivateModel"
-);
+const {
+   publishedSourceHref,
+   publishedSourcesFor,
+   PrivateModelNote,
+   usePrivateFile,
+} = await import("./PrivateModel");
 
 describe("publishedSourcesFor", () => {
    it("offers the published sources the file declares, in the published order", () => {
@@ -90,8 +93,32 @@ it("says the file is private and links each source to the published file", () =>
    expect(
       screen.getByRole("link", { name: "observations" }).getAttribute("href"),
    ).toBe("/env/pkg/index.malloy?source=observations");
-   fireEvent.click(link);
+   // A plain click is routed once, and the anchor's own navigation is
+   // cancelled, so the page is not also loaded by the browser.
+   expect(fireEvent.click(link)).toBe(false);
    expect(onNavigate).toHaveBeenCalledTimes(1);
+   // A modified click is left to the browser: not routed, not cancelled.
+   expect(fireEvent.click(link, { metaKey: true })).toBe(true);
+   expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+   expect(onNavigate).toHaveBeenCalledTimes(1);
+});
+
+describe("publishedSourceHref", () => {
+   it("keeps the page's givens and replaces only the source", () => {
+      expect(
+         publishedSourceHref(
+            "/env/pkg/index.malloy",
+            "?min_price=100&source=orders_base",
+            "orders",
+         ),
+      ).toBe("/env/pkg/index.malloy?min_price=100&source=orders");
+   });
+
+   it("names just the source when the page has no query string", () => {
+      expect(publishedSourceHref("/env/pkg/index.malloy", "", "orders")).toBe(
+         "/env/pkg/index.malloy?source=orders",
+      );
+   });
 });
 
 const wrapper = ({ children }: { children: ReactNode }) => (

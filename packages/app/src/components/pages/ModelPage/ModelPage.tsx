@@ -30,6 +30,7 @@ import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
 import {
    PrivateModelNote,
+   publishedSourceHref,
    PUBLISHED_FILE,
    usePrivateFile,
 } from "./PrivateModel";
@@ -203,7 +204,7 @@ function ModelPage() {
                <PrivateModelNote
                   sources={privateFile.sources}
                   sourceHref={(source) =>
-                     `${published}?${new URLSearchParams({ source }).toString()}`
+                     publishedSourceHref(published, search, source)
                   }
                   onNavigate={(href, event) => routerClick(href, event)}
                />
