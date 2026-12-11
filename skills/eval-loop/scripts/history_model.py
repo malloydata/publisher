@@ -317,12 +317,13 @@ TOKEN_RISE = 0.25
 
 # What the app calls a candidate: its kind and its place among the target's
 # candidates of that kind, in the order they were tried (a candidate id starts
-# with its run's start time), then its title: "Latency try 2: store checklists".
+# with its run's start time), then its title: "Latency change 2: store checklists".
+# "Try" is kept for a repeat of one measurement ("try 1 of 2"), so a candidate is a "change".
 # Numbered within the target, not the run, so two runs' first candidates
 # have different names.
-CANDIDATE_TITLE = ("(case kind when 'latency' then 'Latency try ' else 'Quality try ' end) || "
-                   "(row_number() over (partition by target, kind order by candidate_id))::varchar || "
-                   "coalesce(': ' || nullif(title, ''), '')")
+CANDIDATE_NUMBER = ("(case kind when 'latency' then 'Latency change ' else 'Quality change ' end) || "
+                    "(row_number() over (partition by target, kind order by candidate_id))::varchar")
+CANDIDATE_TITLE = f"{CANDIDATE_NUMBER} || coalesce(': ' || nullif(title, ''), '')"
 
 # An event's place in a candidate's life: the latest one reached is its status.
 # A confirm replay's outcome (OUTCOMES) is not a step further: a later replay
@@ -547,8 +548,8 @@ CANDIDATE_STATUS = """with ro as (
 # managed database refuses raw SQL that holds the word "query", so no SQL
 # comment or string below says it.)
 # Its `label` says which model it measured and which try it was, in words a
-# person reads: "published 1.0.1 (before any candidate) · try 1 of 2", "with
-# candidate 1: season doc · try 2 of 2". The app writes the time before it.
+# person reads: "before any change · try 1 of 2", "with Quality change 1 · try 2
+# of 2". The version it ran on is a column of its own, for the measurement's page. The app writes the time before it.
 # The storage words (check, run a and b, the slice) are columns of their own,
 # for the measurement's page; they are not in the label. `part` and `parts`
 # number a try that measured the set in several sittings. The label needs no
@@ -560,19 +561,18 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
-      (case when cf.confirm_run_id is not null then
-              'every kept candidate (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
-            when m.role = 'candidate' then
-              'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
+      (case when cf.confirm_run_id is not null then 'every kept change, on every question'
+            when m.role = 'candidate' then 'with ' || coalesce(kn.name, 'a change')
             -- a candidate served as a package of its own, beside the untouched one
-            when m.role = 'confirm' and {test_package} is not null then
-              'candidate ' || coalesce(k.n::varchar, '?') || ', published as ' || {test_package}
-            when m.role = 'confirm' then
-              'candidate ' || coalesce(k.n::varchar, '?') || ', ' || {version_words}
-            when m.rerun is not null then
-              'the model candidate ' || coalesce(k.n::varchar, '?') || ' started from'
-            when m.role = 'baseline' then {version_words} || ' (before any candidate)'
-            else {version_words} end)
+            when m.role = 'confirm' then 'with ' || coalesce(kn.name, 'a change') || ', its tables built'
+            when m.rerun is not null then 'before ' || coalesce(kn.name, 'the change')
+            -- the first run's baseline is the model before any change; a later run's starts from what
+            -- earlier runs kept
+            when m.role = 'baseline' and m.workflow_run_id = min(case when m.role = 'baseline' then m.workflow_run_id end)
+                                                          over (partition by m.target, m.kind)
+              then 'before any change'
+            when m.role = 'baseline' then 'before this run''s change'
+            else 'the model' end)
       || (case when m.kind = 'latency' then ' · replay'
                when m.rerun is not null then ' · rerun of chosen questions, round ' || m.rerun
                when m.side = 'a' then ' · try 1 of ' || (1 + max(case when m.side = 'b' then 1 else 0 end)
@@ -588,6 +588,7 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       date_diff('second', m.started_at, m.ended_at) as seconds
     from ({measurement}) m
     left join ({candidate}) k on k.candidate_id = m.candidate_id
+    left join (select candidate_id, {candidate_number} as name from ({candidate})) kn on kn.candidate_id = m.candidate_id
     left join (select workflow_run_id, origin as workflow_origin from ({workflow})) w
       on w.workflow_run_id = m.workflow_run_id
     left join (select distinct run_id as confirm_run_id from ({candidate_run}) where role = 'confirm') cf
@@ -2849,7 +2850,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("set_noise", SET_NOISE, "check check_run measurement", unedited_c=unedited("c.role"))
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
-         test_package=TEST_PACKAGE_WORDS,
+         test_package=TEST_PACKAGE_WORDS, candidate_number=CANDIDATE_NUMBER,
          selection_label=label("coalesce(nullif(m.selection, ''), 'all')", SELECTION_LABEL),
          reason_label=label("nullif(m.selection_reason, '')", FALLBACK_LABEL))
     part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)

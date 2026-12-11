@@ -4117,8 +4117,9 @@ class RunLatencyTest(unittest.TestCase):
 
 
 class MeasurementLabelTest(unittest.TestCase):
-    """What a measurement is called: a test package by its name, a local
-    package as not published, an older row without saying published."""
+    """What a measurement is called, in plain words: the first baseline is
+    "before any change", a confirm is "with" its change by the change's name.
+    The version and the test package stay columns of their own."""
 
     def test_labels(self):
         import shutil as sh
@@ -4142,14 +4143,15 @@ class MeasurementLabelTest(unittest.TestCase):
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
         body = history_model.sources(parts, "t")["measurement_labelled"]
-        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label from ({body}) order by run_id"],
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select label, coalesce(test_package_words, '') from ({body}) order by run_id"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            "local 0.2.4, not published (before any candidate) · replay",
-            "candidate 1, published as test package t_test 0.2.5 · replay",
-            "candidate 1, published 0.2.5 · replay",
-            "version 0.2.4 (before any candidate) · replay"])
+            "before any change · replay|",
+            "with Latency change 1, its tables built · replay|test package t_test 0.2.5",
+            "with Latency change 1, its tables built · replay|",
+            "before any change · replay|"])
 
 
 class ReasonWordsTest(unittest.TestCase):
