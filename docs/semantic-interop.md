@@ -226,9 +226,8 @@ to the dbt-named family, as decision 11 keeps dbt-only checks (`dbt-*`, name pen
 carries no `fix`: no edit kind defined today expresses a file copy, so the advice goes in `why`, as
 the [check format](check-format.md#a-problem) says for a problem with no edit to offer. The importer
 switches the generated file to the virtual form only once that finding is clear: in every fixture
-set and test, each place that holds the old key (a fixture file, a `fixture-set.json` default, an
-inline `fixture_rows` entry) has a counterpart under the new key holding the same data. The old
-keys may stay. A tested source the switch still leaves partly bound (it reads another table no
+set and test, the effective rows under the new key (the fixture file or inline `fixture_rows`, with
+`fixture-set.json` defaults applied) equal those under the old key. The old keys may stay. A tested source the switch still leaves partly bound (it reads another table no
 fixture covers under its key) is caught by the test run's own all-or-nothing rule, a test-setup
 error naming the missing fixtures ([inputs §3](inputs.md#the-resolution-order)); this check adds
 nothing to that rule. For a Snowflake, Databricks or Ossie import there is no such step: `conn.table('<path>')::T` is final, because inputs has no `virtual()`
