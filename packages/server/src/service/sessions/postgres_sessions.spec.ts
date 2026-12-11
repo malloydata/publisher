@@ -6,6 +6,7 @@ import net from "node:net";
 import { Client } from "pg";
 import {
    BrokeredPgPool,
+   postgresDatabaseKey,
    postgresGroupKey,
    postgresGroupKeyCount,
    postgresTarget,
@@ -63,6 +64,39 @@ describe("the database a Postgres connection reaches", () => {
             user: "u",
          }),
       ).toEqual(expected);
+   });
+
+   it("expands a dbname that is itself a connection string, as libpq and DuckDB do", () => {
+      expect(
+         postgresTarget({
+            connectionString:
+               "dbname='postgresql://u@inner.example:6543/sales' user=u",
+         }),
+      ).toEqual({ host: "inner.example", port: 6543, database: "sales" });
+      expect(
+         postgresTarget({
+            connectionString: "dbname='host=inner.example dbname=sales'",
+         }),
+      ).toMatchObject({ host: "inner.example", database: "sales" });
+   });
+
+   it("shares one key across a host name's cases, but not a socket path's", () => {
+      expect(
+         postgresDatabaseKey({ host: "DB.Example", port: 5432, database: "d" }),
+      ).toBe(
+         postgresDatabaseKey({ host: "db.example", port: 5432, database: "d" }),
+      );
+      expect(
+         postgresDatabaseKey({ host: "/Var/Run", port: 5432, database: "d" }),
+      ).not.toBe(
+         postgresDatabaseKey({ host: "/var/run", port: 5432, database: "d" }),
+      );
+   });
+
+   it("reads a long string with no key in linear time", () => {
+      const started = performance.now();
+      postgresTarget({ connectionString: "a".repeat(50_000) });
+      expect(performance.now() - started).toBeLessThan(500);
    });
 
    it("defaults the database to the login role, as Postgres does", () => {
