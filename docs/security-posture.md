@@ -139,7 +139,7 @@ Concretely:
   network. A request with neither header (a script, `curl`, the control plane) passes: this is not
   authentication. What stays readable on any `Host`, to a request with neither header, is `/health*`,
   with strict readiness's package names, and, on an admin-only process, `/metrics`; a browser page
-  sends one, so it is checked there too. The main API and MCP have no Host check, so a
+  sends one, so the listener's checks apply there too. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own

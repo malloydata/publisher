@@ -5,12 +5,12 @@
 
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import fs from "fs";
-import http from "http";
 import {
    getFreePort,
    pollUntil,
    singlePackageConfig,
    spawnServer,
+   statusWithHost,
    tempDir,
    writeSourcePackage,
    type SpawnedServer,
@@ -25,26 +25,6 @@ import {
  */
 
 setDefaultTimeout(150_000);
-
-/** The status of a GET to `127.0.0.1:port` that names `host` in its Host header, which `fetch` will not send. */
-function statusWithHost(port: number, host: string): Promise<number> {
-   return new Promise((resolve, reject) => {
-      http
-         .get(
-            {
-               host: "127.0.0.1",
-               port,
-               path: "/api/v0/catalogs",
-               headers: { Host: host },
-            },
-            (res) => {
-               res.resume();
-               resolve(res.statusCode ?? 0);
-            },
-         )
-         .on("error", reject);
-   });
-}
 
 describe("settings in a running server", () => {
    const servers: SpawnedServer[] = [];

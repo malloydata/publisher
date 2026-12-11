@@ -933,7 +933,7 @@ describe("the admin listener's Host and Origin guard", () => {
       expect(readiness.status).not.toBe(403);
    });
 
-   it("applies the Host check to a probe or scrape that carries a browser header", async () => {
+   it("applies the listener's checks to a probe or scrape that carries a browser header", async () => {
       const app = guardedApp();
       for (const path of [
          "/health",
@@ -960,6 +960,35 @@ describe("the admin listener's Host and Origin guard", () => {
             .set("Host", "localhost:4050")
             .set("Sec-Fetch-Site", "same-origin");
          expect([path, loopback.status]).not.toEqual([path, 403]);
+         const crossOrigin = await request(app)
+            .get(path)
+            .set("Host", "localhost:4050")
+            .set("Origin", "http://localhost:3000");
+         expect([path, crossOrigin.status, crossOrigin.body.reason]).toEqual([
+            path,
+            403,
+            "CROSS_ORIGIN_REFUSED",
+         ]);
+      }
+   });
+
+   it("logs a refused probe under its full path", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => {}) as never,
+      );
+      try {
+         await request(guardedApp())
+            .get("/health/readiness")
+            .set("Host", "evil.example:4050")
+            .set("Sec-Fetch-Site", "same-origin");
+         expect(warn.mock.calls.map((call) => (call as unknown[])[1])).toEqual([
+            expect.objectContaining({
+               path: "/health/readiness",
+               status: 403,
+            }),
+         ]);
+      } finally {
+         warn.mockRestore();
       }
    });
 

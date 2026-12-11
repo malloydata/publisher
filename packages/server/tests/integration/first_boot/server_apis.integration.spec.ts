@@ -9,11 +9,13 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import http from "http";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { getFreePort as freePort } from "../../harness/spawn_server";
+import {
+   getFreePort as freePort,
+   statusWithHost,
+} from "../../harness/spawn_server";
 
 const SERVER_ENTRY = join(import.meta.dir, "../../../src/server.ts");
 
@@ -23,26 +25,6 @@ async function answers(url: string): Promise<number | null> {
    } catch {
       return null;
    }
-}
-
-/** The status of a GET to `127.0.0.1:port` that names `host` in its Host header, which `fetch` will not send. */
-function statusWithHost(port: number, host: string): Promise<number> {
-   return new Promise((resolve, reject) => {
-      http
-         .get(
-            {
-               host: "127.0.0.1",
-               port,
-               path: "/api/v0/catalogs",
-               headers: { Host: host },
-            },
-            (res) => {
-               res.resume();
-               resolve(res.statusCode ?? 0);
-            },
-         )
-         .on("error", reject);
-   });
 }
 
 describe("servingApiEnabled and adminApiEnabled", () => {

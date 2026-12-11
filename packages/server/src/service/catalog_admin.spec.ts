@@ -1351,8 +1351,6 @@ describe("the admin API's documented reasons", () => {
             "LOAD_REPLACE_LIMIT_EXCEEDED",
             "OBJECT_UNREADABLE",
             "SCHEMA_IS_DESTINATION",
-            "HOST_NOT_ALLOWED",
-            "CROSS_ORIGIN_REFUSED",
          ]),
       );
    });

@@ -19,7 +19,7 @@ import {
 import { frameAncestorsMiddleware } from "../frame_ancestors";
 import {
    hostOriginGuard,
-   LOOPBACK_HOSTS,
+   isLoopbackHost,
    normalizeAllowedHost,
 } from "../host_origin_guard";
 import { httpMetricsMiddleware } from "../instrumentation";
@@ -336,12 +336,7 @@ export function resolveAdminAllowedHosts(
    const hosts = allowedHosts.map((entry) =>
       normalizeAllowedHost(entry, ALLOWED_HOSTS_SETTING),
    );
-   // The guard's own loopback names, so a bind it would refuse a Host for still warns.
-   const bound =
-      bindHost.includes(":") && !bindHost.startsWith("[")
-         ? `[${bindHost}]`
-         : bindHost;
-   if (!LOOPBACK_HOSTS.includes(bound.toLowerCase()) && hosts.length === 0) {
+   if (!isLoopbackHost(bindHost) && hosts.length === 0) {
       logger.warn(
          `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
       );
@@ -385,11 +380,13 @@ export function createAdminApp(
       ALLOWED_HOSTS_SETTING,
    );
    // Probes and scrapes send no browser header and answer any Host; a page reading them does send one.
-   adminApp.use(["/health", "/metrics"], (req, res, next) =>
-      req.headers.origin === undefined &&
-      req.headers["sec-fetch-site"] === undefined
-         ? next()
-         : guard(req, res, next),
+   // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it.
+   adminApp.use((req, res, next) =>
+      (req.path.startsWith("/health") || req.path.startsWith("/metrics")) &&
+      (req.headers.origin !== undefined ||
+         req.headers["sec-fetch-site"] !== undefined)
+         ? guard(req, res, next)
+         : next(),
    );
    registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);

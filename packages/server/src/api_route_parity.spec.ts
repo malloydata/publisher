@@ -101,6 +101,29 @@ describe("admin route parity with admin-api-doc.yaml", () => {
       expect(served).toEqual(specOperations(adminDoc));
    });
 
+   it("declares the Forbidden response on every operation, since the guard can refuse any route", () => {
+      const { paths } = parse(adminDoc) as {
+         paths: Record<
+            string,
+            Record<string, { responses?: Record<string, { $ref?: string }> }>
+         >;
+      };
+      const operations = Object.entries(paths).flatMap(([path, item]) =>
+         ["get", "put", "post", "patch", "delete"]
+            .filter((method) => item[method])
+            .map((method) => ({
+               name: `${method} ${path}`,
+               forbidden: item[method].responses?.["403"]?.$ref,
+            })),
+      );
+      expect(operations.length).toBe(served.length);
+      expect(
+         operations
+            .filter((op) => op.forbidden !== "#/components/responses/Forbidden")
+            .map((op) => op.name),
+      ).toEqual([]);
+   });
+
    it("names no main-API resource in an admin path", () => {
       for (const op of served) {
          expect(op).not.toMatch(

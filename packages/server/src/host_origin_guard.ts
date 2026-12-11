@@ -10,7 +10,7 @@ export const REFUSAL_REASONS = [
 ] as const;
 export type Refusal = (typeof REFUSAL_REASONS)[number];
 
-export const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
 
 // A hostname (labels of letters, digits, `-`, `_`; no trailing dot) or a bracketed IPv6 literal: no scheme, port, path, or leading `.` or `*`.
 const ENTRY = /^(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*|\[[0-9A-Fa-f:.]+\])$/;
@@ -41,6 +41,14 @@ function originOf(url: string): string | null {
    } catch {
       return null;
    }
+}
+
+/** Whether a bind address (no port; bare IPv6 allowed) is one the guard answers without a list. */
+export function isLoopbackHost(host: string): boolean {
+   const name = hostnameOf(
+      host.includes(":") && !host.startsWith("[") ? `[${host}]` : host,
+   );
+   return name !== null && LOOPBACK_HOSTS.includes(name);
 }
 
 /** A `setting` entry in the form a request's Host is compared in; throws on one outside the grammar. */
