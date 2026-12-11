@@ -7546,7 +7546,8 @@ components:
           readOnly: true
           description: >-
             Present only on the answer to a publish (`POST …/packages` with a
-            `location`) and its dry run (`?dryRun=true`): the contract
+            `location`), its dry run (`?dryRun=true`) and the capture load
+            (`GET …?reload=true&strict=true`): the contract
             Publisher inferred for each table and `.sql()` source the version
             reads (docs/inputs.md, §2), the columns it depends on with their
             Malloy types, number kinds and native types. A column outside it
@@ -7559,7 +7560,8 @@ components:
           type: array
           readOnly: true
           description: >-
-            Present only on the answer to a publish and its dry run: one row per
+            Present only on the answer to a publish, its dry run and the capture
+            load: one row per
             input the version reads, keyed by connection and handle (the table
             path for a `table()`, the handle of a `virtual()`), with what it
             resolved to and why, and its contract's origin (docs/inputs.md,
@@ -13837,7 +13839,7 @@ components:
             fails refuses nothing, and a build checks again before it writes
             anything. Planned again once a reload, or a plan refresh, finds
             the container).
-            `cross_connection_location` (name pending; a BigQuery build whose
+            `cross_connection_location` (a BigQuery build whose
             reads span two dataset locations, which no one query can read:
             each distinct dataset its build reads is read once per connection
             when the package is planned, and `message` names the locations

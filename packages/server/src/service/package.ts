@@ -2352,8 +2352,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
-   /** The published version this package is, or undefined for a package with none. */
-   /** The version's input contract, as this load captured it; undefined when none was. */
+   /**
+    * The version's input contract: the one this load captured, or the stored
+    * one it was handed; undefined when it has none.
+    */
    public getInputContract(): VersionContract | undefined {
       return this.inputs?.contract;
    }
@@ -2404,6 +2406,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.capturedContract;
    }
 
+   /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
    }
