@@ -1046,6 +1046,7 @@ source: flights is warehouse.table('public.flights') extend {
          // The reload keeps the tables the run bound (a watched package's
          // reload rebinds what it served), but never the rollup checked
          // under the key the model declared then.
+         expect(answer.servedFrom).toBe("database");
          expect(answer.servedBy).not.toBe("rollup");
       });
    },
