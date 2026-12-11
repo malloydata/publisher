@@ -31,6 +31,7 @@
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
+import { ConnectionPoolExhaustedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
@@ -82,7 +83,16 @@ export async function readTargetContainers(args: {
 export async function readTargetContainerOrUnread(
    connection: () => Promise<TargetContainerConnection>,
    target: TargetContainer,
-   options: { runOptions?: RunSQLOptions; timeoutMs?: number } = {},
+   options: {
+      runOptions?: RunSQLOptions;
+      timeoutMs?: number;
+      /**
+       * A build's precheck: the session broker refusing the read (no free
+       * session) is thrown, so the build fails as retryable rather than
+       * going on to its DDL as though the container were read.
+       */
+      throwPoolExhausted?: boolean;
+   } = {},
 ): Promise<TargetContainerReading> {
    try {
       return await withTimeout(
@@ -95,6 +105,12 @@ export async function readTargetContainerOrUnread(
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
+      if (
+         options.throwPoolExhausted &&
+         err instanceof ConnectionPoolExhaustedError
+      ) {
+         throw err;
+      }
       logger.warn(
          "A table's container could not be read; nothing is refused or stopped for it",
          { connectionName: target.connectionName, code: errorCodeOf(err) },

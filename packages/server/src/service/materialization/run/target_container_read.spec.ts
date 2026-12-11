@@ -12,8 +12,10 @@ import {
    type TargetContainerConnection,
    targetContainerKey,
 } from "../domain/target_containers";
+import { ConnectionPoolExhaustedError } from "../../../errors";
 import {
    readTargetContainer,
+   readTargetContainerOrUnread,
    readTargetContainers,
 } from "./target_container_read";
 
@@ -312,6 +314,40 @@ describe("DuckDB: duckdb_schemas()", () => {
       });
       expect(await readTargetContainer(duckdb, "side.nope")).toEqual({
          notFound: true,
+      });
+   });
+});
+
+describe("a build's container precheck", () => {
+   const refused = ConnectionPoolExhaustedError.forSessions({
+      connection: "pg",
+      lane: "metadata",
+      cap: 5,
+      inUse: 5,
+      waiting: 1,
+      waitedMs: 10_000,
+      cause: "lane",
+   });
+   const failing = async () =>
+      ({
+         dialectName: "postgres",
+         runSQL: async () => {
+            throw refused;
+         },
+      }) as never;
+   const target = { connectionName: "pg", container: "public" };
+
+   it("throws the broker's refusal for a build, so the build fails as retryable", async () => {
+      await expect(
+         readTargetContainerOrUnread(failing, target, {
+            throwPoolExhausted: true,
+         }),
+      ).rejects.toBe(refused);
+   });
+
+   it("reads it as unread for a planning read", async () => {
+      expect(await readTargetContainerOrUnread(failing, target)).toEqual({
+         unread: true,
       });
    });
 });
