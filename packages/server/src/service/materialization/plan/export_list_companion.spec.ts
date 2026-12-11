@@ -90,3 +90,19 @@ source: q is a -> { group_by: k }
       }
    });
 });
+
+describe("a model whose export list spells a stored source's name with an escape", () => {
+   it("plans the source: the escaped name is the same name, exported once", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+#(materialize) name="ex_orders"
+source: orders is duckdb.sql("SELECT 1 AS k") -> { select: k }
+export { \`\\u006frders\` }
+`,
+      });
+      expect(plannedAndRefused(c)).toEqual({
+         planned: ["orders"],
+         refused: [],
+      });
+   });
+});
