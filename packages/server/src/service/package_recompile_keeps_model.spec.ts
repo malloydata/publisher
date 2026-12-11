@@ -30,6 +30,7 @@ import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
+import { withPackageLoadDeadline } from "./package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"
@@ -193,6 +194,41 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
             ]);
          },
       );
+
+      it("keeps nothing and binds nothing when the reload is cancelled while it falls back", async () => {
+         loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockRejectedValue(new DatabaseBusyError("duckdb", "busy"));
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         const proto = Object.getPrototypeOf(pkg) as {
+            withdrawChangedUpstreams: (...args: unknown[]) => Promise<unknown>;
+         };
+         const original = proto.withdrawChangedUpstreams;
+         // The cancel lands during the fallback's own reads.
+         const withdraws = spyOn(
+            proto,
+            "withdrawChangedUpstreams",
+         ).mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+         ) {
+            disconnect.abort(gone);
+            return original.apply(this, args);
+         });
+         try {
+            await expect(
+               withPackageLoadDeadline("pkg", () => pkg.reloadAllModels({}), {
+                  disconnect: disconnect.signal,
+               }),
+            ).rejects.toBe(gone);
+         } finally {
+            withdraws.mockRestore();
+         }
+         expect(recompileWarnings()).toEqual([]);
+         expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();
+      });
 
       it("rethrows the refusal when a file a kept model read changed since it compiled, so the caller answers it", async () => {
          await fs.writeFile(

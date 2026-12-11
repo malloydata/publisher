@@ -4749,6 +4749,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                error,
                entries,
                observed,
+               commit,
             ))
          ) {
             return false;
@@ -5011,6 +5012,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
       >,
+      /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
+      commit: () => void,
    ): Promise<boolean> {
       const compiled = [...this.models].filter(
          ([modelPath, model]) =>
@@ -5053,6 +5056,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          modelPaths: kept.map((k) => k.modelPath),
          keepUnread: true,
       });
+      // The withdrawal above stands (it protects what serves); a reload
+      // cancelled by now keeps nothing and binds nothing.
+      commit();
       this.kept = { models: kept, withdrawn };
       this.recompileFailedWarnings = kept.map((k) =>
          recompileFailedWarning(k, withdrawn),
