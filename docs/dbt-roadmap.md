@@ -614,7 +614,8 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 
 A sync stream is planned, not built: `#(ingest)` is a reserved route today. Its connector (a dlt
 source the operator installed or a built-in one, its settings and a write-only secret) lives on a
-sync, a resource under the landing connection. The tag sits on the `virtual()` source it provides, not on a type: several pipelines may
+sync, a resource of the environment; the `virtual()` root's connection is where its rows land.
+The tag sits on the `virtual()` source it provides, not on a type: several pipelines may
 ingest the same shape, and the tag is what injects this pipeline's data into this source. It takes
 no `into=`, because the handle names the stream: `shop.orders` is sync `shop`, stream `orders`,
 landed as generations at the package's own address in the catalog `lake` reads. It does not select
