@@ -163,6 +163,20 @@ describe("injectionOffset", () => {
       }
    });
 
+   it("goes after a doctype padded past 1 KiB", () => {
+      const doctype = `<!doctype html ${"x".repeat(3000)}>`;
+      expect(inject(`${doctype}<html><body>x`)).toBe(
+         `${doctype}<html>${SNIPPET}<body>x`,
+      );
+   });
+
+   it("goes after a <head> whose attribute is past the tag cap", () => {
+      const head = `<head data-x="${"x".repeat(3000)}">`;
+      expect(inject(`<!doctype html><html>${head}<meta>`)).toBe(
+         `<!doctype html><html>${head}${SNIPPET}<meta>`,
+      );
+   });
+
    describe("on adversarial input at the 2 MiB cap", () => {
       const CAP = 2 * 1024 * 1024;
       const fill = (unit: string) => unit.repeat(Math.ceil(CAP / unit.length));

@@ -16,7 +16,7 @@ const SCAN_BYTES = 64 * 1024;
 /** How far an open tag is followed to its closing `>`, quoted attribute values included. */
 const MAX_TAG_BYTES = 2048;
 
-const DOCTYPE = /<!doctype[^>]{0,1024}>/iy;
+const DOCTYPE = /<!doctype[^>]*>/iy;
 const HTML_OPEN = /<html(?=[\t\n\f\r />])/iy;
 const HEAD_OPEN = /<head(?=[\t\n\f\r />])/iy;
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -34,14 +34,15 @@ const isBlank = (code: number) =>
  * taken for markup. Undefined when `at` starts no tag. `closed` is false when
  * the scan gave up (no `>` or an unpaired quote within the bound): `end` is
  * then where it stopped, which a caller resumes from, so a run of such tags is
- * scanned once, not once per `<`.
+ * scanned once, not once per `<`. `max` bounds the scan, in bytes from `at`.
  */
 export function openTagEnd(
    text: string,
    at: number,
+   max = MAX_TAG_BYTES,
 ): { end: number; closed: boolean } | undefined {
    if (!/[a-z]/i.test(text[at + 1] ?? "")) return undefined;
-   const limit = Math.min(text.length, at + MAX_TAG_BYTES);
+   const limit = Math.min(text.length, at + max);
    const span = text.slice(at + 1, limit);
    // HTML whitespace only; `\s` would also take \v and \xA0.
    const stop = /=[\t\n\f\r ]*(["'])|>/g;
@@ -77,7 +78,8 @@ function openTagEndOf(
 ): number | undefined {
    name.lastIndex = at;
    if (!name.test(text)) return undefined;
-   const tag = openTagEnd(text, at);
+   // The scan slice already bounds the tag; a cap here would leave a long-attribute head unmatched and the context unplaced.
+   const tag = openTagEnd(text, at, text.length);
    return tag?.closed ? tag.end : undefined;
 }
 
