@@ -27,6 +27,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { PackageLoadTimeoutError } from "../errors";
+import { logger } from "../logger";
 import { settings } from "../settings";
 import { withSessionScope } from "./sessions/scope";
 
@@ -251,4 +252,26 @@ export function loadPhaseSetter(): ((phase: string) => void) | undefined {
  */
 export function outsideLoadSignal<T>(fn: () => Promise<T>): Promise<T> {
    return frames.exit(() => withSessionScope({ signal: undefined }, fn));
+}
+
+/**
+ * Log a failed load at the level its cause deserves: a load its client
+ * cancelled at `info`, since nothing failed; one past its deadline at `warn`,
+ * since its 504 or its `loadErrors` entry is the report; anything else at
+ * `error`, as before. `fields` are the line's fields, its error included.
+ */
+export function logLoadFailure(
+   summary: string,
+   fields: Record<string, unknown>,
+): void {
+   const load = frames.getStore();
+   if (load && !load.committed && load.signal.aborted) {
+      if (load.signal.reason instanceof PackageLoadTimeoutError) {
+         logger.warn(summary, fields);
+      } else {
+         logger.info(`${summary}: the load was cancelled`, fields);
+      }
+      return;
+   }
+   logger.error(summary, fields);
 }

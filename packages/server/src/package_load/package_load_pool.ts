@@ -979,7 +979,8 @@ export class PackageLoadPool {
    ): void {
       logger.warn(
          `PackageLoadPool: terminating worker #${pw.id}, its job ${jobId} (${packagePath}) was stopped`,
-         { reason: error.message },
+         // The error's class, never its text (never_log_rule.spec.ts).
+         { reason: error.name, code: errorCodeOf(error) },
       );
       // Before the caller hears of it: a load it retries must not be sent to
       // this worker, which is about to exit and would fail it.

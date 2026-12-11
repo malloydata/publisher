@@ -1,12 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
    internalErrorToHttpError,
    PackageLoadTimeoutError,
    ServiceUnavailableError,
 } from "../errors";
+import { logger } from "../logger";
 import { settings } from "../settings";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { isTransientDatabaseError } from "../transient_database_errors";
@@ -15,6 +16,7 @@ import {
    commitLoad,
    enterLoadPhase,
    loadDispatchHandle,
+   logLoadFailure,
    packageLoadSignal,
    waitUnlessAborted,
    withPackageLoadDeadline,
@@ -230,5 +232,71 @@ describe("withPackageLoadDeadline", () => {
       await expect(
          loadOutcomeOrThrow(Promise.reject(new Error("worker exited"))),
       ).rejects.toBeInstanceOf(ServiceUnavailableError);
+   });
+});
+
+describe("logLoadFailure", () => {
+   let restore: () => void;
+   beforeEach(() => {
+      ({ restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      }));
+   });
+   afterEach(() => restore());
+
+   /** The level `logLoadFailure` logs at inside a load stopped by `stop`. */
+   async function levelOf(
+      stop: (disconnect: AbortController) => void,
+   ): Promise<string[]> {
+      const levels: string[] = [];
+      const spies = (["error", "warn", "info"] as const).map((level) =>
+         spyOn(logger, level).mockImplementation(((message: string) => {
+            if (message.startsWith("Error loading package")) {
+               levels.push(level);
+            }
+            return logger;
+         }) as never),
+      );
+      const disconnect = new AbortController();
+      try {
+         await withPackageLoadDeadline(
+            "pkg",
+            async () => {
+               stop(disconnect);
+               await sleep(200);
+               try {
+                  enterLoadPhase("compiling");
+               } catch (error) {
+                  logLoadFailure("Error loading package pkg", { error });
+                  throw error;
+               }
+            },
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).catch(() => undefined);
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+      return levels;
+   }
+
+   it("logs a load its client cancelled at info, one past its deadline at warn, never at error", async () => {
+      expect(
+         await levelOf((d) => d.abort(new Error("client disconnected"))),
+      ).toEqual(["info"]);
+      expect(await levelOf(() => undefined)).toEqual(["warn"]);
+   });
+
+   it("logs any other failed load at error, as before", () => {
+      const levels: string[] = [];
+      const spy = spyOn(logger, "error").mockImplementation((() => {
+         levels.push("error");
+         return logger;
+      }) as never);
+      try {
+         logLoadFailure("Error loading package pkg", { error: "boom" });
+      } finally {
+         spy.mockRestore();
+      }
+      expect(levels).toEqual(["error"]);
    });
 });

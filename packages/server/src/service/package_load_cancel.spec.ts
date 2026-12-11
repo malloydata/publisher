@@ -214,6 +214,51 @@ describe("a package load past its deadline", () => {
       expect(left).toEqual([]);
    }, 30_000);
 
+   it("refuses the commit of a publish cancelled after its last phase, and rolls it back", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const good = path.join(rootDir, "good");
+      const next = path.join(rootDir, "next");
+      writePackage(good, GOOD_MODEL);
+      writePackage(next, NEW_MODEL);
+      await env.installPackage("pkg", (staging) =>
+         fs.cp(good, staging, { recursive: true }),
+      );
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+
+      // The client goes once the load is done, just before it commits: only
+      // the commit's own check stands between it and serving the new tree.
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const proto = Environment.prototype as unknown as {
+         attachDeploymentFacts: (...args: unknown[]) => void;
+      };
+      const original = proto.attachDeploymentFacts;
+      const spy = spyOn(proto, "attachDeploymentFacts").mockImplementation(
+         function (this: unknown, ...args: unknown[]) {
+            if (packageLoadSignal()) disconnect.abort(gone);
+            return original.apply(this, args);
+         },
+      );
+      spies.push(spy as unknown as Mock<(...args: never[]) => unknown>);
+      await expect(
+         withPackageLoadDeadline(
+            "pkg",
+            () =>
+               env.installPackage("pkg", (staging) =>
+                  fs.cp(next, staging, { recursive: true }),
+               ),
+            { disconnect: disconnect.signal },
+         ),
+      ).rejects.toBe(gone);
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+      expect(
+         await fs.readFile(path.join(envPath, "pkg", "model.malloy"), "utf-8"),
+      ).toBe(GOOD_MODEL);
+      expect(await lockIsFree(env)).toBe(true);
+   }, 30_000);
+
    it("kills the fetch of a publish at the deadline, and installs nothing", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       // A clone that never finishes: only the load's signal ends it.

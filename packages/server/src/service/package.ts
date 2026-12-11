@@ -4,6 +4,7 @@
 import {
    commitLoad,
    enterLoadPhase,
+   logLoadFailure,
    packageLoadSignal,
    throwIfLoadAborted,
    withPackageLoadDeadline,
@@ -1557,7 +1558,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
          return;
       }
-      logger.error(`Error loading package ${packageName}`, {
+      logLoadFailure(`Error loading package ${packageName}`, {
          error: errMessage(error),
       });
       this.packageLoadHistogram().record(performance.now() - startTime, {

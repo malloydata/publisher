@@ -172,9 +172,11 @@ import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
+import { joinLoadMessages } from "./annotation_reader";
 import {
    commitLoad,
    enterLoadPhase,
+   logLoadFailure,
    outsideLoadSignal,
    throwIfLoadAborted,
    waitUnlessAborted,
@@ -4463,7 +4465,9 @@ export class Environment {
 
             return _package;
          } catch (error) {
-            logger.error(`Failed to load package ${packageName}`, { error });
+            logLoadFailure(`Failed to load package ${packageName}`, {
+               error,
+            });
             if (existingPackage !== undefined) {
                // A failed reload keeps serving the last good model (replaced
                // only on success) rather than evicting the package. Recorded
@@ -4490,12 +4494,14 @@ export class Environment {
                this.transition(packageName, {
                   type: "reloadFailed",
                   stale: {
-                     message: [
+                     // The error's own coded line (a load timeout's) keeps
+                     // its line, so `loadErrors` still carries its code.
+                     message: joinLoadMessages([
                         message,
                         ...(withdrawn
                            ? upstreamWithdrawalSentences(withdrawn)
                            : []),
-                     ].join(" "),
+                     ]),
                      failedAt: new Date().toISOString(),
                      ...extractFindingsOf(error),
                   },
@@ -4706,7 +4712,7 @@ export class Environment {
                bindServeState: false,
             });
          } catch (error) {
-            logger.error("Error adding package", { error });
+            logLoadFailure("Error adding package", { error });
             this.transition(packageName, { type: "unregister" });
             throw error;
          }
