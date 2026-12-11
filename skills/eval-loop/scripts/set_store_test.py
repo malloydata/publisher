@@ -306,5 +306,26 @@ class Rules(unittest.TestCase):
                              "truth/t/truth.malloy")
 
 
+class DanglingHashesTest(unittest.TestCase):
+    def test_every_member_and_answer_hash_names_a_stored_row(self):
+        rows = {"case": [{"target": "t", "qid": "a", "content_sha": "c1"}],
+                "golden": [{"target": "t", "qid": "a", "content_sha": "g1"},
+                           {"target": "u", "qid": "b", "content_sha": "g2"}],
+                "set_member": [{"target": "t", "set_sha": "s1", "qid": "a", "case_sha": "c1", "golden_sha": "g1"},
+                               {"target": "t", "set_sha": "s1", "qid": "b", "case_sha": "c2", "golden_sha": "g2"}],
+                "answer": [{"target": "t", "run_id": "r1", "qid": "a", "case_sha": "c1", "golden_sha": ""},
+                           {"target": "t", "run_id": "r1", "qid": "b", "case_sha": "c2", "golden_sha": "g2"}]}
+        missing = set_store.dangling_hashes(rows)
+        # g2 is stored for another target, so it does not resolve b's in t.
+        self.assertEqual([(m["table"], m["column"], m["qid"], m["sha"], m["by"]) for m in missing], [
+            ("answer", "case_sha", "b", "c2", "r1"), ("answer", "golden_sha", "b", "g2", "r1"),
+            ("set_member", "case_sha", "b", "c2", "s1"), ("set_member", "golden_sha", "b", "g2", "s1")])
+        self.assertEqual(set_store.dangling_lines(missing), [
+            "t/b: case_sha c2 named by answer r1; golden_sha g2 named by answer r1; "
+            "case_sha c2 named by set_member s1; golden_sha g2 named by set_member s1"])
+        self.assertEqual(set_store.dangling_hashes({**rows, "set_member": rows["set_member"][:1],
+                                                    "answer": rows["answer"][:1]}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

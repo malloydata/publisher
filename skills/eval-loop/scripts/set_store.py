@@ -10,6 +10,7 @@ module turns one into the other, so the scripts stay as they are:
   rows_from_set(set_dir, target, ...)   a set directory -> rows to store
   latest(rows)                          the highest revision per key
   write_set(rows, set_dir)              stored rows -> a set directory
+  dangling_hashes(rows)                 the hashes no stored case or golden row has
 
 Rules, each defined here once:
 
@@ -267,6 +268,51 @@ def record_of(g: dict) -> dict | None:
     if g.get("truth_package"):
         rec["truthPackage"] = g["truth_package"]
     return rec
+
+
+# The columns that name a stored `case` or `golden` row by its content hash:
+# (table, column, the table it names).
+HASH_REFERENCES = (("set_member", "case_sha", "case"), ("set_member", "golden_sha", "golden"),
+                   ("answer", "case_sha", "case"), ("answer", "golden_sha", "golden"))
+
+
+def dangling_hashes(rows: dict[str, list[dict]]) -> list[dict]:
+    """Every hash a `set_member` or `answer` row names that no stored row has.
+
+    `rows` maps a table name to its rows, each a dict of column to value, as
+    any reader gives them (record.py's CSVs, a DuckDB query); a table left out
+    is read as empty. A `case_sha` must match the `content_sha` of a `case` row
+    of the same target and qid, a `golden_sha` that of a `golden` row. An empty
+    hash names nothing and is not checked (an answer with no key).
+
+    Returns one dict per missing reference, sorted by target, qid and table:
+    {"table", "column", "target", "qid", "sha", "by"}, where `by` is the
+    referencing row's `run_id` (an answer) or `set_sha` (a set member).
+    An empty list means every reference resolves. `dangling_lines` words them."""
+    have = {t: {(str(r.get("target") or ""), str(r.get("qid") or ""), str(r.get("content_sha") or ""))
+                for r in rows.get(t) or []} for t in ("case", "golden")}
+    out, seen = [], set()
+    for table, col, names in HASH_REFERENCES:
+        for r in rows.get(table) or []:
+            sha = str(r.get(col) or "")
+            k = (str(r.get("target") or ""), str(r.get("qid") or ""), sha)
+            if not sha or k in have[names]:
+                continue
+            by = str(r.get("run_id") or r.get("set_sha") or "")
+            if (table, col, *k, by) in seen:
+                continue
+            seen.add((table, col, *k, by))
+            out.append({"table": table, "column": col, "target": k[0], "qid": k[1], "sha": sha, "by": by})
+    return sorted(out, key=lambda m: (m["target"], m["qid"], m["table"], m["column"], m["by"]))
+
+
+def dangling_lines(missing: list[dict]) -> list[str]:
+    """One line per question `dangling_hashes` found, naming each missing hash."""
+    by_q: dict[tuple, list[str]] = {}
+    for m in missing:
+        what = f"{m['column']} {m['sha'][:12]} named by {m['table']} {m['by'] or '(no id)'}"
+        by_q.setdefault((m["target"], m["qid"]), []).append(what)
+    return [f"{t}/{q}: {'; '.join(ws)}" for (t, q), ws in sorted(by_q.items())]
 
 
 def halves(qids: list[str]) -> dict[str, dict[str, list[str]]]:

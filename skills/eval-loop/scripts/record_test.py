@@ -5985,6 +5985,20 @@ class SetIntegrityTest(Base):
             self.assertTrue(all(m["case_sha"] in cases and m["golden_sha"] in goldens for m in members))
             self.assertTrue(all(r["case_sha"] in cases and r["golden_sha"] in goldens for r in mine("answer")))
 
+    def test_publish_recording_refuses_a_record_that_lost_question_rows_and_names_them(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("end")
+        self.assertEqual(self.R("publish-recording", "--package", str(self.tmp / "app"))[0], 0)
+        wf = self.state()["workflow"]
+        f = self.out / f"opt_case__{wf}_s1.csv"
+        kept = [r for r in self.rows(f"opt_case__{wf}_s1") if r["qid"] != "q4"]
+        record.write_csv(f, record.columns("case"), kept)
+        msg = self.refused("publish-recording", "--package", str(self.tmp / "app"))
+        self.assertIn("1 question(s) name a case or golden row that is not stored", msg)
+        self.assertIn(f"{TARGET}/q4: case_sha ", msg)
+        self.assertIn("named by answer ", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

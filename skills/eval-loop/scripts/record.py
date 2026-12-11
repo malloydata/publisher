@@ -1643,6 +1643,7 @@ def cmd_publish_recording(a) -> int:
         store = storage(a)
     except Refused:
         store = {}
+    refuse_dangling(a, st, store.get("kind") == "local")
     words = ["SCRIPT", "history_model.py", "--package", str(pkg), "--set", str(a.set_dir)]
     if st.get("workflow"):
         words += ["--run", st["workflow"]]
@@ -1655,6 +1656,28 @@ def cmd_publish_recording(a) -> int:
     rc, _ = call(words, a.env_file)
     print(f"# history app {'built' if rc == 0 else f'not built (exit {rc})'} in {pkg}", file=sys.stderr)
     return rc
+
+
+def refuse_dangling(a, st: State, local: bool) -> None:
+    """Refuse to build the app over a record whose set members or answers
+    name a case or golden row no stored row has (set_store.dangling_hashes):
+    the app would show those questions as missing from the set. R reads its
+    out folder and a local store. With other storage it reads only the out
+    folder, so it checks this workflow run's references, which the run
+    stores whole; the history build checks the rest."""
+    import set_store
+    rows = {t: stored_rows(a, t) for t in ("case", "golden", "set_member", "answer")}
+    if not local:
+        wf = st.get("workflow")
+        for t in ("set_member", "answer"):
+            rows[t] = [r for r in rows[t] if wf and r.get("workflow_run_id") == wf]
+    missing = set_store.dangling_hashes(rows)
+    if missing:
+        lines = set_store.dangling_lines(missing)
+        raise Refused(f"the record is incomplete: {len(lines)} question(s) name a case or golden row that is "
+                      f"not stored, so the app would lose them:\n  " + "\n  ".join(lines),
+                      "store the rows of the set those runs measured (R set-rows --from <that set>), or "
+                      "load the batches that hold them, then build again")
 
 
 # ---------------------------------------------------------------- the lock
