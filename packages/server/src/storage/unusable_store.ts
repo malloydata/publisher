@@ -423,8 +423,10 @@ const recreationsCounter = lazyCounter(
 );
 
 /**
- * Count a boot's recreation, or none: every reason is seeded at 0 on each
- * boot, so an increase() over the first recreation reads 1.
+ * Count a boot's recreation, or none, with every reason seeded at 0. A process
+ * counts at most one, at boot and before its first scrape, so a recreation on a
+ * new pod (a rollback replaces it) starts its series at 1 and increase() over
+ * it reads 0. Read it as `publisher_store_recreations_total > 0`.
  */
 export function countRecreation(reason?: UnusableStoreReason): void {
    const counter = recreationsCounter();
