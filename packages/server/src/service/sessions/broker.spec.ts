@@ -784,6 +784,30 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("backs off after a refused login with the breaker off, behind a pooler too", async () => {
+      let logins = 0;
+      const f = fakeDriver({
+         refuse: () => {
+            logins += 1;
+            return true;
+         },
+      });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 300, breaker: false }),
+         "throw",
+         undefined,
+         { refusedLoginBackoffMs: 100 },
+      );
+      // A pooler skips the login bucket, the only other brake.
+      const m = member(broker, f.driver, { reuse: false });
+      const err = await m.acquire("query", "q").catch((e) => e);
+      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // One login, then one per back-off until the deadline: not a loop.
+      expect(logins).toBeGreaterThanOrEqual(2);
+      expect(logins).toBeLessThanOrEqual(4);
+      await m.close();
+   });
+
    it("raises a lowered cap after each cool-down, with no login to raise it", async () => {
       let refuse = false;
       const f = fakeDriver({ refuse: () => refuse });

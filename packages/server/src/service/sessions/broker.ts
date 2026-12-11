@@ -279,6 +279,8 @@ interface Database<S> {
    loginsHeldUntil?: number;
    /** Wakes the waiters the cool-down held, as it ends, whatever the breaker does meanwhile. */
    loginsHeldTimer?: ReturnType<typeof setTimeout>;
+   /** Whether the hold is the breaker's cool-down, whose callers with nothing to wait for fail at once. */
+   loginsHeldFailFast?: boolean;
 }
 
 interface Member<S> extends BrokerMember<S> {
@@ -338,6 +340,11 @@ export interface BrokerTimings {
     * session try: the cool-down of docs/database-sessions.md §5.
     */
    breakerCooldownMs: number;
+   /**
+    * With the breaker off, how long a refused login still holds the next
+    * one back, so a database that refuses is not asked again in a loop.
+    */
+   refusedLoginBackoffMs: number;
 }
 
 const DEFAULT_TIMINGS: BrokerTimings = {
@@ -345,6 +352,7 @@ const DEFAULT_TIMINGS: BrokerTimings = {
    loginMs: 35_000,
    roundTripMs: 10_000,
    breakerCooldownMs: 5_000,
+   refusedLoginBackoffMs: 1_000,
 };
 
 /** Whether a nested lease throws (dev and specs) rather than only logging (production). */
@@ -905,8 +913,10 @@ export class SessionBroker {
          resetting.claimedBy = waiter;
          return "served";
       }
-      // A refused login holds the next one back for the cool-down.
+      // A refused login holds the next one back: for the breaker's
+      // cool-down, or with the breaker off for a short back-off.
       if (this.loginsHeld(db)) {
+         if (!db.loginsHeldFailFast) return "cap";
          return this.failFastDuringCooldown(waiter) ? "served" : "breaker";
       }
       // Room for a login: under the caps, or by closing an idle session,
@@ -946,13 +956,14 @@ export class SessionBroker {
     * ends: a login that succeeds meanwhile can close the breaker and its
     * timer, and a waiter held only by the cool-down must still try again.
     */
-   private holdLogins<S>(db: Database<S>): void {
-      db.loginsHeldUntil = this.now() + this.timings.breakerCooldownMs;
+   private holdLogins<S>(db: Database<S>, ms: number, failFast: boolean): void {
+      db.loginsHeldUntil = this.now() + ms;
+      db.loginsHeldFailFast = failFast;
       clearTimeout(db.loginsHeldTimer);
       db.loginsHeldTimer = setTimeout(() => {
          db.loginsHeldTimer = undefined;
          this.pump(db);
-      }, this.timings.breakerCooldownMs);
+      }, ms);
       (db.loginsHeldTimer as { unref?: () => void }).unref?.();
    }
 
@@ -1062,8 +1073,10 @@ export class SessionBroker {
          if (refused) {
             if (this.limits().breaker) {
                this.openBreaker(db);
-               this.holdLogins(db);
+               this.holdLogins(db, this.timings.breakerCooldownMs, true);
                this.armBreakerTimer(db);
+            } else {
+               this.holdLogins(db, this.timings.refusedLoginBackoffMs, false);
             }
             // The database has no room now: the caller waits, until its
             // deadline, for a session to come free or a login to succeed,
