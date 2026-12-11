@@ -72,7 +72,9 @@ it("lists only the published files, unmarked, without the flag", async () => {
 });
 
 it("lists the hidden files marked Private after index.malloy, marked Public, and opens one as hidden", async () => {
-   const onOpenModel = mock(() => {});
+   const onOpenModel = mock(
+      (_request: { path: string; isHidden: boolean }) => {},
+   );
    render(
       <Package
          resourceUri="publisher://environments/env/packages/pkg"
