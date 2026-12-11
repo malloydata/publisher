@@ -748,7 +748,10 @@ function candidateLeadBlock(id) {
       if (c.kind === 'quality') {
         const targets = arr(evidence).filter((e) => e.is_target)
         put(body, c.base_a != null && c.cand_a != null ? h('p', { class: 'asked', text: `Right over every question, two tries each: ${c.base_a} and ${c.base_b ?? '?'} before, ${c.cand_a} and ${c.cand_b ?? '?'} with it.` }) : null,
-          targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`, plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
+          targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`,
+            // Why 5 tries here and 2 on the whole set (readthrough T-14): the keep rule asks its targets again.
+            targets[0].base_attempts > 2 || targets[0].candidate_attempts > 2 ? h('p', { class: 'lead2__say', text: `The keep rule asked each of them ${targets[0].base_attempts} times without the change and ${targets[0].candidate_attempts} times with it: the two full tries, and reruns of just these questions.` }) : null,
+            plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
             { label: 'Wrong before', cell: (e) => `${e.base_failed} of ${plural(e.base_attempts, 'try', 'tries')}` }, { label: 'Wrong with it', cell: (e) => `${e.candidate_failed} of ${plural(e.candidate_attempts, 'try', 'tries')}` },
             { label: 'In the score', cell: (e) => MOVED_WORDS[e.moved] || '' }], { open: (e) => ['question', e.qid] })) : null,
           st.lost.length ? part(st.lost.length === 1 ? 'The question it lost' : `The ${st.lost.length} questions it lost`, h('ul', { class: 'story' }, st.lost.map((r) => h('li', {}, link('question', r.qid, r.question || questionText(r.qid)), `: wrong in ${r.base_failed} of ${r.base_attempts} tries before, ${r.candidate_failed} of ${r.candidate_attempts} with it.`)))) : null,
@@ -803,7 +806,8 @@ function needsPerson(kicker, loops) {
   return block({
     kicker, span: 12, period: false, allowEmpty: true, reserve: 60, queries: () => [Q.attention],
     what: 'Things a run cannot settle alone. Each line says what to do and links to where to do it.',
-    headline: ([rows]) => { const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop)); return open.length ? [b(plural(open.length, 'thing')), ' to look at.'] : 'Nothing needs a person.' },
+    // The headline counts what the rows count, and names it (readthrough T-18): "7 right answers need a person to review them."
+    headline: ([rows]) => { const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop)); return open.length ? open.map((r, i) => [i ? ' ' : '', b(`${r.label} (${r.n}).`)]).flat() : 'Nothing needs a person.' },
     draw: ([rows], body) => {
       const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop))
       if (!open.length) return null
@@ -1736,7 +1740,7 @@ function candidatesPage() {
       cut: ([rows, , counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
       rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No candidate has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
-      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Tried, not kept', test: is('rejected') },
+      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Tried, not kept', test: is('rejected') },
         { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
       columns: [...CANDIDATE_COLUMNS, { key: 'run', label: 'Run' }], plain: true,
     }))]
@@ -1835,7 +1839,7 @@ function candidatePage(s) {
         what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun; the last round is the decision. The questions it aimed at are counted over every try of them so far. A round that reran only other questions shows the same counts as the round before, and says so. Gained, lost and net count dev questions; the keep rule needs net above 0. Judgement names what asked the conductor to explain the trade.',
         rows: ([rows]) => rows.map((d, i) => ({ ...d, shown_round: Number(d.round) + 1, outcome: RESULT_WORDS[d.result] || d.result, targets: [aimedAtLine(d), repeatedRound(d, rows[i - 1])].filter(Boolean).join(' '),
           churn: d.net == null ? '' : `+${d.gained} / −${d.lost}, net ${d.net > 0 ? '+' : ''}${d.net}`, judged: String(d.explain_triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k).join('; ') })),
-        columns: [{ key: 'shown_round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'churn', label: 'Gained / lost, net' }, { key: 'targets', label: 'The questions it aimed at' }, { key: 'regressions', label: 'Regressions' }, { key: 'judged', label: 'Judgement asked for' }, { key: 'explanation', label: 'Explanation' }],
+        columns: [{ key: 'shown_round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'churn', label: 'Gained / lost, net' }, { key: 'targets', label: 'The questions it aimed at' }, { key: 'regressions', label: 'Regressions' }, { key: 'judged', label: 'Judgement asked for' }, { key: 'explanation', label: 'The reason the agent running the loop gave', format: (v) => (v ? withoutMoney(v) : '') }],
       }),
       block({
         kicker: 'Its measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.candidateRuns(id)],
