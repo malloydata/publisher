@@ -1391,7 +1391,7 @@ function questionLifePage() {
       h('p', { class: 'life2__q' }, '“', link('question', p.qid, p.question), '”'),
       p.right ? h('div', { class: 'life2__right' }, h('span', { class: 'life2__label', text: 'The right answer' }), rightValue(p.right)) : null,
       h('div', { class: 'life2__change' }, h('p', {}, h('strong', { text: 'The change that fixed it: ' }), link('candidate', p.candidateId, candidateName(p.candidateId)), ' (kept).'),
-        p.addition ? [h('p', { class: 'asked' }, withCode(`${p.missed && p.missed.name !== p.addition.name ? `It did not make search return \`${p.missed.name}\`. ` : ''}It added a new field, \`${p.addition.name}\`, and the answer after it used it:`)), diffExcerpt(p.edit, p.addition)] : null),
+        p.addition ? [h('p', { class: 'asked' }, withCode(`It added a new field, \`${p.addition.name}\`, and the answer after it used it${p.missed && p.missed.name !== p.addition.name ? ` (search still does not return \`${p.missed.name}\` as a field)` : ''}:`)), diffExcerpt(p.edit, p.addition)] : null),
       h('div', { class: 'life2__pair' }, side('before', p.early, p.needs, p.first), side('after', p.late, p.lateNeeds, p.latest)))
   }, () => body.replaceChildren(missing('The example could not be read.')))
   return [h('div', { class: 'life2__head' }, pageHead('Life of a question', 'One real question from this record, before and after the change that fixed it.'), walkButton('quality')), body]
