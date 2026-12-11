@@ -67,6 +67,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     the list of targets: which packages the loops optimize,
                     and which loops are on; a scheduled run that names no
                     target takes the one whose loop ran longest ago
+  R void --step N --why "..." | --run RUN --why "..."
+                    a step, or a measurement, that must not count: a `voided`
+                    step row, or a measurement_void row; the old rows stay. A
+                    voided rerun of the open candidate is run again, under a
+                    new label. A run the open check or the open decision reads
+                    is refused: R check --abandon drops the open check
   R override --run R --qid Q --outcome pass|fail --reviewer P --why "..."
                     a person's correction of one verdict; the judge's row stays
   R pr --url U [--number N]
@@ -225,7 +231,8 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
 UNDECIDED_LABEL = {"aborted": "its After replay failed on every call",
                    "none_from_storage": "no stored table answered its After replay",
                    "simulated": "its After replay ran under simulated materialization, which builds no table",
-                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
+                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared",
+                   "compare_unreadable": "its comparison with the baseline (summary.json) could not be read"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
@@ -432,7 +439,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
-        ("event", "varchar", ("started", "ended")), ("at", "timestamp", V),
+        # `voided` (`R void --step`): the step must not count, and `why` says
+        # why. Its own row, so the started and ended rows stay as written.
+        ("event", "varchar", ("started", "ended", "voided")), ("at", "timestamp", V),
         ("status", "varchar", ("done", "stopped", "skipped", "")), ("reason", "varchar", V),
         ("run_id", "varchar", V),
         # A command's step (R exec, R measure, ...) inside a workflow step, which
@@ -441,7 +450,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("command", "boolean", V),
         # What the step did, in plain words R writes ("Baseline, run a of
         # check 1"). Never a command line or its output.
-        ("label", "varchar", V)]),
+        ("label", "varchar", V),
+        ("why", "varchar", V)]),
     "measurement": (("run_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("seq", "integer", V), ("kind", "varchar", ("quality", "latency")),
@@ -473,7 +483,27 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Where it ran: the Publisher's host and environment, and whether the
         # version it measured was published (a local package served from its
         # folder is not). Empty on a row written before these were recorded.
-        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V)]),
+        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V),
+        # A full measurement (`full_measurement`): it ran to the end, is no
+        # rerun, and answered every question (selection `all`; a latency
+        # replay has no selection). Readers take "the model's number" only
+        # from these. Empty on a row written before it was stored.
+        ("full", "boolean", V),
+        # The model it measured: run.json's `modelSha`, the hash of the model
+        # files run_baseline.py pinned. Not `content_hash`, which is a
+        # version's hash of every file when one was served, else packageSha.
+        # Empty on a latency replay, whose run.json carries no modelSha.
+        ("model_sha", "varchar", V),
+        # The thresholds a latency replay compared with: a change under
+        # `latency_band` (a fraction) or under `min_delta_ms` is noise. From
+        # its summary.json `compare`; empty when it compared nothing.
+        ("latency_band", "double", V), ("min_delta_ms", "double", V)]),
+    # A measurement that must not count (`R void --run`): who voided it, when
+    # and why. The measurement's own rows stay as written; readers leave a
+    # voided run out of every number.
+    "measurement_void": (("run_id",), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("at", "timestamp", V), ("by", "varchar", V), ("why", "varchar", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -952,7 +982,8 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
-               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000}
+               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
+               ("step", "why"): 1000, ("measurement_void", "why"): 1000}
 CUT = " […]"
 
 
@@ -1198,6 +1229,8 @@ def parse_role(code: str) -> tuple[str, int | None]:
 def step_batch(wf: str, seq: int, event: str, task: str = "", command: bool = False) -> str:
     if event == "ended":
         return f"{wf}_{seq}_e"
+    if event == "voided":
+        return f"{wf}_{seq}_v"
     return f"{wf}_{seq}_{'c' if command else 'b'}_{TASK_CODE[task]}"
 
 
@@ -1216,10 +1249,16 @@ def quality_label(wf: str, n: int, side: str, slice_: str | None, mark: str = ""
     return f"q-{wf}-{n}{side}" + (f"-{mark}" if mark else "") + (f"-{slice_}" if slice_ else "")
 
 
-def rerun_label(wf: str, cand: int, round_: int, side: str, i: int) -> str:
+def rerun_label(wf: str, cand: int, round_: int, side: str, i: int, taken: set[str] = frozenset()) -> str:
     """A rerun of candidate `cand`'s chosen questions: round, model (b the
-    base, c the candidate) and which of the round's runs."""
-    return f"q-{wf}-c{cand}r{round_}{side[0]}{i}"
+    base, c the candidate) and which of the round's runs. A label `taken`
+    already (a measurement recorded under it: voided, or not complete) gets
+    the next free suffix, `-2`, `-3`, so a run id is never used twice."""
+    label = f"q-{wf}-c{cand}r{round_}{side[0]}{i}"
+    k = 1
+    while (label if k == 1 else f"{label}-{k}") in taken:
+        k += 1
+    return label if k == 1 else f"{label}-{k}"
 
 
 def latency_label(wf: str, n: int) -> str:
@@ -1359,7 +1398,9 @@ def set_aside_unfinished(a, run: pathlib.Path) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
-    label's measurement rows again, with the new status."""
+    label's measurement rows again, with the new status. A rerun of a
+    candidate's questions never reaches here with a recorded label:
+    rerun_label gives the next try a label of its own."""
     if not (run / "run.json").is_file():
         return
     try:
@@ -1388,11 +1429,12 @@ def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
 # ---------------------------------------------------------------- steps
 
 def write_step(a, st: State, seq: int, event: str, task: str, command: bool = False,
-               status: str = "", reason: str = "", run_id: str = "", label: str = "") -> None:
+               status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "") -> None:
     write(a.out, "step", step_batch(st.wf, seq, event, task, command), [{
         **base_row(st), "seq": seq, "task": task, "kind": TASK_KIND[task], "event": event,
         "at": now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
-        "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True)}])
+        "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True),
+        "why": clip("step", "why", why, one_line=True)}])
 
 
 def command_step(a, st: State, words: list[str], run_id: str = "",
@@ -2202,7 +2244,13 @@ def resume(a) -> int:
                                 "verdict": r.get("verdict") or "", "a": a_runs, "b": b_runs,
                                 "mark": mark_of(a_runs + b_runs)}
         st["check_n"] = max(st["check_n"], n)
+    # A voided measurement is no run of its check or round. Not in
+    # RESUME_TABLES until the history model has a source for it, so only a
+    # folder of rows that holds the table says so.
+    voided = {r["run_id"] for r in read_rows(rows_dir, "measurement_void", workflow_run_id=wf)}
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
+        if r["run_id"] in voided:
+            continue
         if r.get("kind") == "latency":
             st["replay_n"] += 1
             if r.get("role") == "baseline":
@@ -3030,13 +3078,23 @@ def host_of(url: str | None) -> str | None:
     return urllib.parse.urlparse(url).netloc or None if url else None
 
 
+def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
+    """The one definition of a full measurement (measurement.full): complete,
+    not a rerun, and of every question. An empty selection is `all`, as on a
+    row stored before selections existed; `focus` and `rerun` are not."""
+    return status == "complete" and rerun is None and (selection or "all") == "all"
+
+
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
-                       params: dict | None = None, link_role: str | None = None) -> dict:
+                       params: dict | None = None, link_role: str | None = None,
+                       compared: dict | None = None) -> dict:
     """The measurement's rows. `link_role` is the role its candidate_run row
     takes when it differs from the measurement's: `confirm` for the confirm
-    check of the kept edits, a draft measured as the newest kept candidate."""
+    check of the kept edits, a draft measured as the newest kept candidate.
+    `compared` is a latency replay's comparison with its baseline
+    (replay_compare), which carries the thresholds it used."""
     import export_run as ex
     meta = json.loads((run / "run.json").read_text())
     pv = meta.get("packageVersion") or {}
@@ -3059,7 +3117,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "max_turns": meta.get("maxTurns"), "ended_at": meta.get("ended") or file_time(run / "run.json"),
         "package": meta.get("package"), "host": host_of(meta.get("publisher")),
         "environment": meta.get("environment"),
-        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None}])
+        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
+        "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else ""),
+        "model_sha": meta.get("modelSha"),
+        "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid
@@ -3700,7 +3761,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                       + ".", "R decide: it says when more runs are needed, and which")
     side, i = nxt
     plan = c["plan"]
-    label = rerun_label(st.wf, n, plan["round"], side, i)
+    taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+    label = rerun_label(st.wf, n, plan["round"], side, i, taken)
     run = run_dir(a, label)
     model = ("the candidate: the editable copy with this candidate's edit" if side == "candidate" else
              "the base: the published model, without any edit of this workflow run (the keep rule compares "
@@ -3861,7 +3923,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if not (run / "run.json").is_file():
         st.save()
         return rc or 1
-    record_measurement(a, st, run, seq, "latency", role, cand, cid)
+    cmp_, cmp_error = replay_compare(run)
+    record_measurement(a, st, run, seq, "latency", role, cand, cid, compared=cmp_)
     if role == "baseline":
         st["baseline_replay"] = label
     if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") == "aborted":
@@ -3911,13 +3974,14 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # query's rows, or broke one, refuses the candidate however fast it
         # is. Rows that differ only because the source's data moved since
         # the baseline are not that (query_replay.compare, `data_moved`).
-        try:
-            cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
-        except (OSError, ValueError):
-            cmp_ = {}
         ev = confirm_outcome(cmp_)
+        if cmp_error:
+            # An error carries no evidence, so it is never read as confirmed.
+            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
+                  file=sys.stderr)
+            notes(a, cid, f"Undecided: {cmp_error}.")
         if ev == "undecided":
-            undecided(a, st, cand, cid, "data_moved")
+            undecided(a, st, cand, cid, "compare_unreadable" if cmp_error else "data_moved")
         else:
             event(a, st, cid, ev, target=st.get("target"))
             if str(cand) in st.cands() and cid.startswith(st.wf):
@@ -4055,13 +4119,27 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     return "\n".join(parts)
 
 
+def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
+    """A replay's comparison with its baseline (summary.json `compare`), and
+    why there is none: summary.json could not be read, or holds no
+    comparison (as a replay with no baseline does)."""
+    try:
+        cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
+    except (OSError, ValueError, AttributeError) as exc:
+        return {}, f"{run / 'summary.json'} could not be read: {exc}"
+    return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
+
+
 def confirm_outcome(cmp_: dict) -> str:
     """A confirm replay's outcome from its comparison with the baseline. Same
     answers comes first: changed rows refuse the candidate however fast it is
     (`answers_changed`). Then time: a latency edit is kept only when no query is
     slower beyond the band (acceptance-check.md), so one that is refuses it too
     (`slower`), whatever it made faster. Rows that differ only because the
-    source's data moved since the baseline settle nothing (`undecided`)."""
+    source's data moved since the baseline settle nothing (`undecided`), and
+    so does no comparison at all (summary.json unread, or holding none)."""
+    if not cmp_:
+        return "undecided"
     if cmp_.get("blocked"):
         return "answers_changed"
     if cmp_.get("data_moved"):
@@ -6224,6 +6302,75 @@ def target_batch(environment: str, name: str, revision: int) -> str:
     return f"t{revision}_{hashlib.sha256(f'{environment}|{name}'.encode()).hexdigest()[:8]}"
 
 
+def cmd_void(a) -> int:
+    """A step or a measurement that must not count, with why. Like a voided
+    answer or a key_read event, it adds a row and changes none: a `voided`
+    step row, or a measurement_void row. A rerun of the open candidate that
+    is voided leaves the round, so R measure --rerun runs it again under a
+    new label. A run the open check or a decision still to come reads is
+    refused, never dropped from under it."""
+    st = State.load(a.out)
+    st.wf
+    why = (a.why or "").strip()
+    if bool(a.step) == bool(a.run) or not why:
+        raise Refused("R void names one step or one measurement, and why it must not count.",
+                      'R void --step <n> --why "<what was wrong>", or R void --run <run id> --why "<...>"')
+    if a.step:
+        steps = read_rows(a.out, "step", workflow_run_id=st.wf, seq=str(a.step))
+        began = [r for r in steps if r["event"] == "started"]
+        if not began:
+            raise Refused(f"workflow run {st.wf} has no step {a.step} recorded here.",
+                          "R show lists the run; name a step it started")
+        if any(r["event"] == "voided" for r in steps):
+            raise Refused(f"step {a.step} is voided already.", "nothing to do")
+        if (st.get("step") or {}).get("seq") == a.step:
+            raise Refused(f"step {a.step} is the open step.", f"R end it first, then R void --step {a.step}")
+        r = began[-1]
+        write_step(a, st, a.step, "voided", r["task"], command=truthy(r.get("command")),
+                   run_id=r.get("run_id") or "", label=r.get("label") or "", why=why)
+        print(f"# step {a.step} voided: {why}", file=sys.stderr)
+        return 0
+    if not read_rows(a.out, "measurement", workflow_run_id=st.wf, run_id=a.run):
+        raise Refused(f"workflow run {st.wf} has no measurement {a.run} recorded here.",
+                      "name a run id from R show, or from the measurement rows")
+    if read_rows(a.out, "measurement_void", run_id=a.run):
+        raise Refused(f"measurement {a.run} is voided already.", "nothing to do")
+    p = st.get("pending") or {}
+    if a.run in [x["label"] for x in p.get("a", []) + p.get("b", [])]:
+        raise Refused(f"{a.run} is a run of the open check {p.get('n')}.",
+                      "R check --abandon drops the whole check (stored as INVALID, abandoned)")
+    oc = st.open_candidate()
+    def runs_of(n) -> list[str]:
+        ck = st["checks"].get(str(n)) or {}
+        return (ck.get("a") or []) + (ck.get("b") or [])
+    reads = {"the base the next decision compares with": runs_of(st.get("baseline_check"))
+             + (st.get("base_labels") or [])}
+    if oc and oc[1].get("check"):
+        reads[f"the open candidate's check {oc[1]['check']}"] = runs_of(oc[1]["check"])
+    for what, runs in reads.items():
+        if a.run in runs:
+            raise Refused(f"{a.run} is a run of {what}, so voiding it would leave that decision reading it.",
+                          "decide or R reject the open candidate first, or measure the model again as a new "
+                          "check; then void it")
+    write(a.out, "measurement_void", f"{a.run}_v", [{
+        **base_row(st), "run_id": a.run, "at": now(), "by": holder_name(),
+        "why": clip("measurement_void", "why", why, one_line=True)}])
+    if oc:
+        c = oc[1]
+        for side, runs in (c.get("reruns") or {}).items():
+            if a.run in runs:
+                runs.remove(a.run)
+                row = read_rows(a.out, "measurement", run_id=a.run)[-1]
+                plan = c.get("plan") or {}
+                if str(plan.get("round")) == row.get("rerun") and plan["done"][side] > 0:
+                    plan["done"][side] -= 1
+                    print(f"# {a.run} left round {plan['round']}: R measure --rerun runs it again, under a new "
+                          f"label.", file=sys.stderr)
+        st.save()
+    print(f"# measurement {a.run} voided: {why}", file=sys.stderr)
+    return 0
+
+
 def cmd_override(a) -> int:
     """A person's correction of one answer's verdict. The judge's row stays;
     an `answer_override` row says what the person decided and why. It
@@ -7520,6 +7667,11 @@ def parser() -> argparse.ArgumentParser:
                     help="latency: a baseline replay of the same model from an earlier workflow run "
                          "(refused only when the model content differs)")
 
+    vd = P("void", "a step or a measurement that must not count, with why")
+    vd.add_argument("--step", type=int, default=None, metavar="N", help="the step's number (its seq)")
+    vd.add_argument("--run", default=None, metavar="RUN_ID", help="a measurement's run id")
+    vd.add_argument("--why", default="", help="one line: what was wrong with it")
+
     d = P("decide", "quality: keep or reject the open candidate, by eval.py accept")
     d.add_argument("--no-auto", action="store_true",
                    help="only say which reruns and repairs are needed; never run them")
@@ -7711,7 +7863,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat, "model-edit": cmd_model_edit,
-         "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording}
+         "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording, "void": cmd_void}
 
 
 def main(argv: list[str]) -> int:
