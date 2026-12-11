@@ -956,6 +956,19 @@ source: n is fresh -> { aggregate: k is count() }
          });
          expect(dependsOf(c).n).toEqual([...reads]);
       });
+
+      it(`${label} (a local reader of a base in another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": A,
+            "m.malloy": `##! experimental { persistence }
+import { a } from "a.malloy"
+${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_n"
+source: n is fresh -> { aggregate: k is count() }
+`,
+         });
+         expect(dependsOf(c).n).toEqual([...reads]);
+      });
    }
 });
 

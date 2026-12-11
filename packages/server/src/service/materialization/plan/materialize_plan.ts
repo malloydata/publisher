@@ -3238,6 +3238,9 @@ export function crossFileEntries(
       // refused for it.
       const base = map.node(plan.sourceID)?.base;
       if (base?.hop === "query" && base.sourceID !== undefined) {
+         // A `#@ -persist` anywhere on the chain from the query's base, in
+         // this file or beyond it, keeps the query on the warehouse.
+         if (queryHopOptsOut(map, base.sourceID)) continue;
          for (const id of map.refinementChain(base.sourceID)) {
             const url = parseSourceID(id)?.url;
             if (url === undefined) break;
