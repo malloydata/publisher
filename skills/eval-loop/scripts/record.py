@@ -473,7 +473,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Where it ran: the Publisher's host and environment, and whether the
         # version it measured was published (a local package served from its
         # folder is not). Empty on a row written before these were recorded.
-        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V)]),
+        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V),
+        # A full measurement (`full_measurement`): it ran to the end, is no
+        # rerun, and answered every question (selection `all`; a latency
+        # replay has no selection). Readers take "the model's number" only
+        # from these. Empty on a row written before it was stored.
+        ("full", "boolean", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -3030,6 +3035,13 @@ def host_of(url: str | None) -> str | None:
     return urllib.parse.urlparse(url).netloc or None if url else None
 
 
+def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
+    """The one definition of a full measurement (measurement.full): complete,
+    not a rerun, and of every question. An empty selection is `all`, as on a
+    row stored before selections existed; `focus` and `rerun` are not."""
+    return status == "complete" and rerun is None and (selection or "all") == "all"
+
+
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
@@ -3059,7 +3071,8 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "max_turns": meta.get("maxTurns"), "ended_at": meta.get("ended") or file_time(run / "run.json"),
         "package": meta.get("package"), "host": host_of(meta.get("publisher")),
         "environment": meta.get("environment"),
-        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None}])
+        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
+        "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else "")}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid

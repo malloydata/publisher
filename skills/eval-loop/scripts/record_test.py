@@ -5922,5 +5922,28 @@ class KeptUnservedFilesTest(unittest.TestCase):
         self.assertIn("kept_unserved", record.State.load(self.out))
 
 
+class MeasurementRecordTest(Base):
+    """What a measurement row says about itself: whether it is full, which
+    model it measured, the latency thresholds it used, and how a step or a
+    measurement is voided."""
+
+    def measurements(self):
+        return {r["run_id"]: r for r in self.rows("opt_measurement__")}
+
+    def test_only_a_complete_run_of_every_question_is_full(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        wf = self.state()["workflow"]
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.R("measure", "--rerun")
+        m = self.measurements()
+        self.assertEqual((m[f"q-{wf}-1a"]["full"], m[f"q-{wf}-c1r1c1"]["full"]), ("true", "false"))
+        self.assertFalse(record.full_measurement("complete", None, "focus"))
+        self.assertFalse(record.full_measurement("incomplete", None, "all"))
+        self.assertTrue(record.full_measurement("complete", None, ""))
+
+
 if __name__ == "__main__":
     unittest.main()
