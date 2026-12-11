@@ -109,6 +109,22 @@ source: both is orders extend {
       expect(got.edges).toEqual(["orders", "regions"]);
    });
 
+   it("records only the base its SQL reads when the base it extends is the unread one", async () => {
+      const got = await planOf(`${HEAD}
+source: both is regions extend {
+  join_one: o is orders on o.region = region
+  #(rollup) grain=["label"]
+  measure: n is count()
+}
+`);
+      expect(got.refused).toEqual([]);
+      expect(got.upstreams).toEqual(["regions"]);
+      expect(got.rerooted).toEqual(["regions"]);
+      expect(got.edges).toEqual(["regions"]);
+   });
+
+   // The address equality is an invariant (the address never read the
+   // upstream set); the upstream comparison is what fails on revert.
    it("keeps its content address: an unread join moves no address", async () => {
       const joined = await planOf(`${HEAD}
 source: both is orders extend {
