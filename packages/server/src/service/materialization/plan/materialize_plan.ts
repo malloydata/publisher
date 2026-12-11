@@ -2818,6 +2818,9 @@ function chainExtensionTables(
          unbuiltParent = unbuilt.get(baseID);
          if (unbuiltParent !== undefined) break;
          const planned = byID.get(baseID);
+         // A source between the extension and its parent that opts out with
+         // `#@ -persist` keeps everything built on it on the warehouse.
+         if (!planned && optsOutOwn(map, baseID)) break;
          parent = planned ? storedParentOf(planned) : undefined;
       }
       if (unbuiltParent !== undefined) {
@@ -2999,21 +3002,24 @@ function queryOverSynonym(
  * stored parent beyond it.
  */
 export function queryHopOptsOut(map: SourceMap, sourceID: string): boolean {
-   return map.refinementChain(sourceID).some((id) => {
-      const { blockNotes = [], notes = [] } = ((
-         map.node(id)?.def as { annotations?: unknown } | undefined
-      )?.annotations ?? {}) as {
-         blockNotes?: { text?: unknown }[];
-         notes?: { text?: unknown }[];
-      };
-      return routeDeletesKey(
-         [...blockNotes, ...notes].flatMap((n) =>
-            typeof n?.text === "string" ? [n.text] : [],
-         ),
-         "@",
-         "persist",
-      );
-   });
+   return map.refinementChain(sourceID).some((id) => optsOutOwn(map, id));
+}
+
+/** Whether `id`'s own notes opt it out of a stored table (`#@ -persist`). */
+function optsOutOwn(map: SourceMap, id: string): boolean {
+   const { blockNotes = [], notes = [] } = ((
+      map.node(id)?.def as { annotations?: unknown } | undefined
+   )?.annotations ?? {}) as {
+      blockNotes?: { text?: unknown }[];
+      notes?: { text?: unknown }[];
+   };
+   return routeDeletesKey(
+      [...blockNotes, ...notes].flatMap((n) =>
+         typeof n?.text === "string" ? [n.text] : [],
+      ),
+      "@",
+      "persist",
+   );
 }
 
 /**
@@ -3267,7 +3273,19 @@ export function crossFileEntries(
          if (url === undefined) break;
          if (url !== own.url) {
             const path = below.reverse().map(declarationOfID);
-            if (path.every((d) => d !== undefined && d.url === own.url)) {
+            // An opt-out from the entry up to the first stored source there
+            // keeps the extension on the warehouse.
+            const optedOut = (() => {
+               for (const id of map.refinementChain(baseID)) {
+                  if (declares(id)) return false;
+                  if (optsOutOwn(map, id)) return true;
+               }
+               return false;
+            })();
+            if (
+               !optedOut &&
+               path.every((d) => d !== undefined && d.url === own.url)
+            ) {
                out.push({
                   plan,
                   entry: { sourceID: baseID, url },
@@ -3277,6 +3295,7 @@ export function crossFileEntries(
             break;
          }
          if (declares(baseID)) break;
+         if (optsOutOwn(map, baseID)) break;
       }
    }
    return out;

@@ -957,6 +957,29 @@ source: n is fresh -> { aggregate: k is count() }
          expect(dependsOf(c).n).toEqual([...reads]);
       });
 
+      it(`${label} (an extension, same file)`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_x"
+source: x is fresh extend { where: amt > 0 }
+`,
+         });
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
+      it(`${label} (an extension, another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { fresh } from "a.malloy"
+#(materialize) name="oo_x"
+source: x is fresh extend { where: amt > 0 }
+`,
+         });
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
       it(`${label} (a local reader of a base in another file)`, async () => {
          const { c } = await packages.plan({
             "a.malloy": A,
