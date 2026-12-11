@@ -23,10 +23,7 @@ import { setPackagePatchDeprecationHeaders } from "../controller/package.control
 import { BadRequestError, ServiceUnavailableError } from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
-import {
-   normalizeQueryArray,
-   parseNonNegativeIntParam,
-} from "../query_param_utils";
+import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
    includeParam,
@@ -38,6 +35,7 @@ import {
    assertNoCollectionReload,
    assertNoDropTables,
    limitParam,
+   offsetParam,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
@@ -101,7 +99,7 @@ function registerStatusAndThemeRoutes(
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.
          const status = await environmentStore.getStatus({
-            includeLoading: req.query.includeLoading === "true",
+            includeLoading: booleanParam(req, "includeLoading"),
          });
          // The theme rides along to save the SDK a round trip; `{}` means no
          // overrides. Before storage is ready (themeStore.get() throws) it
@@ -1023,7 +1021,7 @@ function registerTestRoutes(
             req.params.packageName,
             {
                limit: limitParam(req),
-               offset: parseNonNegativeIntParam(req.query.offset),
+               offset: offsetParam(req),
                versionId: versionRefOf(req),
                status: req.query.status,
             },
@@ -1085,7 +1083,7 @@ function registerMaterializationRoutes(
             req.params.packageName,
             {
                limit: limitParam(req),
-               offset: parseNonNegativeIntParam(req.query.offset),
+               offset: offsetParam(req),
                versionId: versionRefOf(req),
             },
          ),

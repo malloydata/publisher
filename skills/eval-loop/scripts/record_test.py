@@ -98,7 +98,7 @@ class FakeEval:
             label = flag("--label")
             if label in self.no_run:
                 return self.rc_for.get(label, 3), ""
-            d = self.work / "runs" / label
+            d = pathlib.Path(flag("--out")) if flag("--out") else self.work / "runs" / label
             d.mkdir(parents=True, exist_ok=True)
             vs = self.verdicts.get(label, self.default)
             sl = flag("--slice")
@@ -131,7 +131,7 @@ class FakeEval:
             return 0, ""
         if words[:2] == ["EVAL", "query-replay"]:
             label = flag("--label")
-            d = self.work / "runs" / label
+            d = pathlib.Path(flag("--out")) if flag("--out") else self.work / "runs" / label
             d.mkdir(parents=True, exist_ok=True)
             # query_replay's argparse keeps the last --package; no flag is the set's [model] package.
             pkg = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--package"]
@@ -1491,12 +1491,12 @@ class SelectionHistoryTest(SelectionBase):
         self.assertEqual((c["candidate_id"], c["effect_from"], c["effect_before"], c["effect_before_of"],
                           c["effect_after"], c["effect_after_of"]), (cid, "confirm_check", 36, 40, 40, 40))  # the lower baseline try: 36
         label = {r["run_id"]: r["label"] for r in self.sql("measurement_totals", "run_id, label")}
-        self.assertIn("every kept candidate (through candidate 1) on every question", label[f"q-{wf}-3a-k"])
+        self.assertIn("every kept change, on every question", label[f"q-{wf}-3a-k"])
         self.assertIn("focus questions", label[f"q-{wf}-2a-f"])
         sel = {r["check_n"]: r["selection"] for r in self.sql("check_labelled", "check_n, selection")}
         self.assertEqual(sel, {1: "all", 2: "focus", 3: "all"})  # a run's quality range reads the `all` checks
         tl = [r["label"] for r in self.sql("timeline", "label") if r["label"].startswith("Compared")]
-        self.assertIn("Compared the two tries on every question, with the kept changes (After)", tl)
+        self.assertIn("Compared the two tries on every question, with the kept changes", tl)
 
     def test_the_set_page_counts_the_asks_of_each_window(self):
         wf = self.baseline_of_every_question(task="measure-quality")
@@ -2006,7 +2006,8 @@ class LatencyTest(Base):
         self.assertNotEqual(self.state()["workflow"], wf)
         self.R("measure", "--confirm", f"{wf}_c1")
         last = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
-        self.assertEqual(last[last.index("--baseline") + 1], f"l-{wf}-1")
+        # The baseline's folder under --workdir: a bare label is looked up under eval.toml's.
+        self.assertEqual(last[last.index("--baseline") + 1], str(self.work / "runs" / f"l-{wf}-1"))
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
 
@@ -2020,8 +2021,9 @@ class LatencyTest(Base):
                 mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: conns):
             self.assertIn("proxy to a host (warehouse)", self.refused("measure", "--confirm", "w_c1"))
             conns[0]["type"] = "duckdb"
-            self.assertEqual(self.R("measure", "--confirm", "w_c1")[0] in (0, 1), True)
-        self.assertTrue([c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]])
+            # Past the proxy check: w_c1 has no baseline here, so nothing would be compared.
+            self.assertIn("its confirm would compare nothing", self.refused("measure", "--confirm", "w_c1"))
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]])
 
     def test_a_dry_run_that_could_not_check_is_recorded_with_the_prediction(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -2070,7 +2072,8 @@ class LatencyTest(Base):
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label, host, published from ({body})"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "local 0.2.4, not published · replay|host.example:443|false")
+        # The label says which model in words; whether it was published is a column of its own.
+        self.assertEqual(r.stdout.strip(), "the model · replay|host.example:443|false")
 
     def test_options_says_what_it_recorded_and_what_comes_next(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -2150,10 +2153,18 @@ class LatencyTest(Base):
         base, conf = replays
         self.assertEqual((base[base.index("--package") + 1], base[base.index("--target-version") + 1]),
                          (TARGET, "1"))
-        self.assertEqual(conf[conf.index("--baseline") + 1], base[base.index("--label") + 1])
+        self.assertEqual(conf[conf.index("--baseline") + 1], base[base.index("--out") + 1])
         roles = {r["run_id"]: r["role"] for r in self.rows("opt_measurement__")}
         self.assertEqual(roles[base[base.index("--label") + 1]], "baseline")
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+        # With a rewritten workload, the untouched package replays the set's own text.
+        wl = self.tmp / "rewritten.jsonl"
+        wl.write_text("{}\n")
+        self.R("measure", "--confirm", f"{wf}_c1", "--baseline-package", TARGET, "--workload", str(wl),
+               "--rewritten", "w0")
+        base, conf = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-2:]
+        self.assertEqual((base[base.index("--queries") + 1], conf[conf.index("--queries") + 1]),
+                         (str(self.set / "workload.jsonl"), str(wl)))
 
     def test_a_candidate_published_as_its_own_package_is_replayed_there(self):
         # The candidate is a test package beside the untouched one: the
@@ -2455,6 +2466,11 @@ class StepStatusTest(Base):
         self.R("caveat", "--text", "")
         self.assertEqual(self.rows(f"opt_workflow__{wf}_caveat2")[0]["caveat"], "")
         self.assertIn("caveat cleared", self.err)
+        # The tenth caveat is the one read, not the ninth.
+        for i in range(8):
+            self.R("caveat", "--text", f"edit {i + 3}")
+        [row] = record.read_rows(self.out, "workflow", workflow_run_id=wf)
+        self.assertEqual(row["caveat"], "edit 10")
 
 
 class ResumeTest(Base):
@@ -2639,6 +2655,22 @@ class RecoverTest(Base):
         calls = len(self.fake.calls)
         self.R("check", "--recover")
         self.assertEqual([c for c in self.fake.calls[calls:] if c[:2] == ["EVAL", "run"]], [])
+
+    def test_answers_recovered_on_another_model_are_refused_by_measure_too(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        b = f"q-{self.state()['workflow']}-1b"
+        self.fake.verdicts[b] = {**self.fake.default, "q3": None}
+        self.fake.reasons[b] = {"q3": "answerer_truncated"}
+        self.fake.run_meta[b] = {"packageSha": "s1"}
+        fake = self.fake
+
+        def call(words, env_file, capture=False):
+            if "--rebuild" in words:
+                fake.run_meta[b] = {"packageSha": "s2"}  # the model changed under the run
+            return fake(words, env_file, capture)
+        record.call = call
+        self.R("measure")
+        self.assertIn("answered on another", self.refused("measure"))
 
     def test_more_than_half_voided_is_refused(self):
         self.voided_baseline(qids=QIDS[:6], reason="contaminated")
@@ -4086,8 +4118,9 @@ class RunLatencyTest(unittest.TestCase):
 
 
 class MeasurementLabelTest(unittest.TestCase):
-    """What a measurement is called: a test package by its name, a local
-    package as not published, an older row without saying published."""
+    """What a measurement is called, in plain words: the first baseline is
+    "before any change", a confirm is "with" its change by the change's name.
+    The version and the test package stay columns of their own."""
 
     def test_labels(self):
         import shutil as sh
@@ -4111,14 +4144,15 @@ class MeasurementLabelTest(unittest.TestCase):
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
         body = history_model.sources(parts, "t")["measurement_labelled"]
-        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label from ({body}) order by run_id"],
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select label, coalesce(test_package_words, '') from ({body}) order by run_id"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            "local 0.2.4, not published (before any candidate) · replay",
-            "candidate 1, published as test package t_test 0.2.5 · replay",
-            "candidate 1, published 0.2.5 · replay",
-            "version 0.2.4 (before any candidate) · replay"])
+            "before any change · replay|",
+            "with Latency change 1, its tables built · replay|test package t_test 0.2.5",
+            "with Latency change 1, its tables built · replay|",
+            "before any change · replay|"])
 
 
 class ReasonWordsTest(unittest.TestCase):
@@ -5155,7 +5189,7 @@ class HistoryAppTest(unittest.TestCase):
     def test_the_app_is_one_page_that_names_the_run_it_was_built_after(self):
         """A console lists every .html file under public/ as a data app, so a
         second page for the run showed as a second app. The one page names the
-        run, and the Overview links to it."""
+        run, and the Runs page links to it first."""
         out = self.build("--run", "ev_registrations_2026_20261202_0710", "--new-package")
         self.assertIn("page index.html#/run/ev_registrations_2026_20261202_0710", out)
         self.assertTrue((self.copy / "history.malloy").is_file())
@@ -5186,7 +5220,7 @@ class HistoryAppTest(unittest.TestCase):
         imports: a page whose kit is missing loads blank."""
         self.build("--new-package")
         public = self.copy / "public"
-        for f in ("index.html", "app.js", "app.css", "words.js", "kit/kit.js", "kit/kit.css", "kit/themes.css",
+        for f in ("index.html", "app.js", "app.css", "words.js", "guide.js", "kit/kit.js", "kit/kit.css", "kit/themes.css",
                   "kit/vendor/d3.min.js"):
             self.assertTrue((public / f).is_file(), f)
         self.assertFalse((public / "words.test.mjs").exists())
@@ -5383,6 +5417,24 @@ class JudgeCheckTest(Base):
         self.R("judge-check", "--again")
         self.assertEqual(len(self.checked), 2)
 
+    def test_its_spend_counts_toward_the_run(self):
+        self.checked = []
+
+        def costed(words, env_file, capture=False):
+            rc, out = self.fake_check(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "check_judge.py"]:
+                out_ = pathlib.Path(words[words.index("--out") + 1])
+                out_.write_text(json.dumps({**json.loads(out_.read_text()), "costUsd": 1.25}))
+            return rc, out
+        record.call = costed
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                        "--workdir", str(self.work)])
+        before = record.spent_usd(a, record.State.load(self.out))
+        self.R("judge-check")
+        self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 1.25)
+
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.refused("judge-check")
@@ -5473,6 +5525,14 @@ class SetAuditBeginTest(Base):
         self.assertIn("--skip-set-audit", msg)
         self.assertEqual(self.audit_rows(), [])
 
+    def test_a_refused_or_print_only_begin_leaves_no_lock(self):
+        self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
+                    {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
+        self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+        self.assertEqual(self.R("begin", "--resume", "261210000000_aaaaaa", "--print-queries")[0], 0)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
     def test_a_reason_runs_anyway_and_is_stored(self):
         self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
                     {"qid": "h1", "split": "holdout", "family": "b", "patterns": ["rank"]}])
@@ -5520,6 +5580,18 @@ class SetAuditBeginTest(Base):
         self.assertIn("set up for lexical search; the previous run searched semantic", self.err)
         [row] = self.audit_rows()
         self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
+
+    def test_the_search_mode_is_read_from_the_model_servers_index(self):
+        import serve
+        record.configured_retrieval = self._mode
+        self.cfg.write_text(self.cfg.read_text() + '[model]\nport = 4984\nenvironment = "e"\npackage = "p"\n')
+        old = serve.read_index
+        serve.read_index = lambda port, env, pkg: {"status": "ready"}
+        try:
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set)])
+            self.assertEqual(record.configured_retrieval(a), "semantic")
+        finally:
+            serve.read_index = old
 
 
 class RefusalMessageTest(unittest.TestCase):
@@ -5608,6 +5680,246 @@ class RefusalMessageTest(unittest.TestCase):
     def test_a_gate_denial_is_not_mistaken_for_it(self):
         self.assertFalse(record.inherited_filter_refused('HTTP 403: {"reason":"ACCESS_DENIED"}'))
         self.assertTrue(record.inherited_filter_refused(self.DENIED))
+
+
+
+
+class LockRaceTest(unittest.TestCase):
+    """A begin that loses the race for a later lock place gives back the
+    places it took first, and never a lock that was held before it."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.out, self.repo = self.tmp / "out", self.tmp / "repo-git"
+        self.out.mkdir()
+        self.repo.mkdir()
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp)])
+        self._places, self._read = record.lock_places, record.read_lock
+        record.lock_places = lambda a: [self.out, self.repo]
+        self.rival = {"holder": "conductor-2", "workflow": None, "out": "elsewhere", "at": record.now()}
+
+        def read_lock(place, reads=[0]):
+            # The repository's lock is free when this conductor reads it (in
+            # its check, then in its loop), and another conductor creates it
+            # before this one can.
+            if place == self.repo and reads[0] < 2:
+                reads[0] += 1
+                if reads[0] < 2:
+                    return None
+                (self.repo / record.LOCK_NAME).write_text(json.dumps(self.rival))
+                return None
+            return self._read(place)
+        record.read_lock = read_lock
+        os.environ["R_HOLDER"] = "conductor-1"
+
+    def tearDown(self):
+        record.lock_places, record.read_lock = self._places, self._read
+        os.environ.pop("R_HOLDER", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def take(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
+            record.take_lock(self.a, None)
+        self.assertIn("conductor-2", str(e.exception))
+        self.assertEqual(json.loads((self.repo / record.LOCK_NAME).read_text())["holder"], "conductor-2")
+
+    def test_the_out_folder_lock_this_call_took_is_given_back(self):
+        self.take()
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
+    def test_a_lock_held_before_the_call_stays(self):
+        mine = {"holder": "conductor-1", "workflow": "w", "out": str(self.out), "at": record.now()}
+        (self.out / record.LOCK_NAME).write_text(json.dumps(mine))
+        self.take()
+        self.assertEqual(json.loads((self.out / record.LOCK_NAME).read_text())["holder"], "conductor-1")
+
+
+class WriteTreeLinkTest(unittest.TestCase):
+    """Serving a recorded tree writes each file as the tree holds it: a
+    symlink the conductor left in place of a file is replaced, never
+    written through, and a symlink in the tree is made a symlink again."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.repo, self.outside = self.tmp / "repo", self.tmp / "outside.malloy"
+        self.repo.mkdir()
+        self.outside.write_text("not the model's\n")
+        for x in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+            self.git(*x)
+        (self.tmp / "set").mkdir()
+        (self.tmp / "set" / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
+        self.a = record.parser().parse_args(["show", "--out", str(self.tmp / "out"), "--set", str(self.tmp / "set")])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def git(self, *x):
+        subprocess.run(["git", "-C", str(self.repo), *x], capture_output=True, check=True)
+
+    def test_a_symlink_in_place_of_a_file_is_replaced_not_written_through(self):
+        (self.repo / "m.malloy").write_text("base\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        (self.repo / "m.malloy").unlink()
+        (self.repo / "m.malloy").symlink_to(self.outside)
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertEqual(self.outside.read_text(), "not the model's\n")
+        self.assertFalse((self.repo / "m.malloy").is_symlink())
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
+
+    def test_a_symlink_in_the_tree_is_served_as_a_symlink(self):
+        (self.repo / "shared.malloy").write_text("shared\n")
+        (self.repo / "m.malloy").symlink_to("shared.malloy")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        (self.repo / "m.malloy").unlink()
+        (self.repo / "m.malloy").write_text("edit\n")
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertTrue((self.repo / "m.malloy").is_symlink())
+        self.assertEqual(os.readlink(self.repo / "m.malloy"), "shared.malloy")
+        self.assertEqual(record.snapshot_tree(self.a), base)
+
+    def test_a_file_an_edit_made_a_folder_is_a_file_again_and_back(self):
+        (self.repo / "models").write_text("a file\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = record.snapshot_tree(self.a)
+        (self.repo / "models").unlink()
+        (self.repo / "models").mkdir()
+        (self.repo / "models" / "a.malloy").write_text("in a folder\n")
+        edit = record.snapshot_tree(self.a)
+        self.assertTrue(record.write_tree(self.a, base))
+        self.assertEqual((self.repo / "models").read_text(), "a file\n")
+        self.assertEqual(record.snapshot_tree(self.a), base)
+        self.assertTrue(record.write_tree(self.a, edit))
+        self.assertEqual((self.repo / "models" / "a.malloy").read_text(), "in a folder\n")
+        self.assertEqual(record.snapshot_tree(self.a), edit)
+
+
+class ReanswerServesKeptTest(unittest.TestCase):
+    """A reworded question answered on the model before the kept edits:
+    the kept edits are served again whatever stops the answering, and when
+    they cannot be, no measurement runs until they are."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.out, self.work = self.tmp / "out", self.tmp / "work"
+        (self.tmp / "set").mkdir()
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set"),
+                                             "--workdir", str(self.work)])
+        st = record.State.load(self.out)
+        st.update({"workflow": "w", "checks": {"2": {"a": ["k-a"], "b": ["k-b"]}}, "baseline_check": 2,
+                   "origin": {"a": ["o-a"], "b": []}, "base_candidate": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": "T0", "cand_tree": "T1", "last": "kept"}}})
+        st.save()
+        for lab in ("k-a", "k-b", "o-a"):
+            (self.work / "runs" / lab).mkdir(parents=True)
+            (self.work / "runs" / lab / "run.json").write_text("{}")
+            (self.work / "runs" / lab / "events.jsonl").write_text("")
+        self.served, self.serve_ok = [], True
+        self._serve, self._wait, self._call = record.serve_model, record.wait_for_index, record.call
+        record.serve_model = self.serve
+        record.call = self.answer
+
+    def tearDown(self):
+        record.serve_model, record.wait_for_index, record.call = self._serve, self._wait, self._call
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def answer(self, words, env_file, capture=False):
+        d = pathlib.Path(words[words.index("--out") + 1])
+        d.mkdir(parents=True)
+        (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "q1", "verdict": "match"}) + "\n")
+        return 0, ""
+
+    def serve(self, a, st, c, side):
+        self.served.append((c["id"], side))
+        return self.serve_ok or side == "baseline"
+
+    def index_refuses(self, a, st):
+        raise record.Refused("the model server cannot build the target's retrieval index.", "fix it")
+
+    def test_an_index_refusal_still_serves_the_kept_edits_again(self):
+        record.wait_for_index = self.index_refuses
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused):
+            record.reanswer_base(self.a, st, "q1", 1, "reworded")
+        self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
+
+    def test_kept_edits_not_served_again_block_the_next_measurement_until_they_are(self):
+        record.wait_for_index = lambda a, st: None
+        self.serve_ok = False
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.reanswer_base(self.a, st, "q1", 1, "reworded")
+        self.assertEqual(record.State.load(self.out)["rejudged"]["o-a"], "o-a-rq1")  # the answers are kept
+        st = record.State.load(self.out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
+            record.served_guards(self.a, st, "baseline")
+        self.assertIn("w_c1", str(e.exception))
+        self.serve_ok = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.served_guards(self.a, record.State.load(self.out), "baseline")
+        self.assertEqual(self.served[-1], ("w_c1", "candidate"))
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+
+class KeptUnservedFilesTest(unittest.TestCase):
+    """Kept edits a repair could not serve again are put back only over the
+    files the repair left (the model before them): never over an edit the
+    conductor made since, which is refused rather than overwritten."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        for x in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+            subprocess.run(["git", "-C", str(self.repo), *x], capture_output=True, check=True)
+        (self.tmp / "set").mkdir()
+        (self.tmp / "set" / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
+        self.out = self.tmp / "out"
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set")])
+        self.m = self.repo / "m.malloy"
+        self.m.write_text("origin\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "o"], capture_output=True, check=True)
+        origin = record.snapshot_tree(self.a)
+        self.m.write_text("origin\nkept edit\n")
+        kept = record.snapshot_tree(self.a)
+        st = record.State.load(self.out)
+        st.update({"workflow": "w", "base_candidate": "w_c1", "kept_unserved": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": origin, "cand_tree": kept, "last": "kept"},
+                                  "2": {"id": "w_c2", "last": "open", "base_tree": origin}}})
+        st.save()
+        self._reload = record.reload_target
+        record.reload_target = lambda *_: None
+
+    def tearDown(self):
+        record.reload_target = self._reload
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def guard(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.serve_kept_again(self.a, record.State.load(self.out))
+
+    def test_over_the_model_the_repair_left_the_kept_edits_are_served(self):
+        self.m.write_text("origin\n")
+        self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_kept_edits_already_back_clear_the_block(self):
+        self.guard()  # the files are the kept edits already
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_an_edit_made_since_is_refused_never_overwritten(self):
+        self.m.write_text("origin\nconductor's new edit\n")
+        with self.assertRaises(record.Refused):
+            self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nconductor's new edit\n")
+        self.assertIn("kept_unserved", record.State.load(self.out))
 
 
 if __name__ == "__main__":

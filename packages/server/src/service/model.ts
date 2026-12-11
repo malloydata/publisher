@@ -204,6 +204,7 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
+import { type QueryTarget, queryTargetOf } from "./query_target";
 import {
    atFileLine,
    modelAnnotationFindings,
@@ -2404,12 +2405,18 @@ export class Model {
    }): Promise<{ source?: string } | undefined> {
       const { mode, exploresDeclared } = this.queryBoundary;
       if (mode === "all" || !exploresDeclared) return undefined;
+      let target: QueryTarget;
+      try {
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed, not off the surface: the query route's 400 is another finding.
+         return undefined;
+      }
       const text =
-         request.query ??
-         (request.queryName
-            ? `run: ${quotedIdentifier(request.queryName)}`
-            : undefined);
-      if (!text || !this.modelMaterializer) return undefined;
+         target.kind === "adhoc"
+            ? target.query
+            : `run: ${quotedIdentifier(target.queryName)}`;
+      if (!this.modelMaterializer) return undefined;
       let compiledSource: string | undefined;
       try {
          const runnable = this.modelMaterializer.loadRestrictedQuery(
@@ -2430,13 +2437,14 @@ export class Model {
          throw error;
       }
       try {
+         const query = target.kind === "adhoc" ? target.query : undefined;
          const early = this.assertQueryBoundaryEarly(
             undefined,
-            request.query ? undefined : request.queryName,
-            request.query,
+            target.kind === "named_query" ? target.queryName : undefined,
+            query,
          );
          if (early === "deferred") {
-            this.assertQueryBoundaryCompiled(compiledSource, request.query);
+            this.assertQueryBoundaryCompiled(compiledSource, query);
          }
          return undefined;
       } catch (error) {
@@ -3797,11 +3805,19 @@ export class Model {
     * this model is served: a reload makes a new model.
     */
    private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
+      let target: QueryTarget;
+      try {
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed: the pipeline refuses it once it is admitted.
+         return Promise.resolve(undefined);
+      }
       const text =
-         request.query ??
-         (request.sourceName && request.queryName
-            ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
-            : undefined);
+         target.kind === "adhoc"
+            ? target.query
+            : target.kind === "view"
+              ? `run: ${quotedIdentifier(target.sourceName)} -> ${quotedIdentifier(target.queryName)}`
+              : undefined;
       const model = this.modelMaterializer;
       if (text === undefined || !model) return Promise.resolve(undefined);
       return this.viewCallsLive.get(text, () => compiledLiveCall(model, text));

@@ -1388,6 +1388,21 @@ from its own tag.
   the error is returned. A rollup answers live this way on any store failure, whatever its
   fallback, since a rollup only accelerates. None is retried live for a bad given or a cancelled query.
 
+> **Design note: this changes in 0.24.0.** This section describes today's behaviour. Under the
+> proposed [freshness](freshness.md) design (Decision 6) and [inputs §5](inputs.md#5-serving-and-refusal):
+>
+> - **The default `live` no longer answers live past the window.** The table serves, marked stale,
+>   until its freshness bound (`freshness.max`); only then does a warehouse-backed source under
+>   `live` answer live, and only with a healthy upstream.
+> - **The live answers on an altered upstream and on `READ_FAILED` change** per inputs §5: a table
+>   that still satisfies its source's contract keeps serving within its bound, and one that does
+>   not is unbound, the source then answering live or being refused by that rule.
+> - **`stale_ok` is retired.** It is read as `refuse` past the bound, with a load warning (code name
+>   pending) telling the author to write `refuse`; within the bound the table serves stale anyway.
+>
+> - **A table with a window and no `freshness.max` gets a default bound of twice its window**, unless
+>   the author sets one ([freshness](freshness.md), Decision 12).
+
 Each key resolves on its own, most specific first: the source's own declaration, then the model
 file's (`## freshness.window="…"`, or inside `## materialization { … }`), then `materialization.freshness`
 in `publisher.json`. A rollup's own declaration comes first, then its base's own, so a rollup and
@@ -1657,7 +1672,11 @@ dimension's note declares is its `indexPolicy` on `…/entities`, and on its ent
 `readsSourceEntityIds` is every planned source whose table the index's queries may be answered
 from: through extends, joins at any depth (declared ones included, whether the query uses them or
 not), query stages and `%{}` embeds (`#@ persist` and `#(materialize)`),
-and every rollup over a source on that reach. It is transitive, so an index over `y` built on `z`
+every rollup over a source on that reach, and every planned extract the index reads, by its address
+(an index on an extract's reader, `credible.table('orders')` or `orders extend { … }`, lists it). An
+extract's address is the same for each of its generations, so a run that builds a new generation
+names it in its manifest's entries and the recipe below re-embeds the index; an extract the plan
+refuses has no table and is not listed. It is transitive, so an index over `y` built on `z`
 lists both. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
 a stale index. They are content addresses, the keys of `BuildManifest.entries` and of a run's
 failures, unlike `BuildNode.dependsOn`, which names sourceIDs.
@@ -1713,7 +1732,7 @@ An entry you send is validated, and one that does not fit the run is an **error*
 
 Facts about the _table_ are not input errors and still rebuild rather than fail, exactly as they do with a local ledger: an emptied or unreadable table, drifted columns, or an entry that lags where the table actually is (the half-open range is idempotent, so a delta from a stale-but-lagging boundary recomputes rows into themselves). `refresh` is how you watch all of this from outside: after you flip, the rate of `refresh: "full"` for unchanged sources should fall to about zero.
 
-One Snowflake-specific mechanic: its driver executes exactly **one statement per call**, each on a possibly different pooled session, so the range-replace's delete-then-insert cannot travel as a `BEGIN;…;COMMIT;` script the way it does on Postgres and BigQuery. On Snowflake the same transaction is carried as a single [Snowflake Scripting](https://docs.snowflake.com/en/developer-guide/snowflake-scripting/blocks) anonymous block (`EXECUTE IMMEDIATE $$…$$`) whose `EXCEPTION` handler rolls back — inside the statement, because a follow-up `ROLLBACK` call would reach a different pooled session than the one holding the open transaction. Snowflake also folds bare identifiers to **UPPERCASE** (Postgres folds to lowercase), which is why the warehouse probes quote their output aliases and why table-path decoding folds per dialect.
+One Snowflake-specific mechanic: its driver executes exactly **one statement per call**, each on a possibly different pooled session, so the range-replace's delete-then-insert cannot travel as a `BEGIN;…;COMMIT;` script the way it does on Postgres and BigQuery. On Snowflake the same transaction is carried as a single [Snowflake Scripting](https://docs.snowflake.com/en/developer-guide/snowflake-scripting/blocks) anonymous block (`EXECUTE IMMEDIATE $$…$$`) whose `EXCEPTION` handler rolls back — inside the statement, because a follow-up `ROLLBACK` call would reach a different pooled session than the one holding the open transaction. Snowflake also folds bare identifiers to **UPPERCASE** (Postgres folds to lowercase), which is why the warehouse probes quote their output aliases. A table Publisher writes is named case-exact on every dialect: `analytics.orders` is created as `"analytics"."orders"`, and every read of that table, the incremental probe of its columns included, looks for `analytics` and `orders`. Only a name written as SQL (one holding a quote character) has its unquoted parts folded as the dialect folds them, as does a table an author or caller names (`.table('analytics.orders')` reads `ANALYTICS.ORDERS` on Snowflake).
 
 ### Materializing on Postgres
 

@@ -6,16 +6,20 @@ SPDX-License-Identifier: MIT
 # Intro to Publisher
 
 A hands-on tour of Publisher on real data: Project FeederWatch's winter bird counts at backyard
-feeders across the US and Canada. An agent builds a data app on the data in minutes, from scratch.
-Then you see how it was built, ask it questions and decide who sees what.
-Last, you see what a recorded evaluation and a recorded speed run found. About an hour, on a
-laptop, with no account anywhere.
+feeders across the US and Canada. An agent models the data from scratch while you watch. Then it
+builds a report and a data app on the model, answers your questions and shows you how it found
+each answer, and you decide who sees what. After a break, an app walks you through a recording of
+how we made a finished model's answers more often right and its queries faster. About an hour, on a laptop, with no account anywhere.
 
 ## Start
 
-Clone this repository, start Claude Code in its root and say **"run the intro to Publisher"**.
+Clone this repository, start Claude Code in its root and type **"run the intro to Publisher"**.
+Start it in the clone's folder: a session started anywhere else does not find the tour or the
+agent's Malloy tools. If Claude Code does not recognize the line, type **"Read
+skills/intro-to-publisher/SKILL.md and follow it"**.
+
 You need Node.js 24, Claude Code and the DuckDB command-line tool. The agent downloads the data,
-scaffolds your package, starts Publisher and opens the pages. You reconnect `/mcp` once.
+creates your package, starts Publisher and opens it in your browser. You reconnect `/mcp` once.
 [labs.md](labs.md) has every step.
 
 ## What is here
@@ -23,11 +27,11 @@ scaffolds your package, starts Publisher and opens the pages. You reconnect `/mc
 | | |
 |---|---|
 | [labs.md](labs.md) | The steps: setup, then what happens in each, which skills the agent uses, where to look |
-| `board/` | The tour board, copied into your package's `public/` at setup |
+| `board/` | The tour bar: a bar along the top of Publisher's pages that says which step you're on and what to do next, with a page that lists every step. Copied into your package's `public/` at setup |
 | `work/` | Your workspace and package, created at setup and never committed |
 
-The skill that conducts it is `skills/intro-to-publisher`. The finished reference model, which
-the agent can load beside yours if you fall behind, is [`examples/feederwatch`](../feederwatch).
+The agent follows the guide in `skills/intro-to-publisher`. The finished model, which the agent
+can load beside yours if you fall behind, is [`examples/feederwatch`](../feederwatch).
 Its eval set is [`examples/feederwatch-evals/quality`](../feederwatch-evals/quality).
 
 The data belongs to Project FeederWatch (Cornell Lab of Ornithology and Birds Canada) and its

@@ -5,7 +5,7 @@
 // each filter's values, reads the address, and draws the page. A change of state on the same page draws its blocks
 // again where they are; another page replaces them.
 
-import { h, $, query, reason, d3Ready } from './core.js'
+import { h, $, query, reason, d3Ready, sameControl, pageWords } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as store from './store.js'
@@ -34,7 +34,7 @@ import { MOTION } from './draw.js'
  * })
  */
 /** The kit's version, as kit.js describes it. */
-export const KIT_VERSION = '1.2.0'
+export const KIT_VERSION = '1.2.5'
 
 export async function dataApp(cfg) {
   const persona = pickPersona(cfg)
@@ -113,7 +113,13 @@ export async function dataApp(cfg) {
       }
     }
   } catch (err) {
-    main.replaceChildren(h('div', { class: 'state state--error', text: err?.whole ? err.message : `Could not reach the model: ${reason(err)}` }))
+    const said = err?.whole ? err.message : `Could not reach the model: ${reason(err)}`
+    main.replaceChildren(h('div', { class: 'state state--error', text: said }))
+    // A page that never starts still answers ?check=1, so a harness waiting on it is told why rather than timing out.
+    if (new URLSearchParams(location.search).has('check')) {
+      document.body.dataset.check = 'fail'
+      document.body.prepend(h('pre', { class: 'self-check', text: `Check failed:\nThe page did not start: ${said}` }))
+    }
     return
   }
   fresh.textContent = S.dated() ? `Data through ${P.describe({ from: S.known.span.last, to: P.addDays(S.known.span.last, 1) })}` : ''
@@ -255,7 +261,14 @@ function paint(s, same, toTop) {
       if (old.__loaded) old.__update(c.__spec)
       else old.__respec(c.__spec)
     }
-    for (const el of next.querySelectorAll('[data-redraw]')) main.querySelector(`[data-redraw="${CSS.escape(el.dataset.redraw)}"]`)?.replaceWith(el)
+    for (const el of next.querySelectorAll('[data-redraw]')) {
+      const old = main.querySelector(`[data-redraw="${CSS.escape(el.dataset.redraw)}"]`)
+      if (!old) continue
+      // Replacing it removes a focused button: give the focus to the same button in the new one.
+      const was = old.contains(document.activeElement) ? document.activeElement : null
+      old.replaceWith(el)
+      if (was) sameControl(el, was)?.focus({ preventScroll: true })
+    }
   } else {
     const y = scrollY
     main.replaceChildren(next)
@@ -290,7 +303,7 @@ async function selfCheck() {
     if (c.querySelector('.state--error')) fails.push(`“${c.querySelector('.kicker')?.textContent}” failed: ${c.querySelector('.state--error').textContent}`)
     if (c.querySelector('.state--locked')) locked.push(`“${c.querySelector('.kicker')?.textContent}” is not available to this viewer`)
   }
-  const text = $('#main').innerText
+  const text = pageWords($('#main'))
   for (const bad of [/\bundefined\b/, /\bNaN\b/, /\[object /, /\bnull\b/, /Infinity/]) if (bad.test(text)) fails.push(`The page says ${bad}`)
   document.body.dataset.check = fails.length ? 'fail' : 'ok'
   const blocks = document.querySelectorAll('#main .block').length

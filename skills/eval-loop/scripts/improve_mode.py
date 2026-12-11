@@ -160,14 +160,20 @@ def storage_breach(added: list[dict[str, Any]], allowed: str) -> str | None:
     return None
 
 
+def malloy_names(z_output: str) -> list[str]:
+    """The .malloy paths in `git diff --name-only -z` output. Without -z, git
+    quotes a name that is not plain ASCII (`"caf\\303\\251.malloy"`), which
+    neither ends in .malloy nor names a file."""
+    return [n for n in z_output.split("\0") if n.endswith(".malloy")]
+
+
 def annotation_check(repo: pathlib.Path) -> dict[str, list[Any]]:
     """rules.check_annotations over the staged edit: every .malloy file it
     touches, as committed before and as staged now."""
     # --no-renames lists a moved file under both names, so what it held
     # before still counts as held.
-    names = git(repo, "diff", "--cached", "--name-only", "--no-renames", "--relative",
-                "--", ".").stdout.splitlines()
-    names = [n for n in names if n.endswith(".malloy")]
+    names = malloy_names(git(repo, "diff", "--cached", "--name-only", "-z", "--no-renames", "--relative",
+                             "--", ".").stdout)
     before = "\n".join(git(repo, "show", f"HEAD:./{n}").stdout for n in names)
     after = "\n".join(git(repo, "show", f":./{n}").stdout for n in names)
     return rules.check_annotations(before, after)
@@ -562,8 +568,8 @@ def edit_sources(repo: pathlib.Path, issue: dict[str, Any]) -> set[str]:
     """The sources the candidate commit touched: the one its issue is about,
     and each source a table annotation it added or changed sits on. A replay
     blocks on a result cut by the row limit only on these."""
-    names = [n for n in git(repo, "diff", "--name-only", "--no-renames", "--relative", "HEAD~1",
-                            "HEAD", "--", ".").stdout.splitlines() if n.endswith(".malloy")]
+    names = malloy_names(git(repo, "diff", "--name-only", "-z", "--no-renames", "--relative", "HEAD~1",
+                             "HEAD", "--", ".").stdout)
     before = "\n".join(git(repo, "show", f"HEAD~1:./{n}").stdout for n in names)
     after = "\n".join(git(repo, "show", f"HEAD:./{n}").stdout for n in names)
     added = rules.check_annotations(before, after)["added"]

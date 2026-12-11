@@ -121,6 +121,10 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
+import {
+   outsidePackageSandboxUse,
+   withPackageSandboxUse,
+} from "../service/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -853,10 +857,14 @@ export class PackageLoadPool {
     * ({@link withMetrics}): a spawn reached from a simulated build's reload
     * would otherwise leave the worker, on Node, delivering every later
     * message, and so serving every later job and RPC, unmetered, and its
-    * exit's respawn would spread that to the next.
+    * exit's respawn would spread that to the next. Likewise made outside any
+    * package sandbox use ({@link outsidePackageSandboxUse}), or every later
+    * RPC would inherit the trigger of the lookup that spawned it.
     */
    private spawnWorker(): PoolWorker {
-      return withMetrics(() => this.spawnWorkerMetered());
+      return outsidePackageSandboxUse(() =>
+         withMetrics(() => this.spawnWorkerMetered()),
+      );
    }
 
    /** {@link spawnWorker}'s work. */
@@ -987,20 +995,57 @@ export class PackageLoadPool {
          case "load-package-error":
             this.errorJob(pw, msg);
             return;
+         // A compile's lookups and schema reads are a package's upkeep, not
+         // its queries; an unnamed lookup says so (package_sandbox_use.ts).
+         // The trigger is set either way, so none is inherited.
          case "connection-metadata":
-            this.answerWorker(pw, msg, this.handleConnectionMetadata(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse(
+                  {
+                     upkeep: true,
+                     trigger: msg.defaulted ? "unnamed_default" : undefined,
+                  },
+                  () => this.handleConnectionMetadata(pw, msg),
+               ),
+            );
             return;
          case "schema-for-tables":
-            this.answerWorker(pw, msg, this.handleSchemaForTables(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleSchemaForTables(pw, msg),
+               ),
+            );
             return;
          case "schema-for-sql":
-            this.answerWorker(pw, msg, this.handleSchemaForSql(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleSchemaForSql(pw, msg),
+               ),
+            );
             return;
          case "upstream-schemas":
-            this.answerWorker(pw, msg, this.handleUpstreamSchemas(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleUpstreamSchemas(pw, msg),
+               ),
+            );
             return;
          case "target-containers":
-            this.answerWorker(pw, msg, this.handleTargetContainers(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleTargetContainers(pw, msg),
+               ),
+            );
             return;
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));

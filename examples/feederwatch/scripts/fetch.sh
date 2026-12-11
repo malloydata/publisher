@@ -78,14 +78,17 @@ for entry in "${ZIPS[@]}"; do unzip -oq "$WORK/${entry%%:*}" -d "$WORK/obs"; don
 OPTS="header=true, quote='\"', nullstr='NA', sample_size=-1"
 mkdir -p "$OUT"
 echo "Writing Parquet into $OUT"
+# The paths go into SQL string literals: double any single quote, so a checkout under a path such as o'brien works.
+Q_OUT=${OUT//\'/\'\'}
+Q_WORK=${WORK//\'/\'\'}
 duckdb -c "
-  COPY (SELECT * FROM read_csv('$WORK/obs/*.csv', $OPTS, union_by_name=true))
-    TO '$OUT/observations.parquet' (FORMAT parquet);
-  COPY (SELECT * FROM read_csv('$WORK/${SITES%%:*}', $OPTS)
-        WHERE proj_period_id IN (SELECT DISTINCT PROJ_PERIOD_ID FROM '$OUT/observations.parquet'))
-    TO '$OUT/sites.parquet' (FORMAT parquet);
-  COPY (SELECT * FROM read_csv('$WORK/${SPECIES%%:*}', $OPTS))
-    TO '$OUT/species.parquet' (FORMAT parquet);
+  COPY (SELECT * FROM read_csv('$Q_WORK/obs/*.csv', $OPTS, union_by_name=true))
+    TO '$Q_OUT/observations.parquet' (FORMAT parquet);
+  COPY (SELECT * FROM read_csv('$Q_WORK/${SITES%%:*}', $OPTS)
+        WHERE proj_period_id IN (SELECT DISTINCT PROJ_PERIOD_ID FROM '$Q_OUT/observations.parquet'))
+    TO '$Q_OUT/sites.parquet' (FORMAT parquet);
+  COPY (SELECT * FROM read_csv('$Q_WORK/${SPECIES%%:*}', $OPTS))
+    TO '$Q_OUT/species.parquet' (FORMAT parquet);
 "
 
 # The truth package reads its own copy: Publisher copies a package directory when it installs
@@ -96,9 +99,9 @@ if [ -d "$(dirname "$TRUTH_OUT")" ]; then
 fi
 
 duckdb -c "
-  SELECT 'observations' AS file, count(*) AS rows FROM '$OUT/observations.parquet'
-  UNION ALL SELECT 'sites', count(*) FROM '$OUT/sites.parquet'
-  UNION ALL SELECT 'species', count(*) FROM '$OUT/species.parquet';
+  SELECT 'observations' AS file, count(*) AS rows FROM '$Q_OUT/observations.parquet'
+  UNION ALL SELECT 'sites', count(*) FROM '$Q_OUT/sites.parquet'
+  UNION ALL SELECT 'species', count(*) FROM '$Q_OUT/species.parquet';
 "
 if ! $ALL; then
   echo "Expected 11063942 observations, 61382 site descriptions and 1092 species."

@@ -39,6 +39,21 @@ info:
     **Security.** The listener is unauthenticated and binds loopback unless
     `PUBLISHER_ADMIN_HOST` widens it, which `PUBLISHER_HOST` does not do. It can
     drop tables, so keep it on loopback or behind an authenticating proxy.
+    It answers only a `Host` that is `localhost`, an address in `127.0.0.0/8`,
+    `[::1]` or named in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (by name alone, in any
+    case, and with or without one trailing dot), so a page
+    that reaches it through a DNS name it controls is refused, and a request
+    that carries an `Origin` other than its own, or a `Sec-Fetch-Site` other
+    than `same-origin` or `none`, is refused too: both answer 403 on every
+    route. A request with neither header is not a browser's and passes, as
+    the control plane's, `curl`'s and a script's do. A request with no `Host`
+    is refused: `403` for an empty one or HTTP/1.0, and `400` from the HTTP
+    parser for HTTP/1.1 with none at all. A request to `/health*`, or to
+    `/metrics` on an admin-only process, that carries neither browser header
+    answers an IP-literal `Host`, for probes and scrapes by pod IP; otherwise
+    the listener's checks apply there too, so a DNS name that is not loopback
+    or listed is refused on them as on any route. A proxy that rewrites `Host` owns the host check,
+    and a browser behind one is refused.
   version: v0
 servers:
   - url: http://localhost:4050/api/v0
@@ -76,6 +91,8 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Catalog"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -108,6 +125,8 @@ paths:
                 $ref: "#/components/schemas/Catalog"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
         "503":
@@ -132,6 +151,8 @@ paths:
                 $ref: "#/components/schemas/Catalog"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -163,6 +184,8 @@ paths:
                 $ref: "#/components/schemas/Catalog"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -212,6 +235,8 @@ paths:
                 $ref: "#/components/schemas/Schema"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -242,6 +267,8 @@ paths:
           description: The schema is dropped, or did not exist
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -277,6 +304,8 @@ paths:
                   $ref: "#/components/schemas/CatalogTableSummary"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -306,6 +335,8 @@ paths:
                   $ref: "#/components/schemas/TableSummary"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -334,6 +365,8 @@ paths:
                 $ref: "#/components/schemas/Table"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -465,11 +498,13 @@ paths:
                 $ref: "#/components/schemas/Table"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the PUT would replace a table that carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. A create-only PUT answers `TABLE_EXISTS` first. Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -521,6 +556,8 @@ paths:
           description: The table is dropped, or did not exist
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -728,11 +765,13 @@ paths:
                 $ref: "#/components/schemas/LoadNoOp"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the table carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -804,6 +843,8 @@ paths:
                 $ref: "#/components/schemas/LoadList"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: "No such catalog (`CATALOG_NOT_FOUND`). A missing schema or table is not a 404: a table that never existed lists nothing, and a dropped one lists its loads while their snapshots are kept."
           content:
@@ -844,6 +885,8 @@ paths:
                 $ref: "#/components/schemas/LoadRead"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: No such catalog (`CATALOG_NOT_FOUND`), or no load of this table has that id (`LOAD_NOT_FOUND`)
           content:
@@ -910,6 +953,8 @@ paths:
                 $ref: "#/components/schemas/Compaction"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: No such catalog, schema or table (`CATALOG_NOT_FOUND`, `SCHEMA_NOT_FOUND`, `TABLE_NOT_FOUND`)
           content:
@@ -965,6 +1010,8 @@ paths:
                   $ref: "#/components/schemas/Snapshot"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1002,6 +1049,8 @@ paths:
                 $ref: "#/components/schemas/SnapshotDeletion"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -1031,6 +1080,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WatchMode"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalServerError"
     put:
@@ -1060,6 +1111,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: No such environment, or one with no packages
           content:
@@ -1078,6 +1131,8 @@ paths:
       responses:
         "204":
           description: Watch mode is off
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/SimulationActive"
         "500":
@@ -1110,7 +1165,8 @@ components:
       name: limit
       in: query
       required: false
-      description: How many, from 1 to 1000.
+      description: How many, from 1 to 1000, in base-10 digits. Any other value (`0`, `0x10`, `1e2`, `abc`)
+        is a 400 `INVALID_REQUEST` quoting it, and so is an empty value.
       schema:
         type: integer
         minimum: 1
@@ -1178,6 +1234,12 @@ components:
             $ref: "#/components/schemas/Error"
     NotConfigured:
       description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The request was refused before it reached the route, with the `reason` `HOST_NOT_ALLOWED` (its `Host` is empty, absent on HTTP/1.0, or not loopback and not in `PUBLISHER_ADMIN_ALLOWED_HOSTS`) or `CROSS_ORIGIN_REFUSED` (it carries an `Origin` that is not the listener's own, or a `Sec-Fetch-Site` other than `same-origin` or `none`). Every route can answer it
       content:
         application/json:
           schema:
@@ -1754,7 +1816,17 @@ components:
             SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
-            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
+            IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
+            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
+            `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
+            on HTTP/1.0) or names a host that is not loopback and not in
+            `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and
+            does not repeat it. HTTP/1.1
+            with no `Host` at all never reaches the listener's checks: the
+            HTTP parser answers it `400`.
+            `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that
+            is not the listener's own, or a `Sec-Fetch-Site` other than
+            `same-origin` or `none`, as a browser sends from another page.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
@@ -1774,7 +1846,26 @@ components:
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
-            environment that failed to load refuse nothing. `LOAD_BUSY` (503): the write was refused as busy and nothing
+            environment that failed to load refuse nothing.
+            `TABLE_OWNED_ELSEWHERE` (409): a table PUT that would replace a table,
+            or a load into one, finds the ownership mark a database-tier
+            materialization build writes on its table (a comment, in any schema,
+            on any listener); nothing was written, and `detail` is absent. Write
+            another table. To drop it, use the package's drop route on the
+            serving API, which checks whether the package still serves the
+            table: a table DELETE here does not, so a DELETE followed by a
+            write leaves the package serving the new rows. The message names
+            the package that built the table, because this API is the
+            operator's surface; the serving API's reason of the same name does
+            not. It does not cover an extract's generation tables, which carry
+            no mark, a build whose mark write failed, or a compaction or a
+            schema DELETE. It is not atomic with the write, in two ways: the
+            check is its own query before the write's transaction begins, with
+            the session's setup between them, so a build that replaces the table
+            in that window is overwritten; and a build writes its mark after it
+            commits its table, best-effort, so a write in that unmarked stretch
+            passes, and the build's late mark then names the written table as
+            the package's. `LOAD_BUSY` (503): the write was refused as busy and nothing
             was written, so retry; `detail` is a `LoadBusyDetail` whose `cause` says what was busy.
             `LOAD_IN_PROGRESS` (409, with `Retry-After: 10`): the request's `Idempotency-Key`
             is held by a write that has not ended, past the 30-second wait, or an earlier write of the

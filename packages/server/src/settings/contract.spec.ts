@@ -1101,6 +1101,27 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("127.0.0.1"),
       },
    ],
+   "admin.allowedHosts": [
+      { name: "unset is empty", expect: value([]) },
+      {
+         name: "PUBLISHER_ADMIN_ALLOWED_HOSTS",
+         env: {
+            PUBLISHER_ADMIN_ALLOWED_HOSTS:
+               "publisher-admin, host.docker.internal",
+         },
+         expect: value(["publisher-admin", "host.docker.internal"]),
+      },
+      {
+         name: "--admin-allowed-hosts",
+         argv: ["--admin-allowed-hosts", "publisher-admin"],
+         expect: value(["publisher-admin"]),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_ADMIN_ALLOWED_HOSTS: "" },
+         expect: value([]),
+      },
+   ],
    "admin.requestTimeoutMs": [
       { name: "unset is ten minutes (600000 ms)", expect: value(600_000) },
       {

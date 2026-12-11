@@ -10,12 +10,11 @@ SPDX-License-Identifier: MIT
 > only, no estimates. It builds on the [dbt roadmap](dbt-roadmap.md), whose
 > [declared shapes](dbt-roadmap.md#declared-shapes-the-binding-to-dbt-and-hermetic-tests) section
 > this extends, and on [extracts](extracts.md), which is on main. The
-> [appendix](#appendix-consistency-across-dbt-extracts-and-testing) lines the three up. Links into
-> sections of the dbt roadmap, and to [inputs](inputs.md), resolve once #2063 merges. Every finding and result is reported in the
+> [appendix](#appendix-consistency-across-dbt-extracts-and-testing) lines the three up. Every finding and result is reported in the
 > [shared check format](check-format.md), and every tag follows the
 > [annotation rules](annotation-rules.md). How a source's data is supplied (interfaces, providers,
-> one resolution order, one contract check) is the shared rule in [inputs](inputs.md), which lands
-> with the dbt roadmap (#2063); this design applies it to tests.
+> one resolution order, one contract check) is the shared rule in [inputs](inputs.md), which merged
+> with the dbt roadmap (#2063) and is itself proposed; this design applies it to tests.
 >
 > **Decided:** tags come first; a `test:` statement in the language comes later, only if tags prove
 > awkward. Every test is written on the `#(test)` route, never as a bare `# test.*`. D1 to D9
@@ -98,7 +97,7 @@ SPDX-License-Identifier: MIT
   on the output of an extract or a stored table runs after the build and before the bind. When it
   fails, the previous generation keeps serving, and the run reports `test-failed` and the build's
   refusal. Nothing a test finds takes a serving table away. It is the rule the dbt roadmap's
-  [S6](dbt-roadmap.md)
+  [S6](dbt-roadmap.md#the-open-source-primitives)
   applies to a failed dbt model, whose dependents keep their last good tables, extended to a failed
   test. Activating a code version is not gated ([open question 17](#7-open-questions-for-reviewers)).
 - **D9. Importing dbt's test results (the dbt roadmap's S9) comes after native data runs (T2).**
@@ -159,8 +158,10 @@ and what an agent is told can be tested, not only tables.
 
    It gives hermetic tests, the same test run against several implementations (`on="both"`), and
    a contract check of every binding against the shape
-   ([below](#declared-shapes-and-what-malloy-does-today)). The first phase gets there by a cruder route, the connection swap
-   ([3.2](#32-fixtures-the-hermetic-mechanism)); declared shapes (T3) are the target.
+   ([below](#declared-shapes-and-what-malloy-does-today)). The first phase gets there with
+   `conn.table()` handles: each fixture is a binding, compiled through the contract-backed
+   connection ([3.2](#32-fixtures-the-hermetic-mechanism)); declared shapes (T3) add an interface
+   the author writes.
 3. **One declaration, several checks.** A declared shape (a Malloy `type:`) is what the model
    compiles against, what fixtures are checked against, and what the warehouse relation is checked
    against.
@@ -276,9 +277,12 @@ the rows it returns, not the queries it sent.
 A fixture is a test-scope provider ([inputs](inputs.md#providers)):
 it is named for the handle it provides, `<connection>.<handle>`, and in a test run it comes before
 every other provider. It is never set on a request against a production environment. In T1, before
-declared shapes, the handle of a `conn.table('x')` source is its table path `x`, and a test run
-replaces each connection the package reads with a **fixture connection**: an in-process DuckDB
-connection of the same name whose tables are loaded from fixture files.
+declared shapes, the handle of a `conn.table('x')` source is its table path `x`. A test run
+loads the fixture files into a **fixture connection**, an in-process DuckDB connection, and binds
+each fixture's handle to its table there: the contract-backed connection answers the handle's
+schema with the fixture table's path and connection, so the compiled SQL reads the fixture
+([inputs §8](inputs.md#8-how-publisher-builds-it), and §9 item 22). Fixtures are all or nothing
+per tested source ([below](#32-fixtures-the-hermetic-mechanism)).
 
 ```
 tests/
@@ -333,27 +337,30 @@ revenue.test.malloy
   fixture file checked against its type on its own, when it is captured or edited and by the
   static check; once a test run loads with it, the load's contract check reports `load-*`, as for
   any provider ([inputs](inputs.md#4-the-binding-check)).
+- **All or nothing per tested source.** In a test run, either every table a tested source reads
+  (its root and its joins) is bound to a fixture, or none is. A partial set is a test-setup error
+  naming the missing fixtures; it never surfaces as Malloy's cross-connection join error
+  ([inputs §3](inputs.md#the-resolution-order)).
+- **Another dialect.** Rebinding to a fixture of another dialect (Snowflake to DuckDB, say) is
+  unprobed ([inputs](inputs.md#appendix-d-publisher-work-and-malloy-asks), I15), and a source whose
+  model uses dialect-specific SQL cannot run against a fixture of another dialect.
 - **Extract readers.** A reader of an extract (`credible.table('orders')`) compiles to the extract's
   destination, so its fixture is named for the destination (`credible.orders.csv`).
 
-**The first phase needs no new Malloy syntax.** The swap happens at the connection layer: a source
-written `shop.table('orders')` compiles against whatever connection is registered as `shop`, so a
-DuckDB connection of that name holding an `orders` table stands in for the warehouse. Two limits come
-with it. Malloy then writes DuckDB SQL, so a warehouse-specific function or a `shop.sql(…)` source
-may not compile or may answer differently (the dbt roadmap's
-[connection swap and dialect fidelity](dbt-roadmap.md#limits)); and every compile under this form
-still reads the fixture tables' columns, so it is hermetic but does not prove the model against a
-declared shape. Declared shapes (T3) add that.
+**The first phase needs no new Malloy syntax.** A source written `shop.table('orders')` keeps its
+text; in a test run its handle `orders` is bound to the fixture table, and the source compiles
+against the version's stored contract through the contract-backed connection, so the fixture is
+checked against the same contract as the warehouse table (a mismatch is a `load-*` finding). This
+is injection, not a connection swap: each handle is bound on its own, within the all-or-nothing
+rule per tested source. One limit comes with it. The fixture connection is DuckDB, so Malloy writes
+DuckDB SQL for the source, and a warehouse-specific function or a `shop.sql(…)` source may not
+compile or may answer differently (the dbt roadmap's [dialect fidelity](dbt-roadmap.md#limits));
+rebinding across dialects is unprobed ([inputs](inputs.md#appendix-d-publisher-work-and-malloy-asks),
+I15).
 
-The connection swap is the stepping stone, not the target. It is closer to monkeypatching a global,
-or to a service locator, than to injection: the model still names a concrete relation, and the test
-replaces what that name resolves to everywhere at once. That works with no new syntax, but it
-replaces the whole connection rather than one source, so a test cannot put fixtures under `orders`
-and the warehouse under `customers`; it compiles against whatever columns the fixture files happen
-to have, so a fixture that drifts from the warehouse still passes; and nothing states what the model
-needs, so there is no interface to check either side against. The virtual form fixes all three: the
-model depends on the shape, each handle is bound on its own, and every binding, fixture or
-warehouse, is checked against the same shape.
+Declared shapes (T3) add what an inferred contract cannot: an interface the author writes and
+reviews, which both sides are checked against, and an offline compile. The literal virtual form
+(`conn.virtual('h')::T`) is needed only where a handle is not a table path.
 
 A fixture run reads no stored table: nothing is bound, so a `#(materialize)` source, a persisted
 view or query and a `#(rollup)` answer live over the fixtures. A stored table equals live by
@@ -418,10 +425,11 @@ reads the same code and has the same findings):
   `order_total` is reported as `column-unknown-key` on `orders.order_total` (probed), which is why
   row 1 writes no such tag.
 
-So the offline compile check, fixtures checked against a shape, and generated rows wait for the
-virtual form and the work the dbt roadmap lists for it (a policy for the experimental flag in
-generated files, merging handles into every `virtualMap` Publisher builds, the load worker's
-contract check, and the connection swap). The `conn.table()::T` form gives column pins sooner, with a
+So the offline compile check, fixtures checked against a declared shape, and generated rows wait
+for declared shapes; a fixture is already checked against the stored contract before then. Literal
+`virtual()` handles also wait on the work the dbt roadmap lists for them (a policy for the
+experimental flag in generated files, merging handles into every `virtualMap` Publisher builds, the
+load worker's contract check, and a fixture on another connection). The `conn.table()::T` form gives column pins sooner, with a
 warehouse at compile time.
 
 ### 3.3 Writing a test
@@ -949,25 +957,25 @@ The rest land later:
 
 | Phase | Contents | Depends on | Breaks |
 |---|---|---|---|
-| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now`, `timezone`, `max_failures`, `description`, `name`, `audience` and `run_as` checked too; each `#(test)` line read as its own test; derived test names, a duplicate name `test-invalid` (D4); composite `unique=[…]` and `relationships.fields`/`relationships.to` on a source; a `#(test)` note above `primary_key:` `test-invalid`; a `#(secure)` given on a `run_as="system"` test `test-invalid` (D6); the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` as a list of tag objects, each with an `id`, run and reported in the order written (a repeated `id` is `test-invalid`; the `test-unparseable` message for a `cases=` note says list elements need commas); `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`, and a test that reads the clock without `now=` reported as `test-not-run` naming `now=` (Malloy's `now` found in the compiled SQL, a `.sql()` source's current-time call best effort); `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 4 and 7; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
+| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now`, `timezone`, `max_failures`, `description`, `name`, `audience` and `run_as` checked too; each `#(test)` line read as its own test; derived test names, a duplicate name `test-invalid` (D4); composite `unique=[…]` and `relationships.fields`/`relationships.to` on a source; a `#(test)` note above `primary_key:` `test-invalid`; a `#(secure)` given on a `run_as="system"` test `test-invalid` (D6); the fixture connection and sets, all or nothing per tested source (a partial set is a test-setup error naming the missing fixtures); unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` as a list of tag objects, each with an `id`, run and reported in the order written (a repeated `id` is `test-invalid`; the `test-unparseable` message for a `cases=` note says list elements need commas); `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`, and a test that reads the clock without `now=` reported as `test-not-run` naming `now=` (Malloy's `now` found in the compiled SQL, a `.sql()` source's current-time call best effort); `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 4 and 7; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
 | **T2 data runs and surfacing** | `on="data"` through the serve path, run as `run_as=` says, with default givens from `publisher.json` and the request (D6); the run identity; `test-runs`, its run-all form, and MCP `run_tests`; the results read, `test-results`, per package version, with `affects` reserved; `test-failed` and `test-not-run` as package warnings, and on `get_context` for reader-facing results only (D5); `test-not-applicable` in the run's detail and the results read, never a warning (D7); per-test overrides in `publisher.json` (D4); tests in the access record; the results channel for hosted deployments | T1; open questions 6 and 8 | nothing: new warning codes only |
 | **T2b the build gate** | an `error`-severity data test on an extract's or a stored table's output runs after the build and before the bind; a failure keeps the previous generation serving and reports `test-failed` with the build's refusal (D8) | T2; the extract and stored-table build path (on main) | nothing: a build that fails its tests is refused as a build is today, and the serving table stays |
-| **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so each source's implementation is injected on its own; the resolver, with all four steps of [inputs](inputs.md#the-resolution-order) (test fixture, the package's own provider, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §4](inputs.md#4-the-binding-check)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing |
+| **T3 declared shapes** | declared shapes for sources, each source's implementation injected on its own: a `conn.table()` handle by a fixture binding, resolved first and compiled through the contract-backed connection ([inputs §8](inputs.md#8-how-publisher-builds-it)), and only a literal `conn.virtual('h')::T` handle through the virtual form; the resolver, with all four steps of [inputs](inputs.md#the-resolution-order) (test fixture, the package's own provider, environment binding, identity default); every binding (fixture table, warehouse relation, ingested or dbt table) checked by the load worker's contract check ([inputs §4](inputs.md#4-the-binding-check)), with its `load-*` codes; fixtures checked against shapes (`fixture-*`); the offline compile check | for literal `virtual()` handles only, the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
 | **T6 CI selection** | content-addressed results, `--select changed`, pull-request-schema data tests with deferral, `--warehouse`; watch-mode reruns of the tests a save changed, `--last-failed`, `--shard i/n` | T1, T2; the dbt roadmap's S10; watch mode (exists) | nothing |
 | **T7 reconciliation** | stored-equals-live, rollup against base, MetricFlow reconciliation; each reports a keyed diff (rows only on one side, and the cells that differ), as keyed table-diff tools do, not only pass or fail | T2; the dbt roadmap's reconciliation harness (P1) | nothing |
 | **T8 fixtures at scale** | generated rows, `test capture` with classification masking; property tests with shrinking (additivity, filter monotonicity, join no-fanout, access subset, stored equals live), each failure written as a reviewable fixture set and reproducible from its printed seed | T3; [classification](classification.md) (exists); T5 for join no-fanout on generated rows | nothing |
-| **T9 managed surfaces** | scheduled runs, history, alerts, UI; `store_failures`, which is held | T2; the held freshness and schedule rework | nothing |
+| **T9 managed surfaces** | scheduled runs, history, alerts, UI; `store_failures`, which is held | T2; the [freshness and scheduling](freshness.md) pass | nothing |
 | **T10 eval sets and anomaly tests** | eval sets that may reuse a fixture set: the bundled `eval-loop` skill's cases, goldens, blind answerer and judge, with the server swapped for fixture connections. An eval set tests the agent, not the package: it never reports through the `#(test)` route or as a package warning, and a fixture set is the only piece it shares; distribution and volume anomaly tests, which need T9's history | T1; T9 for anomaly tests | nothing |
 
 Only T1's load checks on the route need the hosted scan; its fixture connection and runner do not,
 so T1b can ship as soon as the runner exists, without waiting on the scan. T1 and T2 alone reach
 parity with dbt's unit and data tests, and are hermetic over the
-`conn.table()` form, by the connection swap. T3 is what turns that swap into real injection: the
-model depends on a declared shape, each source's binding is chosen on its own, and each binding is
-checked against the shape. It also makes the compile offline and ties testing to the dbt binding.
+`conn.table()` form: each fixture is a binding, compiled through the contract-backed connection and
+checked against the stored contract. T3 adds a declared shape the model depends on, so each binding
+is checked against an interface the author wrote. It also makes the compile offline and ties testing to the dbt binding.
 The `#(test)` notes and fixture sets written in T1 carry over unchanged; the sources move to the
 virtual form, and a fixture set becomes what a handle is bound to instead of what a connection is
 replaced by.
@@ -1216,7 +1224,7 @@ are decided.
 **Held, not for now:** where data-test schedules live (the package or the environment); "new data
 arrived" as the trigger for data tests; `freshness.max` on stored tables; `store_failures`; and
 which pieces go to the Malloy project itself (the `type:` binding, a tag namespace). The first
-three wait for the freshness and schedule rework, which is held until the extract work lands.
+three wait for the [freshness and scheduling](freshness.md) pass, now proposed there.
 
 
 ## 8. Extensions
@@ -1257,7 +1265,7 @@ builds on.
 
 ## Appendix: consistency across dbt, extracts and testing
 
-Three designs meet at the same seams: the [dbt roadmap](dbt-roadmap.md) (#2063), the
+Three designs meet at the same seams: the [dbt roadmap](dbt-roadmap.md) (#2063, merged), the
 [extracts](extracts.md) (#2198, now built and on main), and this one. Each row below is a single
 answer, compared with what #2063 said before the [edits below](#edits-to-the-other-designs) (it
 keeps P2's bindings plain `conn.table()` sources and moves declared shapes to P4's proposed column
@@ -1269,18 +1277,18 @@ The edits #2063 takes for rows 1, 2, 4 and 8 are applied there.
 |---|---|---|---|---|
 | 1 | **A column's physical type** (decided) | not declared in the model yet. Malloy's `type:` and casts are logical (`number`), so a physical-type tag would be a Publisher side channel standing in for Malloy. `#(column)` keeps only `compare=`, and `type=` stays `column-unknown-key` until Malloy can declare a bigint in a `type:` ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)) and read and declare DECIMAL precision and scale ([malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)); then the declared `type:` carries the kind. Neither `dbt import` nor a provider writes one. dlt column hints come from Malloy types alone, and in a type an ingest lands, an id that may exceed 2^53 or an exact money amount is declared `string` ([inputs](inputs.md#9-decided-and-open)). `#(dbt)` keeps only `unique_id` | #2063: "a column's physical type has one name, `#(dbt) type="…"`", and a managed offering's tag "should reuse it rather than add a second name"; a later draft of this design chose `#(column) type=`. Extracts: no declared physical type; an extract reads its types from the origin and "never falls back to Malloy's own types", and type problems are origin-state findings (`extract-type-unmapped`, `extract-numeric-unconstrained`) with cast fixes. `#(column)` is checked on any field and takes one key, `compare="exact"` | **DISAGREE** with both `#(dbt) type=` and this design's earlier `#(column) type=`: decided for no tag until Malloy declares number kinds, applied in #2063. AGREE with extracts, which declare no physical type either. The per-dialect mapping is still shared once Malloy carries the kinds |
 | 2 | **Who carries the producer tag** (decided, reversed) | the provider tag sits on the injection point, the source that reads the type: `#(dbt) unique_id=…` or `#(ingest)` on the source, or nothing (a plain relation). A type never names a producer, so two syncs, a dbt model and a fixture can each implement one type ([inputs](inputs.md#1-the-rule-and-its-terms)). Fixtures are never declared in the model; they are test-scope providers named `<connection>.<handle>` | #2063: `#(dbt) unique_id="…"` on the **source**; in the virtual form the `unique_id` is the handle itself (`shop.virtual('model.jaffle_shop.orders')`); its fixtures live in `fixtures/<set>/<shape>.csv` and are named by `#(test) fixtures=`, so (by inference; it does not say so) never in the model. Extracts: `#(extract) into=` annotates a query-shaped target (a named query, a view, or a query-shaped source); running the target answers from its copy, and readers may also write `<connection>.table('<name>')`, with no shape | **AGREE** with #2063's original placement on the source. This row first decided for the shape; that is reversed, because a type that names its producer cannot have a second one. Applied in #2063. Fixtures: #2063 now names them for their handle. Extracts: an extract's producer is a query-shaped target, and its tag stays there |
-| 3 | **The finding shape** | one shape for every family (`dbt-*`, `extract-*`, `ingest-*`, `type-*`, `fixture-*`, `test-*`, `contract-*`, and `load-*` for bindings). A binding checked at load reports `load-virtual-source-bound-twice` (a package's provider and an environment binding on one handle, a load error), `load-table-missing`, `load-table-expired`, `load-type-field-missing` or `load-type-field-mismatch`, or the warning `load-type-field-widened` or `load-type-field-precision`, each with `detail.provider`, and `detail.contractOrigin` on a finding about one contract, whatever its provider; `load-virtual-source-unbound` only for an author's literal `conn.virtual()` handle whose binding could not be applied ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)); provider families cover only a provider's own declaration and build failures, and `fixture-*` a fixture's own check ([inputs](inputs.md#4-the-binding-check)) | — | **Done** on main for the format: the [check format](check-format.md) carries `why` and `fix` and maps an `ExtractFinding` onto a problem, with no rename in extracts. The `load-*` family is proposed; #2063 adopts it for dbt in place of `dbt-column-*` at load |
+| 3 | **The finding shape** | one shape for every family (`dbt-*`, `extract-*`, `ingest-*`, `load-type-*`, `fixture-*`, `test-*`, `contract-*`, and `load-*` for bindings). A binding checked at load reports `load-virtual-source-bound-twice` (a package's provider and an environment binding on one handle, a load error), `load-table-missing`, `load-table-expired`, `load-type-field-missing` or `load-type-field-mismatch`, or the warning `load-type-field-widened` or `load-type-field-precision`, each with `detail.provider`, and `detail.contractOrigin` on a finding about one contract, whatever its provider; `load-virtual-source-unbound` only for an author's literal `conn.virtual()` handle whose binding could not be applied ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)); provider families cover only a provider's own declaration and build failures, and `fixture-*` a fixture's own check ([inputs](inputs.md#4-the-binding-check)) | — | **Done** on main for the format: the [check format](check-format.md) carries `why` and `fix` and maps an `ExtractFinding` onto a problem, with no rename in extracts. The `load-*` family is proposed; #2063 adopts it for dbt in place of `dbt-column-*` at load |
 | 4 | **The static check command** (decided) | one front door, `malloy-pub check`: every static family that applies (dbt drift when a `dbt` block exists, extract declarations, contracts, coverage), offline once shapes are declared. `dbt check` stays the narrow name for the same code path. `malloy-pub test` runs tests. No `lint` | #2063: `malloy-pub dbt check` is "the one check"; `publisher --check` exists (#1934 has merged); contracts "start in `malloy-pub lint`", and the format serves "later `malloy-pub lint`". Extracts: no command; their declaration findings fail the load, so `publisher --check` reports them | **DISAGREE** with #2063 as it stood on `lint`; decided for no `lint`, applied in #2063. AGREE with `dbt check` as the narrow, dbt-only form. The names stand; the check itself runs in the server's check mode, and `malloy-pub` wraps it ([open question 7](#7-open-questions-for-reviewers)) |
-| 5 | **Freshness words** | on an extract (on main): `freshness.window`, past which a refresh is due; `freshness.max`, past which the answer is an error, optional with no default; `freshness.fallback` refused. On a stored table (on main): `freshness.window` and `freshness.fallback`, `live` or `stale_ok` (`fail` is retired). These keys say only how old a stored copy may be. The age of upstream data is not freshness but recency, a test on a source. There is no `#(freshness)` tag | Extracts: window "a signal that a refresh is due, never a refusal"; `freshness.max` gives `EXTRACT_EXPIRED`, "there is never a default", and `max` shorter than `window` is `extract-invalid`; a `freshness.fallback=` written on `#(extract)` is `extract-unknown-key`, and one inherited from the model file or the package is ignored. #2063: no freshness vocabulary of its own (S7 serves the last good table or answers live with `upstream_rebuilding`) | **AGREE** with extracts, and no conflict with #2063. For a broken upstream, `freshness.fallback="live"` no longer answers live: [inputs §5](inputs.md#5-serving-and-refusal) replaces it, and a stored table serves within its freshness bound or its source is refused. Whether stored tables gain a `freshness.max` belongs to the held freshness and schedule rework, not to this design |
-| 6 | **"New data arrived"** | one event, emitted once per run as a batch, `{changed[], failed[], asOf}`, each item a `TableRead` plus its handle ([inputs](inputs.md#6-drift-and-recovery)). Every producer calls one core, #2063 S6's `table-changes` core: dbt at a run's end, ingest at a run's end, an extract when a generation binds, the host when an environment rebinds. The version does not change; the affected bindings are re-checked and their readers rebuild, by data version where there is one and with `forceRefresh` where there is not. `on="data"` tests and dependent stored tables subscribe to it. "Upstream rebuilding" and "the last good table serves" are one verdict | #2063 S6: `POST …/packages/{pkg}/table-changes` with `{changedTables[], failedTables[]}`, already "dbt-agnostic", callable by any orchestrator; S7: mid-run, a stored table keeps its last good table or answers live with `upstream_rebuilding`. Extracts: a new generation binds when the host's manifest names it; a lagging replica "keeps serving the one it has" (`bound`, `manifestGeneration` ahead); there is no event | **AGREE**: S6's core is producer-neutral and is now named as the one implementation, applied in #2063. The per-run batch closes the window where a reader joining two tables rebuilds between them. Unifying the verdicts is additive: an extract's state lives on `/status` extracts, not on a serve verdict. Subscribers, data tests included, are pending the annotation pass on freshness and schedules |
-| 7 | **What a broken binding does** | every source, in every form, follows [inputs §5](inputs.md#5-serving-and-refusal). A source is refused only when no binding satisfies its contract, which is its type plus its freshness. A source that serves from a **stored table** (a `#(materialize)` table, an extract, a rollup for the queries it covers) keeps serving it within its freshness bound, marked stale past its window; rebuilds fail, and nothing falls back to live while the upstream is broken. Past the bound, or with none built, the source is refused, whole, with everything that depends on it (its views, the sources that extend or join it, the named queries over it, the indexes built from it), one finding per source, with no field-level partial answers. A `conn.table('t')` compiles against its stored contract through the contract-backed connection, so a mismatch is never a compile error, in the `conn.table()::T` form or any other. An **extract**'s own findings, an origin-state finding included, follow the extracts [outcome rule](extracts.md#findings) | Main today: a stored table whose bound table no longer matches its contract (`incompatible`, `contract_missing`) is left out and answers live until a rebuild, and past its window answers per its `freshness.fallback`. Extracts: the outcome rule above. #2063: "refuses that source and everything that depends on it", for the `conn.table()::T` form too, through the contract-backed connection | **DISAGREE** with main for stored tables over a broken upstream: [inputs](inputs.md#5-serving-and-refusal) replaces the live answer and the stale-rollup skip. **AGREE** with extracts' outcome rule for their own findings, and with #2063 |
+| 5 | **Freshness words** | on an extract (on main): `freshness.window`, past which a refresh is due; `freshness.max`, past which the answer is an error, optional with no default; `freshness.fallback` refused. On a stored table (on main): `freshness.window` and `freshness.fallback`, `live` or `stale_ok` (`fail` is retired). These keys say only how old a stored copy may be. The age of upstream data is not freshness but recency, a test on a source. There is no `#(freshness)` tag | Extracts: window "a signal that a refresh is due, never a refusal"; `freshness.max` gives `EXTRACT_EXPIRED`, "there is never a default", and `max` shorter than `window` is `extract-invalid`; a `freshness.fallback=` written on `#(extract)` is `extract-unknown-key`, and one inherited from the model file or the package is ignored. #2063: no freshness vocabulary of its own (S7 serves the last good table or answers live with `upstream_rebuilding`) | **AGREE** with extracts, and no conflict with #2063. Under [inputs](inputs.md#5-serving-and-refusal) (proposed), a warehouse-backed source under `freshness.fallback="live"` answers live only when no stored table satisfies its contract and its upstream is healthy, never over a broken upstream; an extract or ingest source is refused instead. Whether stored tables gain a `freshness.max` belongs to the [freshness](freshness.md) pass, not to this design |
+| 6 | **"New data arrived"** | one event, emitted once per run as the batch [inputs §6](inputs.md#6-drift-and-recovery) defines. Every producer calls one core, #2063 S6's `table-changes` core: dbt at a run's end, ingest at a run's end, an extract when a generation binds, the host when an environment rebinds. The version does not change; the affected bindings are re-checked and the stored tables that read them rebuild, as inputs §6 says, except for a new extract generation, which rebuilds nothing: its readers answer from it. `on="data"` tests and dependent stored tables subscribe to it. "Upstream rebuilding" and "the last good table serves" are one verdict | #2063 S6: `POST …/packages/{pkg}/table-changes` with `{changedTables[], failedTables[]}`, already "dbt-agnostic", callable by any orchestrator; S7: mid-run, a stored table keeps its last good table or answers live with `upstream_rebuilding`. Extracts: a new generation binds when the host's manifest names it; a lagging replica "keeps serving the one it has" (`bound`, `manifestGeneration` ahead); there is no event | **AGREE**: S6's core is producer-neutral and is now named as the one implementation, applied in #2063. The per-run batch closes the window where a reader joining two tables rebuilds between them. Unifying the verdicts is additive: an extract's state lives on `/status` extracts, not on a serve verdict. Subscribers, data tests included, are pending the annotation pass on freshness and schedules |
+| 7 | **What a broken binding does** | under [inputs](inputs.md#5-serving-and-refusal) (proposed), every source, in every form, follows inputs §5's serving rule; an **extract**'s own findings, an origin-state finding included, follow the extracts [outcome rule](extracts.md#findings) | Main today: a stored table whose bound table no longer matches its contract (`incompatible`, `contract_missing`) is left out and answers live until a rebuild, and past its window answers per its `freshness.fallback`. Extracts: the outcome rule above. #2063: "refuses that source and everything that depends on it", for the `conn.table()::T` form too, through the contract-backed connection | **DISAGREE** with main for stored tables over a broken upstream: under [inputs](inputs.md#5-serving-and-refusal) (proposed), the table serves within its bound, and live is answered only by a warehouse-backed source under `live` with a healthy upstream once no stored table satisfies the contract; the stale-rollup skip would be replaced. **AGREE** with extracts' outcome rule for their own findings, and with #2063 |
 | 8 | **Environments** | one concept, named later in #2063's S10, for where a package's shapes resolve for this run (`local`, `pr-123`, `prod`): dbt relations, extract tables and fixture sets all resolve through it; a test run is the one whose relations are fixtures; unchanged things defer to the serving one everywhere | #2063 S10: a schema per version or pull request, deferring to the serving schema; "the mechanism's name waits for its design". Extracts: they are scoped to a package, and an unchanged extract's table is reused by a later version | **AGREE** on the concept; its name is chosen in #2063's S10, applied there. The name must not collide with a word #2063 or extracts already use |
 
 **The test sketch, one syntax for both documents.** #2063's tests sketch and this one differed;
 the settled form below follows the `#(test)` route rule and the
 [key and value style](annotation-rules.md#3-keys-and-values) (snake_case keys, dotted groups,
 quoted strings and enums, `["a","b"]` lists, unquoted numbers, a bare flag for true). The dbt
-roadmap's sketch should become a link to this document.
+roadmap's sketch is now a link to this document.
 
 | Item | #2063's tests sketch | Settled, in both documents |
 |---|---|---|
@@ -1310,8 +1318,8 @@ which can be extracted from them. Row 1 is decided as no tag until then, and #20
 
 ### Freshness is held
 
-The freshness and schedule rework is held until the extract work lands. Until then this design
-depends on it only for scheduled data runs, "new data arrived" as a trigger, and any `freshness.max`
+The freshness and schedule rework is now the proposed [freshness and scheduling](freshness.md)
+pass. This design depends on it only for scheduled data runs, "new data arrived" as a trigger, and any `freshness.max`
 on stored tables. Recency does not wait: it is a test, written with the shipped duration grammar.
 0.19.1 retired `freshness.fallback="fail"`
 ([materialization](materialization.md#freshness-a-window-and-a-fallback)), so a stored table takes
@@ -1322,7 +1330,7 @@ only `live` or `stale_ok`.
 This document changes neither of them. Each item says whether it is applied there, built, or
 still a proposal.
 
-- **dbt roadmap (#2063), applied in #2063:**
+- **dbt roadmap (#2063, merged), applied there:**
   - row 1: no physical-type tag (`#(dbt) type=` is gone, and `#(column)` keeps only `compare=`)
     until Malloy declares number kinds and decimal precision; `#(dbt)` keeps only `unique_id`;
   - row 2: `#(dbt) unique_id` stays on the source, the injection point, in every form, and the
@@ -1336,7 +1344,7 @@ still a proposal.
     "`malloy-pub lint`" becomes `malloy-pub check` and `malloy-pub test`;
   - row 8: one environment concept, its name chosen in S10;
   - the tests sketch's `givens={ … }` becomes `givens.<NAME>=`, and #1934 is shown as shipped.
-- **dbt roadmap (#2063), to apply:** the tests sketch becomes a link to this document
+- **dbt roadmap, applied:** the tests sketch is a link to this document
   ([above](#appendix-consistency-across-dbt-extracts-and-testing)), so the
   threshold answer (open question 1) lands in one place.
 - **Extracts, built on main:** no rename. Running an extract's target answers from its copy, so a

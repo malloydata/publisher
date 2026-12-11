@@ -55,19 +55,27 @@ export function readMarker(line) {
   return { issue: (match[1] ?? "").trim() || "unfiled", text };
 }
 
+/**
+ * The markers in a file's text, each with its 1-based line. Splits on CRLF
+ * as well as LF: a Windows checkout leaves `\r` on every line otherwise, and
+ * the marker's `$` never matches.
+ */
+export function markersInText(text) {
+  const found = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const marker = readMarker(line);
+    if (marker) found.push({ line: i + 1, ...marker });
+  });
+  return found;
+}
+
 export function markers() {
   const found = [];
   for (const file of files(PACKAGES)) {
-    const lines = fs.readFileSync(file, "utf8").split("\n");
-    lines.forEach((line, i) => {
-      const marker = readMarker(line);
-      if (!marker) return;
-      found.push({
-        file: path.relative(ROOT, file).split(path.sep).join("/"),
-        line: i + 1,
-        ...marker,
-      });
-    });
+    const rel = path.relative(ROOT, file).split(path.sep).join("/");
+    for (const marker of markersInText(fs.readFileSync(file, "utf8"))) {
+      found.push({ file: rel, ...marker });
+    }
   }
   return found;
 }

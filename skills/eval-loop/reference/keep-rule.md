@@ -104,7 +104,7 @@ After 2 rounds it decides on what is there: a score that rose with too few
 target tries is **inconclusive**, not a rejection.
 
 `R decide` runs the reruns itself when it can serve each model: with
-`[optimize] serve` in `eval.toml` (a command; `{side}` is `candidate` or
+`$R_SERVE` set in the environment (a command; `{side}` is `candidate` or
 `baseline`), or with `[model] repo`, where it records the model's files when
 the candidate opens and when it is first decided, and writes back the side
 it needs. It checks the run's budget first, then decides. Otherwise it

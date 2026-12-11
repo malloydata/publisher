@@ -113,6 +113,7 @@ import {
    undescribableParameterDefaults,
 } from "./model_info";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
+import { withPackageSandboxUse } from "./package_sandbox_use";
 import {
    overlayByUrl,
    overlaidText,
@@ -287,7 +288,21 @@ interface CompileContext extends CompileRequest {
    extractQueryTargets: ExtractQueryTarget[];
 }
 
-export async function compileSource(
+/**
+ * Compile `source` against a package, as the compile route and tool do. Its
+ * schema reads (a DESCRIBE on a schema-cache miss) are the package's upkeep,
+ * never a query: they leave a package sandbox's `queried` mark alone
+ * (package_sandbox_use.ts), as a load worker's compile does.
+ */
+export function compileSource(
+   ...args: Parameters<typeof compileSourceWork>
+): Promise<CompileSourceResult> {
+   return withPackageSandboxUse({ upkeep: true }, () =>
+      compileSourceWork(...args),
+   );
+}
+
+async function compileSourceWork(
    host: CompileSourceHost,
    packageName: string,
    modelName: string,

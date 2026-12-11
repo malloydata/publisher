@@ -16,6 +16,7 @@
  * owned by the role that owns the catalog and its grants keep applying.
  */
 
+import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { createHash, randomUUID } from "crypto";
@@ -23,6 +24,7 @@ import { Client, type QueryConfig } from "pg";
 import type { components } from "../api";
 import { BadRequestError, ConflictError } from "../errors";
 import { logger } from "../logger";
+import { isSafePackageName } from "../path_safety";
 import { countLoadRejection, LoadSlots } from "../query_concurrency";
 import {
    attachDuckLakeForCreate,
@@ -96,6 +98,7 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
+import { parseOwnedTableComment } from "./materialization";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -138,6 +141,29 @@ const notFound = (name: string) =>
    );
 const badRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
+/** A refusal to write a table a build marked as its own, with no `detail`: the message names the holder for the operator, as the serving API's refusal does not. */
+export const tableOwnedElsewhere = (
+   schema: string,
+   table: string,
+   owner: string,
+) => {
+   const [environment, pkg, ...extra] = owner.split("/");
+   // A mark can be forged through the catalog, so only two plain names make a URL.
+   const route =
+      extra.length === 0 &&
+      isSafePackageName(environment) &&
+      isSafePackageName(pkg)
+         ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{tableName})`
+         : "";
+   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
+   return new CatalogAdminError(
+      409,
+      "TABLE_OWNED_ELSEWHERE",
+      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not written. ` +
+         "Write another table. To drop it, use that package's drop route on the serving API" +
+         `${route}, which checks whether the package still serves the table; the admin API's table DELETE does not.`,
+   );
+};
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
 const loadBusy = (
    cause: "slot" | "lock" | "lost" | "predecessor",
@@ -861,9 +887,17 @@ export class CatalogAdmin {
          async (lock) => {
             const { pg, tag, assertLockHeld } = lock;
             const owner = await this.schemaOwner(pg, name);
-            const exists = await liveTableExists(pg, name, schema, table);
+            const { exists, owner: marked } = await readLiveTable(
+               pg,
+               name,
+               schema,
+               table,
+            );
             if (exists && ifAbsent) {
                throw tableExistsRefusal(name, schema, table);
+            }
+            if (marked !== undefined) {
+               throw tableOwnedElsewhere(schema, table, marked);
             }
             const mode = ifAbsent ? "create" : "replace";
             try {
@@ -1423,6 +1457,15 @@ export class CatalogAdmin {
          keyDigest ? { keyDigest, replayOf } : undefined,
          async (lock) => {
             const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
+            const { owner: marked } = await readLiveTable(
+               pg,
+               name,
+               schema,
+               table,
+            );
+            if (marked !== undefined) {
+               throw tableOwnedElsewhere(schema, table, marked);
+            }
             const destinationConnection = this.connection(
                name,
                await this.schemaOwner(pg, name),
@@ -1859,9 +1902,7 @@ export class CatalogAdmin {
       if (
          !(mapped instanceof Error) ||
          mapped instanceof CatalogAdminError ||
-         !/Out of Memory Error|failed to offload|failed to pin block|max_temp_directory_size/.test(
-            mapped.message,
-         )
+         !isDuckDBOutOfMemory(mapped.message)
       ) {
          return null;
       }
@@ -2721,7 +2762,7 @@ async function readSnapshotHorizon(
    return Number(row?.id ?? 0);
 }
 
-/** A live table's `column` (a scalar subquery), found by its folded name in the catalog's own tables. */
+/** A live table's `column` (a scalar subquery), found by its folded schema and table names in the catalog's own tables. */
 const liveTable = (
    meta: string,
    schema: string,
@@ -2729,7 +2770,7 @@ const liveTable = (
    column: "table_id" | "begin_snapshot",
 ) =>
    `(SELECT t.${column} FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
-   `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
+   `WHERE lower(sc.schema_name) = lower(${pgLiteral(schema)}) AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
    "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
 
 /** Whether the catalog records a live table by this folded name. */
@@ -2743,6 +2784,25 @@ async function liveTableExists(
       `SELECT 1 WHERE ${liveTable(pgIdent(catalog), schema, table, "table_id")} IS NOT NULL`,
    );
    return found.length > 0;
+}
+
+/** Whether the catalog records a live table by this folded name, and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
+async function readLiveTable(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<{ exists: boolean; owner?: string }> {
+   const meta = pgIdent(catalog);
+   const [row] = await pg(
+      `SELECT tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id) t ` +
+         `LEFT JOIN ${meta}.ducklake_tag tag ON tag.object_id = t.id AND tag.key = 'comment' AND tag.end_snapshot IS NULL ` +
+         "WHERE t.id IS NOT NULL ORDER BY tag.begin_snapshot DESC LIMIT 1",
+   );
+   return {
+      exists: row !== undefined,
+      owner: parseOwnedTableComment(row?.value),
+   };
 }
 
 /**

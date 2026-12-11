@@ -10,8 +10,10 @@ import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
 import {
    invalidBooleanMessage,
+   invalidIntegerMessage,
    invalidLimitMessage,
    parseBooleanParam,
+   parseIntegerParam,
    parseLimitParam,
 } from "./query_param_utils";
 import { VersionRef } from "./service/identity";
@@ -48,6 +50,27 @@ export function limitParam(
    if (!parsed.ok) {
       throw new BadRequestError(
          invalidLimitMessage(req.query.limit, req.method, req.path),
+      );
+   }
+   return parsed.value;
+}
+
+/**
+ * A list route's `offset`, or undefined when none was asked for. A value that
+ * is not a whole number of 0 or more is a 400 quoting it, never the first page.
+ */
+export function offsetParam(
+   req: Pick<Request, "query" | "path" | "method">,
+): number | undefined {
+   const parsed = parseIntegerParam(req.query.offset);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         invalidIntegerMessage(
+            "offset",
+            req.query.offset,
+            req.method,
+            req.path,
+         ),
       );
    }
    return parsed.value;
