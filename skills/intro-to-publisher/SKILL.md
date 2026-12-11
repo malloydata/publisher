@@ -82,7 +82,10 @@ checkpoint and the choice of the next step come in a message of their own after 
   or type something, give it as a numbered list in the chat, one click or one thing to type per
   item, naming each button or link exactly as the page shows it, in bold, and each file or field
   in code. For example: "1. Under **Views**, click `by_state` to run it. 2. Click the **<>**
-  (Malloy) button. 3. Click **SQL**." End with: "Type *skip this* in Claude Code to move on."
+  (Malloy) button. 3. Click **SQL**. Then, in Claude Code, type *done*." The last item always
+  says how to come back: what to type in Claude Code when they have finished (*done*, or the
+  step's own word), so the tour bar alone tells them. After the list in the chat, add: "Type
+  *skip this* in Claude Code to move on."
   Write the same list, at most three items, to the tour bar's `show.do` (see "Update the tour
   bar"). Never describe an action in a sentence ("have a look at the model page") instead.
 - **Click first, typing second.** Anything the person can do in Publisher is a click, with

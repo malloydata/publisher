@@ -27,7 +27,7 @@ Build nothing yet: the person sees the data, then the starter, before anything c
 - The list:
   1. Under **Data**, click `data/observations.parquet`.
   2. Read down the **Columns** list: codes such as `SUBNATIONAL1_CODE` and `HOW_MANY`.
-  3. Close it with the **×**, top right.
+  3. Close it with the **×**, top right. Then, in Claude Code, type *done*.
 
 ### 2b. The starter model
 
@@ -160,7 +160,7 @@ with no `tiles=` loads with a warning and shows nothing). Once the file compiles
   **Done**):
   1. Click **Edit**, top right.
   2. Drag a tile's edge to resize it, or click **+ Add** for a new tile.
-  3. Click **Done**, then **View code** to see the file.
+  3. Click **Done**, then **View code** to see the file. Then, in Claude Code, type *done*.
 - When they are back, run `diff -u` on the copy and the file, show the changed lines in the
   chat, and say in one sentence what each change does. Delete the copy.
 
@@ -210,7 +210,8 @@ list:
 
 1. Click a `get_context` call: the search targets I sent.
 2. Go back, then click an `execute_query` call: the Malloy I ran.
-3. Under it, read the query it ran: the source it read and how long it took.
+3. Under it, read the query it ran: the source it read and how long it took. Then, in
+   Claude Code, type *done*.
 
 If that address answers 404 (`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no
 logs app; show the logs model page instead:
@@ -219,7 +220,8 @@ logs app; show the logs model page instead:
 - The list:
   1. Under **Views**, click `recent`: the newest calls, first.
   2. Find a `get_context` row: its `arguments` hold the search targets I sent.
-  3. Find an `execute_query` row: its `arguments` hold the Malloy I ran.
+  3. Find an `execute_query` row: its `arguments` hold the Malloy I ran. Then, in Claude Code,
+     type *done*.
 
 Say that every agent's search and query is recorded like this, so a person can check how an
 answer was found. The rows appear within a few seconds of each call. End this message on the
@@ -241,7 +243,7 @@ model compiles, not before. Tell the person in one line when it is built, and ch
   1. Click a state row to see that state.
   2. Click a species to see that species.
   3. Click the **ⓘ** in a chart's corner, then open "Its query: the Malloy, the SQL and the
-     rows".
+     rows". Then, in Claude Code, type *done*.
 
 ## Step 6: decide who sees what
 
