@@ -109,8 +109,12 @@ query output, so its build is the source itself and its address does not move. T
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
 refused before 0.24.0): `monthly` would consume rows that bound excludes, so it is built from the
 warehouse. A persisted view,
-named query or rollup over stored sources, joined or in another file, reads their tables. An
-extension that writes its own `#@` line inherits its base's keys, as before.
+named query or rollup over stored sources, joined or in another file, reads their tables when the
+downstream's model imports each stored source's declaring file itself. A base reached only through
+another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not
+substituted: the downstream is refused (`upstream_table_unusable`) and answered live, never
+recomputed from the warehouse. Import the stored source's file directly in the downstream's model.
+An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
 
