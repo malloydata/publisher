@@ -107,3 +107,38 @@ describe("a package load route", () => {
       }
    });
 });
+
+describe("a package load route whose client went away", () => {
+   it("still answers and logs a failure that is not the cancel", async () => {
+      const app = express();
+      let failed = false;
+      app.post(
+         "/packages",
+         apiRoute(
+            async (_req, res, disconnect) => {
+               // The client goes, and then the work fails for its own reason.
+               res.emit("close");
+               expect(disconnect?.aborted).toBe(true);
+               failed = true;
+               throw new Error("the commit's metadata write failed");
+            },
+            { cancelOnDisconnect: true },
+         ),
+      );
+      const info = spyOn(logger, "info");
+      try {
+         const res = await request(app).post("/packages");
+         expect(failed).toBe(true);
+         expect(res.status).toBe(500);
+         expect(
+            info.mock.calls.some(
+               ([message]) =>
+                  (message as unknown) ===
+                  "Request cancelled: the client disconnected",
+            ),
+         ).toBe(false);
+      } finally {
+         info.mockRestore();
+      }
+   });
+});
