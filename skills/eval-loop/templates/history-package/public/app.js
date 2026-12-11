@@ -41,7 +41,8 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, noHoldoutLine, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS } from './words.js'
+  qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS,
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -267,9 +268,12 @@ const prLink = (c) => (c.pr_url ? [ext(c.pr_url, `Pull request ${c.pr_number ?? 
 function head({ crumbs, title, sub }) {
   const trail = h('p', { class: 'crumbs' })
   const name = h('h1', { class: 'entity__name' })
+  // `sub` is a line of text, or a function of nothing written again when the names arrive.
+  const line = sub ? h('p', { class: 'entity__facts' }) : null
   const write = () => {
     trail.replaceChildren(...crumbs().flatMap(([page, id, text]) => [link(page, id, text), h('span', { 'aria-hidden': 'true', text: ' / ' })]))
     name.textContent = title()
+    if (line) line.textContent = typeof sub === 'function' ? sub() || '' : sub
     // The tab's title too: the kit wrote it from the id when the names were not in yet.
     if (document.title.includes(' · ')) document.title = `${title()} · ${document.title.split(' · ').at(-1)}`
   }
@@ -277,7 +281,7 @@ function head({ crumbs, title, sub }) {
   // Names that arrive after the reader moved on rewrite only this page's header, never the next page's tab title.
   const shown = location.hash
   if (!named) whenNamed().then(() => { if (location.hash === shown) write() })
-  return h('header', { class: 'entity' }, trail, name, sub ? h('p', { class: 'entity__facts', text: sub }) : null)
+  return h('header', { class: 'entity' }, trail, name, line)
 }
 // A pass rate with its 95% range, drawn on a 0 to 100% track.
 function rate(name, s) {
@@ -347,7 +351,8 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
         if (list.length) table(holder, list)
         else holder.append(state(filter.none(on)))
       }
-      for (const o of filter.options) bar.append(h('button', { type: 'button', class: 'chip', 'data-key': o.key, onclick: () => (picked.set(kicker, o.key), paint()) }, o.label, h('span', { text: String(all.filter(o.test).length) })))
+      // A chip that would show nothing is left out; All always shows.
+      for (const o of filter.options.filter((x) => x === filter.options[0] || all.some(x.test))) bar.append(h('button', { type: 'button', class: 'chip', 'data-key': o.key, onclick: () => (picked.set(kicker, o.key), paint()) }, o.label, h('span', { text: String(all.filter(o.test).length) })))
       put(body, bar, holder)
       paint()
     },
@@ -456,7 +461,7 @@ function groupBar(rows) {
 }
 /** One try's answers in the four groups, with who fixes each, then a way into the two that need work. */
 function searchFigure(p) {
-  const into = { found_wrong: () => h('a', { href: store.linkTo('measurement', p.run_id), text: p.parts > 1 ? 'Open these answers (its first part)' : 'Open these answers', onclick: () => picked.set(ANSWERS, 'found_wrong') }),
+  const into = { found_wrong: () => h('a', { href: store.linkTo('measurement', p.run_id), text: p.parts > 1 ? 'Open these answers (its first part)' : 'Open these answers', onclick: () => picked.set(ANSWERS, 'wrong') }),
     missed_wrong: () => h('a', { href: store.linkTo('quality-failures'), text: 'What search missed most', onclick: (ev) => { picked.set(NEEDED, 'all'); showBlock(NEEDED, ev) } }) }
   const rows = SEARCH_GROUPS.map((g) => ({ ...g, n: p[g.key] ?? 0 }))
   return h('div', {}, groupBar(rows), groupLegend(),
@@ -1740,7 +1745,7 @@ function runPage(s) {
   ]
 }
 const verdictWord = (v) => ({ match: 'right', no_match: 'wrong', near_match: 'near match' }[v] || (v ? String(v).replace(/_/g, ' ') : 'no verdict'))
-const OWNER = { model: 'The model', set: 'A person, in the set', harness: 'The harness', skills: 'Nobody: noise', agent: 'The answerer' }
+const OWNER = { model: 'The model', set: 'A person, in the set', harness: 'The harness', skills: 'Nobody: noise', agent: 'The agent', 'agent-skill': 'The agent’s guidance (a skill)', retrieval: 'The search tool' }
 /**
  * One row of a timeline. `why` replaces the detail of a row that has a better sentence (a rejected candidate's,
  * written from the evidence); `inside` is put under the label (the parts of a try).
@@ -2011,51 +2016,105 @@ const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s predictio
 const CUT_NOTE = '(Only the first 300 characters were stored: an older run cut the reason there.)'
 
 // ---- One measurement ----
+// The story first: what it measured, the score and the parts that add up to it, the answers that were not right. The
+// whole list of answers and how it was measured wait, folded, below.
+const fold = (summary, ...kids) => h('details', { class: 'detail' }, h('summary', { text: summary }), ...kids)
+const measurementTitleOf = (id) => measurementTitle(names.measurement.get(id)?.label) || String(id)
+const measurementSub = (id) => { const m = names.measurement.get(id); const r = m && names.run.get(m.workflow_run_id); return [r?.title, m ? when(m.started_at) : null].filter(Boolean).join(' · ') }
+// The chips of the list of every answer: never a chip that would show none.
+const ANSWER_FILTERS = [{ key: 'all', label: 'All', test: () => true }, { key: 'right', label: 'Right', test: (a) => verdictKey(a) === 'right' },
+  { key: 'near', label: 'Near match', test: (a) => verdictKey(a) === 'near' }, { key: 'human', label: 'Left for a person', test: (a) => verdictKey(a) === 'human' },
+  { key: 'wrong', label: 'Wrong', test: (a) => verdictKey(a) === 'wrong' }, { key: 'none', label: 'No verdict', test: (a) => verdictKey(a) === 'none' },
+  { key: 'missed', label: 'Search missed something', test: (a) => String(a.retrieval_group).startsWith('missed') }, { key: 'flipped', label: 'The other try disagreed', test: (a) => Boolean(a.flip_cause) }]
+// A part of the line that adds up: a link that opens the list of every answer at that part.
+function partLink(p) {
+  if (!p.n) return p.text
+  const tip = p.key === 'near' ? NEAR_MATCH : p.key === 'human' ? NEEDS_HUMAN : null
+  return h('a', { href: '#', text: p.text, title: tip, onclick: (e) => {
+    e.preventDefault()
+    picked.set(ANSWERS, p.key)
+    const fold = blockEl(ANSWERS)?.closest('details')
+    if (fold) fold.open = true
+    showBlock(ANSWERS)
+    setTimeout(() => showInTable(document, ANSWERS, p.key), 400)
+  } })
+}
 function measurementPage(s) {
   const id = s.id
   return [
-    head({ crumbs: () => { const wf = names.measurement.get(id)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => measurementName(id) }),
+    head({ crumbs: () => { const wf = names.measurement.get(id)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => measurementTitleOf(id), sub: () => measurementSub(id) }),
     blocks(
       block({
-        kicker: 'What was measured, and how', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id), Q.answers(id)],
-        what: `One eval run or one replay: the model it ran on, the answerer and judge, the turn limit, and what it took in time, turns and tokens. For an eval run, the pass rate on each split. For a replay, the typical query and the slowest 5%, each query counted as often as the workload runs it, and the bytes the database read. ${RANGE_NOTE}`,
-        headline: ([[m], sp, ans]) => {
+        kicker: 'What it found', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.measurement(id), Q.splits(id), Q.answers(id)],
+        what: 'One measurement: every question answered once and judged (quality), or every workload query timed (a replay). The parts of the score add up to every answer: a near match, or an answer the judge left to a person, counts as not right. Open a part to see its answers.',
+        headline: ([[m]]) => {
           if (!m) return 'This measurement is not in the history.'
           // A replay where most queries failed timed the few that ran: no number (history_model.py USABLE_REPLAY).
           if (m.kind === 'latency' && !usable(m)) return [b(notMeasured(m)), '. Its times, if any, are of the few queries that ran, so no run takes its number. The errors below say why.']
-          if (m.kind === 'latency') return m.p50_ms == null ? 'This replay recorded no query time.' : [b(`Typical query ${secs(m.p50_ms)}`), `; the slowest 5% take ${secs(m.p95_ms)} or more. ${plural(m.queries ?? 0, 'query', 'queries')}${m.failed ? `, ${m.failed} failed` : ''}.`]
-          const all = sp.find((x) => x.split === 'all')
-          const found = measurementSearch(ans)
-          return [b(`${of(m.passed, m.questions) ?? 'None'} right`), all?.low != null ? ` (${range(all.low, all.high)})` : '', m.not_scored ? `; ${m.not_scored} with no verdict` : '', '.', found ? ` ${found}` : '']
+          if (m.kind === 'latency') return m.p50_ms == null ? 'This replay recorded no query time.' : [b(`Typical query ${secs(m.p50_ms)}`), `; the slowest 5% take ${secs(m.p95_ms)} or more, over ${plural(m.queries ?? 0, 'query', 'queries')}${m.failed ? `, ${m.failed} failed` : ''}.`]
+          return m.passed == null ? 'No answer in this measurement was scored.' : [b(`${of(m.passed, m.questions)} answers right.`)]
         },
-        draw: ([[m], sp], body) => {
+        draw: ([[m], sp, ans], body) => {
           if (!m) return put(body, state('This measurement is not in the history this version of the app reads. It may have been recorded after this version was built.'))
-          put(body, facts([['Kind', m.kind === 'latency' ? 'Replay (latency)' : m.rerun != null ? `Rerun of chosen questions, round ${m.rerun}` : 'Eval run (quality)'],
-            ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the candidate’s change` : m.test_package_words ? cap(m.test_package_words)
-              : m.published != null && !isTrue(m.published) ? `Local ${m.base_version || 'model'}, not published` : m.base_version ? `${m.published == null ? 'Version' : 'Published version'} ${m.base_version}` : 'The published model'], ['Candidate', m.candidate_id ? link('candidate', m.candidate_id, candidateName(m.candidate_id)) : null],
-            ['Which try', m.side ? `${cap(TRY[m.side] || m.side)} of the two on this model` : null], ['Questions it answered', m.kind === 'quality' ? selectionText(m) : null],
-            ['Part of the set', m.parts > 1 ? `Part ${m.part} of ${m.parts}: this try measured the set in ${m.parts} parts, ${of(m.try_passed, m.try_questions) ?? 'not scored'}${m.try_passed == null ? '' : ' right'} over the whole try` : null],
-            ['Started (UTC)', when(m.started_at)], ['Took', dur(m.seconds)], ['Answerer turns', m.kind === 'quality' ? m.turns_total : null], ['Answerer tokens', m.kind === 'quality' && m.answerer_model != null ? tokenWords(m.input_tokens, m.output_tokens) ?? NO_TOKENS : null],
-            ['Answerer', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Retrieval', m.retrieval_mode], ['Ended as', m.status],
-            ['In storage', [m.check_n != null ? `check ${m.check_n}, run ${m.side}` : null, m.slice ? `slice ${m.slice}` : null, m.role ? `role ${m.role}` : null].filter(Boolean).join('; ') || null]]))
-          if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The answerer, judge, turn limit and time were not stored: an older run did not record them.'))
-          if (m.kind === 'latency' && usable(m)) put(body, part('Query times', facts([['Typical query', secs(m.p50_ms)], ['Slowest 5% take', `${secs(m.p95_ms)} or more`], ['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']])),
-            part('What it cost the database', replayBytes(m)))
-          if (sp.length) put(body, part('Pass rate by split', h('div', { class: 'rates' }, sp.map((x) => rate(SPLIT_NAME[x.split] || x.split, x))),
-            h('p', { class: 'missing', text: 'Dev questions are read, keys included, to choose a candidate. Holdout questions are scored and their keys never read. Test questions are never used to decide: theirs is the honest number.' })))
+          if (m.kind === 'latency') {
+            if (usable(m)) put(body, facts([['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']]))
+            return
+          }
+          const v = verdictParts(ans)
+          const splits = ['dev', 'holdout', 'test'].map((k) => sp.find((x) => x.split === k)).filter((x) => x && x.scored)
+          put(body, ans.length ? h('p', { class: 'lead2__say adds-up' }, v.parts.flatMap((p, i) => [i ? ' + ' : '', partLink(p)]), ` = ${v.total} answers.`) : null,
+            splits.length > 1 ? h('p', { class: 'lead2__say' }, splits.map((x, i) => [i ? ' + ' : '', `${SPLIT_LEAD[x.split] || x.split}: ${of(x.passed, x.scored)} right`]), '.') : null,
+            measurementSearch(ans) ? h('p', { class: 'asked', text: measurementSearch(ans) }) : null)
         },
       }),
+      block({
+        kicker: 'The answers that were not right', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.answers(id)],
+        what: 'Each answer this measurement did not get right, with what search returned for it. Search missed something means the search tool did not return a field the right answer needs; the model’s descriptions are the likely fix. Search found everything means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
+        headline: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? null : 'Every answer was right.' },
+        of: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? ` · ${n}` : '' },
+        draw: ([rows], body) => {
+          const not = rows.filter((a) => verdictKey(a) !== 'right')
+          if (!rows.length) return hide(body)
+          if (!not.length) return
+          put(body, plainTable(not, [{ label: 'Question', cell: (a) => answerName(a.key) }, { label: 'Verdict', cell: verdictText }, { label: 'Why', cell: (a) => notRightReason(a) },
+            { label: 'Split', cell: (a) => SPLIT_LEAD[a.split] || a.split || '' }], { open: (a) => ['answer', a.key], limit: 15 }))
+        },
+      }),
+    ),
+    fold('Every answer, with filters', blocks(
       tableBlock({
         kicker: ANSWERS, queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
-        what: 'Each question answered once in this measurement, with the judge’s verdict, whether search found everything its key names, how long the answerer took, its turns, and the tokens it read (cache included; empty for an older run that did not store them). Flipped means the other try on the same model got a different verdict. Open a row for the answer itself and the key it was scored against.',
-        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome), flip: a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a) })),
-        filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'wrong', label: 'Wrong', test: (a) => a.outcome === 'wrong' },
-          { key: 'found_wrong', label: 'Wrong, search found everything', test: (a) => a.retrieval_group === 'found_wrong' }, { key: 'missed_wrong', label: 'Wrong, search missed something', test: (a) => a.retrieval_group === 'missed_wrong' },
-          { key: 'missed', label: 'Search missed something', test: (a) => String(a.retrieval_group).startsWith('missed') }, { key: 'missed_right', label: 'Right, search missed something', test: (a) => a.retrieval_group === 'missed_right' }, { key: 'none', label: 'No verdict', test: (a) => a.outcome === 'no verdict' },
-          { key: 'near', label: 'Near match', test: (a) => a.outcome === 'near match' }, { key: 'flipped', label: 'Flipped', test: (a) => Boolean(a.flip_cause) }, { key: 'right', label: 'Right', test: (a) => a.outcome === 'right' }] },
-        columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'split', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search' }, { key: 'flip', label: 'Flip' },
+        what: 'Each question answered once in this measurement, with the judge’s verdict, how much of what the right answer needs search returned, how long the agent took, its turns and the tokens it read (cache included). The other try disagreed means the second measurement of the same model gave a different verdict. Open a row for the answer itself.',
+        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: verdictText(a), flip: a.flip_cause ? `Yes: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a), splitName: SPLIT_LEAD[a.split] || a.split })),
+        filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: ANSWER_FILTERS },
+        columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'splitName', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search returned' }, { key: 'flip', label: 'The other try disagreed' },
           { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
       }),
+    )),
+    fold('How it was measured', blocks(
+      block({
+        kicker: 'How it was measured', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id)],
+        what: `The model it ran on, the agent and the judge, the turn limit, and what it took in time, turns and tokens. For a replay, what it cost the database. Each split's rate has a 95% confidence range: given how few questions there are, the true rate is likely inside it.`,
+        headline: null,
+        draw: ([[m], sp], body) => {
+          if (!m) return hide(body)
+          put(body, facts([['Kind', m.kind === 'latency' ? 'Replay (query time)' : m.rerun != null ? `Rerun of chosen questions, round ${m.rerun}` : 'Every question answered and judged (quality)'],
+            ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the change` : m.test_package_words ? cap(m.test_package_words)
+              : m.published != null && !isTrue(m.published) ? `Local ${m.base_version || 'model'}, not published` : m.base_version ? `${m.published == null ? 'Version' : 'Published version'} ${m.base_version}` : 'The published model'], ['Change', m.candidate_id ? link('candidate', m.candidate_id, candidateName(m.candidate_id)) : null],
+            ['Which try', m.side ? `${cap(TRY[m.side] || m.side)} of the two on this model` : null], ['Questions it answered', m.kind === 'quality' ? selectionText(m) : null],
+            ['Part of the set', m.parts > 1 ? `Part ${m.part} of ${m.parts}: this try measured the set in ${m.parts} parts, ${of(m.try_passed, m.try_questions) ?? 'not scored'}${m.try_passed == null ? '' : ' right'} over the whole try` : null],
+            ['Started (UTC)', when(m.started_at)], ['Took', dur(m.seconds)], ['Agent turns', m.kind === 'quality' ? m.turns_total : null], ['Agent tokens', m.kind === 'quality' && m.answerer_model != null ? tokenWords(m.input_tokens, m.output_tokens) ?? NO_TOKENS : null],
+            ['Agent', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Search', m.retrieval_mode], ['Ended as', m.status],
+            ['Id', m.run_id], ['In storage', [m.check_n != null ? `check ${m.check_n}, run ${m.side}` : null, m.slice ? `slice ${m.slice}` : null, m.role ? `role ${m.role}` : null].filter(Boolean).join('; ') || null]]))
+          if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The agent, judge, turn limit and time were not stored: an older run did not record them.'))
+          if (m.kind === 'latency' && usable(m)) put(body, part('What it cost the database', replayBytes(m)))
+          const shown = sp.filter((x) => x.scored && x.split !== 'none')
+          if (shown.length) put(body, part('Right, by split', h('div', { class: 'rates' }, shown.map((x) => rate(x.split === 'all' ? 'Every question' : SPLIT_LEAD[x.split] || x.split, x))),
+            h('p', { class: 'missing', text: `${sp.some((x) => x.split === 'dev') ? 'Working questions are the ones the loop reads to choose a change. ' : ''}${sp.some((x) => x.split === 'holdout') ? `${HOLDOUT_WORDS} ` : ''}${sp.some((x) => x.split === 'test' && x.scored) ? 'Test questions are never used to decide: theirs is the honest number. ' : ''}The grey band is the 95% confidence range: the true rate is likely inside it.` })))
+        },
+      }),
+    )),
+    blocks(
       queryTimes(id, { hideEmpty: true }),
       tableBlock({
         kicker: 'Builds on the host', queries: () => [Q.hostBuilds(id), Q.hostBuildUnits(id)], hideEmpty: true,
@@ -2074,18 +2133,20 @@ function measurementPage(s) {
           { key: 'started_at', label: 'Started', format: when }, { key: 'took', label: 'Took' }, { key: 'during', label: 'During this replay' },
           { key: 'tables', label: 'Tables' }, { key: 'indexes', label: 'Indexes' }, { key: 'notMade', label: 'Not made, and why' }],
       }),
+    ),
+    fold('What the diagnosis found', blocks(
       tableBlock({
         kicker: 'Diagnosed issues', queries: () => [Q.issues(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
-        what: 'What the diagnosis of this measurement’s failures found: each issue, the kind of gap, who owns the fix, and the questions it explains. The diagnosis prose is not stored; the run’s pull request or reply carries it.',
-        rows: ([rows]) => rows,
-        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'issue_id', label: 'Issue' }, { key: 'code', label: 'Kind of gap' }, { key: 'owner', label: 'Who fixes it' }, { key: 'component', label: 'Where' }],
+        what: 'What the diagnosis of this measurement’s wrong answers found: each issue in words, the kind of gap, who owns the fix, and the question it explains. The diagnosis prose is not stored; the run’s pull request or reply carries it.',
+        rows: ([rows]) => rows.map((r) => ({ ...r, issue: issueWords(r.issue_id), kind: GAP_WORDS[r.code] || cap(String(r.code || '').toLowerCase().replace(/[-_]/g, ' ')), who: OWNER[r.owner] || cap(String(r.owner || '').replace(/[-_]/g, ' ')) })),
+        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'issue', label: 'Issue' }, { key: 'kind', label: 'Kind of gap' }, { key: 'who', label: 'Who fixes it' }],
       }),
-    ),
+    )),
   ]
 }
 
 // How many of the entities an answer's key names search found: "2 of 3 entities found".
-const searchShort = (a) => (a.retrieval_group === 'not_checkable' ? 'Not checkable' : a.retrieval_group === 'not_scored' || !a.retrieval_group ? ''
+const searchShort = (a) => (a.retrieval_group === 'not_checkable' ? 'Not checked' : a.retrieval_group === 'not_scored' || !a.retrieval_group ? ''
   : entitiesFound(a.entities_found, a.entities_needed) ?? (a.retrieval_group.startsWith('found') ? 'Found everything' : 'Missed something'))
 // The search line of one measurement, pooled over its checked answers: "search found 84% of the entities the
 // answers needed (210 of 250)". Null when no answer was checked.
@@ -2093,7 +2154,7 @@ function measurementSearch(rows) {
   const checked = arr(rows).filter((a) => SEARCH_GROUPS.some((g) => g.key === a.retrieval_group) && a.entities_needed)
   const needed = checked.reduce((t, a) => t + Number(a.entities_needed), 0)
   const found = checked.reduce((t, a) => t + Number(a.entities_found || 0), 0)
-  return needed ? `Search found ${pct(found / needed)} of the entities the answers needed (${found} of ${needed}).` : null
+  return needed ? `Search found ${pct(found / needed)} of the things the answers needed (${found} of ${needed}).` : null
 }
 
 // ---- A key, shown to the person ----

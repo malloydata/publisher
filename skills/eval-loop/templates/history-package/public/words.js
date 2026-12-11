@@ -181,7 +181,7 @@ export function targetLine(t) {
   const n = Number(t.entities_returned)
   if (!n) return `${what} · nothing came back`
   const need = Number(t.required_returned) || 0
-  return `${what} · ${plural(n, 'entity', 'entities')} back${need ? `, ${need} the key needs` : ''}`
+  return `${what} · ${plural(n, 'result', 'results')} back${need ? `, ${need} the key needs` : ''}`
 }
 export const CALL_ROLE = { warmup: 'Warm-up, not timed', timed: 'Timed', other: 'Sent again: a cache-buster, or an --as-of form that did not run' }
 /** A count of tokens as "950", "45k" or "1.2M"; null for none. */
@@ -487,10 +487,10 @@ export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.
 /** "k of n entities found", for one answer or pooled over many. Null when nothing was needed. */
 export function entitiesFound(found, needed) {
   if (!needed) return null
-  return `${found ?? 0} of ${plural(needed, 'entity', 'entities')} found`
+  return `${found ?? 0} of ${plural(needed, 'thing', 'things')} found`
 }
 /**
- * What search found, retrieval first: "Search found 84% of the entities the answers needed (210 of 250, over 50
+ * What search found, retrieval first: "Search found 84% of the things the answers needed (210 of 250, over 50
  * questions). It found every one for 41 questions; 37 of those were answered right." `p` is a retrieval_points row.
  * Null for no row.
  */
@@ -505,8 +505,8 @@ export function searchHead(p, noun = 'question') {
   if (!p) return null
   const n = (k) => plural(k, noun)
   const unknown = p.not_checkable || 0
-  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the key names no entity or no search response was recorded.` : 'no answer was scored.'}`
-  return `Search found ${pct(p.entities_found / p.entities_needed)} of the entities the answers needed (${p.entities_found} of ${p.entities_needed}, over ${n(p.checked)}).`
+  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the key names nothing in the model or no search response was recorded.` : 'no answer was scored.'}`
+  return `Search found ${pct(p.entities_found / p.entities_needed)} of the things the answers needed (${p.entities_found} of ${p.entities_needed}, over ${n(p.checked)}).`
 }
 /** The rest of searchLine: the four groups as a breakdown, and what could not be checked. Empty when nothing. */
 export function searchRest(p, noun = 'question') {
@@ -1770,4 +1770,58 @@ export function sparkPoints(values, w = 80, h = 22, { log = false } = {}) {
   const y = (x) => (hi === lo ? h / 2 : h - 2 - ((f(x) - lo) / (hi - lo)) * (h - 4))
   const x = (i) => (v.length === 1 ? w / 2 : 2 + (i * (w - 4)) / (v.length - 1))
   return v.map((p, i) => `${Math.round(x(i) * 10) / 10},${Math.round(y(p) * 10) / 10}`).join(' ')
+}
+
+// ---- One measurement, said plainly ----
+/** A measurement's title, from its label: "Before any change · try 1 of 2". Null for no label. */
+export const measurementTitle = (label) => (String(label ?? '').trim() ? cap1(String(label).trim()) : null)
+/**
+ * One measurement's answers, as parts that add up to the whole: right, near match, wrong, and no verdict, each part
+ * left out when it has none (right is always said). `rows` are answers with `outcome` in words.
+ */
+export function verdictParts(rows) {
+  const list = rows || []
+  const n = (k) => list.filter((a) => verdictKey(a) === k).length
+  const parts = [
+    { key: 'right', n: n('right'), word: () => 'right' },
+    { key: 'near', n: n('near'), word: (k) => (k === 1 ? 'near match' : 'near matches') },
+    { key: 'human', n: n('human'), word: () => 'left for a person to decide' },
+    { key: 'wrong', n: n('wrong'), word: () => 'wrong' },
+    { key: 'none', n: n('none'), word: () => 'with no verdict' },
+  ].filter((p) => p.n || p.key === 'right').map((p) => ({ key: p.key, n: p.n, text: `${p.n} ${p.word(p.n)}` }))
+  return { parts, total: list.length }
+}
+/**
+ * Which part of the whole one answer is in: right, near (a near match), human (the judge left it to a person:
+ * verdict `needs_human`, scored as not right), wrong or none.
+ */
+export function verdictKey(a) {
+  if (a?.verdict === 'needs_human') return 'human'
+  return { right: 'right', wrong: 'wrong', 'near match': 'near' }[a?.outcome] || 'none'
+}
+/** One answer's verdict in words, with a mark a reader can scan for. */
+export const verdictText = (a) => (a?.no_golden ? '– Not scored: no right answer to compare with'
+  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: '? Left for a person to decide, not right', none: '– No verdict' }[verdictKey(a)])
+/** What a verdict left to a person means, said wherever one is counted. */
+export const NEEDS_HUMAN = 'The judge could not decide and left the answer for a person to check. Until one does, it counts as not right.'
+/** "81 right + 1 near match + 6 wrong = 88". */
+export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
+/** What a near match is, said wherever one is counted. */
+export const NEAR_MATCH = 'The judge found the answer close to the right one, but not the same. It counts as not right.'
+/** Why an answer that was not right went wrong, in one line, from what search returned for it. */
+export function notRightReason(a) {
+  const g = String(a?.retrieval_group || '')
+  if (g.startsWith('missed')) return 'Search missed something it needed'
+  if (g.startsWith('found')) return 'Search found everything it needed'
+  if (g === 'not_checkable') return 'Search was not checked for this question'
+  return ''
+}
+/** Holdout questions, defined once in the words every page uses. */
+export const HOLDOUT_WORDS = 'Holdout questions are ones the loop never looks at while choosing a change: they check that a change helps beyond the questions it studied.'
+/** An issue the diagnosis named, as words: its id's slug after the measurement ("count-measures-…" -> "Count measures …"). */
+export const issueWords = (id) => cap1(String(id ?? '').split(':').at(-1).replace(/[-_]+/g, ' ').trim() || String(id ?? ''))
+/** The kinds of gap a diagnosis names (eval-diagnose's codes), in plain words. */
+export const GAP_WORDS = {
+  'NEVER-ASKED': 'The agent never searched for it', 'NOT-RETURNED': 'Searched for, not returned', 'UNDEFINED-TERM': 'A word the model does not define',
+  ASSUMED: 'The agent assumed something the model does not say', SYNTAX: 'The query was written wrong', RETRIEVAL: 'Search ranked it too low', OTHER: 'Something else',
 }

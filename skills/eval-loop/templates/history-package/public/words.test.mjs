@@ -242,17 +242,17 @@ test('an edit shows its token change beside its effect, and a large rise is said
 test('what search found leads, in the words of score_retrieval.split_line', () => {
   // The same example as score_retrieval_test.py's Split test: the two must say the same sentence.
   const p = { found_right: 37, found_wrong: 4, missed_right: 2, missed_wrong: 7, not_checkable: 0, checked: 50, found: 41, entities_needed: 250, entities_found: 210 }
-  assert.equal(searchLine(p), 'Search found 84% of the entities the answers needed (210 of 250, over 50 questions). It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
+  assert.equal(searchLine(p), 'Search found 84% of the things the answers needed (210 of 250, over 50 questions). It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
   assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
-    'Search found 100% of the entities the answers needed (3 of 3, over 2 cases). It found every one for 2 cases; 1 of those was answered right.')
+    'Search found 100% of the things the answers needed (3 of 3, over 2 cases). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith('1 question could not be checked: the key names no entity, or a search response was not recorded.'))
-  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the key names no entity or no search response was recorded.')
+  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the key names nothing in the model or no search response was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
-  assert.equal(searchHead(p), 'Search found 84% of the entities the answers needed (210 of 250, over 50 questions).')
-  assert.equal(entitiesFound(2, 3), '2 of 3 entities found')
-  assert.equal(entitiesFound(1, 1), '1 of 1 entity found')
+  assert.equal(searchHead(p), 'Search found 84% of the things the answers needed (210 of 250, over 50 questions).')
+  assert.equal(entitiesFound(2, 3), '2 of 3 things found')
+  assert.equal(entitiesFound(1, 1), '1 of 1 thing found')
   assert.equal(entitiesFound(0, 0), null)
 })
 test('every group of the split has words, and the four are score_retrieval.SPLIT', () => {
@@ -280,7 +280,7 @@ test('a table the router passed over says its kind, its codes and the server’s
 })
 
 test('a search target reads as its type, its text and what came back', () => {
-  assert.equal(targetLine({ target_type: 'measure', search_text: 'revenue', entities_returned: 2, required_returned: 1 }), 'measure: “revenue” · 2 entities back, 1 the key needs')
+  assert.equal(targetLine({ target_type: 'measure', search_text: 'revenue', entities_returned: 2, required_returned: 1 }), 'measure: “revenue” · 2 results back, 1 the key needs')
   assert.equal(targetLine({ target_type: 'dimension', search_text: 'region', entities_returned: 0, required_returned: 0 }), 'dimension: “region” · nothing came back')
   assert.equal(targetLine({ target_type: 'measure', search_text: null, entities_returned: null }), 'measure: (no text: every one of the type)')
   assert.ok(MISS_REASON.never_asked.startsWith('Never asked'))
@@ -1159,4 +1159,24 @@ test('each answer group has its own colour, readable in light and dark', async (
       assert.ok(ratio(c, on) >= 4.5, `a count in the bar, ${on} on ${c}: ${ratio(c, on).toFixed(2)}`)
     }
   }
+})
+
+test('a measurement is titled from its label, and its answers add up', async () => {
+  const { measurementTitle, verdictParts, addsUpLine, notRightReason, verdictText } = await import('./words.js')
+  assert.equal(measurementTitle('before any change · try 1 of 2'), 'Before any change · try 1 of 2')
+  assert.equal(measurementTitle(''), null)
+  const rows = [...Array(81).fill({ outcome: 'right' }), { outcome: 'near match' }, ...Array(6).fill({ outcome: 'wrong' })]
+  const v = verdictParts(rows)
+  assert.deepEqual(v.parts.map((p) => p.key), ['right', 'near', 'wrong'])
+  assert.equal(addsUpLine(v), '81 right + 1 near match + 6 wrong = 88')
+  // A part with none is left out; right is always said.
+  assert.equal(addsUpLine(verdictParts([{ outcome: 'wrong' }, { outcome: 'no verdict' }])), '0 right + 1 wrong + 1 with no verdict = 2')
+  assert.equal(addsUpLine(verdictParts([{ outcome: 'near match' }, { outcome: 'near match' }])), '0 right + 2 near matches = 2')
+  const h = verdictParts([{ outcome: 'right' }, { outcome: 'near match', verdict: 'needs_human' }, { outcome: 'near match', verdict: 'near_match' }])
+  assert.equal(addsUpLine(h), '1 right + 1 near match + 1 left for a person to decide = 3')
+  assert.equal(verdictText({ outcome: 'near match', verdict: 'needs_human' }), '? Left for a person to decide, not right')
+  assert.equal(verdictText({ outcome: 'wrong', no_golden: true }), '– Not scored: no right answer to compare with')
+  assert.equal(notRightReason({ retrieval_group: 'missed_wrong' }), 'Search missed something it needed')
+  assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Search found everything it needed')
+  assert.equal(notRightReason({}), '')
 })
