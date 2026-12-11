@@ -164,6 +164,13 @@ export interface VersionHost<P> {
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
    /**
+    * A publish of a version new to this server rolled back before its
+    * commit (refused, failed or cancelled): forget what its load marked in
+    * memory for a version that now has no row, such as being host-owned
+    * after its manifest bound, so a publish of it again starts unmarked.
+    */
+   publishRolledBack?(packageName: string, versionId: string): void;
+   /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
     * auto-run tables, when the delete's background cleanup has not run yet),
@@ -794,6 +801,7 @@ export class VersionService<P = unknown> {
                },
             );
          } catch (err) {
+            host.publishRolledBack?.(packageName, versionId);
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }

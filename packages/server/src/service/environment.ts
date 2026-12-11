@@ -3610,6 +3610,11 @@ export class Environment {
                this.versionBuilds.has(`${packageName}@${versionId}`),
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
+            // Only a version with no row: its publish rolled back, so the
+            // host mark its load set names nothing.
+            publishRolledBack: (packageName, versionId) => {
+               this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+            },
             onVersionDeleted: (packageName, versionId) => {
                // A version published again under this id starts unmarked.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);

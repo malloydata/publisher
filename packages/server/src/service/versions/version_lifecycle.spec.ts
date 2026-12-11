@@ -1173,6 +1173,27 @@ describe("a same-version publish whose load runs out of time after it recorded a
    });
 });
 
+describe("a publish of a new version that rolls back", () => {
+   it("tells the host, so a mark its load set (host-owned) does not outlive it", async () => {
+      const rolledBack: string[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            publishRolledBack: (pkg, versionId) =>
+               rolledBack.push(`${pkg}@${versionId}`),
+         },
+      );
+      await publish(svc, "1.0.0");
+      expect(rolledBack).toEqual([]);
+      failLoad.add("2.0.0");
+      await expect(publish(svc, "2.0.0")).rejects.toThrow("cannot load 2.0.0");
+      expect(rolledBack).toEqual([`${PKG}@2.0.0`]);
+   });
+});
+
 describe("deleting the last version while a publish that is then cancelled", () => {
    it("deletes the package once the cancelled publish settles, though its lock wait would be cancelled with it", async () => {
       const lock = new Mutex();
