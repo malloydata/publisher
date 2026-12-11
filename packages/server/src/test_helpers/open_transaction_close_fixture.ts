@@ -11,7 +11,7 @@
  * - `session`: an isolated build session on a DuckLake catalog in the
  *   database OPEN_TXN_FIXTURE_DATABASE. Inside `inTransaction`, after an
  *   INSERT, it terminates that database's backends and throws; then
- *   `dispose()`.
+ *   `dispose()`, reporting the outcome of its native hard close.
  * - `raw`: a bare `@duckdb/node-api` connection with that database attached
  *   as `postgres`, closed with its transaction still open: the control.
  *
@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
 import { attachDuckLakeReadWrite } from "../service/connection";
+import { hardCloseOutcome } from "../service/duckdb_hard_close";
 import {
    createIsolatedBuildSession,
    inTransaction,
@@ -91,6 +92,8 @@ async function session() {
       rmSync(dataPath, { recursive: true, force: true });
    }
    out.disposed = true;
+   // dispose() returning proves nothing about the native close: a skipped or deferred hard close never reaches the destructor that aborts.
+   out.hardClose = hardCloseOutcome(session);
    return out;
 }
 

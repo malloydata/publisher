@@ -103,6 +103,7 @@ describe.skipIf(!PG_URL)(
          expect(run.result).toMatchObject({
             transaction: "the build failed after its catalog died",
             disposed: true,
+            hardClose: "disconnected",
          });
          expect(run.result?.killed).toBeGreaterThan(0);
       }, 120_000);
