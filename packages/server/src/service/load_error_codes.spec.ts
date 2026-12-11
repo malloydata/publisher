@@ -66,6 +66,6 @@ describe("a load failure's code", () => {
       expect(entry.message).toContain("upstream_unread");
       // The message keeps the coded line a line of its own, as `codes` is
       // documented to be read from it.
-      expect(codesOfLines(entry.message)).toEqual(["package-load-timeout"]);
+      expect(codesOfLines(entry.message ?? "")).toEqual(["package-load-timeout"]);
    });
 });
