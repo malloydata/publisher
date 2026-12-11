@@ -18,7 +18,7 @@ Each row cites the pull request that made the change. The release notes on the
 ## What 0.25.0 includes
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #PR.
+made it: #2485.
 
 ## 1. Package authors (models)
 
@@ -30,7 +30,7 @@ Nothing yet.
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (the query needed more memory than its limit allows) or `spill_refused` (it would have fit by spilling to disk, but a package's sandboxed DuckDB may not spill), a stable set | Nothing required. A client that advises its user can branch on it: `spill_refused` means the operator's memory limit for package sandboxes is the lever, since the query would have run with spilling | #PR |
+| `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (the query needed more memory than its limit allows) or `spill_refused` (it would have fit by spilling to disk, but a package's sandboxed DuckDB may not spill), a stable set | Nothing required. A client that advises its user can branch on it: `spill_refused` means the operator's memory limit for package sandboxes is the lever, since the query would have run with spilling | #2485 |
 
 ## 3. Operators
 
