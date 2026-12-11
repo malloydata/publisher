@@ -91,9 +91,14 @@ database's own connection log (#2090); and transient errors classified so one ne
 out of service (#2177). A connect timeout and a non-retryable error fixed the hung catalog
 connection.
 
-Other drivers: Snowflake keeps a pool with `min` 1 and keep-alive. MySQL and Databricks use one
-session per connection. BigQuery and Trino have no sessions to speak of; they have request
-concurrency.
+Other drivers:
+
+- Snowflake keeps a pool with keep-alive (`service/snowflake_connection.ts:98`): `min` 1 and `max`
+  20, which Publisher sets over the connector's own default of `max` 1.
+- SQL Server is an `mssql` `ConnectionPool` with `min` 0 and `max` 4, the Malloy connector's
+  defaults, which Publisher does not change.
+- MySQL and Databricks use one session per connection.
+- BigQuery and Trino have no sessions to speak of; they have request concurrency.
 
 ## 3. One pool per database
 
@@ -284,7 +289,9 @@ The broker's caps and lanes apply to every driver; what it can do with a session
 | --- | --- |
 | Postgres | everything above |
 | Snowflake | the pool's `max` comes from the cap; `min` 0, so an idle server holds no session |
-| SQL Server, MySQL, Databricks | the single session is wrapped with lanes and a reset between uses |
+| SQL Server | the pool's `max` comes from the cap; `min` 0 as today; lanes, and a reset between uses |
+| MySQL, Databricks | the single session is wrapped with lanes and a reset between uses |
+
 | BigQuery, Trino | no sessions: a concurrency cap per database (project, catalog) only |
 
 ## 12. The session budget spec
