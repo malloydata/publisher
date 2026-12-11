@@ -37,6 +37,9 @@ What changes for an operator:
 - **Builds get a statement timeout:** `sessions.buildStatementTimeoutMs`, 60 min by default; a
   connection's new `buildStatementTimeoutMs` replaces it, higher or lower. A build statement past it
   is cancelled on the database and the build fails as a timed-out build does.
+- **A build the broker refused says so:** its `SourceFailure` (and an extract's) carries `code:
+  "connection_pool_exhausted"`, `retryAfterSeconds` (the 503's `Retry-After`) and `pool`, the 503
+  body's account, and stays `retryable`; v1's `SourceFailure.reason` gains `CONNECTION_POOL_EXHAUSTED`.
 - **New connection fields:** `buildStatementTimeoutMs`, `sessionLimit`, and `pooler: "transaction"` for a connection behind a
   transaction-mode pooler such as PgBouncer, which turns session reuse off.
 - **Each lent session carries its lane's settings:** a `statement_timeout` (for queries 30 s less than the query's timeout, so the database cancels

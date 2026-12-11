@@ -49,6 +49,7 @@ import {
    strictMissReason,
    failedUpstreamsOf,
    type FailedUpstream,
+   brokerRefusalFields,
 } from "./build_failure_class";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { managedWriteConfigs } from "./managed_build";
@@ -651,6 +652,9 @@ export function recordInstructedBuildFailure(
       buildErr instanceof MergeKeyNullError
          ? { code: buildErr.code }
          : {}),
+      // The session broker refused one of its statements: when to try again,
+      // and why, as the 503 says it.
+      ...(run.signal?.aborted ? {} : (brokerRefusalFields(buildErr) ?? {})),
    };
    // Deprecated mirror into `entries` for consumers that read the failure
    // from `ManifestEntry.error`; without it they would see the source as

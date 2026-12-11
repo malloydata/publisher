@@ -17,6 +17,7 @@ import {
 } from "../domain/extract_generation";
 import type { SourceFailure } from "../domain/types";
 import { classifyBuildError } from "./build_failure_class";
+import { brokerRefusalFields } from "./build_failure_class";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -173,7 +174,8 @@ export function extractFailureOf(
             error instanceof ExtractBuildRefusedError ||
             arrivedUntaken(error) ||
             deterministic(error)
-         ),
+         ), // The session broker refused one of its statements.
+      ...(extractFinding ? {} : (brokerRefusalFields(error) ?? {})),
    };
 }
 

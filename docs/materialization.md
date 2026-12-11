@@ -975,6 +975,7 @@ words and, where a client may branch on it, a `code`:
 | `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
 | `incremental_merge_key_null` | A stored incremental build's delta held a NULL merge key; nothing was written. | no |
 | `extract_finding` | An extract's build failed; `extractFinding` carries the finding, its `code` saying which ([extracts.md](extracts.md)). | only `extract-build-conflict` |
+| `connection_pool_exhausted` | The session broker had no database session for one of the build's statements; nothing was written for it. `pool` says why (its `cause`: `queue_full`, `cap`, `breaker`, `lane`, `statements`, `login_rate` or `total`; see [connections.md](connections.md#sizing-the-session-budget)), and `retryAfterSeconds` when to build again, the 503's `Retry-After`. Also on an extract's failure. | yes |
 
 ## Fails the load, or refused alone
 
