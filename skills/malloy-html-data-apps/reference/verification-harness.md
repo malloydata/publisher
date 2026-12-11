@@ -65,7 +65,7 @@ Serve a stand-in at the same root-relative path the page loads (`/sdk/publisher.
       return copy(givens);
     },
     setGivens(patch) {
-      const next = { ...givens };
+      const next = Object.assign(Object.create(null), givens); // no prototype, so a given named `__proto__` stays an own key
       for (const [k, v] of Object.entries(patch)) {
         if (v === null) delete next[k];
         else if (v !== undefined) next[k] = copy(v);

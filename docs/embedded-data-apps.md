@@ -118,7 +118,7 @@ exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`Publ
 `givens.set`; any other type throws a `TypeError`. A `givens.set`'s `givens` is an object carrying only strings, finite numbers, booleans, `null`, and dense arrays and plain
 objects of them; `undefined` (where the page's own `setGivens` would drop the key), a `Date`, `Map` or class instance, a sparse
 array, `NaN`, a bigint, a function, a cycle, `givens` as an array, a scalar or missing, or a `toJSON` at any level of the patch rejects with a `TypeError` at once and the
-bridge holds nothing of it. The patch is copied at the `send`. The bridge holds what the page last reported, plus its own `givens.set` sends the page hasn't answered yet. A given the host removes returns to the page's default after a reload. `query.ran`
+bridge holds nothing of it. The patch is copied at the `send`. The bridge holds what the page last reported, plus its own `givens.set` sends the page hasn't answered yet. A `givens.set` that fails or times out stays held until the page next reports, and the host takes the givens a bind carries as the page's report until then. A given the host removes returns to the page's default after a reload. `query.ran`
 carries each query's text and givens to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
 the bridge's newest hello, so a send made after the iframe's load goes to the document that load
 made: queued sends flush once the link has seen that hello, at the proof when the proof names it,

@@ -341,8 +341,7 @@ version's assets too, not `latest`'s. The rules:
   URLs: this one answers it with the static 404, and the short URL serves it.
 - **Every response revalidates.** Each data-app file response, a page or an
   asset, at the short URL or under a version, is `Cache-Control: private,
-  no-cache` with an `ETag` (the `302` above is `no-store`), and none is `immutable`: the injected context follows the
-  server's configuration and the short URL follows `latest`.
+  no-cache` with an `ETag` (the `302` above is `no-store`), and none is `immutable`: the injected context follows the server's configuration, the short URL follows `latest`, and a deleted version's id can be published again (until the catalog keeps a tombstone, per the v1 plan).
 - **The path wins.** On a versioned URL `?versionId=` is ignored, because a
   proxy that resolves a version appends its own to every request and the path is
   what names it.
@@ -702,7 +701,7 @@ no host binds, the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host holds what the page last reported, plus its own `givens.set` sends
-the page hasn't answered yet. A given the host removes returns to the page's default
+the page hasn't answered yet. A `givens.set` that fails or times out stays held until the page next reports, and the host takes the givens a bind carries as the page's report until then. A given the host removes returns to the page's default
 after a reload. The host puts what it holds in every bind. A `givens.set` patch is an
 object that holds only what JSON carries as it is: strings, finite numbers, booleans,
 `null`, and dense arrays and plain objects of them. Anything else (`undefined`, a
