@@ -26,8 +26,12 @@ export interface SessionScope {
    path?: string;
    /** Aborted: a statement waiting for a session stops waiting, and one running is cancelled on the database. */
    signal?: AbortSignal;
-   /** Set while the caller holds a lease: a holder never waits for a second one. */
-   holding?: boolean;
+   /**
+    * Set while the caller holds a lease: a holder never waits for a second
+    * one. A flag object for a lease held past the call that took it (a row
+    * stream), cleared as the lease comes back.
+    */
+   holding?: boolean | { active: boolean };
    /** Set by the broker while a statement of this scope waits for a session. */
    observer?: { waitingForSession: boolean };
 }
@@ -37,6 +41,22 @@ const scopes = new AsyncLocalStorage<SessionScope>();
 /** The scope the current call runs in, if any. */
 export function currentSessionScope(): SessionScope | undefined {
    return scopes.getStore();
+}
+
+/** Whether `scope` is one in which a lease is held now. */
+export function isHolding(scope: SessionScope | undefined): boolean {
+   const holding = scope?.holding;
+   return holding === true || (typeof holding === "object" && holding.active);
+}
+
+/**
+ * Lay `patch` over the current scope for the rest of the caller's own
+ * execution, not only a callback: for a lease a caller holds after the call
+ * that lent it returns (a row stream). Call it synchronously, before that
+ * call's first await, so the caller's continuation carries it.
+ */
+export function enterSessionScope(patch: SessionScope): void {
+   scopes.enterWith({ ...scopes.getStore(), ...patch });
 }
 
 /** `fn` with `patch` laid over the current scope. */

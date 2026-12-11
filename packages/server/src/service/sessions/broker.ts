@@ -42,6 +42,7 @@ import {
 } from "./metrics";
 import {
    currentSessionScope,
+   isHolding,
    type Lane,
    LANES,
    withSessionScope,
@@ -578,7 +579,7 @@ export class SessionBroker {
       reservation: boolean,
    ): Promise<InternalLease<S>> {
       const scope = currentSessionScope();
-      if (scope?.holding) {
+      if (isHolding(scope)) {
          const error = new NestedSessionLeaseError(member.connectionName);
          if (this.nesting === "throw") return Promise.reject(error);
          if (!this.warnedNesting) {

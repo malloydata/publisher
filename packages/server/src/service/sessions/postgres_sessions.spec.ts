@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import net from "node:net";
 import { Client } from "pg";
 import { BrokeredPgPool, postgresTarget } from "./postgres_sessions";
-import { SessionBroker } from "./broker";
+import { NestedSessionLeaseError, SessionBroker } from "./broker";
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
 import { EnvironmentPooledPostgresConnection } from "../connection";
@@ -199,5 +199,41 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             .catch(() => undefined);
          await cleanup.end();
       }
+   });
+
+   it("refuses a second lease to a caller holding one from connect(), until it gives it back", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 2,
+         total: 64,
+         waitMs: 1_000,
+         queueMax: 10,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const pool = new BrokeredPgPool(
+         broker.register<PgSession>({
+            databaseKey: "nesting-spec",
+            groupKey: "g",
+            connectionName: "pg",
+            reuse: true,
+            driver: postgresSessionDriver({
+               clientConfig: { connectionString: url },
+               setup: async () => undefined,
+            }),
+         }),
+      );
+      await withSessionScope({}, async () => {
+         const held = await pool.connect();
+         const nested = await pool.query("SELECT 1").catch((e: Error) => e);
+         expect(nested).toBeInstanceOf(NestedSessionLeaseError);
+         held.release();
+         const after = await pool.query("SELECT 1 AS one");
+         expect((after as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
+      });
+      await pool.end();
    });
 });

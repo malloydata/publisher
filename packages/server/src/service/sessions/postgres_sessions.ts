@@ -15,7 +15,7 @@ import { Client, type ClientConfig, type QueryResult } from "pg";
 import { settings } from "../../settings";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
 import { sessionBroker } from "./instance";
-import { currentSessionScope, type Lane } from "./scope";
+import { currentSessionScope, enterSessionScope, type Lane } from "./scope";
 
 /** One Postgres session: its client, and whether it broke or was closed. */
 export interface PgSession {
@@ -426,25 +426,42 @@ export class BrokeredPgPool {
     * `.sql()` schema read. `release` with an error destroys it (a stream
     * stopped mid-fetch), else it goes back reset.
     */
-   async connect(
+   connect(
       defaultLane: Lane = "query",
       defaultPath = "query",
    ): Promise<Client & { release(err?: unknown): void }> {
       const [lane, path] = laneOf(defaultLane, defaultPath);
-      const lease: Lease<PgSession> = await this.member.acquire(lane, path);
-      const client = lease.session.client;
-      const release = (err?: unknown) =>
-         lease.release(
-            (err !== undefined && err !== false) || lease.session.broken,
-         );
-      return new Proxy(client, {
-         get(target, prop) {
-            if (prop === "release") return release;
-            if (prop === LANE_SETTINGS) return lease.session.laneSettings;
-            const value = Reflect.get(target, prop) as unknown;
-            return typeof value === "function" ? value.bind(target) : value;
+      // Asked for before the caller is marked as holding it.
+      const leased = this.member.acquire(lane, path);
+      // The caller holds this lease past this call (a row stream it reads):
+      // until it comes back, the caller must not wait for a second one.
+      const hold = { active: true };
+      enterSessionScope({ holding: hold });
+      return leased.then(
+         (lease: Lease<PgSession>) => {
+            const client = lease.session.client;
+            const release = (err?: unknown) => {
+               hold.active = false;
+               lease.release(
+                  (err !== undefined && err !== false) || lease.session.broken,
+               );
+            };
+            return new Proxy(client, {
+               get(target, prop) {
+                  if (prop === "release") return release;
+                  if (prop === LANE_SETTINGS) return lease.session.laneSettings;
+                  const value = Reflect.get(target, prop) as unknown;
+                  return typeof value === "function"
+                     ? value.bind(target)
+                     : value;
+               },
+            }) as Client & { release(err?: unknown): void };
          },
-      }) as Client & { release(err?: unknown): void };
+         (err: unknown) => {
+            hold.active = false;
+            throw err;
+         },
+      );
    }
 
    /** Leave the database's pool: idle sessions close; resolves once every session it lent is back. */
