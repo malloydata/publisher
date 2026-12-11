@@ -5679,8 +5679,6 @@ class RefusalMessageTest(unittest.TestCase):
         self.assertTrue(record.inherited_filter_refused(self.DENIED))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LockRaceTest(unittest.TestCase):
@@ -5862,3 +5860,64 @@ class ReanswerServesKeptTest(unittest.TestCase):
             record.served_guards(self.a, record.State.load(self.out), "baseline")
         self.assertEqual(self.served[-1], ("w_c1", "candidate"))
         self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+
+class KeptUnservedFilesTest(unittest.TestCase):
+    """Kept edits a repair could not serve again are put back only over the
+    files the repair left (the model before them): never over an edit the
+    conductor made since, which is refused rather than overwritten."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        for x in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+            subprocess.run(["git", "-C", str(self.repo), *x], capture_output=True, check=True)
+        (self.tmp / "set").mkdir()
+        (self.tmp / "set" / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
+        self.out = self.tmp / "out"
+        self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set")])
+        self.m = self.repo / "m.malloy"
+        self.m.write_text("origin\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "o"], capture_output=True, check=True)
+        origin = record.snapshot_tree(self.a)
+        self.m.write_text("origin\nkept edit\n")
+        kept = record.snapshot_tree(self.a)
+        st = record.State.load(self.out)
+        st.update({"workflow": "w", "base_candidate": "w_c1", "kept_unserved": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": origin, "cand_tree": kept, "last": "kept"},
+                                  "2": {"id": "w_c2", "last": "open", "base_tree": origin}}})
+        st.save()
+        self._reload = record.reload_target
+        record.reload_target = lambda *_: None
+
+    def tearDown(self):
+        record.reload_target = self._reload
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def guard(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.serve_kept_again(self.a, record.State.load(self.out))
+
+    def test_over_the_model_the_repair_left_the_kept_edits_are_served(self):
+        self.m.write_text("origin\n")
+        self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_kept_edits_already_back_clear_the_block(self):
+        self.guard()  # the files are the kept edits already
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_an_edit_made_since_is_refused_never_overwritten(self):
+        self.m.write_text("origin\nconductor's new edit\n")
+        with self.assertRaises(record.Refused):
+            self.guard()
+        self.assertEqual(self.m.read_text(), "origin\nconductor's new edit\n")
+        self.assertIn("kept_unserved", record.State.load(self.out))
+
+
+if __name__ == "__main__":
+    unittest.main()

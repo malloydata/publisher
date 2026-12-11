@@ -2544,6 +2544,36 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
+
+def serve_kept_again(a, st: State) -> None:
+    """Serve the kept edits a question repair could not serve again
+    (reanswer_base), or refuse. With the model's files in a repository, they
+    are written only over the files the repair left (the model before the kept
+    edits), never over an edit made since: the conductor's open candidate, or
+    a side R served for a rerun. Files that are the kept edits already need
+    nothing more."""
+    if not st.get("kept_unserved"):
+        return
+    kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
+    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
+    now_tree = snapshot_tree(a)
+    if kept and now_tree and now_tree == kept.get("cand_tree"):
+        pass
+    elif now_tree and not (first and now_tree == first.get("base_tree")):
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
+                      f"was answered on the model before them, and the model's files have changed since, so R "
+                      f"will not write over them.",
+                      "make the model's files the kept edits again (put aside any edit made since), then "
+                      "measure again")
+    elif not kept or not serve_model(a, st, kept, "candidate"):
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
+                      f"question was answered on the model before them, so a measurement now would "
+                      f"measure the wrong model.",
+                      "fix what stopped R serving them (the serve command, or git in the model's "
+                      "repository), then measure again: R serves them first")
+    st.pop("kept_unserved")
+    st.save()
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -2560,16 +2590,7 @@ def served_guards(a, st: State, role: str) -> None:
     Skipped, with a note, when the set has no eval.toml (no server named).
     First of all, kept edits a repair could not serve again are served
     (reanswer_base); until they are, nothing is measured."""
-    if st.get("kept_unserved"):
-        kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
-        if not kept or not serve_model(a, st, kept, "candidate"):
-            raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
-                          f"question was answered on the model before them, so a measurement now would "
-                          f"measure the wrong model.",
-                          "fix what stopped R serving them (the serve command, or git in the model's "
-                          "repository), then measure again: R serves them first")
-        st.pop("kept_unserved")
-        st.save()
+    serve_kept_again(a, st)
     try:
         import config
         cfg = config.load(a.set_dir)

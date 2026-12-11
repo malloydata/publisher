@@ -192,8 +192,7 @@ def surface_tiles(path: pathlib.Path, rows: list[dict[str, Any]], surface: str,
     qr.workload merges two lines of the same query into one row (their
     counts add), but two identical tiles on a page are two requests, so a
     row is repeated once per line of it on this surface. A line with no
-    surface, of a query another line names one for, is on qr.workload's
-    "(not named)" surface. `rows` is qr.workload's reading of `path`, which
+    surface is on the "(not named)" surface, as rules.by_surface reports it. `rows` is qr.workload's reading of `path`, which
     has checked every line."""
     by_qid = {q["qid"]: q for q in rows}
     tiles = []
@@ -202,8 +201,8 @@ def surface_tiles(path: pathlib.Path, rows: list[dict[str, Any]], surface: str,
             continue
         r = json.loads(line)
         q = by_qid[qr.line_qid(r, model)]
-        on = (r.get("surface") or "").strip() or (rules.UNNAMED_SURFACE if q.get("surfaces") else "")
-        if on and on == surface:
+        on = (r.get("surface") or "").strip() or rules.UNNAMED_SURFACE
+        if on == surface:
             tiles.append(q)
     return tiles
 
