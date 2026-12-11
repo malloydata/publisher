@@ -7,12 +7,14 @@ into <out> and prints one JSON line per CSV, to load into storage.
 
   R begin --task T --target X [--origin local|hosted] [--base-version V]
           [--request "..."] [--agents-version V] [--caveat "..."] [--new]
-          [--skip-set-audit "<why>"]
+          [--skip-set-audit "<why>"] [--stale-set "<why>"]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one).
                     A new quality run audits the set first (set_audit.py)
                     and refuses on a gap, unless --skip-set-audit gives a
-                    reason, which is stored.
+                    reason, which is stored. It also refuses a set behind
+                    the newest stored keys (pull it again), unless
+                    --stale-set gives a reason.
                     Every begin prints a key-audit mark last: the audit
                     reads the transcript of the agent that got it back
   R caveat --text "..."
@@ -630,7 +632,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V),
         ("target_index", "integer", V), ("entity_id", "varchar", V), ("entity_kind", "varchar", V),
         ("source", "varchar", V), ("source_rank", "integer", V), ("entity_rank_in_target", "integer", V),
-        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V)]),
+        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V),
+        # Whether it was returned for a target: false for target 0, the
+        # entities that matched none. Null on a row written before it was.
+        ("matched", "boolean", V)]),
     # One row per need the key names (a group of alternatives is one):
     # delivered or not, and why not.
     "retrieval_need": (("run_id", "qid", "attempt", "need"), [
@@ -751,7 +756,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("round", "integer", V), ("qid", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
-        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V)]),
+        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V),
+        # The title of the earlier candidate `flip` names, as it was stored
+        # (candidate.title); empty when there is no flip or no stored title.
+        ("flip_title", "varchar", V)]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -879,8 +887,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
-    # it, with a `set_member` row per question and the `case` and `golden`
-    # rows storage lacked, so the stored set is the set the runs measured.
+    # it, with a `set_member` row per question and each member's `case` and
+    # `golden` row, so the stored set is the set the runs measured.
     # When it was first measured is the earliest measurement of it.
     "set_version": (("target", "set_sha"), [
         ("target", "varchar", V), ("set_sha", "varchar", V), ("workflow_run_id", "varchar", V),
@@ -1685,6 +1693,7 @@ def cmd_publish_recording(a) -> int:
         store = storage(a)
     except Refused:
         store = {}
+    refuse_dangling(a, st, store.get("kind") == "local")
     words = ["SCRIPT", "history_model.py", "--package", str(pkg), "--set", str(a.set_dir)]
     if st.get("workflow"):
         words += ["--run", st["workflow"]]
@@ -1697,6 +1706,28 @@ def cmd_publish_recording(a) -> int:
     rc, _ = call(words, a.env_file)
     print(f"# history app {'built' if rc == 0 else f'not built (exit {rc})'} in {pkg}", file=sys.stderr)
     return rc
+
+
+def refuse_dangling(a, st: State, local: bool) -> None:
+    """Refuse to build the app over a record whose set members or answers
+    name a case or golden row no stored row has (set_store.dangling_hashes):
+    the app would show those questions as missing from the set. R reads its
+    out folder and a local store. With other storage it reads only the out
+    folder, so it checks this workflow run's references, which the run
+    stores whole; the history build checks the rest."""
+    import set_store
+    rows = {t: stored_rows(a, t) for t in ("case", "golden", "set_member", "answer")}
+    if not local:
+        wf = st.get("workflow")
+        for t in ("set_member", "answer"):
+            rows[t] = [r for r in rows[t] if wf and r.get("workflow_run_id") == wf]
+    missing = set_store.dangling_hashes(rows)
+    if missing:
+        lines = set_store.dangling_lines(missing)
+        raise Refused(f"the record is incomplete: {len(lines)} question(s) name a case or golden row that is "
+                      f"not stored, so the app would lose them:\n  " + "\n  ".join(lines),
+                      "store the rows of the set those runs measured (R set-rows --from <that set>), or "
+                      "load the batches that hold them, then build again")
 
 
 # ---------------------------------------------------------------- the lock
@@ -1934,6 +1965,8 @@ def begin(a) -> int:
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
     audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
+    if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+        set_behind_check(a)
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind")}
@@ -2000,6 +2033,41 @@ def run_set_audit(a) -> dict | None:
             "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
             "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
             "retrieval_configured": mode, "retrieval_previous": previous}
+
+
+def set_behind_check(a) -> None:
+    """Refuse a new quality run on a set directory that is behind the newest
+    stored case or golden rows (set_store.set_behind): it would score
+    against a key a person or a repair has since replaced. The conductor
+    may go on with `--stale-set "<why>"`. It reads what R can read (its out
+    folder and a local store); other storage is not read here, and it says so."""
+    import set_store
+    try:
+        cases = set_store.read_cases(a.set_dir)
+    except OSError:
+        return
+    if not cases:
+        return
+    target = a.target or set_target(a.set_dir)
+    if local_rows_dir(a) is None:
+        print("# set check: storage is not a local folder, so the set was compared with this out folder's "
+              "rows only", file=sys.stderr)
+    late = set_store.set_behind(a.set_dir, target, {t: stored_rows(a, t) for t in ("case", "golden")})
+    if not late:
+        return
+    said = [f"{m['qid']} ({m['table']}: " + ("stored as selected, not in the set" if m["why"] == "missing" else
+            f"storage has revision {m['stored_revision']}, the set file {m['file_revision']}") + ")"
+            for m in late]
+    why = " ".join((getattr(a, "stale_set", "") or "").split())
+    if why:
+        print(f"# set check: going on with a set behind storage for {', '.join(m['qid'] for m in late)}; "
+              f"the reason given: {why}", file=sys.stderr)
+        return
+    raise Refused(f"the set at {a.set_dir} is behind the stored rows for {len(late)} question(s): "
+                  f"{'; '.join(said)}. A run on it scores against keys storage has replaced.",
+                  f"pull the set again (python3 pull_set.py --target {target} --out {a.set_dir} --csv <the "
+                  f"stored rows> or --publisher <url> --environment <env>), or run anyway with "
+                  f"R begin ... --stale-set \"<why this run uses the older set>\"")
 
 
 def local_rows_dir(a) -> pathlib.Path | None:
@@ -3343,9 +3411,9 @@ def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
 def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     """qid -> the set_member row of the set a quality run measured. The
     first time this workflow run sees a set hash it stores that version: a
-    `set_version` row, a `set_member` row per question, and the `case` and
-    `golden` rows storage does not hold yet. Nothing is stored when the set
-    on disk is not the one the run scored."""
+    `set_version` row, a `set_member` row per question, and every member's
+    `case` and `golden` row, so each run's rows resolve their own hashes.
+    Nothing is stored when the set on disk is not the one the run scored."""
     import ledger
     import set_store
     if not sha:
@@ -3378,11 +3446,32 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
         **base_row(st), "set_sha": sha, "at": at, "questions": len(members),
         **{s: splits.count(s) for s in ("dev", "holdout", "test")}}])
     write(a.out, "set_member", batch, list(members.values()))
-    # A row the set was pulled from (it names its hash) is in storage already.
+    # Every member's case and golden row goes in this run's batch, so its
+    # rows alone resolve every hash its members and answers name. A row
+    # storage holds is written again as stored (same key, same revision): a
+    # repeat is harmless. A pulled set's file is not that row (it carries a
+    # reviewed key's effective status), so a pulled row R cannot read here (a
+    # command loader's storage) is named, not rebuilt from the file.
+    unread: list[str] = []
     for t, col, pulled in (("case", "case_sha", "caseSha"), ("golden", "golden_sha", "goldenSha")):
-        have = {(r.get("qid"), r.get("content_sha")) for r in stored_rows(a, t)}
-        write(a.out, t, batch, [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
-                                and (r["qid"], members[r["qid"]][col]) not in have])
+        stored = stored_rows(a, t)
+        by_sha = {(str(r.get("qid") or ""), r.get("content_sha")): r for r in stored
+                  if str(r.get("target") or "") == target}
+        again, fresh = [], []
+        for r in rows[t]:
+            had = by_sha.get((r["qid"], members[r["qid"]][col]))
+            if had:
+                again.append({c: had.get(c) for c in columns(t) if c not in ("key", "content_sha")})
+            elif (cases.get(r["qid"]) or {}).get(pulled):
+                unread.append(f"{t} {r['qid']}")
+            else:
+                fresh.append(r)
+        # Numbered from storage, never from the set file (new_revisions).
+        write(a.out, t, batch, again + new_revisions(t, fresh, stored, keep_stored=True)[0])
+    if unread:
+        print(f"# {len(unread)} row(s) the set was pulled from are not readable here, so this run's files do "
+              f"not hold them (storage does): {', '.join(unread[:10])}{' ...' if len(unread) > 10 else ''}",
+              file=sys.stderr)
     # Marked stored only once every row is written: a run killed part way
     # writes them all again (the same batch names) the next time.
     st["sets_seen"] = seen
@@ -5494,8 +5583,16 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
             g.write_text(json.dumps(resp["golden"]))
             rf.write_text(json.dumps(rec))
             try:
+                # The agent's reply may name the fields the repaired answer
+                # needs; when it does not, they stay as they were, and R says so.
+                needs = resp.get("needs")
+                if not needs:
+                    print(f"# {qid}: the repair agent named no needs, so they are kept as they were; "
+                          f"check them before the pull request", file=sys.stderr)
                 r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
                        "--derivations", "3", "--why", AUTO_REPAIR_WHY,
+                       *(["--needs", needs if isinstance(needs, str) else ", ".join(needs)] if needs
+                         else ["--needs-unchanged"]),
                        *(["--reading", resp["reading"], "--still-wrong", resp.get("still_wrong") or "none"]
                          if resp.get("reading") else []))
                 return "repaired"
@@ -5592,6 +5689,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
     sc = r.get("score") or {}
     explain = explain if explain is not None else (r.get("explain") or {})
     flips = flips or {}
+    titles = {c.get("candidate_id"): c.get("title") for c in stored_rows(a, "candidate")} if flips else {}
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
@@ -5611,7 +5709,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
         "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
         "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts"),
         "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-        "flip": flip_cid(flips.get(q["qid"]))}
+        "flip": flip_cid(flips.get(q["qid"])), "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None}
         for q in r.get("questions") or [] if q.get("qid")])
 
 
@@ -6153,9 +6251,9 @@ def cmd_set_rows(a) -> int:
     return 0
 
 
-# What makes two stored rows of a case or a golden the same row; the rest
-# (when and by which run it was written, its revision, its key) does not.
-ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
+# What makes two stored rows of a case or a golden the same row, and the
+# comparison itself: set_store defines both, for R begin's set check too.
+from set_store import ROW_IDENTITY_SKIP, same_row  # noqa: E402
 
 
 def stored_rows(a, table: str) -> list[dict]:
@@ -6173,29 +6271,61 @@ def stored_rows(a, table: str) -> list[dict]:
     return pull_set.from_csv([d for d in dirs if d.is_dir()], tables={table: None}).get(table, [])
 
 
-def new_revisions(table: str, rows: list[dict], stored: list[dict]) -> tuple[list[dict], list[str]]:
-    """The rows to store: a row the same as the latest stored one for its
-    qid is left out; a changed row whose revision is not above the stored
-    one gets the next revision, so the two can be ordered (a status changed
-    by hand keeps its goldenRevision). Returns (rows, the qids bumped)."""
+def of_question(stored: list[dict], target: str, qid: str) -> list[dict]:
+    return [s for s in stored if str(s.get("target") or "") == str(target or "")
+            and str(s.get("qid") or "") == str(qid or "")]
+
+
+def next_revision(stored: list[dict], target: str, qid: str, floor: int = 0) -> int:
+    """The revision a new row of one question gets: one above every stored
+    revision of it, and above `floor` (the set file's number: storage R
+    cannot read, such as a command loader's, may be ahead of what it sees).
+    Every writer of a new case or golden revision numbers it here, never
+    from the set file alone: a file that fell behind wrote a changed row
+    under a stored higher revision, and the older content read as newest."""
     import set_store
-    def same(x: dict, y: dict) -> bool:
-        norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))
-                          for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
-        nx, ny = norm(x), norm(y)
-        return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+    return max([floor, *(set_store.revision(s) for s in of_question(stored, target, qid))]) + 1
+
+
+def stored_revision(stored: list[dict], target: str, qid: str, sha: str | None) -> int | None:
+    """The revision storage gave the content `sha` of one question, or None
+    when that content is not stored."""
+    import set_store
+    got = [set_store.revision(s) for s in of_question(stored, target, qid) if sha and s.get("content_sha") == sha]
+    return max(got) if got else None
+
+
+def new_revisions(table: str, rows: list[dict], stored: list[dict],
+                  keep_stored: bool = False) -> tuple[list[dict], list[str]]:
+    """The rows to store, numbered from storage (next_revision).
+
+    A changed row whose revision is not above every stored one gets the
+    next revision, so the two can be ordered (a status changed by hand keeps
+    its goldenRevision). A row the same as the latest stored one is left out,
+    unless `keep_stored`: a run stores every row of the set it measured, and
+    a row whose content is stored at any revision keeps that revision, so a
+    keyed load (the content is in the key) never renumbers the stored row.
+    Returns (rows, the qids bumped)."""
+    import set_store
     latest = set_store.latest(stored)
     out, bumped = [], []
     for r in rows:
-        prev = latest.get((str(r.get("target") or ""), str(r.get("qid") or "")))
+        target, qid = str(r.get("target") or ""), str(r.get("qid") or "")
+        mine = of_question(stored, target, qid)
+        prev = latest.get((target, qid))
         if prev is None:
             out.append(r)
             continue
-        if same(r, prev):
+        if keep_stored:
+            had = [s for s in mine if same_row(r, s)]
+            if had:
+                out.append({**r, "revision": max(set_store.revision(s) for s in had)})
+                continue
+        elif same_row(r, prev):
             continue
         if set_store.revision(r) <= set_store.revision(prev):
-            r = {**r, "revision": set_store.revision(prev) + 1}
-            bumped.append(str(r.get("qid")))
+            r = {**r, "revision": next_revision(mine, target, qid)}
+            bumped.append(qid)
         out.append(r)
     return out, bumped
 
@@ -6249,13 +6379,19 @@ def cmd_review(a) -> int:
     st["review_n"] = n
     st.save()
     batch = f"{wf}_rv{n}{resumed_tag(st)}"
+    # A review names the revision storage gave the content the person saw;
+    # a new case revision is one above every stored one (next_revision).
+    goldens, stored_cases = stored_rows(a, "golden"), stored_rows(a, "case")
     write(a.out, "review", batch, [
-        {"target": target, "qid": q, "revision": int(measured[q].get("goldenRevision") or 1),
+        {"target": target, "qid": q,
+         "revision": stored_revision(goldens, target, q, measured[q].get("goldenSha"))
+         or int(measured[q].get("goldenRevision") or 1),
          "golden_sha": measured[q].get("goldenSha") or "",
          "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at}
         for d, qids in (("accept", accept), ("reject", reject)) for q in qids])
     write(a.out, "case", batch, [
-        set_store.case_row({**src[q], "caseRevision": int(src[q].get("caseRevision") or 1) + 1},
+        set_store.case_row({**src[q], "caseRevision": next_revision(stored_cases, target, q,
+                                                                    int(src[q].get("caseRevision") or 1))},
                            target, wf, at, state=state)
         for state, qids, src in (("retired", retire, measured), ("selected", select, held)) for q in qids])
     print(f"# {target}: {len(accept)} accepted, {len(reject)} rejected, {len(retire)} retired, "
@@ -6674,6 +6810,10 @@ def cmd_repair(a) -> int:
     --retire --decide: a person let an agent decide a held question, and it
       retires it. A new case revision with state `retired`.
 
+    A change of key, rubric or wording also says what its answer needs:
+    `--needs "<entity ids>"` (a new case revision with those expectedEntities)
+    or `--needs-unchanged`. R prints the needs either way.
+
     --decide marks a held question's resolution as the agent's choice, which a
     person asked for. Only a held question takes it, and only --retire needs
     it. A new revision of anything sets the question aside in every comparison
@@ -6777,6 +6917,7 @@ def cmd_repair(a) -> int:
                       "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rubric")
+    needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
             **({"decidedBy": "agent"} if a.decide else {}),
@@ -6784,8 +6925,12 @@ def cmd_repair(a) -> int:
     target, at = st["target"], now()
     case = dict(old)
     rows_golden, rows_case = [], []
-    if a.retire or question:
-        case["caseRevision"] = int(old.get("caseRevision") or 1) + 1
+    if needs is not None:
+        case["expectedEntities"] = needs
+    if a.retire or question or needs is not None:
+        # One above every stored revision (next_revision), not the set file's number plus one.
+        case["caseRevision"] = next_revision(stored_rows(a, "case"), target, a.qid,
+                                             int(old.get("caseRevision") or 1))
         case["repair"] = note
         if question:
             case["question"] = question
@@ -6795,12 +6940,17 @@ def cmd_repair(a) -> int:
                 stamp = str(old["questionSha"])
                 case["repair"] = {**note, "fromQuestionSha": stamp}
                 case["questionSha"] = hashlib.sha256(question.encode()).hexdigest()[:max(16, len(stamp))]
-        rows_case.append(set_store.case_row(case, target, wf, at, state="retired" if a.retire else None))
+        row = set_store.case_row(case, target, wf, at, state="retired" if a.retire else None)
+        case["caseSha"] = check_row("case", dict(row))["content_sha"]
+        rows_case.append(row)
     if not a.retire:
-        rev = int(old.get("goldenRevision") or 1) + 1
+        stored_goldens = stored_rows(a, "golden")
+        was = (stored_revision(stored_goldens, target, a.qid, old.get("goldenSha"))
+               or int(old.get("goldenRevision") or 1))
+        rev = next_revision(stored_goldens, target, a.qid, was)
         golden = {k: v for k, v in new.items() if k not in ("status", "repair")}
         golden.update(status="needs_review" if a.hold else "repaired",
-                      repair={**note, "fromRevision": rev - 1, **({"held": True} if a.hold else {})})
+                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})})
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
@@ -6853,7 +7003,54 @@ def cmd_repair(a) -> int:
             "rubric": "repaired (rubric). Scored from now on; a person reviews it (R review --accept or --reject)"}
     print(f"# {target}: {a.qid} {said[changed]}{' (the agent decided)' if a.decide else ''}. Load the CSV.",
           file=sys.stderr)
+    if changed in ("key", "rubric", "question"):
+        print(f"# {a.qid} needs: {needs_words(case.get('expectedEntities'))}"
+              f"{'' if needs is not None else ' (unchanged)'}", file=sys.stderr)
     return 0
+
+
+def needs_words(exp: dict | None) -> str:
+    """A case's expectedEntities as `--needs` takes them: needs joined by
+    `, `, alternatives within one by ` | `; `none` when it names none."""
+    import score_retrieval
+    return ", ".join(" | ".join(g) for g in score_retrieval.groups(exp or {})) or "none"
+
+
+def repair_needs(a, old: dict, changed: str) -> dict | None:
+    """The case's expectedEntities after a repair that changes its key,
+    rubric or wording, or None when they stay as they are. Such a repair
+    names them (`--needs`) or says they did not change (`--needs-unchanged`):
+    a key repaired without its needs left one question needing the old field
+    and another needing none, so its search was never scored."""
+    given = getattr(a, "needs", None)
+    same = bool(getattr(a, "needs_unchanged", False))
+    if changed not in ("key", "rubric", "question"):
+        if given is not None or same:
+            raise Refused(f"--needs and --needs-unchanged go with a change of key, rubric or wording, and this "
+                          f"repair is {changed}.", "leave them out")
+        return None
+    now_ = needs_words(old.get("expectedEntities"))
+    if given is not None and same:
+        raise Refused("--needs and --needs-unchanged together.", "one of them")
+    if given is None and not same:
+        raise Refused(f"this repair changes the {changed} of {a.qid}, so say whether the fields its answer needs "
+                      f"changed too. It needs now: {now_}.",
+                      '--needs "<kind:source:name>, <kind:source:a> | <kind:source:b>" (a comma between needs, '
+                      '| between alternatives, none for no field), or --needs-unchanged')
+    if same:
+        return None
+    exp = {k: v for k, v in (old.get("expectedEntities") or {}).items() if k not in ("required", "requiredAnyOf")}
+    if given.strip().lower() == "none":
+        return exp
+    groups = [[e.strip() for e in part.split("|") if e.strip()] for part in given.split(",") if part.strip()]
+    bad = [e for g in groups for e in g if not re.fullmatch(r"[a-z_]+:[^\s:]+(:[^\s]+)?", e)]
+    if bad or not groups:
+        raise Refused(f"Invalid --needs on {a.qid}: expected entity ids (kind:source:name), got "
+                      f"{', '.join(map(repr, bad)) or repr(given)}.",
+                      '--needs "measure:observations:state_count" (or none)')
+    singles = [g[0] for g in groups if len(g) == 1]
+    anyof = [g for g in groups if len(g) > 1]
+    return {**exp, **({"required": singles} if singles else {}), **({"requiredAnyOf": anyof} if anyof else {})}
 
 
 def rows_agree(x: list, y: list) -> bool:
@@ -7595,6 +7792,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--new", action="store_true", help="always a new workflow run")
     b.add_argument("--skip-set-audit", default="", metavar="WHY",
                    help="run a quality run although the set audit found gaps; the reason is stored")
+    b.add_argument("--stale-set", default="", metavar="WHY",
+                   help="run a quality run on a set behind the newest stored keys; the reason is printed")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)
@@ -7796,6 +7995,11 @@ def parser() -> argparse.ArgumentParser:
                     help="how many derivations must agree for a changed value (3 for an automatic repair)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
+    rp.add_argument("--needs", default=None,
+                    help="a change of key, rubric or wording: the entities its answer needs now, comma between "
+                         "needs, | between alternatives, or none (the case's expectedEntities)")
+    rp.add_argument("--needs-unchanged", action="store_true",
+                    help="a change of key, rubric or wording that leaves the entities its answer needs as they are")
     rp.add_argument("--still-wrong", default=None,
                     help="a changed rubric: run labels whose answer was wrong for another reason, which it "
                          "must still fail; or none")

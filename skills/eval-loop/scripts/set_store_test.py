@@ -306,5 +306,51 @@ class Rules(unittest.TestCase):
                              "truth/t/truth.malloy")
 
 
+class DanglingHashesTest(unittest.TestCase):
+    def test_every_member_and_answer_hash_names_a_stored_row(self):
+        rows = {"case": [{"target": "t", "qid": "a", "content_sha": "c1"}],
+                "golden": [{"target": "t", "qid": "a", "content_sha": "g1"},
+                           {"target": "u", "qid": "b", "content_sha": "g2"}],
+                "set_member": [{"target": "t", "set_sha": "s1", "qid": "a", "case_sha": "c1", "golden_sha": "g1"},
+                               {"target": "t", "set_sha": "s1", "qid": "b", "case_sha": "c2", "golden_sha": "g2"}],
+                "answer": [{"target": "t", "run_id": "r1", "qid": "a", "case_sha": "c1", "golden_sha": ""},
+                           {"target": "t", "run_id": "r1", "qid": "b", "case_sha": "c2", "golden_sha": "g2"}]}
+        missing = set_store.dangling_hashes(rows)
+        # g2 is stored for another target, so it does not resolve b's in t.
+        self.assertEqual([(m["table"], m["column"], m["qid"], m["sha"], m["by"]) for m in missing], [
+            ("answer", "case_sha", "b", "c2", "r1"), ("answer", "golden_sha", "b", "g2", "r1"),
+            ("set_member", "case_sha", "b", "c2", "s1"), ("set_member", "golden_sha", "b", "g2", "s1")])
+        self.assertEqual(set_store.dangling_lines(missing), [
+            "t/b: case_sha c2 named by answer r1; golden_sha g2 named by answer r1; "
+            "case_sha c2 named by set_member s1; golden_sha g2 named by set_member s1"])
+        self.assertEqual(set_store.dangling_hashes({**rows, "set_member": rows["set_member"][:1],
+                                                    "answer": rows["answer"][:1]}), [])
+
+
+class SetBehindTest(unittest.TestCase):
+    def test_older_content_and_a_missing_question_are_behind_and_a_local_change_is_not(self):
+        g = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
+        file_cases = [{"qid": "same", "question": "q", "split": "dev", "golden": g},
+                      {"qid": "old", "question": "q", "split": "dev", "golden": g},
+                      {"qid": "local", "question": "q", "split": "dev", "goldenRevision": 3,
+                       "golden": {**g, "value": {"n": 7}}},
+                      {"qid": "stamped", "question": "q", "split": "dev", "goldenSha": "s9",
+                       "golden": {**g, "status": "invalid"}}]
+        at = "2026-12-01T00:00:00+00:00"
+        row = lambda c, rev, **over: {**set_store.golden_row({**c, "goldenRevision": rev}, None, "t", "w", at),  # noqa: E731
+                                      **over}
+        stored = {"golden": [row(file_cases[0], 4),              # the same content, renumbered: current
+                             row(file_cases[1], 1), row({**file_cases[1], "golden": {**g, "value": {"n": 2}}}, 2),
+                             row(file_cases[2], 2, value_json="{}"),   # the file's revision 3 is newer
+                             row(file_cases[0], 5, qid="stamped", content_sha="s9")],
+                  "case": [set_store.case_row({"qid": "gone", "question": "q", "split": "dev"}, "t", "w", at)]}
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in file_cases))
+            got = set_store.set_behind(d, "t", stored)
+        self.assertEqual([(m["qid"], m["table"], m["why"], m["file_revision"], m["stored_revision"]) for m in got],
+                         [("gone", "case", "missing", None, 1), ("old", "golden", "older", 1, 2)])
+
+
 if __name__ == "__main__":
     unittest.main()
