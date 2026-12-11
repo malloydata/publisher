@@ -513,15 +513,15 @@ describe("a dot-directory file whose own compile fails", () => {
                ["m.malloy"],
                mode,
             );
-            expect(
-               parts.omittedSources.map((o) => ({
-                  ...o,
-                  ...("sourceID" in o
-                     ? { sourceID: o.sourceID.split("@")[0] }
-                     : {}),
-               })),
-            ).toEqual([
-               { sourceID: "a", reason: "materialize_companion_failed" },
+            // The full ID, under its declaring file: a host keeps the
+            // stored table it names.
+            expect(parts.omittedSources).toEqual([
+               {
+                  sourceID: expect.stringMatching(
+                     /^a@file:\/\/.*\/\.shared\/base\.malloy$/,
+                  ),
+                  reason: "materialize_companion_failed",
+               },
             ]);
          } finally {
             spy.mockRestore();
