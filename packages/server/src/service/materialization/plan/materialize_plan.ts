@@ -3359,6 +3359,9 @@ export function chainWithinFile(
    for (const sourceID of map.refinementChain(entrySourceID)) {
       const declaration = declarationOfID(sourceID);
       if (!declaration || declaration.url !== url) break;
+      // A source that opts out with `#@ -persist` keeps everything built on
+      // it on the warehouse: the walk never passes it to a stored parent.
+      if (optsOutOwn(map, sourceID)) break;
       out.push({ sourceID, declaration, path: [...below].reverse() });
       below.push(declaration);
    }

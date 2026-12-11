@@ -980,6 +980,22 @@ source: x is fresh extend { where: amt > 0 }
          expect(dependsOf(c).x).toEqual([...reads]);
       });
 
+      it(`${label} (past a refused #(materialize) source, another file)`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `${A}${optOut}source: fresh is a extend { dimension: c2 is cat }
+#(materialize) name="oo_mid" inline=["j"]
+source: mid is fresh extend { join_one: j is raw on j.cat = cat or j.amt = amt }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { mid } from "a.malloy"
+#(materialize) name="oo_x"
+source: x is mid extend { where: amt > 0 }
+`,
+         });
+         // mid is refused (an inlined join on an `or`), so x walks past it.
+         expect(dependsOf(c).x).toEqual([...reads]);
+      });
+
       it(`${label} (a local reader of a base in another file)`, async () => {
          const { c } = await packages.plan({
             "a.malloy": A,
