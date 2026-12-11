@@ -180,30 +180,43 @@ export function persistBlankedText(
 }
 
 /**
- * `text` with each top-level `export { … }` statement blanked (line breaks
- * and every position kept), so a generated companion that imports the file
- * reaches every source it declares, as a `#@ persist` source's companion
- * did, which compiled in the file's own scope. Undefined when the file does
+ * `text` with the names of `planned` that its top-level `export { … }`
+ * lists leave out exported too, so a generated companion that imports the
+ * file reaches every source it plans, as a `#@ persist` source's companion
+ * did, which compiled in the file's own scope. Only those names are added,
+ * in one `export` statement after the file's last line, so every position
+ * before it is kept and an importer of the file binds no other name it did
+ * not bind before. Unchanged when the file has no export list (it exports
+ * everything) or its lists already name every one; undefined when it does
  * not lex.
  */
-export function exportListsBlanked(text: string): string | undefined {
+export function exportListsWith(
+   text: string,
+   planned: Iterable<string>,
+): string | undefined {
    const tokens = lexAll(text);
    if (!tokens) return undefined;
-   let out = text;
+   const listed = new Set<string>();
+   let lists = 0;
    for (let k = 0; k < tokens.length; k++) {
       const t = tokens[k];
       if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
       if (tokens[k + 1]?.text !== "{") continue;
+      lists++;
       let close = k + 2;
-      while (close < tokens.length && tokens[close].text !== "}") close++;
+      for (; close < tokens.length && tokens[close].text !== "}"; close++) {
+         const name = tokens[close];
+         if (name.kind === "word") listed.add(name.text);
+         else if (name.text.startsWith("`")) listed.add(name.text.slice(1, -1));
+      }
       if (close >= tokens.length) return undefined;
-      const from = t.start;
-      const to = tokens[close].end;
-      out =
-         out.slice(0, from) +
-         out.slice(from, to).replace(/[^\n]/g, " ") +
-         out.slice(to);
       k = close;
    }
-   return out;
+   if (lists === 0) return text;
+   const missing = [...new Set(planned)].filter((name) => !listed.has(name));
+   if (missing.length === 0) return text;
+   const names = missing.map((name) =>
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `\`${name}\``,
+   );
+   return `${text}${text.endsWith("\n") ? "" : "\n"}export { ${names.join(", ")} }\n`;
 }

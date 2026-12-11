@@ -78,14 +78,12 @@ import {
    GeneratedFiles,
    type SynthesizedRuntimeFactory,
 } from "../text/generated_files";
-import {
-   exportListsBlanked,
-   persistBlankedText,
-} from "../text/persist_blanking";
+import { exportListsWith, persistBlankedText } from "../text/persist_blanking";
 import { stepsOutside } from "../../../path_safety";
 import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
+import { tableOwnerOf } from "./declaration";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import {
    probeSourceDependence,
@@ -337,6 +335,35 @@ export async function tryCompileMaterializeCompanion(args: {
 type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
 
 /**
+ * The names of the sources `modelFile` declares that store a table
+ * (`#(materialize)` or its `#@ persist` synonym): what its companion must
+ * be able to import from it.
+ */
+function plannedNamesIn(
+   contents: Readonly<Record<string, unknown>>,
+   modelFile: string,
+): string[] {
+   const names: string[] = [];
+   for (const [name, def] of Object.entries(contents)) {
+      const sourceID = (def as { sourceID?: unknown } | null)?.sourceID;
+      if (typeof sourceID !== "string") continue;
+      const at = parseSourceID(sourceID);
+      if (!at || at.name !== name) continue;
+      try {
+         if (path.resolve(fileURLToPath(at.url)) !== modelFile) continue;
+      } catch {
+         continue;
+      }
+      const owner = tableOwnerOf(
+         def as Parameters<typeof tableOwnerOf>[0],
+         contents,
+      );
+      if (owner === "materialize" || owner === "both") names.push(name);
+   }
+   return names;
+}
+
+/**
  * `planned` kept to the sourceIDs `only` names and every source their
  * chains refine in this file (read in the file's own compile, `contents`:
  * the importing model's map may hold no node for a parent it reaches
@@ -432,7 +459,12 @@ function companionCompiler(
             pathToFileURL(modelFile).href,
             text,
          );
-         return exportListsBlanked(blanked) ?? blanked;
+         return (
+            exportListsWith(
+               blanked,
+               plannedNamesIn(args.contents, modelFile),
+            ) ?? blanked
+         );
       }));
    // A build copy compiled on its own, beside the author's model, so its
    // imports resolve as the author's do; never run. The hidden-field check
@@ -774,14 +806,17 @@ async function compileCompanion(
    const authorFiles =
       (await generatedFiles.blanked({ contents: args.contents })) ??
       new Map<string, string>();
-   // And the model's `export { … }` list blanked, so the companion imports
-   // every source the model declares, exported or not.
+   // And each source the model plans exported, so the companion imports it
+   // whether the author exported it or not; no other name is added, so a
+   // file that imports this one binds what it always did.
    const modelKey = overlayKey(pathToFileURL(modelFile));
    const modelText =
       authorFiles.get(modelKey) ??
       (await generatedFiles.readIfAny(pathToFileURL(modelFile)));
    const exported =
-      modelText === undefined ? undefined : exportListsBlanked(modelText);
+      modelText === undefined
+         ? undefined
+         : exportListsWith(modelText, plannedNamesIn(args.contents, modelFile));
    if (exported !== undefined && exported !== modelText) {
       authorFiles.set(modelKey, exported);
    }
