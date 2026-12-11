@@ -796,6 +796,35 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
          ["b", "9cc3d45d0f94"],
       ]);
    });
+
+   // The parent's table holds rows its current-time bound excludes, which it
+   // applies at read; an aggregate over that table keeps no column to apply
+   // it to again, so the query builds from the warehouse instead.
+   const WINDOWED = `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT TIMESTAMP '2001-01-01' AS ts")
+#@ persist name="rt_a"
+source: a is raw -> { select: ts } extend { where: ts < now - 1 day }
+`;
+   it("builds from the warehouse over a parent that leaves a current-time bound out", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${WINDOWED}#@ persist name="rt_b"
+source: b is a -> { aggregate: n is count() }
+`,
+      });
+      expect(dependsOf(c).b).toEqual([]);
+   });
+
+   it("builds from the warehouse over such a parent in another file", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": WINDOWED,
+         "m.malloy": `##! experimental { persistence }
+import { a } from "a.malloy"
+#@ persist name="rt_b"
+source: b is a -> { aggregate: n is count() }
+`,
+      });
+      expect(dependsOf(c).b).toEqual([]);
+   });
 });
 
 describe("an extension's own #@ line under a #@ persist base", () => {

@@ -75,7 +75,9 @@ and answered live, with the same answers. The source keeps its address.
   `#@ persist` extension of another is its own build from the warehouse, as before.
 - **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
   imports now plans, as a `#@ persist` one always did.
-- **A `#(materialize)` query over a `#@ persist` source** reads that source's table.
+- **A `#(materialize)` query over a `#@ persist` source** reads that source's table (unless that
+  source's `where:` holds a current-time upper bound its build leaves out: then the query is built
+  from the warehouse).
 - **A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`**,
   when the two do not write two different `name=`s (both bare, a keyed source with a bare
   extension, or one `name=` on both): both were refused; now the source builds, its `where:`

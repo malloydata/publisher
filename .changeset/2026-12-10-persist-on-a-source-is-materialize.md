@@ -37,7 +37,7 @@ Unchanged:
 
 **[fix] A persisted view, named query or rollup over a source that joins two or more stored sources, or over a stored base in another file, is built over those tables.** This holds for both spellings. Under `#(materialize)` it was refused and answered live. Every upstream the query reads is read from its table; none is recomputed from the warehouse.
 
-**[fix] A query over a `#@ persist` source reads its table, whichever annotation the query carries** (`monthly is daily -> { … }`), in its file or another, as Malloy's own persistence read it: its upstream is never recomputed from the warehouse, at the address the table had.
+**[fix] A query over a `#@ persist` source reads its table, whichever annotation the query carries** (`monthly is daily -> { … }`), in its file or another, as Malloy's own persistence read it: its upstream is never recomputed from the warehouse, at the address the table had. The one exception is a current-time upper bound in that source's `where:` (`where: ts < now - 1 day`), which its build leaves out and applies at read (such a source was refused before 0.24.0): the query would consume rows that bound excludes, so it is built from the warehouse instead.
 
 **[fix] A `#(materialize)` source in a file under a dot-directory that a model imports is planned**, as a `#@ persist` one always was.
 

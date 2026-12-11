@@ -2778,6 +2778,10 @@ function chainExtensionTables(
       // A query over a `#@ persist` source whose table is its own output
       // (`b is a -> { … }`) reads that table, as Malloy's own persistence
       // read it; the bare re-root keeps its build's SQL, so its address.
+      // Not when the parent's build leaves a current-time term out: the
+      // query would consume rows that term excludes (an aggregate keeps no
+      // column to apply it to again at read), so it builds from the
+      // warehouse, as over a `#(materialize)` parent.
       const over = queryOverSynonym(plan, map, byID);
       if (over) {
          const declaration = declarationOfID(over.sourceID);
@@ -2786,7 +2790,8 @@ function chainExtensionTables(
          if (
             declaration &&
             own?.url === declaration.url &&
-            !("refuse" in verdict)
+            !("refuse" in verdict) &&
+            !verdict.link.leftOutParentTerms?.length
          ) {
             plan.buildsOver = {
                sourceID: over.sourceID,

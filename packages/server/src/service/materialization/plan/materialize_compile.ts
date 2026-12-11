@@ -2044,13 +2044,18 @@ async function crossFileParents(
             if (!synonym) refused.push(found.refuse);
             break;
          }
+         // A query hop reads the parent's table only when that table is the
+         // parent's own output and its build leaves no current-time term out
+         // (which the query would consume); otherwise it builds from the
+         // warehouse.
          if (
             found &&
             synonym &&
-            !(
+            (!(
                found.parent.plan.persistSynonym &&
                storesOwnOutput(found.parent.plan)
-            )
+            ) ||
+               !!found.plan.buildsOver?.mode.leftOutParentTerms?.length)
          ) {
             break;
          }
