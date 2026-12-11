@@ -14,6 +14,10 @@ how we made a finished model's answers more often right and its queries faster. 
 ## Start
 
 Clone this repository, start Claude Code in its root and type **"run the intro to Publisher"**.
+Start it in the clone's folder: a session started anywhere else does not find the tour or the
+agent's Malloy tools. If Claude Code does not recognize the line, type **"Read
+skills/intro-to-publisher/SKILL.md and follow it"**.
+
 You need Node.js 24, Claude Code and the DuckDB command-line tool. The agent downloads the data,
 creates your package, starts Publisher and opens it in your browser. You reconnect `/mcp` once.
 [labs.md](labs.md) has every step.
