@@ -415,6 +415,17 @@ source: orders is base -> { select: org_id, s } extend { where: org_id = $ORG_ID
                   .sort(),
             ).toEqual(["base", "orders"]);
             expect(notBuilt(c, "orders")).toBeUndefined();
+            // `orders`' build leaves its given term out: every caller's rows.
+            const ids = Object.fromEntries(
+               Object.entries(sourcesIn(c)).map(([id, s]) => [s.name, id]),
+            );
+            const sql = buildSQLOf(
+               sourcesIn(c)[ids.orders],
+               { entries: {} },
+               targetsIn(c)?.[ids.orders],
+            );
+            expect(sql).toContain("org_id");
+            expect(sql).not.toMatch(/"org_id"\s*=\s*1/);
          },
          { timeout: 30000 },
       );
