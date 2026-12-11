@@ -23,7 +23,7 @@ import {
    InheritedFilterUnverifiedError,
    type InheritedFilterReason,
 } from "../../filter_binding_guard";
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 
 /** At most this many package files are compiled for one proof. */
 const MAX_FILES_COMPILED = 64;

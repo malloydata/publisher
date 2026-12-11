@@ -18,7 +18,7 @@ import {
    recordedDeclaredParents,
    type DeclaredParent,
 } from "../../malloy_adapter/declared_parents";
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 
 export {
    declaredParentOf,

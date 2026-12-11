@@ -47,7 +47,7 @@ import {
    sourcesIn,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 
 /** {@link wirePlanOf} over a hand-made plan, its addresses computed. */
 function deriveBuildPlan(

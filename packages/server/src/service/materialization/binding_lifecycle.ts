@@ -92,7 +92,7 @@ import {
    incrementalEntriesOf,
 } from "./run/incremental_upstream";
 import { pairLeavesOf } from "./domain/table_plans";
-import { parseSourceID } from "../source_id";
+import { parseSourceID } from "../source_identity";
 import { overlayKey, overlayKeyOfPath } from "../overlay_key";
 import * as path from "path";
 import { HOST_COLLATIONS } from "./simulation_facts";

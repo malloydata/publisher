@@ -10,7 +10,7 @@ import {
    keptAncestorChainOrDeclared,
 } from "./kept_ancestors";
 import { SourceMap } from "./source_map";
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 
 /**
  * F-08: the base a table-backed extension's declaration names, for one the

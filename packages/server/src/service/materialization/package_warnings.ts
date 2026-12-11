@@ -41,7 +41,7 @@ import {
    isRollupOrigin,
    type MaterializePlan,
 } from "./domain/table_plans";
-import { parseSourceID } from "../source_id";
+import { parseSourceID } from "../source_identity";
 import { ACCESS_UNPROVEN_DECLINE } from "./serve/leg";
 import type { Leg } from "./domain/vocabulary";
 import {
