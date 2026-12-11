@@ -87,7 +87,6 @@ import { stepsOutside } from "../../../path_safety";
 import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
-import { tableOwnerOf } from "./declaration";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import {
    probeSourceDependence,
@@ -351,13 +350,14 @@ export async function tryCompileMaterializeCompanion(args: {
 type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
 
 /**
- * `authorFiles` with each source `modelFile` plans exported from it, so the
- * companion imports it whether the author exported it or not; no other name
- * is added, so a file that imports the model binds what it always did.
+ * `authorFiles` with each source `plans` keeps in `modelFile` exported from
+ * it, so the companion imports it whether the author exported it or not; no
+ * other name is added (not one whose build was refused or left out), so a
+ * file that imports the model binds what it always did.
  */
 async function withPlannedExported(
    authorFiles: Map<string, string>,
-   contents: Readonly<Record<string, unknown>>,
+   plans: readonly MaterializePlan[],
    modelFile: string,
    generatedFiles: GeneratedFiles,
 ): Promise<void> {
@@ -368,39 +368,31 @@ async function withPlannedExported(
    const exported =
       modelText === undefined
          ? undefined
-         : exportListsWith(modelText, plannedNamesIn(contents, modelFile));
+         : exportListsWith(modelText, namesPlannedIn(plans, modelFile));
    if (exported !== undefined && exported !== modelText) {
       authorFiles.set(modelKey, exported);
    }
 }
 
 /**
- * The names of the sources `modelFile` declares that store a table
- * (`#(materialize)` or its `#@ persist` synonym): what its companion must
- * be able to import from it.
+ * The names of the sources `plans` keeps that `modelFile` declares: what its
+ * companion must be able to import from it.
  */
-function plannedNamesIn(
-   contents: Readonly<Record<string, unknown>>,
+function namesPlannedIn(
+   plans: readonly MaterializePlan[],
    modelFile: string,
 ): string[] {
-   const names: string[] = [];
-   for (const [name, def] of Object.entries(contents)) {
-      const sourceID = (def as { sourceID?: unknown } | null)?.sourceID;
-      if (typeof sourceID !== "string") continue;
-      const at = parseSourceID(sourceID);
-      if (!at || at.name !== name) continue;
+   return plans.flatMap((p) => {
+      const url = parseSourceID(p.sourceID)?.url;
+      if (url === undefined) return [];
       try {
-         if (path.resolve(fileURLToPath(at.url)) !== modelFile) continue;
+         return path.resolve(fileURLToPath(url)) === modelFile
+            ? [p.sourceName]
+            : [];
       } catch {
-         continue;
+         return [];
       }
-      const owner = tableOwnerOf(
-         def as Parameters<typeof tableOwnerOf>[0],
-         contents,
-      );
-      if (owner === "materialize" || owner === "both") names.push(name);
-   }
-   return names;
+   });
 }
 
 /**
@@ -509,7 +501,7 @@ function companionCompiler(
          return (
             exportListsWith(
                blanked,
-               plannedNamesIn(args.contents, modelFile),
+               namesPlannedIn(foreign.plans, modelFile),
             ) ?? blanked
          );
       }));
@@ -861,12 +853,7 @@ async function compileCompanion(
    const authorFiles =
       (await generatedFiles.blanked({ contents: args.contents })) ??
       new Map<string, string>();
-   await withPlannedExported(
-      authorFiles,
-      args.contents,
-      modelFile,
-      generatedFiles,
-   );
+   await withPlannedExported(authorFiles, plans, modelFile, generatedFiles);
    const overlay = new Map([...authorFiles, [url.href, text]]);
    const dir = path.dirname(modelFile);
    // The companions of the files a cross-file parent is declared in, which
