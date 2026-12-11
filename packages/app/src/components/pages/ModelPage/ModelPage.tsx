@@ -23,10 +23,16 @@ import {
    isCodeSearch,
 } from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
+import { packagePath } from "../../common/packageRoute";
 import { usePackageRoute } from "../../common/usePackageRoute";
 import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
+import {
+   PrivateModelNote,
+   PUBLISHED_FILE,
+   usePrivateFile,
+} from "./PrivateModel";
 import { PAGE_FRAME_SX } from "../pageFrame";
 
 function ModelPage() {
@@ -37,9 +43,21 @@ function ModelPage() {
    // is asked for on every route (the splat route does too, so it is shared).
    const route = usePackageRoute({ always: true });
    const { path: modelPath, versionId, versionSegment, writable } = route;
-   const codeView = !!modelPath?.endsWith(".malloy") && isCodeSearch(search);
-   // Asked only for the Code view, and afresh each time it opens.
-   const watched = useWatchedEnvironment(params.environmentName, codeView);
+   const malloyFile = !!modelPath?.endsWith(".malloy");
+   const codeView = malloyFile && isCodeSearch(search);
+   // Asked for a model file's page, and afresh each time it opens.
+   const watched = useWatchedEnvironment(params.environmentName, malloyFile);
+   // Who may read the package's hidden files: the Code view's rule, for both
+   // views. A private file's Model view cannot query it, so it points at the
+   // published sources instead of failing.
+   const read = codeViewRead({ ...route, watched });
+   const privateFile = usePrivateFile({
+      environmentName: params.environmentName,
+      packageName: params.packageName,
+      modelPath,
+      versionId,
+      enabled: malloyFile && !codeView && read.includeHiddenFilesAndSources,
+   });
    const routerClick = useRouterClickHandler();
    const { server } = useServer();
    // Given values ride in the query string, beside `?source=`, so a link to a
@@ -144,8 +162,6 @@ function ModelPage() {
    });
 
    if (codeView) {
-      // The Code view's own read, never the Model view's: see `codeViewRead`.
-      const read = codeViewRead({ ...route, watched });
       const environmentName = params.environmentName;
       const packageName = params.packageName;
       return (
@@ -174,6 +190,26 @@ function ModelPage() {
       );
    }
    if (modelPath?.endsWith(".malloy")) {
+      if (!read.ready || privateFile.state === "loading")
+         return <Loading text="Fetching Model..." />;
+      if (privateFile.state === "private") {
+         const published = `${packagePath(
+            params.environmentName,
+            params.packageName,
+            versionSegment,
+         )}/${PUBLISHED_FILE}`;
+         return (
+            <Box sx={PAGE_FRAME_SX}>
+               <PrivateModelNote
+                  sources={privateFile.sources}
+                  sourceHref={(source) =>
+                     `${published}?${new URLSearchParams({ source }).toString()}`
+                  }
+                  onNavigate={(href, event) => routerClick(href, event)}
+               />
+            </Box>
+         );
+      }
       return (
          <Box sx={PAGE_FRAME_SX}>
             <Model
