@@ -10,7 +10,10 @@ everything else is a proposal until it is built.
 > [package format](packages.md), [materialization](materialization.md),
 > [pre-aggregation](preaggregation.md), and [classification](classification.md) docs describe the
 > shipped pieces this plan builds on; [materialization-migration.md](materialization-migration.md)
-> maps the v1 annotations onto materialization v2's `#(materialize)` and `#(rollup)`.
+> maps the v1 annotations onto materialization v2's `#(materialize)` and `#(rollup)`. Importing
+> other semantic layers (MetricFlow, Apache Ossie, Snowflake semantic views, Databricks metric
+> views), reconciling against them and exporting back is one story across front ends, told in
+> [semantic-layer interoperability](semantic-interop.md); this plan keeps the dbt-specific parts.
 
 ## The goal
 
@@ -98,7 +101,7 @@ Every row reflects shipped Publisher behaviour.
 | **Intermediate / fact building** (heavy multi-way joins)                  | **Mostly dbt**                                        | Malloy owns the joins it reads by reference at query time. A wide fan-in DAG of intermediate tables stays in dbt.                                                                                                                                                                                                   |
 | **Marts that aggregate a fact** (`group_by` + measures)                   | **Can move: the sweet spot**                          | Two routes, both routed automatically (queries unchanged, and the [path report](materialization.md#which-table-answered-a-query-the-path-report) names the table): `#(rollup) grain=[…]` on the fact's measures, where the smallest covering rollup answers, or a `-> { group_by … }` source with `#(materialize)`. |
 | **Incremental marts**                                                     | Can move on **Postgres, BigQuery, Snowflake, DuckDB** | Watermark, merge key and lookback ([incremental refresh](materialization.md#incremental-refresh)); DuckDB since 0.19.0. Not on Databricks.                                                                                                                                                                          |
-| **Metrics / semantic layer**                                              | **Move**                                              | Measures, joins, nesting and governance; the importer is P2.                                                                                                                                                                                                                                                        |
+| **Metrics / semantic layer**                                              | **Move**                                              | Measures, joins, nesting and governance; the importer is P2 ([interop](semantic-interop.md)).                                                                                                                                                                                                                                                       |
 | **Exposures, BI extracts, dashboard tables**                              | **Move**                                              | [Reports](reports.md), persisted named queries (a dashboard's result answers every spelling of it), `inline=` tables, MCP and [data apps](html-data-apps.md).                                                                                                                                                       |
 | **Tests, contracts, seeds**                                               | **Tests stay in dbt.** Contracts are shared.          | No data-test framework in Malloy yet. Contracts: `compile_model`, the [serve verdict](materialization.md#will-it-serve-the-serve-verdict), column contracts on stored tables, `#(carries)`.                                                                                                                         |
 | **Per-tenant variance**                                                   | Outside both, for now                                 | Package variants are planned, not built.                                                                                                                                                                                                                                                                            |
@@ -416,16 +419,11 @@ dbt-oss 2.x alike. It also reads `manifest.json` for docs and tests, and `catalo
 types. It does not read `osi_document.json` for dbt projects: dbt's converter currently loses
 filtered and offset-derived metrics there.
 
-**Architecture: one shared mapping, several front ends.**
-
-- front ends parse a semantic document into a neutral in-memory model (sources, fields, keys,
-  relationships, metrics with their filters, offsets and windows);
-- one mapping from that model to Malloy text;
-- one coverage report, listing every metric as exact, approximated or skipped, with the reason;
-- pluggable reconciliation backends, which check the generated model's numbers against the source
-  system's own engine.
-
-The dbt `semantic_manifest.json` front end ships first, because it is lossless.
+**Architecture: one shared mapping, several front ends:** a neutral in-memory model, one mapping
+to Malloy text, one coverage report, and reconciliation against the source system's own engine.
+[Semantic-layer interoperability](semantic-interop.md#2-one-neutral-model-many-front-ends) describes
+it for every front end. The dbt `semantic_manifest.json` front end ships first, because it is
+lossless.
 
 **Mapping:**
 
@@ -441,7 +439,11 @@ The dbt `semantic_manifest.json` front end ships first, because it is lossless.
 
 **Output:** `bindings/` (one relation per selected dbt node, with a logical `#(dbt) unique_id`) and `generated/` (the semantics), committed, which the developer's own files
 import and extend (S2), plus the coverage report (`dbt-metric-approximated`, `dbt-metric-skipped`).
-**Acceptance:** P1's reconciliation harness, run on the generated model.
+**Acceptance:** P1's reconciliation harness, run on the generated model. Proposed in
+[interop](semantic-interop.md#3-every-import-emits-contracts) for sign-off: one layout for every
+importer, `contracts/<connection>.malloy` for the declared types and the injection-point sources in
+`generated/`, replacing `bindings/`; and the harness written as reconciliation tests in the
+[testing design](testing-design.md) ([interop §5](semantic-interop.md#5-every-import-ships-reconciliation-tests)).
 
 ### How the 23 jaffle-shop metrics map (to verify in P1)
 
@@ -455,20 +457,11 @@ import and extend (S2), plus the coverage report (`dbt-metric-approximated`, `db
 
 ### Apache Ossie (formerly OSI) import and export (P2b)
 
-It follows P2, behind the same mapping.
-
-- **Import:** an Ossie front end over `osi_document.json`, reaching sources beyond dbt.
-  - **Both versions:** Ossie 0.1.1, which dbt 1.12 and Snowflake emit today, and 0.3, through a thin
-    adapter each into the neutral model. 0.3 support is pinned to a dev snapshot and labelled
-    experimental until the spec stabilises.
-  - **Report what Ossie can't carry:** cumulative windows, offset-derived metrics, and filters left
-    in MetricFlow names.
-  - **Not for dbt projects** while dbt's converter loses those semantics; for dbt,
-    `semantic_manifest.json` stays the input.
-- **Export:** Malloy → Ossie. It is lossy by design, since Ossie has no nesting, pipelines, givens or
-  authorize: Ossie is the interchange floor, and the coverage report says what was dropped.
-- **When to revisit:** once Ossie 0.3 stabilises, carries derived and cumulative metrics, and dbt
-  emits it, Ossie could become the default dbt input.
+It follows P2, behind the same mapping: an Ossie front end over `osi_document.json` (0.1.1 and
+0.3), not used for dbt projects while dbt's converter loses filtered and offset-derived metrics, and
+a lossy Malloy → Ossie export with a coverage report. The details, Ossie's gaps and when to revisit
+Ossie as the default dbt input are in
+[semantic-layer interoperability](semantic-interop.md#2-one-neutral-model-many-front-ends).
 
 ## Declared shapes: the binding to dbt, and hermetic tests
 
@@ -738,7 +731,9 @@ connection, except an experimental local mode on two platforms.
 
 ## The Snowflake semantic-view track
 
-A second track on the same core. Semantic views are database objects, not a pipeline, so none of
+A second track on the same core; [semantic-layer interoperability](semantic-interop.md) ties it to
+the other front ends and adds a parallel Databricks metric-view track (MV1–MV3). Semantic views are
+database objects, not a pipeline, so none of
 the dbt developer loop applies (no project in the package, no run hooks, no eject). What is shared is
 the neutral model, the mapping, the coverage report and the reconciliation harness.
 
@@ -781,7 +776,9 @@ P4 follows. The Snowflake track follows P2b.
   metric is a measure, or a view where it must be: offset, cumulative and median metrics can't be
   measures.
 - The reconciliation harness runs each metric through `mf query` and through Publisher's REST, and
-  diffs them, for configuration A and configuration B.
+  diffs them, for configuration A and configuration B. Proposed: the harness is written as
+  reconciliation tests run by the test runner, with `mf query`'s answers captured as expected
+  values ([interop §5](semantic-interop.md#5-every-import-ships-reconciliation-tests)).
 - Configuration B: the `customers` mart and the dashboard grains as `#(materialize)` / `#(rollup)`,
   a dbt selector that excludes the moved models, and the governance layer.
 - `showcase.malloy`.

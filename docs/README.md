@@ -43,6 +43,7 @@ of them, and each example's README points back to the docs.
 | [package-versions.md](package-versions.md) | Publish immutable versions, read one by `versionId`, move `latest`, archive, and build per version.      |
 | [scaffolding.md](scaffolding.md)           | Scaffold a package with `npm create` — the `@latest` rule, the workspace it writes, seeding from a file. |
 | [dbt-roadmap.md](dbt-roadmap.md)           | See how Malloy and dbt fit together, where the gaps are, and the plan to close them.                     |
+| [semantic-interop.md](semantic-interop.md) | _Proposed:_ import other semantic layers (MetricFlow, Apache Ossie, Snowflake semantic views, Databricks metric views) into Malloy, reconcile the numbers, and export back. |
 
 ## Use it
 
