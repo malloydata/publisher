@@ -149,6 +149,32 @@ The names below are the ones you wrote in `modeling-notes.md`.
   Find `<the computed dimension>`, `<the ratio measure>` and `<the join>`. 2. Read the `#(doc)`
   line above each."
 
+### 2e. A definition the data does not give
+
+The base model names what the data already holds. Much of a model's value is defining what it
+does not. The point, for you to put in your own words: the model is where the business's
+definition lives, so every report, app and agent uses the same one.
+
+- Offer two or three terms the raw data does not define, with the question tool, and "Name my
+  own" as the last option. Draw them from the person's model, for instance:
+  - a **region**: a group of states and provinces, such as the Pacific Northwest, from
+    `state_province` codes such as `US-WA` and `CA-BC`;
+  - **early, mid or late winter**, from the month of `observation_date`;
+  - a **well-stocked yard**: a site with at least some number of feeders, from the site's `total_feeders`.
+- Then ask ONE question, about the edge case that makes it a decision, with your recommendation
+  first: "Is British Columbia in the Pacific Northwest?", "Is April late winter?", "How many
+  feeders make a yard well stocked?".
+- Write it as a dimension on the published source, with a `#(doc)` that records the decision in
+  plain words ("Pacific Northwest: Washington, Oregon and British Columbia; Idaho is not in
+  it."). Tag it `#(index)` if its values are words a question would name (2c, "Value search").
+  Add a view that uses it, such as birds per checklist by region and season, and add both to
+  "Names the tour uses". Step 3 builds on them.
+- `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=<source>
+- The list:
+  1. Under **Dimensions**, find `<the new dimension>` and read its description.
+  2. Under **Views**, click `<the new view>` to run it.
+  3. In Claude Code, type *done*.
+
 ## Step 3: build a report
 
 Write the working state first: `label` "Building the report, under a minute", `show.url` the

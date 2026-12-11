@@ -115,8 +115,10 @@ checkpoint and the choice of the next step come in a message of their own after 
   Then write the change with the step's skill, show the few lines you wrote, and say in a short
   paragraph what they do. A change they want is something they ask for, never something they
   edit.
-- **Show it first, explain after.** Step 2 does not stop to ask: take the skills' recommended
-  default for each business choice and record each as a choice in the field's description. Of
+- **Show it first, explain after.** Step 2's build does not stop to ask: take the skills'
+  recommended default for each business choice and record each as a choice in the field's
+  description. The one question in step 2 comes after the build, when the person defines one
+  term of their own (`reference/part1-steps.md`, 2e). Of
   malloy-modeling's workflow, step 2 needs only discover, build base sources, build joined
   sources (malloy-model, malloy-document, malloy-gotchas-modeling) and a published
   `index.malloy`; curating comes in step 6, and review at the wrap-up. Read
@@ -274,7 +276,9 @@ points to make. In short:
 - **Step 2, model the data.** The person looks at the raw columns and the starter model while
   you build the model: a few dimensions, measures and joins, a few views and one nested view.
   Then say what each kind of field is, point at one of each by name, and say why descriptions
-  matter. The person runs the nested view and sees its Malloy beside its SQL.
+  matter. The person runs the nested view and sees its Malloy beside its SQL. Then they pick
+  one term the data does not define, such as a region, decide its edge case, and run a view on
+  it.
 - **Step 3, build a report.** Write a grid report on the model's views and open it. The person
   edits it in Publisher and sees the lines that changed.
 - **Step 4, ask questions.** Suggest a few questions in the chat and answer the person's. Then,

@@ -211,6 +211,11 @@ builds it in several minutes, and tells you when it is done.
 4. **Look at it.** On the model page, you run the nested view and see its few lines of Malloy
    beside the much longer SQL Publisher wrote for it: the **<>** (Malloy) and **SQL** buttons on
    the open view.
+5. **Your own definition.** Some terms the data does not define. Which states and provinces make
+   up the Pacific Northwest? Is British Columbia in it? The agent offers a few such terms, and
+   **you decide** one, with one question about its edge case. The agent writes it as a
+   dimension whose description records your decision, and a view on it that you run. The model
+   is where that definition lives, so every report, app and agent uses the same one.
 
 Skills: malloy-modeling and the skills it routes to, malloy-queries, malloy-charts. Look at: the
 package page, http://localhost:4000/default/feederwatch, and the model page, whose address the
