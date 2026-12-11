@@ -81,6 +81,13 @@ describe.skipIf(!url)("a DuckLake catalog in Postgres, capped", () => {
       } catch (error) {
          return error instanceof Error ? error.message : String(error);
       } finally {
+         // End the transaction the wait at 1 left open, and detach, before
+         // afterAll drops the database: a DuckDB transaction left open over
+         // a Postgres session the server then terminates is rolled back when
+         // the instance is torn down, the ROLLBACK throws in a destructor,
+         // and the process aborts.
+         await duck.runSQL("ROLLBACK").catch(() => undefined);
+         await duck.runSQL("DETACH lake").catch(() => undefined);
          await duck.close();
       }
    }

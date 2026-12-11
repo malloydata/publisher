@@ -2713,13 +2713,25 @@ export function buildEnvironmentMalloyConfig(
       name !== undefined &&
       buildsWithMalloyDuckDB(assembled.pojo.connections[name]);
 
-   // A DuckDB or SQL Server default is looked up by name, so it gets the
-   // wrapper a named lookup gets (for SQL Server, the session broker's pool).
-   const defaultDuckDBName =
-      isMalloyDuckDB(defaultConnectionName) ||
-      (defaultConnectionName !== undefined &&
-         assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
-            SQLSERVER.type)
+   // A DuckDB default is looked up by name, so it gets the wrapper a named lookup gets.
+   const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
+      ? defaultConnectionName
+      : undefined;
+   // So is a Postgres default: looked up with no name it would otherwise fall
+   // through to the registry's unpooled PostgresConnection, outside the
+   // session broker, and every Postgres session goes through the broker.
+   const defaultPostgresName =
+      defaultConnectionName !== undefined &&
+      assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
+         "postgres"
+         ? defaultConnectionName
+         : undefined;
+   // And a SQL Server default, which would otherwise get the registry's
+   // connection and the driver's own pool, outside the session broker.
+   const defaultSqlServerName =
+      defaultConnectionName !== undefined &&
+      assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
+         SQLSERVER.type
          ? defaultConnectionName
          : undefined;
 
@@ -2932,7 +2944,11 @@ export function buildEnvironmentMalloyConfig(
             lookupConnection: async (
                requested?: string,
             ): Promise<Connection> => {
-               const name = requested ?? defaultDuckDBName;
+               const name =
+                  requested ??
+                  defaultDuckDBName ??
+                  defaultPostgresName ??
+                  defaultSqlServerName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
                let connection: Connection;
                try {
@@ -3323,10 +3339,11 @@ export async function testConnectionConfig(
       testRoot = await fs.mkdtemp(
          path.join(os.tmpdir(), "publisher-conn-test-"),
       );
-      environmentConfig = buildEnvironmentMalloyConfig(
-         [connectionConfig],
-         testRoot,
-      );
+      // A test takes its session under its database's cap as it is: an
+      // unsaved connection's sessionLimit must not lower the cap for every
+      // connection that reaches that database while the test runs.
+      const { sessionLimit: _probeLimit, ...probed } = connectionConfig;
+      environmentConfig = buildEnvironmentMalloyConfig([probed], testRoot);
       const connection =
          await environmentConfig.malloyConfig.connections.lookupConnection(
             connectionConfig.name,
