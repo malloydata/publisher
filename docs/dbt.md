@@ -47,9 +47,9 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   by the child contract's secrets-by-name rule
   ([external pipelines §2](external-pipelines.md#2-the-child-contract)). The temporary filesystem
   protects the credential at rest; a project macro can still read the environment it runs in.
-- **dbt dependencies are vendored at publish, so a run has no egress for packages.** How, as this
-  design reads it (relayed, to confirm with Kyle): the author, or the author's CI, runs `dbt deps`
-  with a `package-lock.yml` (dbt 1.7 and later) and commits `dbt_packages/`. Publish runs no Python
+- **dbt dependencies are vendored at publish, so a run has no egress for packages.** The author,
+  or the author's CI, runs `dbt deps` and commits `package-lock.yml` (dbt 1.7 and later) and
+  `dbt_packages/`. Publish runs no Python
   and renders no Jinja. The serving Publisher carries no Python tool and has no egress to package
   hosts, so it cannot run `dbt deps` itself. A `package-lock.yml` holds no content hashes: its
   `sha1_hash` hashes the packages configuration, and each entry records a version, or a commit SHA
@@ -63,10 +63,8 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   A failed check refuses the publish (code name pending: Kyle). For integrity, Publisher hashes the
   committed `dbt_packages/` tree at publish and stores the hash with the version, and a run
   verifies the tree against it before it starts. That proves the run uses what was published, not
-  where the packages came from.
-
-  The alternative: resolve deps in a build runner whose egress is limited to the package hosts, and
-  store the result with the version.
+  where the packages came from. Publisher never resolves deps itself, in a build runner or
+  elsewhere.
 - **A Postgres run's `threads` count against the session broker's build lane.** A dbt run on a
   Postgres connection is a reservation, like a DuckDB attach to Postgres
   ([build runner §7](build-runner.md#7-database-sessions)), from the build lane of that
@@ -76,6 +74,25 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   on its main thread beside its worker threads, and writes `threads` into the generated profile
   from the sessions granted. A reservation above the build lane's ceiling waits, and then fails the
   run with 503.
+- **Selection.** A run's selection comes from its plan ([§4](#4-plan-run-and-manifest)). dbt has no
+  `unique_id` selector method
+  ([node selection methods](https://docs.getdbt.com/reference/node-selection/methods)), so the
+  wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and selects on the
+  command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …`. It writes no
+  selector file, since a generated `selectors.yml` would replace the customer's own (a
+  `default: true` selector included), and dbt has no flag that names another file. What the
+  selection covers:
+  - **Each injection point with its parents** (`+`), so in place a mart is never rebuilt over
+    parents the run did not refresh. The plan decides injection points only; the selection is a
+    superset of it ([§4](#4-plan-run-and-manifest) says what a parent outside the plan reports).
+  - **Not ancestor snapshots.** The run adds `--exclude "resource_type:snapshot"`, so a snapshot's
+    cadence stays its own ([§6](#6-snapshots)); a snapshot is built only when a run's plan names
+    it. Ancestor seeds are rebuilt with every run, from the committed CSV.
+  - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
+    leave out has no injection point, and a run builds it only as a parent.
+
+  `state:` selection and `--defer` stay the customer's, in their own selectors and invocations,
+  except in generations mode ([§3](#3-where-the-data-lands)), where Publisher owns them.
 - **Hosted, the child needs runner isolation,** the same as dlt ([§9](#9-hosted)).
 
 **Relayed, to confirm with Kyle:**
@@ -94,25 +111,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   `depends_on` and `config`. It excludes what the target decides (`database`, `schema`,
   `relation_name`) and what every invocation changes (`generated_at`, `invocation_id`), since the
   generated profile's target need not match the one the committed manifest was parsed with.
-- **Selection.** A run's selection comes from its plan ([§4](#4-plan-run-and-manifest)). dbt has no
-  `unique_id` selector method
-  ([node selection methods](https://docs.getdbt.com/reference/node-selection/methods)), so the
-  wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and selects on the
-  command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …`. It writes no
-  selector file, since a generated `selectors.yml` would replace the customer's own (a
-  `default: true` selector included), and dbt has no flag that names another file. What the
-  selection covers (as this design reads it, relayed, to confirm with Kyle):
-  - **Each injection point with its parents** (`+`), so in place a mart is never rebuilt over
-    parents the run did not refresh. The plan decides injection points only; the selection is a
-    superset of it ([§4](#4-plan-run-and-manifest) says what a parent outside the plan reports).
-  - **Not ancestor snapshots.** The run adds `--exclude "resource_type:snapshot"`, so a snapshot's
-    cadence stays its own ([§6](#6-snapshots)); a snapshot is built only when a run's plan names
-    it. Ancestor seeds are rebuilt with every run, from the committed CSV.
-  - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
-    leave out has no injection point, and a run builds it only as a parent.
 
-  `state:` selection and `--defer` stay the customer's, in their own selectors and invocations,
-  except in generations mode ([§3](#3-where-the-data-lands)), where Publisher owns them.
 
 ## 3. Where the data lands
 
@@ -181,8 +180,8 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 
 - **The origin.** dbt is the `dbt` runner of the one pipeline origin kind
   ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
-- **The plan entry is per `#(dbt)` injection point,** keyed by its dbt node's `unique_id`. The plan
-  decides injection points only; the run's selection is a superset ([§2](#2-the-dbt-child)). A
+- **The plan entry is per `#(dbt)` injection point,** keyed by its dbt node's `unique_id`. Decided:
+  the plan decides injection points only; the run's selection is a superset ([§2](#2-the-dbt-child)). A
   parent that is itself an injection point, though not in this run's plan, is rebuilt in place all
   the same, so it gets a manifest entry and a `changed[]` item exactly as a planned one does. A
   parent that is no injection point gets neither: nothing in the package reads it.
@@ -289,7 +288,7 @@ stale a dependent's answer may be.
 ## 10. Ownership
 
 [Inputs](inputs.md#ownership) leaves each provider's ownership rule to the provider. For dbt
-(relayed, to confirm with Kyle):
+(decided):
 
 - **A relation has one owning package:** the package whose dbt child runs the project that writes
   it. Other packages read it as an input, with no provider of their own.
@@ -300,9 +299,13 @@ stale a dependent's answer may be.
 - **Scope and persistence.** Ownership is decided per environment (per server, standalone) and
   recorded where Publisher keeps the version's other records (`publisher.db` standalone, the host's
   store behind a host), so it survives a restart and never depends on the order packages load at
-  boot: the package that first published with the clash owns it until it is removed or switches to
-  `external`.
-- **What the second package gets** is open ([Decision 5](#11-open-decisions)): a warning only, or its runs not started.
+  boot. The package published first owns the overlapping relations.
+- **What the second package gets.** It loads and serves, but its dbt runs do not start, and it
+  carries a warning naming the owner (code name pending: Kyle). The load is never refused, since
+  dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
+  refuses it.
+- **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
+  overlap (or switched to `external`); the second package's runs then start.
 
 ## 11. Open decisions
 
@@ -322,13 +325,6 @@ start; an external run does not, so S7's run-started signal stays open there
 **Decision 4 (open, for the maintainers): the snapshot marker and `hard_deletes`.** Where the
 primary-data marker lives, so `persist_docs` cannot rewrite it; and how the shrink guard tells a
 `hard_deletes` removal from a lost table.
-
-**Decision 5 (open, to confirm with Kyle): a second package that runs a clashing project**
-([§10](#10-ownership)). Options: (a) a warning only, as relayed: the second package loads, warns
-naming both (code name pending: Kyle), and its runs start, so both write the overlapping relations;
-(b) the second package loads with that warning, and its runs are not started until the owner is
-removed or switches to `external`. Neither refuses the load, since dbt, not Publisher, decides
-where a project writes; the ingest design's rule for one sync refuses it.
 
 ## 12. The names
 

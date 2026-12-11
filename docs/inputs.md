@@ -238,9 +238,9 @@ Each provider keeps its own ownership rule, defined on its own page; this page s
   declaration per target.
 - **dbt:** a relation shared by several packages has one owning package, the one whose
   [dbt child](dbt.md) runs the project that writes it, decided per environment and kept across
-  restarts. Two packages whose children would write overlapping relations clash; whether the second
-  only warns or also has its runs held is open, and neither refuses the load
-  ([dbt §10](dbt.md#10-ownership), proposed). The handle is the table
+  restarts. When two packages' children would write overlapping relations, the package published
+  first owns them; the second loads and serves, but its dbt runs do not start, with a warning naming
+  the owner ([dbt §10](dbt.md#10-ownership), proposed). The handle is the table
   path, or in the literal `virtual()` form the `unique_id`, and either names one relation.
 - **Environment binding:** stored by the host with the environment's configuration, not on a
   table.
