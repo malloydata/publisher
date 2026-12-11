@@ -167,6 +167,14 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   naming the front end and the upstream document's hash (name pending: Kyle), so a
   re-import rewrites only its own types. A hand-written type for a relation the importer also
   reads is a finding, not an overwrite.
+- **A type two importers share.** One relation has one type, owned by the block of the importer
+  that declared it first; a later importer that reads the same relation reuses that type and never
+  rewrites it. The owning importer's re-import writes the union of the columns that any generated
+  source reads from the relation (it reads `generated/` to find them), so no other importer's
+  source loses a column. A re-import by a non-owner that finds the relation's columns differ from
+  the shared type writes nothing for that type and reports `import-generated-stale`, naming the
+  type and its owner, whose re-import is the fix. Between imports, the load's binding check still
+  holds the relation to the type whoever owns it ([inputs §4](inputs.md#4-the-binding-check)).
 - **The provider tag.** Only a front end whose upstream also produces the relation has a provider:
   dbt, with `#(dbt) unique_id` on the injection-point source, never on the type
   ([inputs §3](inputs.md#providers)). A Snowflake semantic view, a Databricks metric view or an
@@ -207,8 +215,12 @@ When inputs' literal virtual form lands (testing T3), the injection point of a d
 `shop.virtual('model.jaffle_shop.orders')::OrdersT` and nothing else in the files changes. The
 #2447 review sketched `shop.virtual('orders')`, "with the same handle"; inputs fixes the handle of a
 literal `virtual()` read of a dbt node as its `unique_id` ([inputs §3](inputs.md#providers)), so for
-dbt the handle changes from the table path to the `unique_id` at that step, and the generated file
-is the only text that changes. For a Snowflake, Databricks or Ossie import there is no such step:
+dbt the handle changes from the table path to the `unique_id` at that step. The generated file is
+not the only thing that changes: every fixture file named for the old handle is renamed in the same
+change (`tests/fixtures/<set>/shop.main.orders.csv` becomes `shop.model.jaffle_shop.orders.csv`),
+because fixtures are named `<connection>.<handle>` and a tested source whose fixture set misses a
+handle is a test-setup error ([inputs §3](inputs.md#the-resolution-order)). The importer does both
+in one change. For a Snowflake, Databricks or Ossie import there is no such step:
 `conn.table('<path>')::T` is final, because inputs has no `virtual()` spelling for a plain table
 read ([inputs §2](inputs.md#2-contracts)).
 
@@ -240,8 +252,12 @@ a check or a review rule until inputs' publish rule exists.
 **Binding.** An imported source's handle resolves by [inputs' order](inputs.md#the-resolution-order),
 and an importer changes nothing in it: a test fixture in a test run, then the package's own provider
 (`#(dbt)` for a dbt import), then an environment binding, then the runtime default (the handle read
-as a table path). So a dev environment can bind an imported `orders` to a sample, and a test can
-bind it to fixture rows, with the generated files unchanged.
+as a table path). So a test can bind any imported source to fixture rows, and a dev environment can
+bind a Snowflake, Databricks or Ossie import, which has no package provider, to a sample, with the
+generated files unchanged. A dbt import's handle is supplied by the package's own `#(dbt)` provider,
+and an environment binding of the same handle fails the load (`load-virtual-source-bound-twice`,
+[inputs §3](inputs.md#the-resolution-order)); its dev data comes from the dbt target the provider
+resolves for that environment instead ([S10](dbt-roadmap.md#code-moves-forward-data-stays-put)).
 
 **Freshness: a dbt run is the package-provider case.** Publisher can run Apache dbt-core itself, in
 a forked child, as a pipeline origin, as it runs a dlt ingest; or it can accept an external run's
