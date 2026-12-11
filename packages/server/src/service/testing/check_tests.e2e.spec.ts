@@ -102,6 +102,34 @@ describe("publisher --check --check-tests (e2e)", () => {
       );
    }, 120000);
 
+   it("a source its set does not cover is a setup error, and the covered ones in its file still run", async () => {
+      const root = fs.mkdtempSync(
+         path.join(os.tmpdir(), "publisher-check-tests-e2e-"),
+      );
+      temps.push(root);
+      const copy = path.join(root, "tested-shop");
+      fs.cpSync(EXAMPLE, copy, { recursive: true });
+      // A source over a table the fixture set lacks, written on fixtures.
+      fs.appendFileSync(
+         path.join(copy, "models/orders.malloy"),
+         "\n#(test) rows.min=1 on=\"fixtures\"\nsource: refunds is shop.table('refunds') extend {}\n",
+      );
+      const configPath = path.join(copy, "ci/publisher.config.json");
+      const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      config.environments[0].packages[0].location = copy;
+      fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+
+      const run = await checkTests(configPath);
+      expect(run.exitCode).toBe(1);
+      expect(run.stdout).toContain(
+         'fixture set "small_shop" has no fixture for shop.refunds, which refunds reads',
+      );
+      expect(run.stdout).toContain("(fixture-set-incomplete)");
+      // The file's other sources still run on the set.
+      expect(run.stderr).toContain("passed=20");
+      expect(run.stderr).toContain("xfailed=1");
+   }, 120000);
+
    it("plants bugs and reports which ones the tests miss (mutation testing)", async () => {
       const run = await checkTests(
          "../../examples/tested-shop/ci/publisher.config.json",

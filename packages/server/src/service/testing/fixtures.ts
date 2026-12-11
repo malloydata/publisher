@@ -22,6 +22,15 @@
  *
  * A test may replace tables of its set with `fixture_rows=[…]`, stating only
  * the columns that matter: the rest take the set's default, or null.
+ *
+ * INTERIM: the swap. The decided design (inputs §3, testing design §3.2)
+ * binds a fixture to one `conn.table()` handle, resolved before compile and
+ * compiled through the contract-backed connection. That connection does not
+ * re-path a handle yet, so a set stands in for whole connections here. The
+ * observable rule is the decided one all the same: fixture_coverage.ts
+ * checks each tested source's handles before anything compiles, and a set
+ * that lacks one is a `fixture-set-incomplete` setup error naming every
+ * missing `<connection>.<handle>`, while the sources it covers run.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";

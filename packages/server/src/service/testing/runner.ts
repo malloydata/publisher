@@ -16,7 +16,10 @@
  *     every test sees its set as written and nothing another test did.
  *  3. Load. One temporary server root holds an environment per group, each
  *     with the config's connections replaced by DuckDB connections of the
- *     same name over that group's databases. The load is check mode's: its
+ *     same name over that group's databases (INTERIM: a connection swap,
+ *     until fixtures bind per `conn.table()` handle; fixtures.ts). A source
+ *     the group's fixtures do not cover is left out of its load, and its
+ *     tests are a `fixture-set-incomplete` setup error. The load is check mode's: its
  *     findings are reported as `--check` reports them.
  *  4. Run. Tests run in a shuffled order whose seed is printed, through
  *     Publisher's own query path: the gates, the givens and the access
@@ -64,8 +67,14 @@ import {
    type TestContext,
 } from "./execute";
 import {
+   coverageOf,
+   readStatements,
+   type PackageStatements,
+} from "./fixture_coverage";
+import {
    buildFixtureDatabases,
    DEFAULT_FIXTURE_SET,
+   FIXTURES_DIRECTORY,
    readFixtureSets,
    type FixtureProblem,
    type FixtureSet,
@@ -117,6 +126,11 @@ interface PackagePlan {
    manifest: TestsManifest;
    sets: Map<string, FixtureSet>;
    models: DiscoveredModel[];
+   /**
+    * Its model files' statements, read for fixture coverage before any
+    * compile (fixture_coverage.ts; interim, while fixtures swap connections).
+    */
+   statements?: PackageStatements;
    /** The version a data run reads; absent: `latest`. */
    versionId?: string;
    /**
@@ -176,6 +190,12 @@ interface GroupEnvironment {
    now?: string;
    timezone?: string;
    base: boolean;
+   /**
+    * The sources and named queries this group's fixtures do not cover,
+    * each with the handles it lacks: blanked from the group's load, and
+    * their tests not run (`fixture_set_incomplete`).
+    */
+   uncovered?: Map<string, string[]>;
 }
 
 /** A seeded shuffle (mulberry32), so `--check-tests-seed` replays an order. */
@@ -445,7 +465,11 @@ async function discoverOnFixtures(
    plan: PackagePlan,
    setupSQL: Map<string, string>,
    problems: RunProblem[],
+   /** Files as discovery reads them, a source no set covers blanked. */
+   reduced: Map<string, string> = new Map(),
 ): Promise<void> {
+   const relOf = (file: string) =>
+      path.relative(plan.dir, file).split(path.sep).join("/");
    const opened = new Map<string, DuckDBConnection>();
    const lookupConnection = async (name?: string) => {
       const key = name ?? "duckdb";
@@ -467,8 +491,12 @@ async function discoverOnFixtures(
    };
    const runtime = new Runtime({
       urlReader: {
-         readURL: async (url: URL) =>
-            fs.promises.readFile(fileURLToPath(url), "utf8"),
+         readURL: async (url: URL) => {
+            const file = fileURLToPath(url);
+            return (
+               reduced.get(relOf(file)) ?? fs.promises.readFile(file, "utf8")
+            );
+         },
       },
       connections: { lookupConnection },
    });
@@ -579,6 +607,25 @@ function setFor(
       plan.sets.get(DEFAULT_FIXTURE_SET) ??
       (plan.sets.size === 1 ? [...plan.sets.values()][0] : undefined);
    return { set: fallback };
+}
+
+/** The source or named query a test reads. */
+function sourceOf(test: TestDeclaration): string {
+   return test.placement === "query"
+      ? test.subject
+      : test.subject.split(".")[0];
+}
+
+/** Whether `set` covers `source` whole (fixture_coverage.ts). */
+function coversSource(
+   plan: PackagePlan,
+   set: FixtureSet,
+   source: string,
+): boolean {
+   if (!plan.statements) return true;
+   return !coverageOf(plan.statements, (h) => set.tables.has(h)).uncovered.has(
+      source,
+   );
 }
 
 function baseSet(plan: PackagePlan): FixtureSet | undefined {
@@ -760,13 +807,41 @@ export async function planRun(
                path.join(scratch, "discovery", env.name, pkg.name),
                {},
             );
+            plan.statements = readStatements(
+               new Map(
+                  modelFiles(plan.dir).map((rel) => [
+                     rel,
+                     fs.readFileSync(path.join(plan.dir, rel), "utf8"),
+                  ]),
+               ),
+               plan.connections,
+            );
+            // A source no set covers is left out of discovery, so a file's
+            // covered sources still declare their tests.
+            const reachable = coverageOf(plan.statements, (h) =>
+               union.tables.has(h),
+            );
             await discoverOnFixtures(
                plan,
                new Map(
                   built.connections.map((c) => [c.connection, c.setupSQL]),
                ),
                problems,
+               reachable.reduced,
             );
+            // Its tests are never declared, so the setup error says so.
+            const lost = incompleteMessage(
+               baseSet(plan)?.name,
+               reachable.tested,
+            );
+            if (lost)
+               problems.push({
+                  severity: "error",
+                  code: "fixture-set-incomplete",
+                  message: lost,
+                  environment: plan.environment,
+                  package: plan.name,
+               });
          }
          plans.push(plan);
       }
@@ -822,13 +897,14 @@ export async function planRun(
                   continue;
                const { set, missing } = setFor(test, plan);
                // A check that defaulted to both runs on fixtures only where
-               // fixtures can judge it: a package with a set, and, for
-               // recency, a frozen clock. Written `on=` always runs, and says
-               // why it could not.
+               // fixtures can judge it: a set that covers the tested source
+               // whole, and, for recency, a frozen clock. Written `on=`
+               // always runs, and says why it could not.
                if (
                   !test.onWritten &&
                   missing === undefined &&
                   (set === undefined ||
+                     !coversSource(plan, set, sourceOf(test)) ||
                      (test.check.kind === "field" &&
                         test.check.check.kind === "recency" &&
                         (test.setup.now ?? set.now) === undefined))
@@ -1012,9 +1088,32 @@ export async function prepareFixtureLoad(
                built.problems.map((p) => p.message),
             );
       }
+      // Fixtures cover a source whole or not at all (3.2): an uncovered
+      // source is blanked from this group's copy of the package, so the
+      // ones it covers load and run, and its tests are a setup error.
+      let location = group.plan.dir;
+      if (group.plan.statements) {
+         const inline = new Set((group.inline ?? []).map((f) => f.table));
+         const coverage = coverageOf(
+            group.plan.statements,
+            (h) => (group.set?.tables.has(h) ?? false) || inline.has(h),
+         );
+         if (coverage.reduced.size > 0) {
+            location = path.join(root, ".fixture-views", group.name);
+            fs.cpSync(group.plan.dir, location, {
+               recursive: true,
+               filter: (src) => !/[\\/](node_modules|\.git)$/.test(src),
+            });
+            for (const [rel, text] of coverage.reduced)
+               fs.writeFileSync(path.join(location, rel), text);
+            group.uncovered = coverage.uncovered;
+            const incomplete = incompleteProblem(group, coverage.uncovered);
+            if (incomplete) problems.push(incomplete);
+         }
+      }
       environments.push({
          name: group.name,
-         packages: [{ name: group.plan.name, location: group.plan.dir }],
+         packages: [{ name: group.plan.name, location }],
          connections: built.connections.map((c) => ({
             name: c.connection,
             type: "duckdb",
@@ -1028,6 +1127,55 @@ export async function prepareFixtureLoad(
       JSON.stringify({ frozenConfig: true, environments }, null, 2),
    );
    return configPath;
+}
+
+/**
+ * One `fixture-set-incomplete` setup error for a group: every handle its
+ * fixtures lack that a source one of its tests reads needs. None when no
+ * test of the group reads an uncovered source.
+ */
+function incompleteProblem(
+   group: GroupEnvironment,
+   uncovered: Map<string, string[]>,
+): RunProblem | undefined {
+   const tested = new Map<string, string[]>();
+   for (const p of group.plan.planned) {
+      if (p.group !== group.key) continue;
+      const source = sourceOf(p.test);
+      const lacks = uncovered.get(source);
+      if (lacks) tested.set(source, lacks);
+   }
+   const message = incompleteMessage(
+      group.set?.name,
+      tested,
+      group.set === undefined,
+   );
+   return message
+      ? {
+           severity: "error",
+           code: "fixture-set-incomplete",
+           message,
+           environment: group.plan.environment,
+           package: group.plan.name,
+        }
+      : undefined;
+}
+
+/** The setup error's words: every missing handle, and the sources it leaves untested. */
+function incompleteMessage(
+   setName: string | undefined,
+   tested: Map<string, string[]>,
+   inlineOnly = false,
+): string | undefined {
+   if (tested.size === 0) return undefined;
+   const handles = [...new Set([...tested.values()].flat())].sort();
+   const sources = [...tested.keys()].sort();
+   const where = inlineOnly
+      ? "the test's fixture_rows"
+      : setName
+        ? `fixture set "${setName}"`
+        : "no fixture set";
+   return `${where} has no fixture for ${handles.join(", ")}, which ${sources.join(", ")} ${sources.length === 1 ? "reads" : "read"}, so ${sources.length === 1 ? "its" : "their"} tests did not run: a set covers a tested source whole. Add ${handles.map((h) => `${FIXTURES_DIRECTORY}/${setName ?? "<set>"}/${h}.csv`).join(", ")}`;
 }
 
 /** Publisher's own query path, as a test sees it. */
@@ -1206,7 +1354,14 @@ export async function runPlanned(
          ? groupProblems.get(groupId(item.group))
          : undefined;
       let result: TestResult;
-      if (loadError !== undefined || ownRows) {
+      const lacks = item.group?.uncovered?.get(sourceOf(test));
+      if (lacks) {
+         result = resultOf(test, plan, model.path, options.on, {
+            status: "not_run",
+            reason: "fixture_set_incomplete",
+            message: `its fixtures lack ${lacks.join(", ")}, which ${sourceOf(test)} reads (fixture-set-incomplete)`,
+         });
+      } else if (loadError !== undefined || ownRows) {
          // The load's own finding says why, once; each test says only that.
          result = resultOf(test, plan, model.path, options.on, {
             status: ownRows ? "invalid" : "not_run",

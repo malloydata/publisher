@@ -1,0 +1,189 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Fixture coverage per source, read before anything compiles (testing
+ * design, 3.2: a fixture set covers a tested source whole, or the source's
+ * tests are a setup error naming every missing fixture).
+ *
+ * INTERIM. Fixtures are a connection swap today (fixtures.ts): the set's
+ * files stand in for whole connections, and a model file compiles or fails
+ * as a whole. The decided design binds a fixture to one `conn.table()`
+ * handle, resolved before compile through the contract-backed connection,
+ * which can leave one source unbound and compile the rest. Until that
+ * connection re-paths a handle, this module reads the handles from the
+ * text: each top-level statement's `conn.table('…')` calls, and the names
+ * it reads of other statements, so a source inherits what its base and its
+ * joins read. A statement that reads a handle the set has no fixture for is
+ * blanked from the fixture load (its lines kept, emptied), with every
+ * statement that reads it, so the sources the set does cover still compile
+ * and run. It over-approximates: a name mentioned in a statement counts as
+ * read, so a statement is blanked more readily than a compile would need.
+ */
+
+/** A top-level statement of a model file, as the coverage read sees it. */
+interface Statement {
+   file: string;
+   /** First and past-last line, its notes included. */
+   start: number;
+   end: number;
+   /** What it declares: a source's or named query's name. */
+   names: string[];
+   /** The `<connection>.<handle>` tables it reads directly. */
+   handles: string[];
+   /** The identifiers its text mentions, to follow what it reads. */
+   words: Set<string>;
+   /** It carries a `#(test)` note, on itself or a field. */
+   tested: boolean;
+}
+
+/** The statements of a package's model files, read once per run. */
+export interface PackageStatements {
+   files: Map<string, string[]>;
+   statements: Statement[];
+}
+
+/** A line that opens a top-level statement, or a model-level note. */
+const HEAD = /^(source|query|run|given|import|connection)\b|^##/;
+
+/** A line that opens a statement's notes: `#(…)`, `# …`, a block note. */
+const NOTE = /^#(?!#)|^#\|/;
+
+/** Text with comments and string bodies emptied, so a word is code. */
+function code(line: string): string {
+   return line
+      .replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`/g, "''")
+      .replace(/(\/\/|--).*$/, "");
+}
+
+/**
+ * Read a package's model files into statements. `files` maps a
+ * package-relative path to its text; `connections` are the swapped ones.
+ */
+export function readStatements(
+   files: Map<string, string>,
+   connections: readonly string[],
+): PackageStatements {
+   const swapped = new Set(connections);
+   const out: PackageStatements = { files: new Map(), statements: [] };
+   for (const [file, text] of files) {
+      const lines = text.split("\n");
+      out.files.set(file, lines);
+      const heads: { line: number; head: string }[] = [];
+      let notesFrom: number | undefined;
+      let inBlock = false;
+      for (let i = 0; i < lines.length; i++) {
+         const l = lines[i];
+         if (inBlock) {
+            if (l.includes("|#")) inBlock = false;
+            continue;
+         }
+         if (NOTE.test(l)) {
+            notesFrom ??= i;
+            if (l.startsWith("#|") && !l.includes("|#")) inBlock = true;
+            continue;
+         }
+         if (HEAD.test(l)) {
+            heads.push({ line: notesFrom ?? i, head: l });
+         }
+         if (l.trim() !== "") notesFrom = undefined;
+      }
+      for (let h = 0; h < heads.length; h++) {
+         const start = heads[h].line;
+         const end = h + 1 < heads.length ? heads[h + 1].line : lines.length;
+         const body = lines.slice(start, end);
+         const raw = body.join("\n");
+         const handles: string[] = [];
+         for (const m of raw.matchAll(
+            /\b([A-Za-z_]\w*)\s*\.\s*table\s*\(\s*(['"])((?:(?!\2).)*)\2\s*\)/g,
+         )) {
+            if (swapped.has(m[1])) handles.push(`${m[1]}.${m[3]}`);
+         }
+         const head = heads[h].head;
+         const declared = /^(?:source|query)\s*:\s*([A-Za-z_]\w*)/.exec(
+            head,
+         )?.[1];
+         const words = new Set<string>();
+         // A note's text is prose, not a reference (`#(doc) refunds …`).
+         for (const l of body) {
+            if (l.trimStart().startsWith("#")) continue;
+            for (const w of code(l).match(/[A-Za-z_]\w*/g) ?? []) words.add(w);
+         }
+         if (declared) words.delete(declared);
+         out.statements.push({
+            file,
+            start,
+            end,
+            names: declared ? [declared] : [],
+            handles,
+            words,
+            tested: body.some((l) => /^\s*#\|?\(test\)/.test(l)),
+         });
+      }
+   }
+   return out;
+}
+
+/** What a set leaves uncovered, and the files as the fixture load reads them. */
+export interface Coverage {
+   /** Each uncovered source or named query, with the handles it lacks. */
+   uncovered: Map<string, string[]>;
+   /** Those of them that carry a `#(test)` note. */
+   tested: Map<string, string[]>;
+   /** The files with a statement blanked, by package-relative path. */
+   reduced: Map<string, string>;
+}
+
+/**
+ * What `covered` leaves out: every statement that reads a handle it does
+ * not hold, directly or through a statement it names, and each file's text
+ * with those statements emptied.
+ */
+export function coverageOf(
+   pkg: PackageStatements,
+   covered: (handle: string) => boolean,
+): Coverage {
+   const lacking = new Map<Statement, Set<string>>();
+   for (const s of pkg.statements) {
+      const missing = s.handles.filter((h) => !covered(h));
+      if (missing.length > 0) lacking.set(s, new Set(missing));
+   }
+   // Follow the names: a statement reading an uncovered one is uncovered.
+   let grew = true;
+   while (grew) {
+      grew = false;
+      const byName = new Map<string, Set<string>>();
+      for (const [s, m] of lacking) for (const n of s.names) byName.set(n, m);
+      for (const s of pkg.statements) {
+         const own = lacking.get(s);
+         for (const w of s.words) {
+            const m = byName.get(w);
+            if (!m) continue;
+            const next = own ?? new Set<string>();
+            const before = next.size;
+            for (const h of m) next.add(h);
+            if (!own) {
+               lacking.set(s, next);
+               grew = true;
+               break;
+            }
+            if (next.size > before) grew = true;
+         }
+      }
+   }
+   const uncovered = new Map<string, string[]>();
+   const tested = new Map<string, string[]>();
+   const reduced = new Map<string, string>();
+   const edits = new Map<string, string[]>();
+   for (const [s, missing] of lacking) {
+      for (const n of s.names) {
+         uncovered.set(n, [...missing].sort());
+         if (s.tested) tested.set(n, [...missing].sort());
+      }
+      const lines = edits.get(s.file) ?? [...(pkg.files.get(s.file) ?? [])];
+      for (let i = s.start; i < s.end; i++) lines[i] = "";
+      edits.set(s.file, lines);
+   }
+   for (const [file, lines] of edits) reduced.set(file, lines.join("\n"));
+   return { uncovered, tested, reduced };
+}
