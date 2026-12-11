@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { selects, shuffle } from "./runner";
+import {
+   globMatches,
+   primaryKeyNoteProblems,
+   selects,
+   shuffle,
+} from "./runner";
 import type { TestPlacement } from "./test_keys";
 import { readTestNote, type TestDeclaration } from "./test_note";
 
@@ -110,5 +115,47 @@ describe("selects source:", () => {
       expect(selects("source:customers", query, "m.malloy", over)).toBe(false);
       // Without the model's reading, a query names no source.
       expect(selects("source:orders", query, "m.malloy")).toBe(false);
+   });
+});
+
+describe("globMatches", () => {
+   it("matches * and ? as a selector does", () => {
+      expect(globMatches("orders.*", "orders.rows")).toBe(true);
+      expect(globMatches("*.unique", "orders.order_id.unique")).toBe(true);
+      expect(globMatches("o?ders.*s", "orders.rows")).toBe(true);
+      expect(globMatches("*", "")).toBe(true);
+      expect(globMatches("orders", "orders.rows")).toBe(false);
+      expect(globMatches("orders.?", "orders.")).toBe(false);
+   });
+
+   it("answers a many-wildcard selector on a long name without backtracking", () => {
+      const pattern = `${"*a".repeat(200)}*b`;
+      const name = "a".repeat(20_000);
+      const t0 = performance.now();
+      expect(globMatches(pattern, name)).toBe(false);
+      expect(performance.now() - t0).toBeLessThan(2_000);
+   });
+});
+
+describe("primaryKeyNoteProblems", () => {
+   it("reports every #(test) note in the group above primary_key:", () => {
+      const text = [
+         "source: orders is t extend {",
+         "  #(test) unique",
+         "  # a plain note",
+         "  #(test) not_null",
+         "  primary_key: order_id",
+         "}",
+      ].join("\n");
+      expect(primaryKeyNoteProblems(text).map((p) => p.line)).toEqual([2, 4]);
+   });
+
+   it("stops at the first line that is not a note", () => {
+      const text = [
+         "  #(test) unique",
+         "  dimension: x is 1",
+         "  primary_key: order_id",
+      ].join("\n");
+      expect(primaryKeyNoteProblems(text)).toEqual([]);
    });
 });

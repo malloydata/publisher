@@ -184,10 +184,10 @@ describe("junitXml", () => {
       expect(text.match(/<\/testsuite>/g)).toHaveLength(2);
       expect(text.match(/<testcase /g)).toHaveLength(5);
       expect(text).toContain(
-         '<testsuites name="malloy" tests="5" failures="2" time="1.234">',
+         '<testsuites name="malloy" tests="5" failures="2" errors="0" time="1.234">',
       );
       expect(text).toContain(
-         '<testsuite name="shop/tested-shop" tests="4" failures="1" skipped="1"',
+         '<testsuite name="shop/tested-shop" tests="4" failures="1" errors="0" skipped="1"',
       );
    });
 
@@ -204,6 +204,29 @@ describe("junitXml", () => {
          /name="warned"[^\n]*><system-out>failed \(severity warn\)/,
       );
       expect(text).toMatch(/name="other"[^\n]*><failure type="test-xpassed"/);
+   });
+
+   it("an error-level problem outside any test is an error case", () => {
+      const withOrphan = junitXml(
+         summary([result({ name: "ok" })], {
+            problems: [
+               {
+                  severity: "error",
+                  code: "test-golden-orphan",
+                  message: "x.csv is named by no test",
+                  environment: "shop",
+                  package: "tested-shop",
+                  file: "tests/expected/x.csv",
+               },
+               { severity: "warning", code: "w", message: "only a warning" },
+            ],
+         }),
+      );
+      expect(withOrphan).toContain('tests="2" failures="0" errors="1"');
+      expect(withOrphan).toMatch(
+         /<testcase name="test-golden-orphan"[^\n]*><error type="test-golden-orphan" message="x.csv is named by no test"\/>/,
+      );
+      expect(withOrphan).not.toContain("only a warning");
    });
 });
 

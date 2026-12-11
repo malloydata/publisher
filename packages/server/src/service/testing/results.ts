@@ -405,28 +405,49 @@ function xml(text: string): string {
       .replace(/"/g, "&quot;");
 }
 
-/** JUnit XML: a suite per package, a case per test. */
+/**
+ * JUnit XML: a suite per package, a case per test, and an error case per
+ * error-level problem outside any test (an orphan golden), so the report
+ * fails when the run does.
+ */
 export function junitXml(summary: RunSummary): string {
    const suites = new Map<string, TestResult[]>();
+   const problems = new Map<string, RunProblem[]>();
    for (const r of summary.results) {
       const k = `${r.environment}/${r.package}`;
       suites.set(k, [...(suites.get(k) ?? []), r]);
    }
+   for (const p of summary.problems) {
+      if (p.severity !== "error") continue;
+      const k =
+         p.environment !== undefined || p.package !== undefined
+            ? `${p.environment ?? ""}/${p.package ?? ""}`
+            : "run";
+      problems.set(k, [...(problems.get(k) ?? []), p]);
+      if (!suites.has(k)) suites.set(k, []);
+   }
    const lines = ['<?xml version="1.0" encoding="UTF-8"?>'];
-   const total = summary.results.length;
+   const errorCount = [...problems.values()].reduce((n, p) => n + p.length, 0);
+   const total = summary.results.length + errorCount;
    const failed = summary.results.filter(failsRun).length;
    lines.push(
-      `<testsuites name="malloy" tests="${total}" failures="${failed}" time="${(summary.durationMs / 1000).toFixed(3)}">`,
+      `<testsuites name="malloy" tests="${total}" failures="${failed}" errors="${errorCount}" time="${(summary.durationMs / 1000).toFixed(3)}">`,
    );
    for (const [name, results] of [...suites].sort()) {
+      const own = problems.get(name) ?? [];
       const f = results.filter(failsRun).length;
       const s = results.filter((r) =>
          ["skipped", "xfailed", "not_applicable"].includes(r.status),
       ).length;
       const time = results.reduce((t, r) => t + r.durationMs, 0) / 1000;
       lines.push(
-         `  <testsuite name="${xml(name)}" tests="${results.length}" failures="${f}" skipped="${s}" time="${time.toFixed(3)}">`,
+         `  <testsuite name="${xml(name)}" tests="${results.length + own.length}" failures="${f}" errors="${own.length}" skipped="${s}" time="${time.toFixed(3)}">`,
       );
+      for (const p of own) {
+         lines.push(
+            `    <testcase name="${xml(p.code)}" classname="${xml(name)}"${p.file ? ` file="${xml(p.file)}"` : ""}${p.line !== undefined ? ` line="${p.line}"` : ""} time="0.000"><error type="${xml(p.code)}" message="${xml(p.message)}"/></testcase>`,
+         );
+      }
       for (const r of results) {
          const attrs = `name="${xml(r.name)}" classname="${xml(`${r.package}.${(r.model ?? "").replace(/\//g, ".")}`)}" time="${(r.durationMs / 1000).toFixed(3)}"${r.file ? ` file="${xml(r.file)}"` : ""}${r.line !== undefined ? ` line="${r.line}"` : ""}`;
          const body = [r.message ?? "", ...r.details]

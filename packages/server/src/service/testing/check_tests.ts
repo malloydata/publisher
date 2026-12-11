@@ -21,7 +21,9 @@ import {
    readState,
    stateKey,
    writeState,
+   type StateEntry,
 } from "./selection";
+import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import {
@@ -219,16 +221,17 @@ export async function runCheckWithTests(
 
    // What this run learned, kept beside what it did not run.
    const now = new Date().toISOString();
+   const learned: Record<string, StateEntry> = {};
    for (const r of summary.results) {
       if (r.address === undefined) continue;
-      options.state.tests[stateKey(r.environment, r.package, r.name)] = {
+      learned[stateKey(options.on, r.environment, r.package, r.name)] = {
          address: r.address,
          status: r.status,
          ranAt: now,
       };
    }
    try {
-      writeState(statePath, options.state);
+      writeState(statePath, learned);
    } catch (error) {
       await write(
          process.stderr,
@@ -373,33 +376,41 @@ function resolveRelative(connection: unknown, configPath: string): unknown {
    return walk(connection);
 }
 
-/** One mutant's check: this same server, as a child process. */
-async function checkOnce(
+/**
+ * One mutant's check: this same server, as a child process. Through
+ * `node:child_process` and the running entry point, so it works under the
+ * published Node build as under Bun.
+ */
+function checkOnce(
    configPath: string,
    seed: number,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
    const state = path.join(path.dirname(configPath), "state.json");
-   const proc = Bun.spawn(
-      [
+   return new Promise((resolve, reject) => {
+      const child = spawn(
          process.execPath,
-         Bun.main,
-         "--check",
-         "--check-tests",
-         "--config",
-         configPath,
-         "--check-tests-seed",
-         String(seed),
-         "--check-tests-state",
-         state,
-         "--check-tests-mutate",
-         "0",
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-   );
-   const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-   ]);
-   return { exitCode, stdout, stderr };
+         [
+            process.argv[1],
+            "--check",
+            "--check-tests",
+            "--config",
+            configPath,
+            "--check-tests-seed",
+            String(seed),
+            "--check-tests-state",
+            state,
+            "--check-tests-mutate",
+            "0",
+         ],
+         { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+      child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+      child.on("error", reject);
+      child.on("close", (code) =>
+         resolve({ exitCode: code ?? 2, stdout, stderr }),
+      );
+   });
 }

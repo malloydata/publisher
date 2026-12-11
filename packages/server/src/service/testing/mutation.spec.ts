@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { applyMutant, mutantsOf, outcomeOf } from "./mutation";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import {
+   applyMutant,
+   mutationSummaryLine,
+   mutantsOf,
+   outcomeOf,
+   sampleMutants,
+} from "./mutation";
 
 // The mutants a model allows, how each is applied, and how a mutant's check
 // is read. A run against a real package is shown by check_tests.e2e.spec.ts.
@@ -99,5 +108,42 @@ describe("outcomeOf", () => {
          ).outcome,
       ).toBe("not_compiled");
       expect(outcomeOf(2, "", "").outcome).toBe("error");
+      // A check that failed with no test failing did not judge the mutant.
+      expect(
+         outcomeOf(
+            1,
+            "m.malloy:3:1: error: test orders.rows not run: it did not load\n",
+            "PUBLISHER_CHECK_OK environments=1 packages=1 load_errors=0 errors=0 warnings=0\n",
+         ).outcome,
+      ).toBe("error");
+   });
+});
+
+describe("sampleMutants", () => {
+   it("never takes a symlinked model as a target", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mutants-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "base.malloy"),
+            "source: s is duckdb.table('t') extend {\n  where: x > 1\n}\n",
+         );
+         fs.symlinkSync(
+            path.join(dir, "base.malloy"),
+            path.join(dir, "alias.malloy"),
+         );
+         const { chosen } = sampleMutants(dir, 100, 1);
+         expect(chosen.length).toBeGreaterThan(0);
+         expect(chosen.every((m) => m.file === "base.malloy")).toBe(true);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("mutationSummaryLine", () => {
+   it("gives no score when no mutant was judged", () => {
+      expect(
+         mutationSummaryLine([{ seed: 1, possible: 1, results: [] }]),
+      ).toContain("score=none");
    });
 });

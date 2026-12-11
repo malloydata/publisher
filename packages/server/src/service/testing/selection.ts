@@ -25,6 +25,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { SERVER_VERSION } from "../../version";
+import { goldenPath } from "./execute";
 import type { TestDeclaration } from "./test_note";
 
 /** The selectors this module answers; every other one is a name, tag or path. */
@@ -43,9 +44,18 @@ export interface TestState {
    tests: Record<string, StateEntry>;
 }
 
-/** A test's key in the state: its environment, package and name. */
-export function stateKey(environment: string, pkg: string, name: string) {
-   return JSON.stringify([environment, pkg, name]);
+/**
+ * A test's key in the state: the run's mode, and its environment, package
+ * and name. A fixture result and a data result of one test are kept apart, so
+ * a fixture pass never hides the last data failure from `last-failed`.
+ */
+export function stateKey(
+   on: "fixtures" | "data",
+   environment: string,
+   pkg: string,
+   name: string,
+) {
+   return JSON.stringify([on, environment, pkg, name]);
 }
 
 const IMPORT = /^\s*import\s+(?:\{[^}]*\}\s+from\s+)?["']([^"']+)["']/gm;
@@ -112,7 +122,9 @@ export function contentAddress(args: {
    ];
    const check = args.test.check;
    if (check.kind === "query" && check.expect.kind === "file") {
-      files.push(path.resolve(args.packageDir, check.expect.file));
+      // Only a golden inside the package is read; the run reports any other.
+      const golden = goldenPath(args.packageDir, check.expect.file);
+      if (golden !== undefined) files.push(golden);
    }
    if (args.fixtureDir) files.push(...filesUnder(args.fixtureDir));
    for (const file of [...new Set(files)].sort()) {
@@ -149,7 +161,14 @@ export function parseShard(text: string): { index: number; count: number } {
    const match = /^(\d+)\/(\d+)$/.exec(text.trim());
    const index = match ? Number(match[1]) : NaN;
    const count = match ? Number(match[2]) : NaN;
-   if (!match || count < 1 || index < 1 || index > count) {
+   if (
+      !match ||
+      !Number.isSafeInteger(index) ||
+      !Number.isSafeInteger(count) ||
+      count < 1 ||
+      index < 1 ||
+      index > count
+   ) {
       throw new Error(
          `--check-tests-shard takes i/n with 1 <= i <= n (for example 2/4); got "${text}"`,
       );
@@ -187,9 +206,64 @@ export function readState(file: string): TestState {
    return { version: 1, tests: {} };
 }
 
-export function writeState(file: string, state: TestState): void {
+/** How long a writer waits for another's lock before it gives up. */
+const LOCK_WAIT_MS = 10_000;
+/** A lock older than this was left by a writer that died: it is taken over. */
+const LOCK_STALE_MS = 60_000;
+
+function sleepSync(ms: number): void {
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Run `fn` holding `file`'s lock, so two shards' writes do not interleave. */
+function withLock<T>(file: string, fn: () => T): T {
+   const lock = `${file}.lock`;
+   const deadline = Date.now() + LOCK_WAIT_MS;
+   for (;;) {
+      try {
+         fs.closeSync(fs.openSync(lock, "wx"));
+         break;
+      } catch (error) {
+         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+         try {
+            if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+               fs.rmSync(lock, { force: true });
+               continue;
+            }
+         } catch {
+            continue;
+         }
+         if (Date.now() > deadline) {
+            throw new Error(`another run holds ${lock}`);
+         }
+         sleepSync(25);
+      }
+   }
+   try {
+      return fn();
+   } finally {
+      fs.rmSync(lock, { force: true });
+   }
+}
+
+/**
+ * Record what a run learned: `updates` over the state as it is on disk now,
+ * not as the run read it, so shards that run at once each keep their own
+ * results and every entry neither ran.
+ */
+export function writeState(
+   file: string,
+   updates: Record<string, StateEntry>,
+): void {
    fs.mkdirSync(path.dirname(file), { recursive: true });
-   const tmp = `${file}.${process.pid}.tmp`;
-   fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-   fs.renameSync(tmp, file);
+   withLock(file, () => {
+      const current = readState(file);
+      const next: TestState = {
+         version: 1,
+         tests: { ...current.tests, ...updates },
+      };
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+      fs.renameSync(tmp, file);
+   });
 }

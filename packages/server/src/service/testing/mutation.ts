@@ -197,7 +197,13 @@ function modelFiles(dir: string, base = dir): string[] {
             continue;
          if (isUnderTestsDirectory(`${rel}/`)) continue;
          out.push(...modelFiles(full, base));
-      } else if (rel.endsWith(".malloy") && !isTestPath(rel)) {
+      } else if (
+         entry.isFile() &&
+         rel.endsWith(".malloy") &&
+         !isTestPath(rel)
+      ) {
+         // A symlink is not a target: its copy points back at the original,
+         // and writing a mutant through it would change the real package.
          out.push(rel);
       }
    }
@@ -242,9 +248,13 @@ export function outcomeOf(
    if (check && (Number(check[1]) > 0 || Number(check[2]) > 0)) {
       return { outcome: "not_compiled", caughtBy: [] };
    }
-   const caughtBy = [...stdout.matchAll(/: error: test (\S+) /g)].map(
+   // Caught only by an error-severity test that failed: a test that did not
+   // run, or a problem outside any test, fails the check without judging
+   // the mutant.
+   const caughtBy = [...stdout.matchAll(/: error: test (\S+) failed\b/g)].map(
       (m) => m[1],
    );
+   if (caughtBy.length === 0) return { outcome: "error", caughtBy: [] };
    return { outcome: "caught", caughtBy: [...new Set(caughtBy)] };
 }
 
@@ -289,6 +299,14 @@ export async function runMutation(
                filter: (src) => !src.includes(`${path.sep}node_modules`),
             });
             const file = path.join(copy, mutant.file);
+            // Write only a plain file inside the copy, never through a link.
+            const real = fs.realpathSync(file);
+            if (
+               fs.lstatSync(file).isSymbolicLink() ||
+               path.relative(fs.realpathSync(copy), real).startsWith("..")
+            ) {
+               throw new Error(`${mutant.file} is not a file of the copy`);
+            }
             fs.writeFileSync(
                file,
                applyMutant(fs.readFileSync(file, "utf8"), mutant),
@@ -338,10 +356,14 @@ export function mutationLines(
    ).length;
    const errors = report.results.filter((r) => r.outcome === "error").length;
    const judged = caught.length + survived.length;
-   const score = judged === 0 ? 1 : caught.length / judged;
+   // No mutant judged: no score, rather than a perfect one.
+   const score =
+      judged === 0
+         ? "no score"
+         : `${Math.round((caught.length / judged) * 100)}%`;
    const lines = [
       "",
-      `  ${c(1, "mutation")}  ${label}: ${caught.length} of ${judged} planted bugs caught (${Math.round(score * 100)}%)` +
+      `  ${c(1, "mutation")}  ${label}: ${caught.length} of ${judged} planted bugs caught (${score})` +
          `${notCompiled ? `, ${notCompiled} did not compile` : ""}${errors ? `, ${errors} could not run` : ""}` +
          `  (${report.results.length} of ${report.possible} possible, seed ${report.seed})`,
    ];
@@ -367,6 +389,6 @@ export function mutationSummaryLine(reports: MutationReport[]): string {
    const all = reports.flatMap((r) => r.results);
    const n = (o: MutantOutcome) => all.filter((r) => r.outcome === o).length;
    const judged = n("caught") + n("survived");
-   const score = judged === 0 ? 1 : n("caught") / judged;
-   return `PUBLISHER_MUTATION caught=${n("caught")} survived=${n("survived")} not_compiled=${n("not_compiled")} errors=${n("error")} score=${score.toFixed(2)}`;
+   const score = judged === 0 ? "none" : (n("caught") / judged).toFixed(2);
+   return `PUBLISHER_MUTATION caught=${n("caught")} survived=${n("survived")} not_compiled=${n("not_compiled")} errors=${n("error")} score=${score}`;
 }

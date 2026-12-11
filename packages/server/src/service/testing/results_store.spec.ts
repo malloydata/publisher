@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { TestResultsStore } from "./results_store";
+import { TestResultsStore, testsConfigSha } from "./results_store";
 import {
    sharedMessage,
    sharedResult,
@@ -104,12 +104,83 @@ describe("TestResultsStore", () => {
       expect(second.latest("e", "p/../x", undefined, "sha")).toHaveLength(1);
       // The name cannot leave the root.
       expect(
-         fs.readdirSync(path.join(root, "e")).every((d) => !d.includes("/")),
+         fs.existsSync(
+            path.join(root, "e", "p%2F%2E%2E%2Fx", "_unversioned.json"),
+         ),
       ).toBe(true);
       second.forget("e", "p/../x");
       const third = new TestResultsStore();
       third.configure(root);
       expect(third.latest("e", "p/../x", undefined, "sha")).toEqual([]);
+   });
+});
+
+describe("names that are not plain", () => {
+   it("writes a name that would climb out of the root inside it", () => {
+      const parent = fs.mkdtempSync(path.join(os.tmpdir(), "test-results-"));
+      try {
+         const root = path.join(parent, "root");
+         const store = new TestResultsStore();
+         store.configure(root);
+         store.record({ environment: "..", package: "../escape" }, "sha", [
+            shared(),
+         ]);
+         expect(
+            fs.existsSync(
+               path.join(
+                  root,
+                  "%2E%2E",
+                  "%2E%2E%2Fescape",
+                  "_unversioned.json",
+               ),
+            ),
+         ).toBe(true);
+         expect(fs.readdirSync(parent)).toEqual(["root"]);
+      } finally {
+         fs.rmSync(parent, { recursive: true, force: true });
+      }
+   });
+
+   it("keeps a test named __proto__ as a result", () => {
+      const store = new TestResultsStore();
+      const where = { environment: "e", package: "p" };
+      store.record(where, "sha", [shared({ name: "__proto__" })]);
+      store.record(where, "sha", [shared({ name: "orders.rows" })]);
+      expect(
+         store.latest("e", "p", undefined, "sha").map((r) => r.name),
+      ).toEqual(["__proto__", "orders.rows"]);
+   });
+});
+
+describe("the tests block", () => {
+   it("stops serving results once publisher.json's tests block changes", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tests-config-"));
+      try {
+         const file = path.join(dir, "publisher.json");
+         const write = (tests: unknown) =>
+            fs.writeFileSync(file, JSON.stringify({ name: "p", tests }));
+         write({ givens: { REGION: "emea" } });
+         const store = new TestResultsStore();
+         store.record({ environment: "e", package: "p" }, "sha", [shared()], {
+            packageDir: dir,
+            sha: testsConfigSha(dir),
+         });
+         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
+         // Another field of the file changes nothing.
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               name: "p",
+               description: "edited",
+               tests: { givens: { REGION: "emea" } },
+            }),
+         );
+         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
+         write({ givens: { REGION: "amer" } });
+         expect(store.latest("e", "p", undefined, "sha")).toEqual([]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 });
 

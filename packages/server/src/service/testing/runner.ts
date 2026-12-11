@@ -207,21 +207,45 @@ export function selects(
    model: string,
    querySource: (queryName: string) => string | undefined = () => undefined,
 ): boolean {
-   const glob = (pattern: string, text: string) =>
-      new RegExp(
-         `^${pattern
-            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-            .replace(/\*/g, ".*")
-            .replace(/\?/g, ".")}$`,
-      ).test(text);
    if (entry.startsWith("tag:")) return test.tags.includes(entry.slice(4));
-   if (entry.startsWith("path:")) return glob(entry.slice(5), model);
+   if (entry.startsWith("path:")) return globMatches(entry.slice(5), model);
    if (entry.startsWith("source:")) {
       const s = entry.slice(7);
       if (test.placement === "query") return querySource(test.subject) === s;
       return test.subject === s || test.subject.startsWith(`${s}.`);
    }
-   return glob(entry, test.name);
+   return globMatches(entry, test.name);
+}
+
+/**
+ * Whether `text` matches `pattern`, where `*` is any run of characters and
+ * `?` any one. It backtracks only to the last `*`, so a selector a request
+ * sends costs at most its length times the name's, however many `*` it has.
+ */
+export function globMatches(pattern: string, text: string): boolean {
+   let p = 0;
+   let t = 0;
+   let star = -1;
+   let mark = 0;
+   while (t < text.length) {
+      if (
+         p < pattern.length &&
+         (pattern[p] === "?" || pattern[p] === text[t])
+      ) {
+         p++;
+         t++;
+      } else if (p < pattern.length && pattern[p] === "*") {
+         star = p++;
+         mark = t;
+      } else if (star >= 0) {
+         p = star + 1;
+         t = ++mark;
+      } else {
+         return false;
+      }
+   }
+   while (p < pattern.length && pattern[p] === "*") p++;
+   return p === pattern.length;
 }
 
 function readManifest(
@@ -366,33 +390,39 @@ export function primaryKeyNoteProblems(
    const out: { line: number; column: number }[] = [];
    for (let i = 0; i < lines.length; i++) {
       if (!/^\s*primary_key\s*:/.test(lines[i])) continue;
-      for (let j = i - 1; j >= 0; j--) {
+      // Every note in the group right above it: Malloy drops them all.
+      const group: { line: number; column: number }[] = [];
+      let j = i - 1;
+      while (j >= 0) {
          const prev = lines[j].trim();
          if (prev === "" || prev.startsWith("//") || prev.startsWith("--")) {
+            j--;
             continue;
          }
-         // The note right above: a line note, or the opening of a block
-         // note that ends there. Its route is the registry's to read.
+         // A line note, or the opening of a block note that ends here. Its
+         // route is the registry's to read.
          const opens =
             prev === "|#"
                ? lines
                     .slice(0, j)
                     .findLastIndex((l) => l.trimStart().startsWith("#|"))
-               : j;
-         if (opens >= 0) {
-            const note = lines
-               .slice(opens, j + 1)
-               .join("\n")
-               .trimStart();
-            if (publisherRouteOf(note) === "test") {
-               out.push({
-                  line: opens + 1,
-                  column: lines[opens].indexOf("#") + 1,
-               });
-            }
+               : prev.startsWith("#")
+                 ? j
+                 : -1;
+         if (opens < 0) break;
+         const note = lines
+            .slice(opens, j + 1)
+            .join("\n")
+            .trimStart();
+         if (publisherRouteOf(note) === "test") {
+            group.push({
+               line: opens + 1,
+               column: lines[opens].indexOf("#") + 1,
+            });
          }
-         break;
+         j = opens - 1;
       }
+      out.push(...group.reverse());
    }
    return out;
 }
@@ -631,6 +661,11 @@ function baseSet(plan: PackagePlan): FixtureSet | undefined {
    );
 }
 
+/** A group's identity across the run: its package's, and its data and clock. */
+function groupId(group: GroupEnvironment): string {
+   return JSON.stringify([group.plan.environment, group.plan.name, group.key]);
+}
+
 function groupKey(
    set: FixtureSet | undefined,
    inline: unknown,
@@ -693,6 +728,7 @@ function resultOf(
 function readConfig(
    configPath: string,
    problems: RunProblem[],
+   on: "fixtures" | "data",
 ): {
    environments: {
       name: string;
@@ -718,10 +754,17 @@ function readConfig(
                /^[a-z][a-z0-9+.-]*:\/\//i.test(loc) &&
                !loc.startsWith("file://")
             ) {
+               // A fixture run loads only the packages it can test, so this
+               // one is not compiled either: that fails the run, as plain
+               // --check would fail on it. A data run loads the config as
+               // written, which compiles it.
                problems.push({
-                  severity: "warning",
+                  severity: on === "fixtures" ? "error" : "warning",
                   code: "test-not-run",
-                  message: `${env.name}/${p.name} is read from ${loc}; a test run reads a package from a local directory, so its tests did not run`,
+                  message:
+                     on === "fixtures"
+                        ? `${env.name}/${p.name} is read from ${loc}; a fixture run reads a package from a local directory, so it was neither compiled nor tested: check it with --check alone, or point the config at a local checkout`
+                        : `${env.name}/${p.name} is read from ${loc}; a test run reads a package's tests from a local directory, so its tests did not run`,
                   environment: env.name,
                   package: p.name,
                });
@@ -750,7 +793,7 @@ export async function planRun(
    problems: RunProblem[];
 }> {
    const problems: RunProblem[] = [];
-   const config = readConfig(configPath, problems);
+   const config = readConfig(configPath, problems, options.on);
    const plans: PackagePlan[] = [];
    for (const env of config.environments) {
       for (const pkg of env.packages) {
@@ -827,9 +870,23 @@ export async function planRun(
                },
             ],
          ]);
+         const duplicates = duplicateNames(plan.models);
          for (const model of plan.models) {
             for (const test of model.tests) {
                if (!runsOn(test, "fixtures")) continue;
+               const dupFiles = duplicates.get(test.name);
+               if (dupFiles) {
+                  plan.results.push(
+                     duplicateResult(
+                        test,
+                        plan,
+                        model.path,
+                        "fixtures",
+                        dupFiles,
+                     ),
+                  );
+                  continue;
+               }
                if (
                   plan.manifest.joins === false &&
                   test.tags.includes("generated")
@@ -895,15 +952,28 @@ function picked(
    model: DiscoveredModel,
    fixtureDir?: string,
 ): boolean {
+   // Only a run with state (the CLI's) or a shard reads an address: a
+   // server run does not read every model file the test reaches.
+   if (!options.state && !options.shard) {
+      return (
+         options.select.length === 0 ||
+         options.select.some((s) =>
+            selects(s, test, model.path, model.querySource),
+         )
+      );
+   }
+   // The address covers what decides the verdict, an override included.
    const address = contentAddress({
-      test,
+      test: effectiveTest(test, plan),
       packageDir: plan.dir,
       modelPath: model.path,
       ...(fixtureDir ? { fixtureDir } : {}),
    });
    plan.addresses.set(test.name, address);
    const entry =
-      options.state?.tests[stateKey(plan.environment, plan.name, test.name)];
+      options.state?.tests[
+         stateKey(options.on, plan.environment, plan.name, test.name)
+      ];
    if (
       options.select.length > 0 &&
       !options.select.some(
@@ -914,6 +984,56 @@ function picked(
    )
       return false;
    return !options.shard || inShard(address, options.shard);
+}
+
+/** A test with `publisher.json`'s override for it applied. */
+function effectiveTest(
+   test: TestDeclaration,
+   plan: PackagePlan,
+): TestDeclaration {
+   const override = plan.manifest.overrides[test.name] ?? {};
+   return {
+      ...test,
+      severity: override.severity ?? test.severity,
+      maxFailures: override.max_failures ?? test.maxFailures,
+   };
+}
+
+/**
+ * The test names more than one file of a package declares, generated tests
+ * included: a name is a test's key in the state and the results, so two
+ * tests under one would keep one result.
+ */
+function duplicateNames(
+   models: readonly DiscoveredModel[],
+): Map<string, string[]> {
+   const files = new Map<string, Set<string>>();
+   for (const m of models) {
+      for (const t of m.tests) {
+         const seen = files.get(t.name) ?? new Set<string>();
+         seen.add(m.path);
+         files.set(t.name, seen);
+      }
+   }
+   return new Map(
+      [...files]
+         .filter(([, f]) => f.size > 1)
+         .map(([name, f]) => [name, [...f].sort()]),
+   );
+}
+
+/** The result of a test whose name another file of its package also declares. */
+function duplicateResult(
+   test: TestDeclaration,
+   plan: PackagePlan,
+   model: string,
+   on: "fixtures" | "data",
+   files: string[],
+): TestResult {
+   return resultOf(test, plan, model, on, {
+      status: "invalid",
+      message: `${files.join(" and ")} each declare a test named "${test.name}": give each its own name=`,
+   });
 }
 
 function runsOn(test: TestDeclaration, on: "fixtures" | "data"): boolean {
@@ -960,7 +1080,7 @@ export async function prepareFixtureLoad(
             );
          else
             groupProblems.set(
-               group.key,
+               groupId(group),
                built.problems.map((p) => p.message),
             );
       }
@@ -1118,11 +1238,15 @@ export async function runPlanned(
                  .catch(() => undefined)
             : undefined;
          if (!pkg) continue;
+         // Every query reads the version discovery read, when it has one.
+         plan.versionId ??= pkg.getVersionId();
          for (const rel of pkg.getModelPaths()) {
             const def = pkg.getModel(rel)?.getModelDef();
             if (!def || !rel.endsWith(".malloy")) continue;
-            const model = discovered(rel, def);
-            plan.models.push(model);
+            plan.models.push(discovered(rel, def));
+         }
+         const duplicates = duplicateNames(plan.models);
+         for (const model of plan.models) {
             for (const test of model.tests) {
                if (!runsOn(test, "data")) continue;
                if (
@@ -1130,6 +1254,13 @@ export async function runPlanned(
                   test.tags.includes("generated")
                )
                   continue;
+               const dupFiles = duplicates.get(test.name);
+               if (dupFiles) {
+                  plan.results.push(
+                     duplicateResult(test, plan, model.path, "data", dupFiles),
+                  );
+                  continue;
+               }
                if (!picked(options, plan, test, model)) continue;
                work.push({ plan, test, model, environment: plan.environment });
             }
@@ -1142,7 +1273,7 @@ export async function runPlanned(
       const t0 = performance.now();
       const loadError = loadErrors.get(item.environment);
       const ownRows = item.group
-         ? groupProblems.get(item.group.key)
+         ? groupProblems.get(groupId(item.group))
          : undefined;
       let result: TestResult;
       if (loadError !== undefined || ownRows) {
@@ -1158,14 +1289,11 @@ export async function runPlanned(
       } else {
          const reads = goldensRead.get(plan) ?? new Set<string>();
          goldensRead.set(plan, reads);
-         const override = plan.manifest.overrides[test.name] ?? {};
-         const effective: TestDeclaration = {
-            ...test,
-            severity: override.severity ?? test.severity,
-            maxFailures: override.max_failures ?? test.maxFailures,
-         };
+         const effective = effectiveTest(test, plan);
+         const bypass = plan.bypass ?? true;
          const ctx: TestContext = {
             mode: options.on,
+            bypass,
             packageDir: plan.dir,
             modelPath: model.path,
             inTestFile: model.inTestFile,
@@ -1181,7 +1309,6 @@ export async function runPlanned(
             update: options.update && !options.ci,
             goldensRead: reads,
          };
-         const bypass = plan.bypass ?? true;
          let outcome = await executeTest(
             effective,
             ctx,

@@ -16,6 +16,7 @@
  * counts and codes, never a row value.
  */
 
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { logger } from "../../logger";
@@ -29,11 +30,62 @@ export interface PackageTestResults {
    versionId?: string;
    /** The package content the results ran on. */
    contentSha: string;
+   /**
+    * Where the package's `publisher.json` is, and its `tests` block as the
+    * run read it: givens and overrides change a verdict, so a result is not
+    * served once they change.
+    */
+   testsConfig?: { packageDir: string; sha: string };
    /** The latest result of each test, by name. */
    results: Record<string, SharedTestResult>;
 }
 
 const UNVERSIONED = "_unversioned";
+
+const configShas = new Map<
+   string,
+   { mtimeMs: number; size: number; sha: string }
+>();
+
+/**
+ * A hash of a package's `publisher.json` `tests` block (givens, overrides,
+ * fixtures, joins): what a run reads besides the models. Read again only
+ * when the file changes.
+ */
+export function testsConfigSha(packageDir: string): string {
+   const file = path.join(packageDir, "publisher.json");
+   let stat: fs.Stats | undefined;
+   try {
+      stat = fs.statSync(file);
+   } catch {
+      stat = undefined;
+   }
+   const cached = configShas.get(file);
+   if (
+      stat &&
+      cached &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size
+   ) {
+      return cached.sha;
+   }
+   let tests: unknown = null;
+   try {
+      tests =
+         (JSON.parse(fs.readFileSync(file, "utf8")) as { tests?: unknown })
+            ?.tests ?? null;
+   } catch {
+      tests = null;
+   }
+   const sha = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(tests))
+      .digest("hex");
+   if (stat) {
+      configShas.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, sha });
+   } else configShas.delete(file);
+   return sha;
+}
 
 function keyOf(env: string, pkg: string, versionId?: string): string {
    return JSON.stringify([env, pkg, versionId ?? UNVERSIONED]);
@@ -86,11 +138,16 @@ export class TestResultsStore {
       where: { environment: string; package: string; versionId?: string },
       contentSha: string,
       results: readonly SharedTestResult[],
+      testsConfig?: { packageDir: string; sha: string },
    ): void {
       const key = keyOf(where.environment, where.package, where.versionId);
       const prior = this.byKey.get(key);
       const kept =
-         prior && prior.contentSha === contentSha ? prior.results : {};
+         prior &&
+         prior.contentSha === contentSha &&
+         prior.testsConfig?.sha === testsConfig?.sha
+            ? prior.results
+            : {};
       const next: PackageTestResults = {
          environment: where.environment,
          package: where.package,
@@ -98,14 +155,23 @@ export class TestResultsStore {
             ? { versionId: where.versionId }
             : {}),
          contentSha,
-         results: { ...kept },
+         ...(testsConfig ? { testsConfig } : {}),
+         // A dictionary with no prototype: a test named `__proto__` is an
+         // entry like any other, not the object's prototype.
+         results: Object.assign(
+            Object.create(null) as Record<string, SharedTestResult>,
+            kept,
+         ),
       };
       for (const r of results) next.results[r.name] = r;
       this.byKey.set(key, next);
       this.persist(next);
    }
 
-   /** The latest results, when they ran on `contentSha`. */
+   /**
+    * The latest results, when they ran on `contentSha` and on the
+    * `publisher.json` `tests` block the package has now.
+    */
    latest(
       environment: string,
       pkg: string,
@@ -114,6 +180,13 @@ export class TestResultsStore {
    ): readonly SharedTestResult[] {
       const record = this.byKey.get(keyOf(environment, pkg, versionId));
       if (!record || record.contentSha !== contentSha) return [];
+      if (
+         record.testsConfig &&
+         testsConfigSha(record.testsConfig.packageDir) !==
+            record.testsConfig.sha
+      ) {
+         return [];
+      }
       return Object.values(record.results).sort((a, b) =>
          a.name.localeCompare(b.name),
       );

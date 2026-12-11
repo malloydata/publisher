@@ -11,6 +11,7 @@ import {
    parseShard,
    readState,
    selectsByState,
+   stateKey,
    writeState,
 } from "./selection";
 import { readTestNote, type TestDeclaration } from "./test_note";
@@ -52,9 +53,14 @@ const address = (t = test(), fixtureDir?: string) =>
 
 describe("a test's content address", () => {
    it("is the same while nothing it reaches changes", () => {
-      expect(address()).toBe(address());
+      const before = address();
+      expect(address()).toBe(before);
       fs.writeFileSync(path.join(dir, "models/other.malloy"), "// edited\n");
-      expect(address()).toBe(address());
+      expect(address()).toBe(before);
+   });
+
+   it("changes with a setting that changes the verdict", () => {
+      expect(address({ ...test(), maxFailures: 1 })).not.toBe(address());
    });
 
    it("changes with the test, its model, a model it imports, and its fixtures", () => {
@@ -116,17 +122,44 @@ describe("selecting by state", () => {
    it("reads back what it wrote, and an unreadable file as no state", () => {
       const file = path.join(dir, "state/s.json");
       expect(readState(file)).toEqual({ version: 1, tests: {} });
-      writeState(file, { version: 1, tests: { k: entry("passed") } });
+      writeState(file, { k: entry("passed") });
       expect(readState(file).tests.k.status).toBe("passed");
       fs.writeFileSync(file, "{ not json");
       expect(readState(file).tests).toEqual({});
+   });
+
+   it("keeps what another shard wrote since this run read the state", () => {
+      const file = path.join(dir, "state/s.json");
+      writeState(file, { a: entry("passed") });
+      // Two shards read the same state, then each writes its own results.
+      writeState(file, { b: entry("failed") });
+      writeState(file, { c: entry("passed") });
+      expect(Object.keys(readState(file).tests).sort()).toEqual([
+         "a",
+         "b",
+         "c",
+      ]);
+      expect(fs.existsSync(`${file}.lock`)).toBe(false);
+   });
+
+   it("keeps a fixture result and a data result of one test apart", () => {
+      expect(stateKey("fixtures", "e", "p", "t")).not.toBe(
+         stateKey("data", "e", "p", "t"),
+      );
    });
 });
 
 describe("shards", () => {
    it("reads i/n, refusing anything else", () => {
       expect(parseShard("2/4")).toEqual({ index: 2, count: 4 });
-      for (const bad of ["0/4", "5/4", "2", "a/b", "1/0"]) {
+      for (const bad of [
+         "0/4",
+         "5/4",
+         "2",
+         "a/b",
+         "1/0",
+         "9007199254740993/9007199254740992",
+      ]) {
          expect(() => parseShard(bad)).toThrow("i/n");
       }
    });

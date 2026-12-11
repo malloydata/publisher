@@ -3,6 +3,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod/v3";
+import { accessIdentityOf } from "../../service/access_record";
 import type { TestRunService } from "../../service/testing/test_runs";
 import { VersionRef } from "../../service/identity";
 import { buildMalloyUri } from "../handler_utils";
@@ -78,7 +79,11 @@ export function registerRunTestsTool(
       run: async (
          { environmentName, packageName, select, givens, runId },
          uri,
+         extra,
       ) => {
+         // The caller the gateway names: on each query's access record, and
+         // the reader who may see the run it started.
+         const { caller } = accessIdentityOf(extra?.requestInfo?.headers);
          const id =
             runId ??
             (
@@ -91,6 +96,7 @@ export function registerRunTestsTool(
                      ...(givens ? { givens } : {}),
                   },
                   "mcp",
+                  caller,
                )
             ).id;
          const run = await testRuns.wait(
@@ -98,6 +104,7 @@ export function registerRunTestsTool(
             packageName,
             id,
             WAIT_MS,
+            caller ? { caller } : {},
          );
          return jsonResource(uri, {
             runId: run.id,

@@ -39,7 +39,7 @@ import {
    type TestResult,
    type TestStatus,
 } from "./results";
-import { testResults } from "./results_store";
+import { testResults, testsConfigSha } from "./results_store";
 import { freshSeed, runDataTests } from "./runner";
 import type { TestScalar } from "./test_note";
 
@@ -160,13 +160,17 @@ export class TestRunService {
       // let a narrower run replace what every reader sees.
       const shares = privilege.bypass && Object.keys(givens).length === 0;
       const contentSha = pkg.getSourceContentSha();
+      const packageDir = pkg.getPackagePath();
+      // The `tests` block the run reads: its givens and overrides change a
+      // verdict as a model edit does.
+      const testsConfig = { packageDir, sha: testsConfigSha(packageDir) };
       const started = performance.now();
       const finished = runDataTests(
          this.store,
          {
             environment: environmentName,
             packageName,
-            packageDir: pkg.getPackagePath(),
+            packageDir,
             ...(versionId !== undefined ? { versionId } : {}),
             select,
             givens,
@@ -192,7 +196,10 @@ export class TestRunService {
                )
                .then((p) => p.getSourceContentSha())
                .catch(() => undefined);
-            record.recorded = shares && current === contentSha;
+            const unchanged =
+               current === contentSha &&
+               testsConfigSha(packageDir) === testsConfig.sha;
+            record.recorded = shares && unchanged;
             if (record.recorded) {
                testResults.record(
                   {
@@ -202,6 +209,7 @@ export class TestRunService {
                   },
                   contentSha,
                   shared.map(({ detail: _detail, ...r }) => r),
+                  testsConfig,
                );
             }
             Object.assign(record, {
@@ -210,6 +218,12 @@ export class TestRunService {
                results: shared,
                problems: summary.problems,
             });
+            // A watched package saved mid-run: some queries read the old
+            // content and some the new, so no verdict stands.
+            if (!unchanged) {
+               record.status = "error";
+               record.error = `${packageName} changed while the run read it, so its results may mix two versions: start the run again`;
+            }
          })
          .catch((error: unknown) => {
             record.status = "error";
