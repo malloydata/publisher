@@ -2926,7 +2926,7 @@ class RepairTest(Base):
     def repair(self, qid, golden, record=None, reason=REASON, still_wrong="none"):
         g = self.tmp / f"g_{qid}.json"
         g.write_text(json.dumps(golden))
-        argv = ["repair", "--qid", qid, "--golden", str(g), "--reason", reason]
+        argv = ["repair", "--qid", qid, "--golden", str(g), "--reason", reason, "--needs-unchanged"]
         if golden.get("rubric", "old") != "old":
             argv += ["--reading", "net revenue, labelled", "--still-wrong", still_wrong]
         if record is not None:
@@ -2963,7 +2963,7 @@ class RepairTest(Base):
     def test_a_changed_rubric_names_its_reading_and_still_fails_the_other_wrong_answers(self):
         g = self.tmp / "g.json"
         g.write_text(json.dumps({"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))
-        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", self.REASON]
+        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", self.REASON, "--needs-unchanged"]
         self.assertIn("labelled reading", self.refused(*argv))
         self.assertIn("names none", self.refused(*argv, "--reading", "net revenue"))
         for lab in ("w1", "w2"):
@@ -2984,7 +2984,7 @@ class RepairTest(Base):
 
     def test_a_reworded_question_is_a_new_case_and_golden_revision(self):
         self.assertEqual(self.R("repair", "--qid", "a", "--question", "How many real users, leaving out tests?",
-                                "--reason", self.REASON)[0], 0)
+                                "--reason", self.REASON, "--needs-unchanged")[0], 0)
         (case,) = self.rows("opt_case__")
         self.assertEqual((case["revision"], case["question"]), ("2", "How many real users, leaving out tests?"))
         (g,) = self.rows("opt_golden__")
@@ -3000,7 +3000,7 @@ class RepairTest(Base):
         cases["b"]["questionSha"] = hashlib.sha256(b"qb").hexdigest()[:16]
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases.values()))
         wording = "How many real users, leaving out tests?"
-        self.R("repair", "--qid", "b", "--question", wording, "--reason", self.REASON)
+        self.R("repair", "--qid", "b", "--question", wording, "--reason", self.REASON, "--needs-unchanged")
         c = self.cases()["b"]
         self.assertEqual(c["questionSha"], hashlib.sha256(wording.encode()).hexdigest()[:16])
         self.assertEqual(c["repair"]["fromQuestionSha"], hashlib.sha256(b"qb").hexdigest()[:16])
@@ -3093,7 +3093,7 @@ class RepairBaseTest(Base):
         g = self.tmp / "g.json"
         g.write_text(json.dumps({k: v for k, v in {**(old.get("golden") or {}), "rubric": "new"}.items()
                                  if k not in ("status", "repair")}))
-        return ["repair", "--qid", qid, "--golden", str(g), "--reason", RepairTest.REASON,
+        return ["repair", "--qid", qid, "--golden", str(g), "--reason", RepairTest.REASON, "--needs-unchanged",
                 "--reading", "net revenue, labelled", "--still-wrong", "none"]
 
     def test_a_repair_waits_for_the_open_candidate(self):
@@ -5381,7 +5381,7 @@ class JudgeCheckTest(Base):
         g = self.tmp / "g.json"
         g.write_text(json.dumps({"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))
         repair = ["--golden", str(g), "--reason", RepairTest.REASON, "--reading", "net revenue, labelled",
-                  "--still-wrong", "none"]
+                  "--still-wrong", "none", "--needs-unchanged"]
         for q in ("q1", "q2"):
             self.assertEqual(self.R("repair", "--qid", q, *repair)[0], 0, self.err)
         self.judged(unstable=3, sampled=25, mixed=["q3", "q4", "q5"])  # R judge-check --again
@@ -6016,6 +6016,30 @@ class SetIntegrityTest(Base):
         self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET,
                                 "--stale-set", "measuring the old key on purpose, to compare")[0], 0)
         self.assertIn("the reason given: measuring the old key on purpose", self.err)
+
+    def test_a_key_repair_names_the_fields_its_answer_needs_now(self):
+        (self.set / "cases.jsonl").write_text(json.dumps(
+            {"qid": "a", "question": "how many states?", "split": "dev", "goldenRevision": 1,
+             "expectedEntities": {"required": ["measure:obs:state_count"]},
+             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 65}, "rubric": "old"}}) + "\n")
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        g = self.tmp / "g.json"
+        g.write_text(json.dumps({"kind": "scalar", "value": {"n": 65}, "rubric": "only US and CA codes"}))
+        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", RepairTest.REASON,
+                "--reading", "US and Canada", "--still-wrong", "none"]
+        msg = self.refused(*argv)
+        self.assertIn("changes the rubric of a, so say whether the fields its answer needs changed too. "
+                      "It needs now: measure:obs:state_count.", msg)
+        self.assertIn("Invalid --needs on a", self.refused(*argv, "--needs", "state count"))
+        self.assertEqual(self.R(*argv, "--needs", "measure:obs:us_ca_state_count, dimension:obs:a | dimension:obs:b")[0],
+                         0, self.err)
+        self.assertIn("# a needs: measure:obs:us_ca_state_count, dimension:obs:a | dimension:obs:b", self.err)
+        (case,) = self.rows("opt_case__")
+        self.assertEqual((case["revision"], json.loads(case["extra_json"])["expectedEntities"]),
+                         ("2", {"required": ["measure:obs:us_ca_state_count"],
+                                "requiredAnyOf": [["dimension:obs:a", "dimension:obs:b"]]}))
+        (c,) = map(json.loads, (self.set / "cases.jsonl").read_text().splitlines())
+        self.assertEqual((c["caseRevision"], c["caseSha"]), (2, case["content_sha"]))
 
 
 if __name__ == "__main__":

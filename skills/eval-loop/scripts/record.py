@@ -5499,8 +5499,16 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
             g.write_text(json.dumps(resp["golden"]))
             rf.write_text(json.dumps(rec))
             try:
+                # The agent's reply may name the fields the repaired answer
+                # needs; when it does not, they stay as they were, and R says so.
+                needs = resp.get("needs")
+                if not needs:
+                    print(f"# {qid}: the repair agent named no needs, so they are kept as they were; "
+                          f"check them before the pull request", file=sys.stderr)
                 r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
                        "--derivations", "3", "--why", AUTO_REPAIR_WHY,
+                       *(["--needs", needs if isinstance(needs, str) else ", ".join(needs)] if needs
+                         else ["--needs-unchanged"]),
                        *(["--reading", resp["reading"], "--still-wrong", resp.get("still_wrong") or "none"]
                          if resp.get("reading") else []))
                 return "repaired"
@@ -6648,6 +6656,10 @@ def cmd_repair(a) -> int:
     --retire --decide: a person let an agent decide a held question, and it
       retires it. A new case revision with state `retired`.
 
+    A change of key, rubric or wording also says what its answer needs:
+    `--needs "<entity ids>"` (a new case revision with those expectedEntities)
+    or `--needs-unchanged`. R prints the needs either way.
+
     --decide marks a held question's resolution as the agent's choice, which a
     person asked for. Only a held question takes it, and only --retire needs
     it. A new revision of anything sets the question aside in every comparison
@@ -6751,6 +6763,7 @@ def cmd_repair(a) -> int:
                       "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rubric")
+    needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
             **({"decidedBy": "agent"} if a.decide else {}),
@@ -6758,7 +6771,9 @@ def cmd_repair(a) -> int:
     target, at = st["target"], now()
     case = dict(old)
     rows_golden, rows_case = [], []
-    if a.retire or question:
+    if needs is not None:
+        case["expectedEntities"] = needs
+    if a.retire or question or needs is not None:
         # One above every stored revision (next_revision), not the set file's number plus one.
         case["caseRevision"] = next_revision(stored_rows(a, "case"), target, a.qid,
                                              int(old.get("caseRevision") or 1))
@@ -6834,7 +6849,54 @@ def cmd_repair(a) -> int:
             "rubric": "repaired (rubric). Scored from now on; a person reviews it (R review --accept or --reject)"}
     print(f"# {target}: {a.qid} {said[changed]}{' (the agent decided)' if a.decide else ''}. Load the CSV.",
           file=sys.stderr)
+    if changed in ("key", "rubric", "question"):
+        print(f"# {a.qid} needs: {needs_words(case.get('expectedEntities'))}"
+              f"{'' if needs is not None else ' (unchanged)'}", file=sys.stderr)
     return 0
+
+
+def needs_words(exp: dict | None) -> str:
+    """A case's expectedEntities as `--needs` takes them: needs joined by
+    `, `, alternatives within one by ` | `; `none` when it names none."""
+    import score_retrieval
+    return ", ".join(" | ".join(g) for g in score_retrieval.groups(exp or {})) or "none"
+
+
+def repair_needs(a, old: dict, changed: str) -> dict | None:
+    """The case's expectedEntities after a repair that changes its key,
+    rubric or wording, or None when they stay as they are. Such a repair
+    names them (`--needs`) or says they did not change (`--needs-unchanged`):
+    a key repaired without its needs left one question needing the old field
+    and another needing none, so its search was never scored."""
+    given = getattr(a, "needs", None)
+    same = bool(getattr(a, "needs_unchanged", False))
+    if changed not in ("key", "rubric", "question"):
+        if given is not None or same:
+            raise Refused(f"--needs and --needs-unchanged go with a change of key, rubric or wording, and this "
+                          f"repair is {changed}.", "leave them out")
+        return None
+    now_ = needs_words(old.get("expectedEntities"))
+    if given is not None and same:
+        raise Refused("--needs and --needs-unchanged together.", "one of them")
+    if given is None and not same:
+        raise Refused(f"this repair changes the {changed} of {a.qid}, so say whether the fields its answer needs "
+                      f"changed too. It needs now: {now_}.",
+                      '--needs "<kind:source:name>, <kind:source:a> | <kind:source:b>" (a comma between needs, '
+                      '| between alternatives, none for no field), or --needs-unchanged')
+    if same:
+        return None
+    exp = {k: v for k, v in (old.get("expectedEntities") or {}).items() if k not in ("required", "requiredAnyOf")}
+    if given.strip().lower() == "none":
+        return exp
+    groups = [[e.strip() for e in part.split("|") if e.strip()] for part in given.split(",") if part.strip()]
+    bad = [e for g in groups for e in g if not re.fullmatch(r"[a-z_]+:[^\s:]+(:[^\s]+)?", e)]
+    if bad or not groups:
+        raise Refused(f"Invalid --needs on {a.qid}: expected entity ids (kind:source:name), got "
+                      f"{', '.join(map(repr, bad)) or repr(given)}.",
+                      '--needs "measure:observations:state_count" (or none)')
+    singles = [g[0] for g in groups if len(g) == 1]
+    anyof = [g for g in groups if len(g) > 1]
+    return {**exp, **({"required": singles} if singles else {}), **({"requiredAnyOf": anyof} if anyof else {})}
 
 
 def rows_agree(x: list, y: list) -> bool:
@@ -7774,6 +7836,11 @@ def parser() -> argparse.ArgumentParser:
                     help="how many derivations must agree for a changed value (3 for an automatic repair)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
+    rp.add_argument("--needs", default=None,
+                    help="a change of key, rubric or wording: the entities its answer needs now, comma between "
+                         "needs, | between alternatives, or none (the case's expectedEntities)")
+    rp.add_argument("--needs-unchanged", action="store_true",
+                    help="a change of key, rubric or wording that leaves the entities its answer needs as they are")
     rp.add_argument("--still-wrong", default=None,
                     help="a changed rubric: run labels whose answer was wrong for another reason, which it "
                          "must still fail; or none")
