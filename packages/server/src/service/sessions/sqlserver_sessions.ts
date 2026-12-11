@@ -326,7 +326,19 @@ export interface SqlServerSessionSpec {
    ): Promise<TdsConnection>;
    /** The connection's own request timeout (the connector's `requestTimeoutMs`, 10 min unset); 0 is none. */
    requestTimeoutMs: number;
+   /** Replaces {@link SQLSERVER_LOGIN_DEADLINE_MS} (a spec's). */
+   loginDeadlineMs?: number;
 }
+
+/**
+ * The most one login may take, tedious's own retries included, before its
+ * connection is closed: under the broker's login deadline (35 s), so the
+ * login has ended by the time the broker frees its slot. tedious restarts its
+ * 15 s connect timeout for each of its retries, so without this a login
+ * retried on 40613 could still be running after the broker gave its slot to
+ * another. Fixed, not a setting.
+ */
+export const SQLSERVER_LOGIN_DEADLINE_MS = 30_000;
 
 /** The broker's driver for one SQL Server connection's sessions. */
 export function sqlserverSessionDriver(
@@ -349,12 +361,47 @@ export function sqlserverSessionDriver(
          };
          let heard: TdsConnection | undefined;
          let connection: TdsConnection;
+         const deadlineMs = spec.loginDeadlineMs ?? SQLSERVER_LOGIN_DEADLINE_MS;
+         let timer: ReturnType<typeof setTimeout> | undefined;
+         let timedOut = false;
          try {
-            connection = await spec.connect((c) => {
+            const loggingIn = spec.connect((c) => {
                heard = c;
                c.on("errorMessage", hear);
                c.on("retry", retried);
             });
+            // Past the deadline the login is closed, its retries with it,
+            // and one that answers anyway is closed as it does.
+            loggingIn.then(
+               (late) => {
+                  if (timedOut) late.close();
+               },
+               () => undefined,
+            );
+            connection = await Promise.race([
+               loggingIn,
+               new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => {
+                     timedOut = true;
+                     reject(
+                        Object.assign(
+                           new Error(
+                              `The SQL Server login did not finish within ${deadlineMs / 1000} s`,
+                           ),
+                           { name: "ConnectionError", code: "ETIMEOUT" },
+                        ),
+                     );
+                     // After the rejection, so the race answers with it, not
+                     // with the close's own error.
+                     try {
+                        heard?.close();
+                     } catch {
+                        // Already closing.
+                     }
+                  }, deadlineMs);
+                  (timer as { unref?: () => void }).unref?.();
+               }),
+            ]);
          } catch (err) {
             if (typeof err === "object" && err !== null) {
                Object.defineProperty(err, LOGIN_ERROR_NUMBERS, {
@@ -378,6 +425,7 @@ export function sqlserverSessionDriver(
             }
             throw err;
          } finally {
+            clearTimeout(timer);
             heard?.removeListener("errorMessage", hear);
             heard?.removeListener("retry", retried);
          }

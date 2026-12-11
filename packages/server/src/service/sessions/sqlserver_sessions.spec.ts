@@ -594,6 +594,55 @@ describe("a SQL Server login that Azure SQL could not serve", () => {
    });
 });
 
+describe("a SQL Server login that does not finish", () => {
+   it("is closed at its deadline, its retries with it, and reported as a connect timeout", async () => {
+      let observed: FakeTds | undefined;
+      const driver = sqlserverSessionDriver({
+         requestTimeoutMs: 0,
+         loginDeadlineMs: 50,
+         connect: (observe) =>
+            new Promise<TdsConnection>((_, reject) => {
+               observed = new FakeTds();
+               observe(observed);
+               // tedious retrying a transient refusal: it ends only when closed.
+               observed.once("end", () =>
+                  reject(
+                     Object.assign(new Error("Connection closed"), {
+                        code: "ECLOSE",
+                     }),
+                  ),
+               );
+            }),
+      });
+      const started = Date.now();
+      const err = (await driver.open().catch((e: unknown) => e)) as Error & {
+         code?: string;
+      };
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(err.code).toBe("ETIMEOUT");
+      expect(classifyDriverError(err)).toBe("unreachable");
+      // Closed before the broker could free its slot.
+      expect(observed?.closed).toBe(true);
+   });
+
+   it("closes a login that answers after its deadline", async () => {
+      let answer: (() => void) | undefined;
+      const late = new FakeTds();
+      const driver = sqlserverSessionDriver({
+         requestTimeoutMs: 0,
+         loginDeadlineMs: 30,
+         connect: () =>
+            new Promise<TdsConnection>((resolve) => {
+               answer = () => resolve(late);
+            }),
+      });
+      await driver.open().catch(() => undefined);
+      answer?.();
+      await tick();
+      expect(late.closed).toBe(true);
+   });
+});
+
 describe("pooler on a SQL Server connection", () => {
    it("is ignored: sessions are still reused and lent with their lane settings", async () => {
       const original = BrokeredSqlServerPool.prototype as unknown as {
