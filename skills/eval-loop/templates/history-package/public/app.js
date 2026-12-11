@@ -47,7 +47,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, runLead, LATENCY_KEEP_RULE, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, runLead, LATENCY_KEEP_RULE, movedBy, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -1425,6 +1425,39 @@ function measurementItem(item) {
   return { name: h('div', {}, stamp(ps[0].started_at, ps[0].label), inside), open: null, what: `The whole set, in ${ps.length} parts`, result: tryWords(item), seconds: sum(ps, 'seconds'), turns: sum(ps, 'turns_total'),
     tokens: tokenWords(sum(ps, 'input_tokens'), sum(ps, 'output_tokens')) }
 }
+// What a run was asked: the whole text when it is short (it ends with a full stop), else requestSummary's one line.
+const SHORT_ASK = 240
+const shortAsk = (w) => { const t = String(withoutMoney(w.request || '')).replace(/\s+/g, ' ').trim(); return t && t.length <= SHORT_ASK && t === String(w.request).replace(/\s+/g, ' ').trim() ? t : null }
+const askedLine = (w) => { const t = shortAsk(w); return t ? `“${/[.!?]$/.test(t) ? t : `${t}.`}”` : requestSummary(w) }
+// A latency run asked to make named workload queries fast: which of them are still slow when it ended, from the
+// rows. "Still slow" is over 1 second at its last replay of the model it left in use (its kept change's, else its
+// baseline). A request that names no workload query shows nothing.
+const STILL_SLOW_MS = 1000
+function askedMet(w, ms, cands) {
+  const replays = ms.filter((m) => m.kind === 'latency' && m.run_id).sort((x, y) => new Date(x.started_at) - new Date(y.started_at))
+  if (!replays.length) return null
+  const kept = new Set(cands.filter(isKept).map((c) => c.candidate_id))
+  const start = replays.find((m) => m.role === 'baseline') || replays[0]
+  const end = [...replays].reverse().find((m) => kept.has(m.candidate_id)) || start
+  const el = h('p', { class: 'lead2__say' })
+  el.hidden = true
+  Promise.all([kitQuery(Q.timings(start.run_id)), kitQuery(Q.timings(end.run_id))]).then(([a, z]) => {
+    const text = String(w.request)
+    const named = arr(z).filter((t) => t.query_id && new RegExp(`(^|[^\\w-])${String(t.query_id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(text))
+    if (!named.length) return
+    const before = new Map(arr(a).map((t) => [t.query_id, t.median_ms]))
+    const slow = named.filter((t) => Number(t.median_ms) > STILL_SLOW_MS)
+    const was = (t) => (before.has(t.query_id) ? Number(before.get(t.query_id)) : null)
+    const say = (t) => [link('query', t.query_id, t.query_id), ` (${was(t) === null ? secs(t.median_ms) : movedBy(was(t), Number(t.median_ms)) === 'same' ? `${secs(t.median_ms)}, about the same as at its start` : secsChange(was(t), t.median_ms)})`]
+    const list = (xs) => xs.flatMap((t, i) => [i ? (i === xs.length - 1 ? ' and ' : ', ') : '', ...say(t)])
+    el.replaceChildren(...[slow.length
+      ? [`It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast. At its end, ${slow.length === named.length ? (named.length === 1 ? 'it is' : 'all are') : `${slow.length} of them ${slow.length === 1 ? 'is' : 'are'}`} still over 1 s: `, ...list(slow), '.',
+        named.length > slow.length ? [' Made fast: ', ...list(named.filter((t) => !slow.includes(t))), '.'] : '']
+      : [`It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast. At its end each takes under 1 s: `, ...list(named), '.']].flat(Infinity))
+    el.hidden = false
+  }, () => {})
+  return el
+}
 function runPage(s) {
   const id = s.id
   const detail = (rs) => ({ run: rs[0], measurements: rs[1], checks: rs[2], check_splits: rs[3], samples: rs[4], flips: rs[5] })
@@ -1449,9 +1482,10 @@ function runPage(s) {
             stopped.length ? h('p', { class: 'asked' }, stopped.map((k) => `${cap(stopWords(k))}.`).join(' ')) : null,
             cands.length ? part(cands.length === 1 ? 'The change it tried' : 'The changes it tried', h('ul', { class: 'story' }, cands.map((c) => h('li', {}, status(c.status, isKept(c) ? 'Kept' : c.undecided || c.status === 'undecided' || c.status === 'open' ? 'Undecided' : 'Not kept'), ': ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), '. ',
               firstThenMore(cap(String(candidateWhy(c, candidateStory(c.candidate_id, rs[6])) || c.status_label || '').replace(/^(Not kept|Kept)[:;,]? /, ''))))))) : null,
-            w.request ? h('p', { class: 'lead2__say', text: `Asked: ${requestSummary(w)}` }) : null,
+            w.request ? h('p', { class: 'lead2__say', text: `Asked: ${askedLine(w)}` }) : null,
+            w.request ? askedMet(w, ms, cands) : null,
             more('Everything it did, in sentences, and what it took', h('ul', { class: 'story' }, runStory(d, w, rs[6])),
-              w.request ? more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null) : null,
+              w.request && !shortAsk(w) ? more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null) : null,
               facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
                 ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Agent turns', sum(evals, 'turns_total')], ['Agent tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null], ['Id', w.workflow_run_id]])))
         },
