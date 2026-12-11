@@ -653,21 +653,6 @@ function classifyStoredUpstreams(
          });
       }
       if (refused.length > 0) {
-         refuseUnprovenAt(
-            persistSource.name,
-            refused.flatMap(({ name }) => {
-               const id = reached.persisted.find(
-                  (r) => r.name === name,
-               )?.sourceID;
-               const address =
-                  id === undefined
-                     ? undefined
-                     : planFacts.addressBySourceId[id];
-               return address === undefined ? [] : [{ name, address }];
-            }),
-            builtEntries,
-            planFacts,
-         );
          throw new HostSuppliedWrongTierError(persistSource.name, refused);
       }
    }
