@@ -165,9 +165,10 @@ export interface DataAppBridge {
     * hello; rejected after 5 s. A `givens.set`'s `givens` is an object carrying only
     * strings, finite numbers, booleans, `null`, and dense arrays and plain objects of them:
     * `undefined` (the page's own `setGivens` drops it), a `Date`, `Map` or class instance, a
-    * sparse array, `NaN`, a bigint, a function, a cycle, or `givens` as an array or a scalar
-    * rejects with a TypeError at once, and the bridge holds nothing of it. The patch is
-    * copied at the call.
+    * sparse array, `NaN`, a bigint, a function, a cycle, a `toJSON` at any level of the
+    * patch, a patch nested too deep to walk, or `givens` as an array or a scalar rejects
+    * with a TypeError at once, and the bridge holds nothing of it. The patch is copied at
+    * the call.
     */
    send<T extends "givens.set" | `app.${string}`>(
       type: T,
@@ -493,10 +494,11 @@ export function createDataAppBridge(
    }
 
    // Held is the link's last report with the patches of the sends it has not answered over it, in send order: those posted
-   // to this link or not posted yet, since an earlier document's bind carried the rest. The page posts its report before
-   // its reply (setGivens, then a microtask), so a report that arrives while a send is unanswered includes it or predates
-   // it, and applying the patch again changes nothing. Until the link takes givens and has reported, held is only what
-   // send merged.
+   // to this link or not posted yet, since an earlier document's bind carried the rest. The bind's givens stand in for the
+   // report until the page reports, as the page reports only what differs from them. The page posts its report before its
+   // reply, so a report that arrives while a send is unanswered includes it or predates it: the patch over it keeps the
+   // send's keys, and holds its value over a key the page's listener reset until the reply. Until the link takes givens,
+   // held is only what send merged.
    function rebuildHeld() {
       if (!link!.takes || !link!.report) return;
       heldGivens = link!.report;
@@ -579,6 +581,7 @@ export function createDataAppBridge(
          const state: Partial<PublisherHelloReply> = { kind: "bind" };
          if (token) state.token = token as string;
          state.givens = heldGivens;
+         forLink.report = heldGivens;
          hostPost(forLink.port, "hello", state, { id, reply: true });
       });
    }

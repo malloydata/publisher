@@ -1511,10 +1511,11 @@
       }
 
       // Held is the link's last report with the patches of the sends it has not answered over it, in send order: those posted
-      // to this link or not posted yet, since an earlier document's bind carried the rest. The page posts its report before
-      // its reply (setGivens, then a microtask), so a report that arrives while a send is unanswered includes it or predates
-      // it, and applying the patch again changes nothing. Until the link takes givens and has reported, held is only what
-      // send merged.
+      // to this link or not posted yet, since an earlier document's bind carried the rest. The bind's givens stand in for the
+      // report until the page reports, as the page reports only what differs from them. The page posts its report before its
+      // reply, so a report that arrives while a send is unanswered includes it or predates it: the patch over it keeps the
+      // send's keys, and holds its value over a key the page's listener reset until the reply. Until the link takes givens,
+      // held is only what send merged.
       function rebuildHeld() {
          if (!link.takes || !link.report) return;
          heldGivens = link.report;
@@ -1596,6 +1597,7 @@
             var state = { kind: "bind" };
             if (token) state.token = token;
             state.givens = heldGivens;
+            forLink.report = heldGivens;
             portPost(forLink.port, "hello", state, { id: id, reply: true });
          });
       }

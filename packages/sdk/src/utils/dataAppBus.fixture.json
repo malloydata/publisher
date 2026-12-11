@@ -1505,7 +1505,7 @@
          ]
       },
       {
-         "name": "sends unanswered over a report apply in the order they were sent: the later one wins",
+         "name": "sends unanswered over a report apply in the order they were sent, each keeping the keys the later ones lack",
          "steps": [
             {
                "load": true
@@ -1520,7 +1520,8 @@
                   "type": "givens.set",
                   "payload": {
                      "givens": {
-                        "a": 1
+                        "a": 1,
+                        "b": 1
                      }
                   }
                },
@@ -1573,7 +1574,8 @@
                         "kind": "bind",
                         "givens": {
                            "z": 9,
-                           "a": 2
+                           "a": 2,
+                           "b": 1
                         }
                      }
                   }
@@ -1582,10 +1584,612 @@
          ]
       },
       {
-         "name": "a reply that comes before the link's first report changes nothing held",
+         "name": "a send the page's listener normalizes back leaves no report, and the reply's givens are not one: the next bind carries the bind's baseline",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "region": "west"
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "region": "west"
+                        }
+                     }
+                  }
+               ]
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "region": "mars"
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "givens.set",
+                     "id": "h1",
+                     "payload": {
+                        "givens": {
+                           "region": "mars"
+                        }
+                     }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.set",
+                     "id": "$ID",
+                     "reply": true,
+                     "payload": {
+                        "applied": true,
+                        "givens": {
+                           "region": "west"
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "result": "s1",
+               "is": {
+                  "resolves": {
+                     "applied": true,
+                     "givens": {
+                        "region": "west"
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "region": "west"
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "the reply to a send posted across a reload is not a report: the page's report from before it still stands in the next bind",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "a": 1,
+                           "b": 2
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "givens.set",
+                     "id": "h1",
+                     "payload": {
+                        "givens": {
+                           "a": 1
+                        }
+                     }
+                  },
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "a": 1,
+                           "b": 2
+                        }
+                     }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.set",
+                     "id": "$ID",
+                     "reply": true,
+                     "payload": {
+                        "applied": true,
+                        "givens": {
+                           "a": 1
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "result": "s1",
+               "is": {
+                  "resolves": {
+                     "applied": true,
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "a": 1,
+                           "b": 2
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a send that failed before the link's first report is dropped by the next successful reply, which rebuilds from the bind's baseline",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "b": 2
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "b": 2
+                        }
+                     }
+                  }
+               ]
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.set",
+                     "id": "$ID",
+                     "reply": true,
+                     "error": {
+                        "code": "unhandled",
+                        "message": "No handler for 'givens.set'"
+                     }
+                  }
+               }
+            },
+            {
+               "result": "s1",
+               "is": {
+                  "rejectsWithCode": "unhandled"
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "b": 2
+                     }
+                  }
+               },
+               "as": "s2"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.set",
+                     "id": "$ID",
+                     "reply": true,
+                     "payload": {
+                        "applied": true,
+                        "givens": {
+                           "b": 2
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "result": "s2",
+               "is": {
+                  "resolves": {
+                     "applied": true,
+                     "givens": {
+                        "b": 2
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "b": 2
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a send that timed out is dropped when the page next reports without it: the report stands in the next bind",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "advance": 5000
+            },
+            {
+               "result": "s1",
+               "is": {
+                  "rejectsWith": "no reply to 'givens.set' in 5 s"
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "z": 9
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "z": 9
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a reply to one pending send keeps the overlay of the other: the next bind carries the report with the second send's key",
+         "steps": [
+            {
+               "load": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "a": 1
+                     }
+                  }
+               },
+               "as": "s1"
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": {
+                     "givens": {
+                        "b": 2
+                     }
+                  }
+               },
+               "as": "s2"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": {
+                        "givens": {
+                           "a": 1,
+                           "z": 9
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.set",
+                     "id": "h1",
+                     "reply": true,
+                     "payload": {
+                        "applied": true,
+                        "givens": {
+                           "a": 1,
+                           "z": 9
+                        }
+                     }
+                  }
+               }
+            },
+            {
+               "result": "s1",
+               "is": {
+                  "resolves": {
+                     "applied": true,
+                     "givens": {
+                        "a": 1,
+                        "z": 9
+                     }
+                  }
+               }
+            },
+            {
+               "load": true
+            },
+            {
+               "forget": true
+            },
+            {
+               "proof": {
+                  "handles": ["givens.set"]
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "givens": {
+                           "a": 1,
+                           "z": 9,
+                           "b": 2
+                        }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a reply from a link that does not take givens changes nothing held",
          "steps": [
             { "load": true },
-            { "proof": { "handles": ["givens.set"] } },
+            { "proof": { "handles": [] } },
             {
                "send": {
                   "type": "givens.set",
