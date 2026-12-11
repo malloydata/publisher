@@ -34,8 +34,8 @@
 //       givens.changed, version.unavailable and handles.changed; any other type throws a TypeError.
 //   - Publisher.context  ({ environment, package } inferred from the URL, else from the injected page context)
 //   - Publisher.setToken(token)  (override Bearer token; default uses cookies)
-//   - Publisher.on(type, fn) → unsubscribe  (host → page: app.* and givens.set; fn(payload, meta)
-//       may return a value or promise, which answers a request)
+//   - Publisher.on(type, fn) → unsubscribe  (host → page: app.* only; fn(payload, meta) may return a value
+//       or promise, which answers a request. The host's givens reach the page through onGivensChange.)
 //   - Publisher.emit(type, payload) → boolean  (page → host event, app.* only; true when posted or queued
 //       for the bind, false when the bus is off, no host is expected to answer, the queue (100 events) is full,
 //       or the payload cannot be cloned)
@@ -74,13 +74,15 @@
 // that link's proof; a replacement link starts its own wait, and a link whose wait runs out fails the query with its
 // 401. Page → host: handles.changed, givens.changed, query.ran, version.unavailable, auth.token.request, hello.seen,
 // app.*.
-// Host → page: givens.set and app.*. The host puts what it holds in every bind { givens }. Until the page has a givens
-// handler (onGivensChange or on("givens.set")) the bind's givens and each givens.set, which is still answered
-// "unhandled", wait in a seed, merged in arrival order and kept across a link replacement; the first handler applies the
-// seed at once, through the handlers and then telling the host its handles, and the host hears the store only if that
-// differs from what it was told.
-// The host's held givens are its givens.set sends merged, replaced whole by a givens.changed from a page that handles
-// givens.set (what a page reported before it did becomes held then); the page never reports a store it did not set.
+// Host → page: givens.set and app.*. The host puts what it holds in every bind { givens }. A givens.set is applied to the
+// page's store and answered { applied, givens }, after the givens.changed it caused. Until the page has an onGivensChange
+// listener, the bind's givens and each givens.set, which is still answered "unhandled", wait in a seed, merged in arrival
+// order and kept across a link replacement; the first listener applies the seed at once, then the page tells the host its
+// handles, and the host hears the store only if that differs from what it was told.
+// The host holds what the page last reported, plus its own givens.set sends the page has not answered yet (a report the
+// page posts while a send is unanswered includes it or predates it); until a page that takes givens.set has reported, it
+// holds the sends merged. A page reported before it took givens.set is held from the moment it does; the page never
+// reports a store it did not set.
 // An unknown event is ignored; an unknown request gets error "unhandled".
 //
 // When loaded inside an iframe served from /environments/<env>/packages/<pkg>/...,
@@ -371,9 +373,9 @@
    var bindExpired = false;
    var bindExpiryTimer = null;
    var handlers = new Map();
-   var givensStore = {};
+   var givensStore = Object.create(null);
    var givensSet = false; // setGivens has changed the store: only then is the store the page's to report
-   var seed = {}; // the host's givens patches (a null stays a tombstone) while no handler takes them, applied at the first one
+   var seed = Object.create(null); // the host's givens patches (a null stays a tombstone) while no listener takes them, applied at the first one
    var givensListeners = [];
    var handlesScheduled = false;
    var unscopedWarned = false;
@@ -615,9 +617,7 @@
       var types = Array.from(handlers.keys()).filter(function (t) {
          return handlers.get(t).length > 0;
       });
-      if (givensListeners.length > 0 && types.indexOf("givens.set") === -1) {
-         types.push("givens.set");
-      }
+      if (givensListeners.length > 0) types.push("givens.set");
       return types;
    }
    // One handles.changed per task however many handlers a page adds in a row; before the bind, the proof carries them and the bind tells the rest.
@@ -631,14 +631,18 @@
    }
 
    function on(type, fn) {
-      checkType(type, ["givens.set"], "Publisher.on(type, fn)");
+      if (type === "givens.set") {
+         throw new TypeError(
+            "Publisher.on(type, fn): the host's givens come through Publisher.onGivensChange(fn)",
+         );
+      }
+      checkType(type, [], "Publisher.on(type, fn)");
       if (typeof fn !== "function") {
          throw new TypeError("Publisher.on(type, fn): fn must be a function");
       }
       var list = handlers.get(type);
       if (!list) handlers.set(type, (list = []));
       list.push(fn);
-      if (type === "givens.set") applySeed();
       scheduleHandlesChanged();
       return function () {
          var i = list.indexOf(fn);
@@ -691,7 +695,7 @@
          throw new TypeError("Publisher.setGivens(g): g must be an object");
       }
       var patch = cloneGivens(g);
-      var next = Object.assign({}, givensStore);
+      var next = Object.assign(Object.create(null), givensStore);
       Object.keys(patch).forEach(function (k) {
          if (patch[k] === null) delete next[k];
          else next[k] = patch[k];
@@ -735,14 +739,6 @@
       setGivens(payload && payload.givens);
       return { applied: true, givens: cloneGivens(givensStore) };
    }
-   function hasGivensHandler() {
-      return handleTypes().indexOf("givens.set") !== -1;
-   }
-   function ownGivensHandler() {
-      return (
-         handlers.has("givens.set") && handlers.get("givens.set").length > 0
-      );
-   }
    function seedGivens(patch) {
       try {
          Object.assign(seed, cloneGivens(patch));
@@ -750,27 +746,19 @@
          /* a patch that is not JSON would not have applied either */
       }
    }
-   function deliverGivens(patch) {
-      dispatchMessage(
-         handlersFor("givens.set"),
-         { type: "givens.set", payload: { givens: patch } },
-         { type: "givens.set", origin: link.origin },
-         function () {},
-      );
-   }
-   // The bind's givens: to the handlers, or into the seed while there are none.
+   // The bind's givens: into the store, or into the seed while no listener takes them.
    function receiveGivens(patch) {
-      if (hasGivensHandler()) deliverGivens(patch);
+      if (givensListeners.length > 0) applyGivensSet({ givens: patch });
       else seedGivens(patch);
    }
-   // At the first givens handler, synchronously: the seed goes through the handlers, whose setGivens reports a store that
-   // differs from what the host was told (told.givens is not reset: no repeat), and then the host hears the handles. Report
-   // first, so a reload that cuts the link short leaves held as the host's own sends, not the report from before the seed.
+   // At the first listener, synchronously: the seed applies, and setGivens reports a store that differs from what the host
+   // was told (told.givens is not reset: no repeat), and then the host hears the handles. Report first, so the host
+   // promotes the store with the seed in it.
    function applySeed() {
       if (Object.keys(seed).length === 0) return;
       var patch = seed;
-      seed = {};
-      deliverGivens(patch);
+      seed = Object.create(null);
+      applyGivensSet({ givens: patch });
       tellHandles();
    }
 
@@ -785,8 +773,8 @@
       return { applied: true };
    }
    // The bind, the one reply to the proof: the token applies first; what was held goes; the page tells the host the handles that
-   // changed since the proof; its givens apply (through the givens.set handlers, so they beat the page's startup defaults, or
-   // wait in the seed) and the host hears the store if that differs from them; and the waiting queries go.
+   // changed since the proof; its givens apply (so they beat the page's startup defaults, or wait in the seed) and the host
+   // hears the store if that differs from them; and the waiting queries go.
    function onBind(state) {
       if (isString(state.token) && state.token) applyAuthToken(state);
       link.bound = true;
@@ -810,10 +798,8 @@
          carried = {};
          link.told.givens = {};
       }
-      var any = Object.keys(carried).length > 0;
-      if (any) receiveGivens(carried);
-      // A page's own handler reports through setGivens, when it has set what it took from the host.
-      if (!any || !ownGivensHandler()) tellGivens();
+      if (Object.keys(carried).length > 0) receiveGivens(carried);
+      tellGivens();
       if (!bound) {
          bound = true;
          clearTimeout(bindExpiryTimer);
@@ -898,14 +884,16 @@
          return ok && refreshToken(sent);
       });
    }
-   // fetch carrying the bearer token. A 401 earns one retry once a token is to be had; a retry is never retried.
+   // fetch carrying the bearer token. A 401 earns one retry once a token is to be had; a retry is never retried. `init` may
+   // be a function, called for each attempt, so a retry sees what changed while it waited.
    async function authedFetch(url, init) {
       var sent = bearerToken;
       function attempt() {
+         var base = typeof init === "function" ? init() : init;
          return fetch(
             url,
-            Object.assign({ credentials: "include" }, init, {
-               headers: Object.assign({}, init && init.headers, authHeaders()),
+            Object.assign({ credentials: "include" }, base, {
+               headers: Object.assign({}, base && base.headers, authHeaders()),
             }),
          );
       }
@@ -917,15 +905,10 @@
    }
 
    function handlersFor(type) {
-      var list = (handlers.get(type) || []).slice();
-      if (
-         type === "givens.set" &&
-         list.length === 0 &&
-         givensListeners.length > 0
-      ) {
-         list.push(applyGivensSet);
+      if (type === "givens.set") {
+         return givensListeners.length > 0 ? [applyGivensSet] : [];
       }
-      return list;
+      return (handlers.get(type) || []).slice();
    }
 
    // The proof waits for DOMContentLoaded or the first query, so handlers a deferred script registers still ride it.
@@ -1029,7 +1012,7 @@
       // Still answered "unhandled": the seed is for a handler that comes later, not an answer.
       if (
          m.type === "givens.set" &&
-         !hasGivensHandler() &&
+         givensListeners.length === 0 &&
          isPlainObject(m.payload && m.payload.givens)
       ) {
          seedGivens(m.payload.givens);
@@ -1137,28 +1120,34 @@
       // query aimed elsewhere gets that package's latest, and only the givens it names.
       var isOwnPackage =
          target.env === ctx.environment && target.pkg === ctx.package;
-      var heldGivens = isOwnPackage && Object.keys(givensStore).length > 0;
-      if (ownGivens || heldGivens) {
-         body.givens = Object.assign(
-            Object.create(null),
-            heldGivens ? givensStore : null,
-            ownGivens,
-         );
-         // A key set to undefined hid its held given; it is not sent, so query.ran does not report it.
-         Object.keys(body.givens).forEach(function (k) {
-            if (body.givens[k] === undefined) delete body.givens[k];
-         });
-      }
       var versionId =
          requestedVersion || (isOwnPackage ? await pinnedVersion() : undefined);
       if (versionId) body.versionId = versionId;
 
+      // Held givens are read for each attempt, so a retry after a late bind carries what the bind brought, and `body`
+      // stays the attempt that ran, which query.ran and meta report.
+      function attemptInit() {
+         var held = isOwnPackage && Object.keys(givensStore).length > 0;
+         delete body.givens;
+         if (ownGivens || held) {
+            body.givens = Object.assign(
+               Object.create(null),
+               held ? givensStore : null,
+               ownGivens,
+            );
+            // A key set to undefined hid its held given; it is not sent, so query.ran does not report it.
+            Object.keys(body.givens).forEach(function (k) {
+               if (body.givens[k] === undefined) delete body.givens[k];
+            });
+         }
+         return {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+         };
+      }
       var started = Date.now();
-      var res = await authedFetch(url, {
-         method: "POST",
-         headers: { "content-type": "application/json" },
-         body: JSON.stringify(body),
-      });
+      var res = await authedFetch(url, attemptInit);
       var json;
       try {
          json = await res.json();
@@ -1461,9 +1450,10 @@
       // The page's link: the port of the proof that was adopted, the newest hello it has seen, whether it takes givens (its
       // handles have ever listed givens.set), and the last givens it reported.
       var link = null;
-      // What the host holds for the page, and puts in every bind: its givens.set sends merged, replaced whole by a report
-      // from a link that takes givens. It outlives the document.
-      var heldGivens = {};
+      // What the host holds for the page, and puts in every bind: its givens.set sends merged until a link that takes givens
+      // has reported, then that report with the sends the page has not answered over it (see rebuildHeld). It outlives the
+      // document.
+      var heldGivens = Object.create(null);
       var tokenFlight = null;
       var gone = false;
 
@@ -1504,7 +1494,7 @@
       }
 
       function holdGivens(patch) {
-         var next = Object.assign({}, heldGivens);
+         var next = Object.assign(Object.create(null), heldGivens);
          Object.keys(patch).forEach(function (k) {
             if (patch[k] === null) delete next[k];
             else next[k] = patch[k];
@@ -1512,11 +1502,29 @@
          heldGivens = next;
       }
 
+      // Held is the link's last report with the patches of the sends it has not answered over it, in send order: those posted
+      // to this link or not posted yet, since an earlier document's bind carried the rest. The page posts its report before
+      // its reply (setGivens, then a microtask), so a report that arrives while a send is unanswered includes it or predates
+      // it, and applying the patch again changes nothing. Until the link takes givens and has reported, held is only what
+      // send merged.
+      function rebuildHeld() {
+         if (!link.takes || !link.report) return;
+         heldGivens = link.report;
+         pending.forEach(function (waiting) {
+            if (
+               waiting.patch &&
+               (waiting.link === null || waiting.link === link)
+            ) {
+               holdGivens(waiting.patch);
+            }
+         });
+      }
+
       // A link takes givens once its handles have listed givens.set; what it reported before then becomes held.
       function noteHandles(handles) {
          if (link.takes || handles.indexOf("givens.set") === -1) return;
          link.takes = true;
-         if (link.report) heldGivens = Object.assign({}, link.report);
+         rebuildHeld();
       }
 
       // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
@@ -1579,7 +1587,7 @@
             if (gone || link !== forLink) return;
             var state = { kind: "bind" };
             if (token) state.token = token;
-            state.givens = Object.assign({}, heldGivens);
+            state.givens = heldGivens;
             portPost(forLink.port, "hello", state, { id: id, reply: true });
          });
       }
@@ -1649,8 +1657,10 @@
             return;
          }
          if (m.reply) {
+            // Only the reply to a request of that type, posted to this link, settles it.
+            var asked = pending.get(m.id);
+            if (!asked || asked.type !== m.type || asked.link !== link) return;
             var waiting = takePending(m.id);
-            if (!waiting) return;
             if (m.error) {
                var err = new Error(
                   "Publisher.embed: " +
@@ -1660,6 +1670,7 @@
                waiting.reject(err);
             } else {
                waiting.resolve(m.payload);
+               if (m.type === "givens.set") rebuildHeld();
             }
             return;
          }
@@ -1669,8 +1680,8 @@
             isPlainObject(m.payload && m.payload.givens)
          ) {
             // A page that never takes givens.set reports only startup defaults, which must not replace what the host holds.
-            link.report = Object.assign({}, m.payload.givens);
-            if (link.takes) heldGivens = Object.assign({}, link.report);
+            link.report = Object.assign(Object.create(null), m.payload.givens);
+            rebuildHeld();
          }
          if (m.type === "handles.changed") noteHandles(handlesOf(m.payload));
          var list = (hostHandlers.get(m.type) || []).slice();
@@ -1767,6 +1778,7 @@
                   reject(new Error("Publisher.embed: destroyed"));
                   return;
                }
+               var patch;
                if (type === "givens.set") {
                   // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
                   var copy = jsonObjectCopy(
@@ -1781,6 +1793,7 @@
                      return;
                   }
                   payload = Object.assign({}, payload, { givens: copy });
+                  patch = copy;
                   holdGivens(copy);
                }
                var id = "h" + ++seq;
@@ -1798,9 +1811,13 @@
                   resolve: resolve,
                   reject: reject,
                   timer: timer,
+                  type: type,
+                  patch: patch,
+                  link: null,
                });
                function go() {
                   if (!pending.has(id)) return;
+                  pending.get(id).link = link;
                   portPost(
                      link.port,
                      type,

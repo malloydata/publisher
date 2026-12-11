@@ -12,10 +12,12 @@
 // fresh MessagePort. All else rides the port. The page keeps one link, to one host, and proves the
 // nonce on the port of its newest hello with the request `hello` { nonce, handles, n }; the host sends
 // nothing on a port until that checks out, so a document that navigated into the frame gets nothing.
-// The one reply to the proof is the bind { kind: "bind", token?, givens }, whose givens are what the host holds: its
-// givens.set sends merged, replaced whole by a givens.changed from a page that handles givens.set (what a page
-// reported before it did becomes held then). A page with no givens handler keeps them, and each givens.set, in a seed
-// it applies at its first handler; the host never pushes them.
+// The one reply to the proof is the bind { kind: "bind", token?, givens }, whose givens are what the host holds: what a page
+// that takes givens.set last reported (what a page reported before it did becomes held then), with the host's own
+// givens.set sends the page has not answered yet over it; until such a report, its sends merged. The page posts its
+// report before its reply, so a report that arrives while a send is unanswered includes it or predates it. A page with no
+// givens listener keeps the bind's givens, and each givens.set, in a seed it applies at its first listener; the host never
+// pushes them.
 // A later hello the page sees from this host is answered with the event `hello.seen` { n }, which releases the host's sends.
 
 /** Payload of each known event type. */
@@ -362,12 +364,16 @@ export function createDataAppBridge(
       throw new TypeError("createDataAppBridge: opts.nonce must not be blank");
    }
 
+   // `patch` is a givens.set's givens, and `link` the one the request was posted to, null while it waits to be.
    const pending = new Map<
       string,
       {
          resolve: (v: unknown) => void;
          reject: (e: Error) => void;
          timer: ReturnType<typeof setTimeout>;
+         type: string;
+         patch?: Record<string, unknown>;
+         link: Link | null;
       }
    >();
    const handlers = new Map<string, PublisherHandler[]>();
@@ -379,16 +385,18 @@ export function createDataAppBridge(
    const candidates = new Map<number, MessagePort>();
    // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether it takes
    // givens (its handles have ever listed givens.set), and the last givens it reported.
-   let link: {
+   type Link = {
       port: MessagePort;
       seen: number;
       handles: string[];
       takes: boolean;
       report: Record<string, unknown> | null;
-   } | null = null;
-   // What the host holds for the page, and puts in every bind: its givens.set sends merged, replaced whole by a report
-   // from a link that takes givens. It outlives the document.
-   let heldGivens: Record<string, unknown> = {};
+   };
+   let link: Link | null = null;
+   // What the host holds for the page, and puts in every bind: its givens.set sends merged until a link that takes givens
+   // has reported, then that report with the sends the page has not answered over it (see rebuildHeld). It outlives the
+   // document.
+   let heldGivens: Record<string, unknown> = Object.create(null);
    let tokenFlight: Promise<unknown> | null = null;
    let gone = false;
    let readySettled = false;
@@ -452,7 +460,10 @@ export function createDataAppBridge(
    }
 
    function holdGivens(patch: Record<string, unknown>) {
-      const next = { ...heldGivens };
+      const next: Record<string, unknown> = Object.assign(
+         Object.create(null),
+         heldGivens,
+      );
       for (const [k, v] of Object.entries(patch)) {
          if (v === null) delete next[k];
          else next[k] = v;
@@ -460,12 +471,30 @@ export function createDataAppBridge(
       heldGivens = next;
    }
 
+   // Held is the link's last report with the patches of the sends it has not answered over it, in send order: those posted
+   // to this link or not posted yet, since an earlier document's bind carried the rest. The page posts its report before
+   // its reply (setGivens, then a microtask), so a report that arrives while a send is unanswered includes it or predates
+   // it, and applying the patch again changes nothing. Until the link takes givens and has reported, held is only what
+   // send merged.
+   function rebuildHeld() {
+      if (!link!.takes || !link!.report) return;
+      heldGivens = link!.report;
+      for (const waiting of pending.values()) {
+         if (
+            waiting.patch &&
+            (waiting.link === null || waiting.link === link)
+         ) {
+            holdGivens(waiting.patch);
+         }
+      }
+   }
+
    // A link takes givens once its handles have listed givens.set; what it reported before then becomes held.
    function noteHandles(handles: string[]) {
       link!.handles = handles;
       if (link!.takes || !handles.includes("givens.set")) return;
       link!.takes = true;
-      if (link!.report) heldGivens = { ...link!.report };
+      rebuildHeld();
    }
 
    // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
@@ -517,7 +546,7 @@ export function createDataAppBridge(
    }
 
    // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
-   function bindReply(id: string | number, forLink: NonNullable<typeof link>) {
+   function bindReply(id: string | number, forLink: Link) {
       Promise.resolve(
          opts.getToken
             ? fetchToken().catch((err) => {
@@ -528,7 +557,7 @@ export function createDataAppBridge(
          if (gone || link !== forLink) return;
          const state: Partial<PublisherHelloReply> = { kind: "bind" };
          if (token) state.token = token as string;
-         state.givens = { ...heldGivens };
+         state.givens = heldGivens;
          hostPost(forLink.port, "hello", state, { id, reply: true });
       });
    }
@@ -653,8 +682,11 @@ export function createDataAppBridge(
          return;
       }
       if (m.reply) {
-         const waiting = takePending(m.id);
-         if (!waiting) return;
+         // Only the reply to a request of that type, posted to this link, settles it.
+         const asked =
+            m.id === undefined ? undefined : pending.get(String(m.id));
+         if (!asked || asked.type !== m.type || asked.link !== link) return;
+         const waiting = takePending(m.id)!;
          if (m.error) {
             const err = new PublisherBridgeError(
                `Publisher bridge: ${m.error.message ?? m.type}`,
@@ -663,6 +695,7 @@ export function createDataAppBridge(
             waiting.reject(err);
          } else {
             waiting.resolve(m.payload);
+            if (m.type === "givens.set") rebuildHeld();
          }
          return;
       }
@@ -671,8 +704,8 @@ export function createDataAppBridge(
          const report = givensOf(m.payload);
          // A page that never takes givens.set reports only startup defaults, which must not replace what the host holds.
          if (report) {
-            link.report = { ...report };
-            if (link.takes) heldGivens = { ...report };
+            link.report = Object.assign(Object.create(null), report);
+            rebuildHeld();
          }
       }
       if (m.type === "handles.changed") noteHandles(handlesOf(m.payload));
@@ -752,6 +785,7 @@ export function createDataAppBridge(
                reject(new PublisherBridgeError("Publisher bridge: destroyed"));
                return;
             }
+            let patch: Record<string, unknown> | undefined;
             if (type === "givens.set") {
                // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
                const copy = jsonObjectCopy(
@@ -769,6 +803,7 @@ export function createDataAppBridge(
                   ...(payload as object),
                   givens: copy,
                } as typeof payload;
+               patch = copy;
                holdGivens(copy);
             }
             const id = `h${++seq}`;
@@ -782,9 +817,18 @@ export function createDataAppBridge(
                   ),
                );
             }, SEND_TIMEOUT_MS);
-            pending.set(id, { resolve, reject, timer });
+            pending.set(id, {
+               resolve,
+               reject,
+               timer,
+               type,
+               patch,
+               link: null,
+            });
             function go() {
-               if (!pending.has(id)) return;
+               const waiting = pending.get(id);
+               if (!waiting) return;
+               waiting.link = link;
                hostPost(link!.port, type, payload, { id }, (err) => {
                   takePending(id)?.reject(err as Error);
                });
