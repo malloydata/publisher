@@ -933,6 +933,34 @@ describe("the admin listener's Host and Origin guard", () => {
       expect(readiness.status).not.toBe(403);
    });
 
+   it("refuses a header-less probe or scrape on a DNS name that is not allowed, as a rebinding page over plain http sends it", async () => {
+      const app = guardedApp(["publisher-admin"]);
+      for (const path of [
+         "/health",
+         "/health/readiness?strict=true",
+         "/HEALTH/liveness",
+         "/metrics",
+      ]) {
+         const res = await request(app)
+            .get(path)
+            .set("Host", "evil.example:4050");
+         expect([path, res.status, res.body.reason]).toEqual([
+            path,
+            403,
+            "HOST_NOT_ALLOWED",
+         ]);
+         for (const host of [
+            "10.0.0.5:4050",
+            "[fd00::5]:4050",
+            "localhost:4050",
+            "publisher-admin:4050",
+         ]) {
+            const served = await request(app).get(path).set("Host", host);
+            expect([path, host, served.status]).not.toEqual([path, host, 403]);
+         }
+      }
+   });
+
    it("applies the listener's checks to a probe or scrape that carries a browser header", async () => {
       const app = guardedApp();
       for (const path of [

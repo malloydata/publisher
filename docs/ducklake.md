@@ -232,8 +232,8 @@ a request with neither header, as `curl`, a script or the control plane sends, p
 that widens `PUBLISHER_ADMIN_HOST` lists the names its callers use (a Kubernetes service name, or
 `host.docker.internal` when a container reaches the host's listener); startup warns when it widens and
 lists none. An empty `Host` is refused the same way, and HTTP/1.1 with no `Host` at all gets `400` from the HTTP parser. A request to
-`/health*`, or to `/metrics` on an admin-only process, with neither header answers any `Host`, for probes and scrapes by pod IP; with one, the
-listener's checks apply there too. A browser
+`/health*`, or to `/metrics` on an admin-only process, with neither header answers an IP-literal `Host`, for probes and scrapes by pod IP;
+otherwise the listener's checks apply there too, so a DNS name that is not loopback or listed is refused on them as on any route. A browser
 behind a TLS-terminating proxy is always refused, because its `Origin` is `https` and the listener's is
 `http`, and a proxy that rewrites `Host` owns the host check.
 

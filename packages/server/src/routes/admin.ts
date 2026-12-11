@@ -19,6 +19,7 @@ import {
 import { frameAncestorsMiddleware } from "../frame_ancestors";
 import {
    hostOriginGuard,
+   isIpLiteralHost,
    isLoopbackHost,
    normalizeAllowedHost,
 } from "../host_origin_guard";
@@ -381,12 +382,13 @@ export function createAdminApp(
          ),
       ALLOWED_HOSTS_SETTING,
    );
-   // Probes and scrapes send no browser header and answer any Host; a page reading them does send one.
+   // A probe or scrape by pod IP answers without browser headers; any other Host gets the full checks, since a rebinding page over plain http sends no Origin or Sec-Fetch-* on a same-origin GET.
    // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it. Matched as Express routes: any case, whole segments.
    adminApp.use((req, res, next) =>
       PROBE_PATH.test(req.path) &&
       (req.headers.origin !== undefined ||
-         req.headers["sec-fetch-site"] !== undefined)
+         req.headers["sec-fetch-site"] !== undefined ||
+         !isIpLiteralHost(req.headers.host))
          ? guard(req, res, next)
          : next(),
    );

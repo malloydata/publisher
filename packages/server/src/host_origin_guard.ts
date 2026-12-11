@@ -51,6 +51,15 @@ export function isLoopbackHost(host: string): boolean {
    return name !== null && LOOPBACK_HOSTS.includes(name);
 }
 
+/** Whether a request's `Host` names an IPv4 address or a bracketed IPv6 one: a DNS-rebinding page's Host is a name it controls, never a literal. */
+export function isIpLiteralHost(host: string | undefined): boolean {
+   const name = host === undefined ? null : hostnameOf(host);
+   return (
+      name !== null &&
+      (name.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(name))
+   );
+}
+
 /** A `setting` entry in the form a request's Host is compared in; throws on one outside the grammar. */
 export function normalizeAllowedHost(entry: string, setting: string): string {
    const hostname = ENTRY.test(entry) ? hostnameOf(entry) : null;

@@ -49,8 +49,9 @@ info:
     is refused: `403` for an empty one or HTTP/1.0, and `400` from the HTTP
     parser for HTTP/1.1 with none at all. A request to `/health*`, or to
     `/metrics` on an admin-only process, that carries neither browser header
-    answers any `Host`, for probes and scrapes by pod IP; with one, the
-    listener's checks apply there too. A proxy that rewrites `Host` owns the host check,
+    answers an IP-literal `Host`, for probes and scrapes by pod IP; otherwise
+    the listener's checks apply there too, so a DNS name that is not loopback
+    or listed is refused on them as on any route. A proxy that rewrites `Host` owns the host check,
     and a browser behind one is refused.
   version: v0
 servers:

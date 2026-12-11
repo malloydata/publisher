@@ -137,9 +137,11 @@ Concretely:
   whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
   DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
   network. A request with neither header (a script, `curl`, the control plane) passes: this is not
-  authentication. What stays readable on any `Host`, to a request with neither header, is `/health*`,
-  with strict readiness's package names, and, on an admin-only process, `/metrics`; a browser page
-  sends one, so the listener's checks apply there too. The main API and MCP have no Host check, so a
+  authentication. What stays readable to a request with neither header is `/health*`, with strict
+  readiness's package names, and, on an admin-only process, `/metrics`, but only on an IP-literal
+  `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
+  request with one of the headers, the listener's checks apply, because a rebinding page served
+  over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own

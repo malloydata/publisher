@@ -14,6 +14,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
    getFreePort as freePort,
+   pollUntil,
    statusWithHost,
 } from "../../harness/spawn_server";
 
@@ -25,6 +26,16 @@ async function answers(url: string): Promise<number | null> {
    } catch {
       return null;
    }
+}
+
+async function adminReady(port: number): Promise<void> {
+   const ready = await pollUntil(
+      async () =>
+         (await answers(`http://127.0.0.1:${port}/health/readiness`)) === 200,
+      30_000,
+      250,
+   );
+   if (!ready) throw new Error("admin never became ready");
 }
 
 describe("servingApiEnabled and adminApiEnabled", () => {
@@ -86,11 +97,7 @@ describe("servingApiEnabled and adminApiEnabled", () => {
          JSON.stringify({ servingApiEnabled: false }),
       );
       const admin = `http://127.0.0.1:${port}`;
-      const deadline = Date.now() + 30_000;
-      while ((await answers(`${admin}/health/readiness`)) !== 200) {
-         if (Date.now() > deadline) throw new Error("admin never became ready");
-         await Bun.sleep(250);
-      }
+      await adminReady(port);
       // No catalog database is configured, so the catalog routes say so.
       expect(await answers(`${admin}/api/v0/catalogs`)).toBe(503);
       // No environments to watch, so no watch-mode resource.
@@ -108,13 +115,7 @@ describe("servingApiEnabled and adminApiEnabled", () => {
          },
          JSON.stringify({ servingApiEnabled: false }),
       );
-      const deadline = Date.now() + 30_000;
-      while (
-         (await answers(`http://127.0.0.1:${port}/health/readiness`)) !== 200
-      ) {
-         if (Date.now() > deadline) throw new Error("admin never became ready");
-         await Bun.sleep(250);
-      }
+      await adminReady(port);
       // No catalog database is configured, so a route that is reached answers 503.
       expect(await statusWithHost(port, "publisher-admin")).toBe(503);
       expect(await statusWithHost(port, "other")).toBe(403);
@@ -154,13 +155,7 @@ describe("servingApiEnabled and adminApiEnabled", () => {
          },
          JSON.stringify({ servingApiEnabled: true }),
       );
-      const deadline = Date.now() + 30_000;
-      while (
-         (await answers(`http://127.0.0.1:${port}/health/readiness`)) !== 200
-      ) {
-         if (Date.now() > deadline) throw new Error("admin never became ready");
-         await Bun.sleep(250);
-      }
+      await adminReady(port);
       expect(await answers(`http://127.0.0.1:${ports.main}/health`)).toBeNull();
    });
 
