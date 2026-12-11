@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import * as metrics from "./metrics";
 import {
    ConnectionPoolExhaustedError,
    internalErrorToHttpError,
@@ -1153,6 +1154,52 @@ describe("SessionBroker", () => {
       }
       // And no login was tried for the second.
       expect(f.opened).toHaveLength(0);
+      await m.close();
+   });
+
+   it("records a caller's wait once, though it was served for a login and then told", async () => {
+      const waits = spyOn(metrics, "recordSessionWait");
+      try {
+         const f = fakeDriver({ refuse: () => true });
+         const broker = new SessionBroker(
+            limits({ perDatabase: 5, waitMs: 5_000 }),
+            "throw",
+            undefined,
+            { breakerCooldownMs: 3_000 },
+         );
+         const m = member(broker, f.driver);
+         waits.mockClear();
+         await m.acquire("query", "q").catch(() => undefined);
+         await m.acquire("query", "q").catch(() => undefined);
+         // Two callers, two waits: the first was served for a login, refused
+         // and requeued, then told; the second was told at once.
+         expect(waits).toHaveBeenCalledTimes(2);
+         await m.close();
+      } finally {
+         waits.mockRestore();
+      }
+   });
+
+   it("fails a pooler's caller at once during the cool-down, though another statement holds a session", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      // Behind a pooler a session is never lent again: only a login serves.
+      const m = member(broker, f.driver, { reuse: false });
+      const held = await m.acquire("query", "q");
+      refuse = true;
+      const started = performance.now();
+      const refused = (await m
+         .acquire("query", "q")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(refused.pool?.cause).toBe("breaker");
+      held.release();
       await m.close();
    });
 

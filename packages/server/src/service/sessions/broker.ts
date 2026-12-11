@@ -224,6 +224,8 @@ interface Waiter<S> {
    /** Its scope's own statement timeout (a request's), if any. */
    statementTimeoutMs?: number;
    enqueuedAt: number;
+   /** Whether its wait went into the wait histogram: once per caller. */
+   waitRecorded?: boolean;
    blockedOn: ExhaustionCause;
    /** Whether the caller was answered already. */
    done: () => boolean;
@@ -801,7 +803,7 @@ export class SessionBroker {
       const waitedMs = options.immediate
          ? 0
          : Math.round(this.now() - waiter.enqueuedAt);
-      recordSessionWait(db.label, waiter.lane, waitedMs);
+      this.recordWait(waiter, waitedMs);
       recordSessionExhausted(db.label, waiter.lane, cause);
       const detail = {
          connection: waiter.member.connectionName,
@@ -994,12 +996,14 @@ export class SessionBroker {
     * During the cool-down, a caller that only a new login could serve, its
     * group holding no session that could come free, is told at once
     * (CONNECTION_POOL_EXHAUSTED, cause breaker, Retry-After the cool-down
-    * left). One whose group holds sessions waits for one to come free.
+    * left). One whose group holds sessions waits for one to come free,
+    * unless its group is behind a transaction-mode pooler: its sessions are
+    * never lent again, so only a login could serve it.
     * True when it was told.
     */
    private failFastDuringCooldown<S>(waiter: Waiter<S>): boolean {
       const db = waiter.db;
-      if (waiter.group.open > 0) return false;
+      if (waiter.group.reuse && waiter.group.open > 0) return false;
       const left = (db.loginsHeldUntil ?? 0) - this.now();
       this.served(waiter);
       waiter.settle({
@@ -1033,11 +1037,18 @@ export class SessionBroker {
       waiter.serving = true;
       const at = waiter.db.queues[waiter.lane].indexOf(waiter);
       if (at >= 0) waiter.db.queues[waiter.lane].splice(at, 1);
-      recordSessionWait(
-         waiter.db.label,
-         waiter.lane,
-         this.now() - waiter.enqueuedAt,
-      );
+      this.recordWait(waiter, this.now() - waiter.enqueuedAt);
+   }
+
+   /**
+    * Record how long `waiter` waited, once: a caller served for a login that
+    * is refused, then served again, or told at once after being served,
+    * waited one wait.
+    */
+   private recordWait<S>(waiter: Waiter<S>, waitedMs: number): void {
+      if (waiter.waitRecorded) return;
+      waiter.waitRecorded = true;
+      recordSessionWait(waiter.db.label, waiter.lane, waitedMs);
    }
 
    private takeToken<S>(db: Database<S>): boolean {
@@ -1093,9 +1104,11 @@ export class SessionBroker {
             } else {
                this.holdLogins(db, this.timings.refusedLoginBackoffMs, false);
             }
-            // The database has no room now: the caller waits, until its
-            // deadline, for a session to come free or a login to succeed,
-            // rather than failing at once and logging in again.
+            // The database has no room now: the caller goes back to the
+            // queue rather than logging in again. During the cool-down it
+            // waits, until its deadline, only for a session of its group to
+            // come free; with none that could, it is told at once
+            // (failFastDuringCooldown).
             waiter.blockedOn = this.limits().breaker ? "breaker" : "cap";
             this.requeue(waiter, err);
          } else {
