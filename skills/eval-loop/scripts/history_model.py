@@ -440,8 +440,9 @@ CANDIDATE_STATUS = """with ro as (
     -- (not aborted, and a stored table answered some of it: one no table
     -- answered measured the model as it was), against the baseline replayed
     -- beside it (record.py names it after the confirm, with `b`), else a base
-    -- replay in the confirm's own workflow run (same server, linked to no
-    -- candidate), else the candidate's own baseline. `baseline_basis` says
+    -- replay earlier in the confirm's own workflow run (same server; the run's
+    -- baseline, or one linked to no candidate), else the candidate's own
+    -- baseline. `baseline_basis` says
     -- which: a baseline from another server session can differ by more than
     -- the change itself.
     lc as (select cr.candidate_id, arg_max(m.run_id, m.started_at) as confirm_run_id
@@ -453,7 +454,10 @@ CANDIDATE_STATUS = """with ro as (
            from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
            join ({measurement_totals}) s on s.workflow_run_id = c.workflow_run_id and s.kind = 'latency'
              and s.run_id <> c.run_id and coalesce(s.status, '') <> 'aborted' and s.total_ms is not null
-             and s.run_id not in (select run_id from ({candidate_run}))
+             -- a replay another candidate measured with its tables is not a base; a run's own
+             -- baseline replay is, though candidate_run links it to its candidates as `baseline`
+             and s.run_id not in (select run_id from ({candidate_run}) where role <> 'baseline')
+             and s.started_at < c.started_at
            group by lc.candidate_id),
     lv as (select lc.candidate_id, lc.confirm_run_id, b.run_id as side_baseline_run_id,
              case when bc.run_id is not null then 'beside' when sr.run_id is not null then 'same_run' end
@@ -1252,8 +1256,8 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 
 # A latency candidate's effect per query: each confirm replay against the
 # base replayed beside it (record.py names it after the confirm, with `b`),
-# else a replay in the confirm's own workflow run that no candidate claims
-# (the same server), else the candidate's own baseline (`base_kind` says
+# else a replay in the confirm's own workflow run that no candidate measured
+# its tables on (the same server; the run's own baseline counts), else the candidate's own baseline (`base_kind` says
 # which: beside, same_run or baseline). One row per
 # query either side ran. `saved_ms` is the base's typical time less the
 # candidate's (negative: slower). `bands_overlap`: the two noise bands (min
@@ -1265,7 +1269,8 @@ QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({c
           where role = 'baseline' group by candidate_id),
     sr as (select c.run_id as confirm_run_id, max(t.run_id) as run_id
           from ({candidate_run}) c join ({timing}) t on t.workflow_run_id = c.workflow_run_id
-            and t.run_id <> c.run_id and t.run_id not in (select run_id from ({candidate_run}))
+            and t.run_id <> c.run_id
+            and t.run_id not in (select run_id from ({candidate_run}) where role <> 'baseline')
           where c.role = 'confirm' group by c.run_id),
     p as (select c.candidate_id, c.target, c.run_id as candidate_run_id,
             coalesce(b.run_id, sr.run_id, bl.run_id) as base_run_id,

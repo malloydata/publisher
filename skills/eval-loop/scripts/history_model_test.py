@@ -69,6 +69,30 @@ def three_checks(d: pathlib.Path) -> None:
     write(d, "answer", answers)
 
 
+def latency_run(d: pathlib.Path) -> None:
+    """A latency run: a baseline replay (709 ms), a rejected candidate's
+    replay (242 ms) and a kept candidate's replay (26 ms), one query each,
+    the run's baseline linked to both candidates as `baseline`, as record.py
+    links it."""
+    wf = "t_2612100000"
+    write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
+                            "title": f"edit {n}"} for n in (1, 2)])
+    write(d, "candidate_event", [
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:30:00+00:00", "event": "slower"},
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T03:30:00+00:00", "event": "confirmed"}])
+    runs = ((f"l-{wf}-1", "baseline", "", 1, 709.0, "live"), (f"l-{wf}-2", "confirm", f"{wf}_c1", 2, 242.0, "database"),
+            (f"l-{wf}-3", "confirm", f"{wf}_c2", 3, 26.0, "database"))
+    write(d, "measurement", [{"run_id": r, "workflow_run_id": wf, "kind": "latency", "role": role, "candidate_id": cid,
+                              "selection": "all", "status": "complete", "started_at": f"2026-12-10T0{h}:00:00+00:00"}
+                             for r, role, cid, h, _, _ in runs])
+    write(d, "timing", [{"run_id": r, "workflow_run_id": wf, "query_id": "q1", "median_ms": ms, "served_from": sf,
+                         "times_run": 1} for r, _, _, _, ms, sf in runs])
+    write(d, "candidate_run", [{"candidate_id": cid, "run_id": r, "workflow_run_id": wf, "role": role}
+                               for r, role, cid, _, _, _ in runs[1:]]
+          + [{"candidate_id": f"{wf}_c{n}", "run_id": runs[0][0], "workflow_run_id": wf, "role": "baseline"}
+             for n in (1, 2)])
+
+
 class CandidateStatus(unittest.TestCase):
     def test_a_reopened_candidates_last_activity_is_its_reopening(self):
         if not shutil.which("duckdb"):
@@ -164,6 +188,23 @@ class OptionChosen(unittest.TestCase):
         out = run_sql(d, "option_chosen", "select option, chosen, candidate_id, candidates from {x} order by option")
         self.assertEqual(out.splitlines(), ["baseline,false,NULL,0", f"fastest,true,{wf}_c2,2"])
         self.assertEqual(run_sql(d, "option_rows", "select count(*) from {x}"), "2")
+
+
+class LatencyBase(unittest.TestCase):
+    def test_a_runs_own_baseline_replay_is_a_same_run_base(self):
+        """audit N-14: the run's baseline replay, minutes before the confirm on the same server, read as a
+        baseline from another server session, because candidate_run links it to the candidates."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        latency_run(d)
+        out = run_sql(d, "candidate_status", "select candidate_id, baseline_basis, side_baseline_run_id from {x} "
+                                             "order by candidate_id")
+        wf = "t_2612100000"
+        self.assertEqual(out.splitlines(), [f"{wf}_c1,same_run,l-{wf}-1", f"{wf}_c2,same_run,l-{wf}-1"])
+        out = run_sql(d, "query_pairs", "select distinct base_kind from {x}")
+        self.assertEqual(out, "same_run")
 
 
 if __name__ == "__main__":
