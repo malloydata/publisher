@@ -450,11 +450,13 @@ export async function tryCompileRollupCompanion(args: {
  * `#@ persist` base with its own notes kept, and each `#(materialize)` base
  * imported from its re-rooted copy beside the `#(materialize)` companion's
  * files ({@link GeneratedRollups.overStoredBases}). A rollup whose base's copy
- * or build source is missing is left out, and builds from the warehouse.
- * Each copy is compile-checked on its own, and one that fails is left out
- * alone; when none is left, or the copies still fail together, every rollup
- * builds from the warehouse (a rollup reads a stored base only through its
- * copy, so a compile with none would set nothing).
+ * or build source is missing gets no stored-base variant. Each copy is
+ * compile-checked on its own, and one that fails is left out alone; when
+ * none is left, or the copies still fail together, no rollup gets one (a
+ * rollup reads a stored base only through its copy, so a compile with none
+ * would set nothing). A rollup with no variant over a persisted upstream is
+ * refused by the plan (`upstream_table_unusable`); one with no persisted
+ * upstream builds from the warehouse.
  */
 async function compileOverStoredBases(args: {
    files: GeneratedFiles;
@@ -492,7 +494,7 @@ async function compileOverStoredBases(args: {
    for (const [copy, copyText] of args.copies) kept.set(copy, copyText);
    // Each stored copy checked on its own: one that does not compile (a base
    // whose kept `rename:` names a column its build source never had, say) is left
-   // out, so only its own rollups build from the warehouse.
+   // out, so only its own rollups get no stored-base variant.
    const materializedFiles = new Map(kept);
    for (const [file, fileText] of args.materialized?.files ?? []) {
       materializedFiles.set(file, fileText);
@@ -511,7 +513,7 @@ async function compileOverStoredBases(args: {
          reportPlanDiagnostic(
             "warn",
             "rollup_base_copy_failed",
-            "A rollup builds from the warehouse: its #(materialize) base's copy over the stored table did not compile",
+            "A #(materialize) base's copy over its stored table did not compile: its rollups get no stored-base variant, and the plan refuses those over a persisted upstream",
             {
                modelPath: args.modelPath,
                base: name,
@@ -526,12 +528,12 @@ async function compileOverStoredBases(args: {
    try {
       await compileOverStored(stored);
    } catch (error) {
-      // Together the copies still failed: every rollup builds from the
-      // warehouse.
+      // Together the copies still failed: no rollup gets a stored-base
+      // variant.
       reportPlanDiagnostic(
          "warn",
          "rollup_base_copy_failed",
-         "The rollups over #(materialize) bases build from the warehouse: their companion over the bases' stored tables did not compile",
+         "The rollups' companion over their #(materialize) bases' stored tables did not compile: no rollup gets a stored-base variant, and the plan refuses those over a persisted upstream",
          {
             modelPath: args.modelPath,
             count: stored.size,
