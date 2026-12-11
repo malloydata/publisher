@@ -15,6 +15,7 @@
  * Pure.
  */
 
+import { mkSourceID } from "../../source_identity";
 import { components } from "../../../api";
 
 type OmittedSource = components["schemas"]["OmittedSource"];
@@ -88,7 +89,10 @@ export function omittedFromFile(
    reason: OmittedSourceReason,
 ): Omission[] {
    if (names === undefined) return [{ file: fileURL, reason }];
-   return names.map((name) => ({ sourceID: `${name}@${fileURL}`, reason }));
+   return names.map((name) => ({
+      sourceID: mkSourceID(name, fileURL),
+      reason,
+   }));
 }
 
 /** One entry per sourceID, each with `reason`. */

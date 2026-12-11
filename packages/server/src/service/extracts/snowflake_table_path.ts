@@ -10,7 +10,7 @@
  * `"my.db".public.orders` names three parts, not four.
  */
 
-import { foldUnquoted, readTablePath } from "../quoting";
+import { TablePath } from "../quoting";
 
 /** One part of a Snowflake name. */
 export interface SnowflakeName {
@@ -21,8 +21,10 @@ export interface SnowflakeName {
 
 /** The parts of `path`, or undefined when it is not a well-formed dotted name. */
 export function snowflakeNameParts(path: string): SnowflakeName[] | undefined {
-   return readTablePath(path, "snowflake", { strict: true })?.map((p) => ({
-      literal: p.quoted ? p.value : foldUnquoted(p.value, "snowflake"),
+   return TablePath.parse(path, "snowflake", { strict: true })?.map((p) => ({
+      literal: p.quoted
+         ? p.value
+         : TablePath.foldUnquoted(p.value, "snowflake"),
       quoted: p.quoted,
    }));
 }

@@ -32,14 +32,14 @@ undone.
 
 ## Where the rest of this lives
 
-This file is the procedure. The things it used to carry inline are files beside
-it now, because each is needed at one moment rather than every run, and loading
-all of them for every run is how a skill stops being read.
+This file is the procedure. What it used to carry inline is in the files below,
+each read at the moment it is needed, not on every run.
 
 | When | Read |
 |---|---|
 | deciding what to run next: an experiment on a slice, or a record of the whole set | `reference/team-workflow.md` |
 | the set does not exist yet, or has never run | `reference/setting-up-a-set.md` |
+| sizing, splitting or growing a set | `reference/sizing-a-set.md` |
 | about to run one | `reference/running-a-run.md` |
 | choosing where the answerer's tools come from, or running against a hosted platform | `reference/targets.md` |
 | scraping cases out of production traffic | `reference/log-scrape.md` |
@@ -48,7 +48,7 @@ all of them for every run is how a skill stops being read.
 | auditing a key you doubt, or a set you did not author | `reference/auditing-an-answer-key.md` |
 | you are the repair agent an optimize workflow started | `reference/repair-agent.md` |
 | deciding whether an edit stays | `reference/acceptance-check.md` |
-| about to quote a number, set the band, or read a set's flips | `reference/measurement.md` |
+| quoting a number, setting the band, or an unstable question | `reference/measurement.md` |
 | measuring whether `get_context` returns the right fields, with no answerer | `reference/retrieval-replay.md` |
 | keeping runs, sharing them with a team through a store, or comparing package versions | `reference/sharing-runs.md` |
 | the user asks to optimize the model: the objective, what to measure, the options, and going back a step | `reference/optimization-loop.md` |
@@ -82,14 +82,13 @@ a scrolled-away console summary has not been delivered.
 cases. Run writes attempts. Do not invent questions and score
 them in one breath.
 
-**Step d is `skill:eval-improve`, not a hand edit plus another arm.** The
-failure mode is specific and it has happened: the edits were made by hand,
-published, and validated by re-running the whole arm -- with the answer key
-repaired in the same window. No `candidate`, `acceptance_check` or `checkpoint`
-event exists in that run's ledger, and the resulting move cannot be attributed
-to the model, the key, or the answerer. Re-running a whole arm after changing
-two things is the one thing the acceptance check exists to replace: it scores
-the edit against dev AND holdout, and it is cheaper than the arm.
+**Step d is `skill:eval-improve`, not a hand edit plus another arm.** This has
+happened: edits made by hand and published, then checked by re-running the
+whole arm, with the answer key repaired at the same time. The ledger had no
+`candidate`, `acceptance_check` or `checkpoint` event, so the change could not
+be traced to the model, the key or the answerer. The acceptance check replaces
+that re-run: it answers every question and scores the edit on the working
+ones, for less than the arm.
 
 ### Scrape, minimally
 
@@ -119,7 +118,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | In this five-step loop, everything, including goldens and traces. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, and never a holdout or test key: those are sealed in the set's `held-out/` folder, because holdout is the honest check that an edit generalizes (`workflows/concepts.md`, "Who reads which key"). |
+| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer
@@ -256,14 +255,13 @@ that includes **improve** needs a local target.
    `provisional` throughout by design (`skill:eval-import`), and the only thing
    that changes that is `verify_goldens.py --promote` after a re-derivation
    through the truth package. A run whose every key is underived goes ahead
-   with a warning and decides nothing (its transcripts may still be useful); a set of bare questions runs, because its answers are
-   what keys get derived from. A verified golden that holds a value but
-   no local artifact stays verified by provenance and is not scorable until you
-   have rows or a scalar to compare (the judge needs both sides). A `criteria`
+   with a warning and decides nothing; a set of bare questions runs, because its answers are
+   what keys get derived from. A verified golden with a value but no local
+   artifact is not scorable until you have rows or a scalar to compare. A `criteria`
    golden is the exception: it holds no value, so its clauses are both sides. If diagnosis later marks
    `BAD-REFERENCE` or `AMBIGUOUS-REFERENCE`, follow
-   `reference/golden-side-door.md`. Both are expected in the wild; both
-   are the golden side door below, not improve, and not a sixth step.
+   `reference/golden-side-door.md`: the golden side door below, not
+   improve, and not a sixth step.
 
 6. `eval.py run` creates `<workdir>/runs/<runId>/run.json` with the attribution pins
    (`reference/ledger-schema.md`): mode, dataset version, **the target and the

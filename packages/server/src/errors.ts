@@ -9,6 +9,7 @@ import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   classifyDriverError,
    hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
@@ -128,6 +129,10 @@ export type ErrorReason =
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
+   // 503 (no Retry-After): the package's #(extract) declarations could not be
+   // read, so a managed connection's routes are refused; a retry fails the
+   // same way until the package reloads.
+   | "EXTRACT_DECLARATIONS_UNREADABLE"
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
@@ -142,6 +147,11 @@ export type ErrorReason =
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
    | "CONNECTION_POOL_EXHAUSTED"
+   // 503 (no Retry-After): the database engine could not finish the query in
+   // the memory it may use, or could not spill to disk (a package sandbox
+   // cannot). The query is fine. A retry can succeed once other queries
+   // sharing the memory finish; a query that alone needs more fails each time.
+   | "QUERY_RESOURCES_EXHAUSTED"
    // 503 (with Retry-After): a package load's schema read found one
    // connection's database itself out of room (sessions, memory or time) or
    // lost its session. The database is shared, so another server meets the
@@ -401,8 +411,9 @@ export function databaseAccessFailure(
       return error;
    }
    const message = error instanceof Error ? error.message : String(error);
-   if (isCredentialRejection(error)) return new ConnectionAuthError(message);
-   if (isConnectionFailure(error)) return new ConnectionFailedError(message);
+   const kind = classifyDriverError(error);
+   if (kind === "auth") return new ConnectionAuthError(message);
+   if (kind === "unreachable") return new ConnectionFailedError(message);
    return undefined;
 }
 
@@ -1466,6 +1477,37 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    constructor(message: string) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+   }
+}
+
+/**
+ * DuckDB could not finish a query within the memory it may use: it ran out of
+ * memory, or it needed to spill to disk and could not. The query is not
+ * malformed, so this is not the caller's 400: 503 with
+ * `reason: QUERY_RESOURCES_EXHAUSTED`. A package sandbox cannot spill at all
+ * today: Malloy's `sandboxed` policy forces `temp_file_encryption`, and the
+ * sandbox's frozen extensions cannot load the crypto module that writes an
+ * encrypted temp file, so any query or build that must spill fails here. The
+ * message is this server's own; DuckDB's text can quote a value and is logged.
+ */
+export class QueryResourcesExhaustedError extends ConnectionError {
+   override get kind(): "query_resources_exhausted" {
+      return "query_resources_exhausted";
+   }
+
+   /** True when DuckDB needed to spill and the sandbox could not write the encrypted temp file. */
+   readonly spillRefused: boolean;
+
+   constructor(
+      message: string,
+      options?: { spillRefused?: boolean; cause?: unknown },
+   ) {
+      super(message, { callerSafe: true });
+      this.name = "QueryResourcesExhaustedError";
+      this.spillRefused = options?.spillRefused ?? false;
+      if (options?.cause !== undefined) {
+         (this as { cause?: unknown }).cause = options.cause;
+      }
    }
 }
 
@@ -2747,6 +2789,23 @@ export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
    }
 }
 
+/**
+ * A route on a managed connection was refused because the package's
+ * `#(extract)` declarations could not be read: unread is never "none", so
+ * nothing is admitted. A 503 with no Retry-After: a retry fails the same
+ * way until the package reloads.
+ */
+export class ExtractDeclarationsUnreadableError extends ServiceUnavailableError {
+   override get kind(): "extract_declarations_unreadable" {
+      return "extract_declarations_unreadable";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ExtractDeclarationsUnreadableError";
+   }
+}
+
 /** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 export function isRaisedRefusal(
    error: unknown,
@@ -3177,6 +3236,7 @@ type ConnectionKind =
    | "connection"
    | "connection_failed"
    | "connection_pool_exhausted"
+   | "query_resources_exhausted"
    | "duckdb_instance_unrecoverable"
    | "connection_setup_crashed"
    | "store_unrecoverable"
@@ -3191,6 +3251,7 @@ type ServiceUnavailableKind =
    | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
+   | "extract_declarations_unreadable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -3230,6 +3291,7 @@ interface ErrorByKind {
    connection_failed: ConnectionFailedError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
+   query_resources_exhausted: QueryResourcesExhaustedError;
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError;
    store_unrecoverable: StoreUnrecoverableError;
    result_truncated: ResultTruncatedError;
@@ -3281,6 +3343,7 @@ interface ErrorByKind {
    duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
+   extract_declarations_unreadable: ExtractDeclarationsUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -3352,6 +3415,7 @@ const ERROR_CLASSES: {
    connection_failed: ConnectionFailedError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
+   query_resources_exhausted: QueryResourcesExhaustedError,
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError,
    store_unrecoverable: StoreUnrecoverableError,
    result_truncated: ResultTruncatedError,
@@ -3403,6 +3467,7 @@ const ERROR_CLASSES: {
    duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
+   extract_declarations_unreadable: ExtractDeclarationsUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -3786,9 +3851,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    conflict: { status: 409, mcp: { advice: "internal" } },
-   // A query-boundary denial is a deliberate 404; `not_found` also drops the
-   // source name this class is careful not to confirm.
-   not_queryable: NOT_FOUND,
+   // A query-boundary denial is a deliberate 404. Its message reads the same
+   // for a hidden name and a missing one, and names only what the caller sent
+   // and what is published, so it is passed through as REST sends it.
+   not_queryable: {
+      status: 404,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the same query is refused the same way.",
+            "Call get_context for this package and use the source names and model_path it returns, verbatim.",
+         ],
+      },
+   },
    off_surface: {
       status: 404,
       mcp: {
@@ -3997,6 +4072,26 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
             "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
+         ],
+      },
+   },
+   // The query is fine and the server is the one short of room, so not a
+   // 400. The memory limit is per instance and a package's queries share it,
+   // so a retry can succeed once the others finish. No Retry-After all the
+   // same: nothing says when, and a query that alone needs more never fits.
+   query_resources_exhausted: {
+      ...CONNECTION,
+      status: 503,
+      reason: "QUERY_RESOURCES_EXHAUSTED",
+      log: {
+         summary: "Query exceeded the database engine's memory",
+         level: "warn",
+      },
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+            "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory.",
          ],
       },
    },
@@ -4209,6 +4304,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   extract_declarations_unreadable: {
+      status: 503,
+      reason: "EXTRACT_DECLARATIONS_UNREADABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package.",
          ],
       },
       mcpSetup: "resource",

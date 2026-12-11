@@ -36,6 +36,7 @@ import {
    servedByExtracts,
 } from "./model_serving";
 import type { QueryPrivileges } from "./model_query_request";
+import { queryTargetOf } from "./query_target";
 
 const runnable = (tag: string) => ({ tag }) as unknown as QueryMaterializer;
 const virtualMap = new Map() as unknown as VirtualMap;
@@ -155,12 +156,16 @@ interface Stages {
 const stages = (h: ModelServingHost) =>
    new ModelServing(h) as unknown as Stages;
 
-const ctxOf = (request: Record<string, unknown> = {}) => ({
-   audit: {},
-   request: { query: "run: orders -> by_day", ...request },
-   privileges: NO_PRIVILEGES,
-   startTime: 0,
-});
+const ctxOf = (request: Record<string, unknown> = {}) => {
+   const full = { query: "run: orders -> by_day", ...request };
+   return {
+      audit: {},
+      request: full,
+      target: queryTargetOf(full),
+      privileges: NO_PRIVILEGES,
+      startTime: 0,
+   };
+};
 const prepared = {
    queryString: "\nrun: orders -> by_day",
    liveRunnable: {
@@ -223,9 +228,9 @@ describe("the query pipeline over a fake leg list", () => {
          ),
       ).toBe("\nrun: `or ders` -> `v`");
       expect(s.queryStringOf(ctxOf())).toBe("\nrun: orders -> by_day");
-      expect(() =>
-         s.queryStringOf(ctxOf({ query: undefined, sourceName: "orders" })),
-      ).toThrow(InvalidQueryRequestError);
+      expect(() => ctxOf({ query: undefined, sourceName: "orders" })).toThrow(
+         InvalidQueryRequestError,
+      );
    });
 
    it("route: legs in order, the first that answers wins, each skip recorded with its decline", async () => {

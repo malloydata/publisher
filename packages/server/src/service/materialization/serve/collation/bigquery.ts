@@ -96,6 +96,7 @@ async function bigqueryCollatedDatasets(
 
 /** A string literal for BigQuery SQL. */
 function bqString(s: string): string {
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
    return `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 

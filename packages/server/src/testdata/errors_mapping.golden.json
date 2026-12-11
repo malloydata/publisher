@@ -876,8 +876,7 @@
     "mcp": {
       "message": "Error during executeQuery for resource 'env/pkg/m.malloy': Invalid query request. Query OR queryName must be defined",
       "suggestions": [
-        "Suggestion: This error can occur when specifying a view using 'sourceName' and 'queryName'. Try providing the full query string directly in the 'query' parameter instead (e.g., 'query': 'run: your_source_name->your_view_name').",
-        "Suggestion: Also verify you are providing either the 'query' parameter OR the correct combination of 'queryName' (and optionally 'sourceName' for views).",
+        "Suggestion: Send either 'query' alone (e.g., 'query': 'run: your_source_name -> your_view_name'), or 'queryName' with 'sourceName' for a view (or alone for a model-level named query), and no 'query'.",
         "Verify the structure and syntax within the Malloy file: env/pkg/m.malloy. Check for typos in source, query, or view names (e.g., 'source: my_source is ...', 'query: my_query is ...', 'view: my_view is { ... }'). See Model Structure: https://docs.malloydata.dev/documentation/language/statement",
         "Ensure all referenced sources, queries, or views are correctly defined within the model or imported files using expected keywords (e.g., 'source:', 'query:', 'view:'). See Sources: https://docs.malloydata.dev/documentation/language/source",
         "Check the database connection configuration used by the model, if applicable.",
@@ -1978,6 +1977,46 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The database returned 50000 of the 99000 rows it reported, and no row limit cut them: BigQuery returns one results page of about 10 MB, and the rest of the answer was not read. The query was refused rather than answered short. Project fewer columns or return fewer rows so the answer fits in one page.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "QueryResourcesExhaustedError": {
+    "class": "QueryResourcesExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Query execution failed: this query needed more memory than the server allows.",
+        "reason": "QUERY_RESOURCES_EXHAUSTED"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Query exceeded the database engine's memory"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Query execution failed: this query needed more memory than the server allows.",
+      "suggestions": [
+        "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+        "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
+      ],
+      "reason": "QUERY_RESOURCES_EXHAUSTED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this query needed more memory than the server allows.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -3100,6 +3139,40 @@
       ]
     }
   },
+  "ExtractDeclarationsUnreadableError": {
+    "class": "ExtractDeclarationsUnreadableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+        "reason": "EXTRACT_DECLARATIONS_UNREADABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDeclarationsRefusedError": {
     "class": "ExtractDeclarationsRefusedError",
     "http": {
@@ -3523,10 +3596,10 @@
       "logs": []
     },
     "mcp": {
-      "message": "Resource not found: env/pkg/m.malloy",
+      "message": "No queryable source named orders",
       "suggestions": [
-        "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
-        "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
+        "This is not transient: the same query is refused the same way.",
+        "Call get_context for this package and use the source names and model_path it returns, verbatim."
       ],
       "logs": []
     },

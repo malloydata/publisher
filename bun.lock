@@ -122,6 +122,8 @@
         "@malloydata/malloy-filter": "^0.0.442",
         "@malloydata/malloy-query-builder": "^0.0.442",
         "@malloydata/malloy-tag": "^0.0.442",
+        "@malloydata/motly-ts-parser": "0.9.1",
+        "@malloydata/syntax-highlight": "^0.0.442",
         "@openapitools/openapi-generator-cli": "^2.40.1",
         "@shikijs/langs": "^1.16.3",
         "@shikijs/themes": "^1.16.3",
@@ -186,6 +188,7 @@
         "@malloydata/db-trino": "^0.0.442",
         "@malloydata/malloy": "^0.0.442",
         "@malloydata/malloy-filter": "^0.0.442",
+        "@malloydata/malloy-interfaces": "^0.0.442",
         "@malloydata/malloy-sql": "^0.0.442",
         "@malloydata/malloy-tag": "^0.0.442",
         "@malloydata/motly-ts-parser": "0.9.1",
@@ -672,6 +675,8 @@
     "@malloydata/render": ["@malloydata/render@0.0.442", "", { "dependencies": { "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/malloy-tag": "0.0.442", "@tanstack/solid-virtual": "^3.13.55", "lodash": "^4.18.1", "luxon": "^3.7.2", "solid-js": "^1.9.20", "ssf": "^0.11.2", "us-atlas": "^3.0.1", "vega": "^6.2.0", "vega-interpreter": "^2.3.2", "vega-lite": "^5.2.0" } }, "sha512-UaNUReUjBxm3BSjB3DAG830LJRPyHMhTqDNWLAwGLtF4f6viOShqsvufQfRSlZDQbD46oIcc01os8Cp0e39uVw=="],
 
     "@malloydata/render-validator": ["@malloydata/render-validator@0.0.442", "", { "dependencies": { "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/render": "0.0.442" } }, "sha512-FbMEx8jeubMkIVdvuwWRZ5zTqBn5kmhNO0NTkKy9PaxOkM5qD94l1nuXRRoLgf32B0TpvrlQI32itnBJjstcpg=="],
+
+    "@malloydata/syntax-highlight": ["@malloydata/syntax-highlight@0.0.442", "", {}, "sha512-RLO3akOOmP0wWoCLUVdt0tLmHrmq+sbevuhJpVWQNfyVsEDDkuLFs7ifALXQsI/3OuzgDJSngl2tWw7hcd/E7g=="],
 
     "@microsoft/api-extractor": ["@microsoft/api-extractor@7.59.3", "", { "dependencies": { "@microsoft/api-extractor-model": "7.33.14", "@microsoft/tsdoc": "~0.17.0", "@microsoft/tsdoc-config": "~0.18.2", "@rushstack/node-core-library": "5.25.0", "@rushstack/rig-package": "0.7.3", "@rushstack/terminal": "0.24.6", "@rushstack/ts-command-line": "5.3.16", "diff": "~8.0.2", "minimatch": "10.2.3", "resolve": "~1.22.1", "semver": "~7.7.4", "source-map": "~0.6.1", "typescript": "5.9.3" }, "bin": { "api-extractor": "bin/api-extractor" } }, "sha512-L1w0pe8/Af3PhjT7JDSsYZAtwFQ3l5pw7QjiNiNFpHA32nvvwYpvHWPedu8ulaJYiNWdKKq7We0FLSfZt0mbFA=="],
 

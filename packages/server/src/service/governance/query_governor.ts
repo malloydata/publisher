@@ -45,9 +45,9 @@ import {
 } from "../annotations";
 import {
    containsAuthorizeAnnotationTag,
-   referencedGivenNames,
    type RowLevelGateRejectionCause,
 } from "../authorize";
+import { gateGivens } from "./gate";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "../authorize_routes";
 import { OracleGuard } from "./oracle_guard";
 import { parseFilterAnnotation, type FilterDefinition } from "../filter";
@@ -58,11 +58,13 @@ import {
    collectIdentifierNames,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
+   namesOnlyAsPathHeads,
    stripMalloyCommentsAndLiterals,
 } from "../query_text";
 import {
    CallerJoinWalkError,
    collectCallerJoins,
+   declaredSourceJoinAliases,
    derivationTerminals,
    locateCallerJoin,
    resolveCallerJoin,
@@ -654,6 +656,7 @@ export class QueryGovernor {
             bypassAuthorize,
             decided,
             includeHiddenFilesAndSources,
+            admittedRunTarget,
          ) =>
             this.assertLocksOnAppearingNames(
                text,
@@ -661,6 +664,7 @@ export class QueryGovernor {
                bypassAuthorize,
                decided,
                includeHiddenFilesAndSources,
+               admittedRunTarget,
             ),
          assertLocksOnRequestDeclaredBases: (
             entryPoint,
@@ -1218,9 +1222,7 @@ export class QueryGovernor {
    private computeAuthorizeReferencedGivenNames(): Set<string> {
       const names = new Set<string>();
       const addExprs = (exprs: string[]) => {
-         for (const expr of exprs) {
-            for (const name of referencedGivenNames(expr)) names.add(name);
-         }
+         for (const name of gateGivens(exprs)) names.add(name);
       };
       for (const gates of this.entryPointGatesBySource.values()) {
          for (const entry of gates) {
@@ -3762,11 +3764,22 @@ export class QueryGovernor {
 
    /**
     * Pre-decide every locked source, and every named query over one, whose
-    * name appears in `text` and is not already in `decided`. See
-    * {@link collectIdentifierNames} for why the scan is the union of the raw
-    * and the stripped text. Parens, compose, joins and chains never have to be
+    * name appears in the code of `text` (not in a comment or a string
+    * literal; see {@link collectIdentifierNames}) and is not already in
+    * `decided`. Parens, compose, joins and chains never have to be
     * recognized; a field that merely shares a locked name is refused too, and
     * only for a caller that lock already refuses.
+    *
+    * One exception: a join the admitted run target declares, named only as
+    * the head of a path (`species.name`, `species.*`). Its fields are already
+    * published through the run target, and a gate on a joined source does
+    * not fire on a query that enters through the join (docs/authorize.md),
+    * so deciding the joined source's lock here would refuse a query that the
+    * same join under another alias answers. Any other use of the name in
+    * code (bare, as a run target, in a join the caller writes) is still
+    * decided. So are two cases that only fail closed: a path through another
+    * join (`a.species.name`), and a run target the caller declares over a
+    * model source (`source: mine is obs`), which is not in the model.
     */
    private async assertLocksOnAppearingNames(
       text: string,
@@ -3775,9 +3788,18 @@ export class QueryGovernor {
       decided: Set<string>,
       /** The request lifted the surface: a refusal stays the lock's 403. */
       includeHiddenFilesAndSources = false,
+      /** The run target, already decided and admitted before this scan. */
+      admittedRunTarget?: string,
    ): Promise<void> {
       if (!this.declaresAnyGate()) return;
+      const throughJoin = declaredSourceJoinAliases(
+         this.modelDef,
+         admittedRunTarget,
+      );
+      const pathHeads =
+         throughJoin.size > 0 ? namesOnlyAsPathHeads(text) : new Set<string>();
       for (const name of collectIdentifierNames(text)) {
+         if (throughJoin.has(name) && pathHeads.has(name)) continue;
          const asQuery = this.queries?.find((q) => q.name === name)?.sourceName;
          const source =
             (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0

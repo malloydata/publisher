@@ -10,6 +10,10 @@
 
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import {
+   liveReloadEventData,
+   type WatchedChange,
+} from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
@@ -19,10 +23,7 @@ import { setPackagePatchDeprecationHeaders } from "../controller/package.control
 import { BadRequestError, ServiceUnavailableError } from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
-import {
-   normalizeQueryArray,
-   parseNonNegativeIntParam,
-} from "../query_param_utils";
+import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
    includeParam,
@@ -34,6 +35,7 @@ import {
    assertNoCollectionReload,
    assertNoDropTables,
    limitParam,
+   offsetParam,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
@@ -96,7 +98,7 @@ function registerStatusAndThemeRoutes(
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.
          const status = await environmentStore.getStatus({
-            includeLoading: req.query.includeLoading === "true",
+            includeLoading: booleanParam(req, "includeLoading"),
          });
          // The theme rides along to save the SDK a round trip; `{}` means no
          // overrides. Before storage is ready (themeStore.get() throws) it
@@ -207,12 +209,19 @@ function registerWatchModeRoutes(
       res.flushHeaders();
 
       const watching = watchModeController.isWatching(envName);
-      res.write("event: hello\ndata: connected\n\n");
+      const key = `${envName}/${pkgName}`;
+      // Every event's id is the package's change count after it, so a page
+      // that reconnects can tell whether a change was sent while it had no
+      // stream open.
+      res.write(
+         `event: hello\nid: ${watchModeController.changeCount(key)}\ndata: connected\n\n`,
+      );
       res.write(`event: mode\ndata: ${watching ? "enabled" : "disabled"}\n\n`);
 
-      const key = `${envName}/${pkgName}`;
-      const send = () => {
-         res.write("event: changed\ndata: changed\n\n");
+      const send = (change: WatchedChange) => {
+         res.write(
+            `event: changed\nid: ${watchModeController.changeCount(key)}\ndata: ${liveReloadEventData(change)}\n\n`,
+         );
       };
       watchModeController.events.on(key, send);
       // Keep the connection alive through idle proxies.
@@ -1002,7 +1011,7 @@ function registerMaterializationRoutes(
             req.params.packageName,
             {
                limit: limitParam(req),
-               offset: parseNonNegativeIntParam(req.query.offset),
+               offset: offsetParam(req),
                versionId: versionRefOf(req),
             },
          ),

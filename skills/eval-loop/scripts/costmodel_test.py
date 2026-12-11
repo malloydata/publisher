@@ -61,6 +61,11 @@ class Warehouses(unittest.TestCase):
         self.assertEqual(usd, 0.0)
         self.assertIn("fixed-cost", how)
 
+    def test_billing_by_bytes_with_no_byte_price_is_not_priced(self):
+        usd, how = cm.warehouse_usd({"warehouse_billing": "bytes"}, [q(10, 500, gb=1.0)], [], 1)
+        self.assertIsNone(usd)
+        self.assertIn("no per-byte price", how)
+
     def test_an_unknown_billing_says_what_is_allowed(self):
         with self.assertRaises(SystemExit) as e:
             cm.billing({"warehouse_billing": "credits"})
@@ -299,6 +304,25 @@ class StoredReadDefaults(unittest.TestCase):
         # The old 220,000 rows a second forecast this read slower than live.
         old = cm.stored_read_ms(table, row, {**obj, "stored_distinct_rows_per_second": 220_000})[0]
         self.assertGreater(old, 500.0)
+
+class ListPriceDialects(unittest.TestCase):
+    def test_only_a_dialect_the_list_knows_is_list_priced(self):
+        self.assertEqual(cm.not_priced_note({"duckdb"}), "not priced (DuckDB: no list price)")
+        self.assertIsNone(cm.not_priced_note({"bigquery", "duckdb"}))
+        # A dialect nobody could read keeps the old assumption, BigQuery's list.
+        self.assertIsNone(cm.not_priced_note({"duckdb", None}))
+        self.assertIsNone(cm.not_priced_note(None))
+        o = cm.with_list_prices({"objective": "latency"}, {"duckdb"})
+        self.assertEqual((o["price_basis"], o["list_priced"], o.get("usd_per_tib_scanned")),
+                         (None, None, None))
+        self.assertEqual(cm.warehouse_usd(o, [{"count": 1, "ms": 5, "bytes": 1e9, "cache": 0}], [], 1),
+                         (None, "not priced (DuckDB: no list price)"))
+        # A price the set gives is still used, as a price card.
+        o = cm.with_list_prices({"usd_per_compute_hour": 2.0}, {"duckdb"})
+        self.assertEqual((o["price_basis"], o["not_priced"]), ("price_card", None))
+        o = cm.with_list_prices({}, {"bigquery"})
+        self.assertEqual((o["price_basis"], o["usd_per_tib_scanned"]), ("list_price", 6.25))
+
 
 if __name__ == "__main__":
     unittest.main()

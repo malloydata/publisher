@@ -128,7 +128,8 @@ paths:
             `name` and `status` only. Off by default: a listed package has
             always meant one that can serve here, and only a caller that reads
             `Package.status` can tell the two apart. A package being reloaded
-            while it serves is listed either way.
+            while it serves is listed either way. `true` or `false`; any other
+            value (`1`, `TRUE`) is a 400 quoting it.
       responses:
         "200":
           description: Returns server status
@@ -4115,12 +4116,22 @@ paths:
         This is a long-lived `text/event-stream` connection, not a JSON
         endpoint, and is therefore not surfaced through the generated API
         clients — consume it with an `EventSource`. The stream emits:
-          - `event: hello` (`data: connected`) once on connect.
+          - `event: hello` (`data: connected`) once on connect. Its `id` is
+            the number of `changed` events the package has sent since the
+            server started, so a client that reconnects can tell a change
+            happened while it had no stream open. A server that predates it
+            sends no `id`.
           - `event: mode` (`data: enabled|disabled`) reporting whether watch
             mode is currently active for the environment. When `disabled`, no
             `changed` events will follow until watch mode is started.
-          - `event: changed` (`data: changed`) each time a watched file in the
-            package changes.
+          - `event: changed` each time a watched file in the package changes.
+            Its data is JSON naming the changed files by their path inside the
+            package, `/`-separated, as in `{"paths":["public/app.js"]}`. The
+            publisher.js runtime reloads a page only for a model file,
+            `publisher.json`, a file outside `public/`, or a file the page
+            loaded. An older server sends `data: changed`, with no paths, and
+            a client should reload on it. Its `id` is the package's change
+            count after it.
           - periodic `: heartbeat` comments to keep idle proxies from closing
             the connection.
 
@@ -4415,14 +4426,18 @@ paths:
           schema:
             type: integer
             minimum: 1
-          description: Maximum number of materializations to return
+          description: Maximum number of materializations to return, in base-10
+            digits. Any other value (`0`, `abc`, an empty one) is a 400 quoting
+            it.
         - name: offset
           in: query
           required: false
           schema:
             type: integer
             minimum: 0
-          description: Number of materializations to skip
+          description: Number of materializations to skip, in base-10 digits.
+            Any other value (`abc`, `-1`, `1.5`, an empty one) is a 400 quoting
+            it.
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":
@@ -5051,7 +5066,9 @@ components:
         `Retry-After: 5`) for one connection's full session pool;
         `DATABASE_BUSY` (with `Retry-After: 5`) for a database too busy for a
         package load's schema read; the others name their own.
-        Clients should retry with backoff; under sustained pressure, scale
+        Clients should retry with backoff, except on a reason whose entry
+        under `Error.reason` says a retry fails the same way or may
+        (`QUERY_RESOURCES_EXHAUSTED`, `CONNECTION_UNRECOVERABLE`); under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
       content:
@@ -9019,8 +9036,9 @@ components:
         sourceInfos:
           type: array
           description:
-            Array of JSON strings containing source information for each data
-            source
+            Array of JSON strings, one Malloy `SourceInfo` for each source the
+            model can resolve. A named query is not a source and is listed in
+            `queries` only.
           items:
             type: string
         queries:
@@ -9285,8 +9303,9 @@ components:
           type: string
           description: >-
             One of `dimension`, `column`, `measure`, `view`, `join` or
-            `hidden`. `column` is a dimension read straight from the table;
-            `dimension` is one the model defines with `is`. `hidden` is a field
+            `hidden`. `column` is a dimension read straight from the table or
+            query the source reads, a `rename:` included; `dimension` is one
+            the model computes with an expression. `hidden` is a field
             the source hides with a `# hidden` tag. A later release may add a
             kind: skip a field whose kind you do not know.
         dataType:
@@ -9546,7 +9565,8 @@ components:
           type: string
           description: >-
             One of `dimension`, `column`, `measure`, `view` or `join`; a later
-            release may add one.
+            release may add one. `column` is a field read straight from the
+            table or query the source reads, a `rename:` included.
         name:
           type: string
         type:
@@ -9969,16 +9989,19 @@ components:
       properties:
         query:
           type: string
-          description:
+          description: >-
             Query string to execute on the model. If the query parameter is
-            set, the queryName parameter must be empty. It may hold one run
-            statement, after any source or query definitions; text with more
-            than one run statement is a 400, since only the last would run.
+            set, `sourceName` and `queryName` must be empty: ad-hoc text names
+            its own source and view, and a request carrying either beside it
+            is a 400 naming the field. It may hold one run statement, after
+            any source or query definitions; text with more than one run
+            statement is a 400, since only the last would run.
         sourceName:
           type: string
           description: |
             Name of the source in the model to use for queryName, search, and
-            topValue requests.
+            topValue requests. Sent with `query`, or without `queryName`, it is
+            a 400 naming it.
 
             A NAME, not Malloy code: a single source name exactly as the model
             response's `sources` listing returns it. The server quotes it as a
@@ -10966,7 +10989,9 @@ components:
             `ducklakeConnection.readableSchemas` lists, so a SELECT reads only
             those schemas' files; another schema's files, and any other object
             in the bucket, are unsigned (403). Absent or false is the
-            pre-existing behavior.
+            pre-existing behavior. Only a `ducklake` connection takes `true`:
+            on any other type the connection is refused when its configuration
+            loads, naming it.
         fingerprint:
           type: string
           description: >
@@ -12058,6 +12083,14 @@ components:
             known to be unbuilt; retry shortly. The refusal is the
             destination's, not this pod's.
 
+            EXTRACT_DECLARATIONS_UNREADABLE, on a 503 with no `Retry-After`,
+            means a package-scoped route on a managed connection (its
+            connection, schema, table and SQL routes) was refused because the
+            package's `#(extract)` declarations
+            could not be read, so which tables are its extract targets is not
+            known. A retry fails the same way until the package reloads with
+            models that load.
+
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and could not be closed safely, so this server does not reopen
@@ -12085,6 +12118,19 @@ components:
             the server's other connections are unaffected. Retry it later,
             here or on another server. A package load whose schema read waited
             out that cap answers it too.
+
+            QUERY_RESOURCES_EXHAUSTED, on a 503 with no `Retry-After`, means
+            the database engine could not finish the query within the memory
+            it may use: it ran out of memory, or it had to spill to disk and
+            could not (a package's sandboxed DuckDB cannot write the encrypted
+            temp file a spill needs). The query is not at fault. The limit is
+            shared by the queries on one instance, so a retry can succeed once
+            the others finish, but a query that alone needs more fails every
+            time, so retry sparingly rather than with the usual backoff. Narrow
+            the query, or raise the limit the message names:
+            PUBLISHER_DUCKDB_MEMORY_LIMIT, or
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's
+            reads when it is set.
 
             DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
             load's schema read found one connection's database itself out of
@@ -12369,11 +12415,12 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
             CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
+            EXTRACT_DECLARATIONS_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
             STORED_DATA_MISSING, ADMISSION_REFUSED,
-            CONNECTION_POOL_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
+            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
@@ -13699,6 +13746,27 @@ components:
       properties:
         name:
           type: string
+        authorName:
+          type: string
+          description: >-
+            The name the author wrote, for an entry that is a persisted view's
+            or named query's generated build source (whose `name`, such as
+            `tq__v1__view` or `q1__query`, appears in no model file):
+            `<source> -> <view>` for a view (`tq -> v1`), and the query's name
+            for a named query (`q1`), whether it was declared with
+            `#(materialize)` or `#@ persist`. A host shows it in place of
+            `name`. Absent for every other entry, a plain source's included,
+            whose `name` is the author's.
+        authorTableName:
+          type: string
+          description: >-
+            For a rollup's entry (`origin` `rollup`), the `name=` its author
+            wrote on the `#(rollup)` line, exactly as written
+            (`analytics.orders_by_day`). A host may use it to name the
+            rollup's table after the author's name. `name` is unchanged: it
+            still carries the container and the name Publisher generates.
+            Absent when the `#(rollup)` writes no `name=`, and on every entry
+            that is not a rollup's.
         neverLive:
           type: boolean
           description: >-
@@ -14383,13 +14451,16 @@ components:
             produced.
         physicalTableName:
           type: string
-          description:
+          description: >-
             Logical, fully-qualified (but unquoted) table name to create — an
             optional dialect container path plus the table name, e.g.
             `mydataset.engaged_events_<sourceEntityId>_v0`. The publisher dialect-quotes
             each segment when it emits the DDL, so quote-requiring names (a
             hyphenated BigQuery project id, a container path) are valid, and
-            echoes this logical name back in the manifest.
+            echoes this logical name back in the manifest. Each segment is
+            case-exact, in the DDL and in every read of the table:
+            `analytics.orders` is `"analytics"."orders"` on Snowflake, never
+            `ANALYTICS.ORDERS`.
         realization:
           allOf:
             - $ref: "#/components/schemas/Realization"
@@ -15985,9 +16056,20 @@ components:
               instead (`ExtractFindingCode`). With a generation bound at its
               current address in the manifest bound at (re)load, an extract
               carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
-              `finding` set and a package warning naming it, and the next
-              build fails without changing what serves. Such an extract is
-              not a `refusedSources` entry.
+              `finding` set and a package warning naming it. Its next build
+              is not attempted when the finding is its load's column
+              prediction's (the build plan marks it refused), and fails when
+              its origin still cannot be reached or described. Under a host's
+              run, whose manifest keeps naming that generation, neither
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that manifest binds it is `refused` while
+              a load still finds the finding, while a standalone run of named
+              sources carries its entry forward unless the run attempts to
+              build it (a build of it that fails drops the entry too). Such an
+              extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.

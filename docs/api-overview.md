@@ -233,6 +233,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
 | `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
+| `EXTRACT_DECLARATIONS_UNREADABLE` | 503                | A route on a managed connection was refused because the package's `#(extract)` declarations could not be read. No `Retry-After`: only a package reload clears it. |
 | `STORAGE_ACCESS_DENIED`           | 403                | The object store under an operator-configured data path refused the read. |
 | `PATH_ACCESS_DENIED`              | 403                | The object store at a path the query or model names refused access. |
 | `STORED_DATA_MISSING`             | 409                | A data file of a stored table or extract the query read is gone. It answers once the table is rebuilt. |
@@ -264,6 +265,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `FILE_EXISTS`                     | 409                | A create-only report write found a file at the path. |
 | `SIMULATION_ACTIVE`               | 409                | Simulated materialization is on, so the server makes no materialization write. |
 | `RESULT_TRUNCATED`                | 502                | The database answered with fewer rows than it reported, and no row limit cut them. |
+| `QUERY_RESOURCES_EXHAUSTED`       | 503                | The database engine could not finish the query in the memory it may use, or could not spill to disk (a package sandbox cannot). Not the query's fault. A retry may succeed once other queries sharing the memory finish. Otherwise narrow the query, or raise `PUBLISHER_DUCKDB_MEMORY_LIMIT` (`PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT` for a stored table's reads, when set). |
 | `RESULT_SHAPE_MISMATCH`           | 502                | The database answered, but a row does not fit the schema Malloy declared for the result. |
 | `PACKAGE_VERSION_MISSING`         | 400                | A versioned publish whose `publisher.json` has no `version`. |
 | `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |

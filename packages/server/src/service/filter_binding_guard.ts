@@ -50,7 +50,7 @@
  * ({@link FreshnessContext.storedTableReads}): its query never runs.
  */
 
-import { parseSourceID } from "./source_id";
+import { mkSourceID, parseSourceID, sourceNameIn } from "./source_identity";
 import {
    isJoined,
    isSourceDef,
@@ -923,8 +923,8 @@ function namesakeWriter(
 function declaredName(struct: SourceDef): string | undefined {
    const id = struct.sourceID;
    const url = struct.location?.url;
-   if (!id || !url || !id.endsWith(`@${url}`)) return undefined;
-   return id.slice(0, id.length - url.length - 1) || undefined;
+   if (!id || !url) return undefined;
+   return sourceNameIn(id, url) || undefined;
 }
 
 /**
@@ -2404,12 +2404,9 @@ function savedDeclarationOf(
    if (canonicalUrl(location.url) !== canonicalUrl(virtualUrl))
       return undefined;
    if (location.range.end.line >= callerText.fromLine) return undefined;
-   const suffix = `@${location.url}`;
-   if (!sourceID.endsWith(suffix)) return undefined;
-   return {
-      url: savedUrl,
-      sourceID: `${sourceID.slice(0, -suffix.length)}@${savedUrl}`,
-   };
+   const name = sourceNameIn(sourceID, location.url);
+   if (name === undefined) return undefined;
+   return { url: savedUrl, sourceID: mkSourceID(name, savedUrl) };
 }
 
 /** The struct `hops` reach from `declaration`, as the walk descends to it. */

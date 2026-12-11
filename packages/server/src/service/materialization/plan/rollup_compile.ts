@@ -34,7 +34,7 @@
  * the build source, not the rollup, against the plan's addresses.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -230,7 +230,7 @@ function overStoredBaseNotes(
          );
          if (!base || "unusable" in base) continue;
          stored.set(plan.baseDeclaredName, base);
-         rollups.add(`${plan.rollupSourceName}@${companionHref}`);
+         rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
          continue;
       }
       const tag = readNotesIfAny(own, "@");
@@ -242,8 +242,11 @@ function overStoredBaseNotes(
       });
       if (spans.length !== own.length) continue;
       for (const span of spans) keep.add(span);
-      rollups.add(`${plan.rollupSourceName}@${companionHref}`);
-      persistOwners.set(`${plan.rollupSourceName}@${companionHref}`, owner);
+      rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
+      persistOwners.set(
+         mkSourceID(plan.rollupSourceName, companionHref),
+         owner,
+      );
    }
    return { keep, rollups, stored, persistOwners };
 }
@@ -697,13 +700,13 @@ async function compileOverStoredBases(args: {
       }
       const baseOf = new Map(
          args.plans.map((p) => [
-            `${p.rollupSourceName}@${url.href}`,
+            mkSourceID(p.rollupSourceName, url.href),
             p.baseDeclaredName,
          ]),
       );
       const baseIDOf = new Map(
          args.plans.map((p) => [
-            `${p.rollupSourceName}@${url.href}`,
+            mkSourceID(p.rollupSourceName, url.href),
             p.baseSourceID,
          ]),
       );

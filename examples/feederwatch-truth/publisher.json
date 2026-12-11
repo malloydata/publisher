@@ -1,0 +1,5 @@
+{
+  "name": "feederwatch-truth",
+  "version": "0.0.1",
+  "description": "Truth package for the FeederWatch eval sets in examples/feederwatch-evals/: the raw tables the feederwatch model reads, with its one scope filter (valid rows only) and no semantic modelling. Goldens are computed here so a model bug cannot certify its own golden. Never served on the answerer's Publisher. Run examples/feederwatch/scripts/fetch.sh first: it copies the data into data/."
+}

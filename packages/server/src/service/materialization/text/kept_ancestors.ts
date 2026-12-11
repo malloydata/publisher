@@ -24,7 +24,7 @@
  * Pure.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
 import { declaredParentID } from "./declared_parent";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";

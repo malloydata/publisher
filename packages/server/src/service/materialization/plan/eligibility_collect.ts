@@ -72,6 +72,12 @@ interface EligibilityPlan {
    managedConnections?: readonly string[];
    /** See `CompiledBuildPlan.accessReads`. */
    accessReads?: readonly string[];
+   /** See `CompiledBuildPlan.persistedViews`. */
+   persistedViews?: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   >;
+   /** See `CompiledBuildPlan.persistedQueries`. */
+   persistedQueries?: Readonly<Record<string, { queryName: string }>>;
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
 }
@@ -526,13 +532,23 @@ export function withoutSources<
 export function tierGateInputs(
    compiled: Pick<
       EligibilityPlan,
-      "tables" | "managedConnections" | "accessReads"
+      | "tables"
+      | "managedConnections"
+      | "accessReads"
+      | "persistedViews"
+      | "persistedQueries"
    >,
 ): TierGateInputs {
    return {
       tables: compiled.tables,
       managedConnections: compiled.managedConnections,
       accessReads: compiled.accessReads,
+      ...(compiled.persistedViews
+         ? { persistedViews: compiled.persistedViews }
+         : {}),
+      ...(compiled.persistedQueries
+         ? { persistedQueries: compiled.persistedQueries }
+         : {}),
    };
 }
 

@@ -25,7 +25,8 @@ import {
 import { BadRequestError } from "../errors";
 import { marksSecure, routeGroup } from "./annotation_reader";
 import { isReservedRoute } from "./annotations";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
+import { renderGivenType } from "./given_type";
 import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 import { MARKDOWN_ROUTE } from "./notebook";
 import type { Tag } from "@malloydata/malloy-tag";
@@ -172,7 +173,8 @@ export function readGivenControlSpec(
 }
 
 /** Whether a given declares no default: its parsed default and its rendered text are both absent. */
-function givenDeclaresNoDefault(given: MalloyGiven): boolean {
+export function givenDeclaresNoDefault(given: MalloyGiven): boolean {
+   // MALLOY-GAP(unfiled): Given.required
    const loose = given as unknown as {
       default?: unknown;
       _internal?: { default?: unknown; defaultText?: string };
@@ -194,13 +196,7 @@ function givenDeclaresNoDefault(given: MalloyGiven): boolean {
  *   valid Malloy.
  */
 export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
-   const type = given.type;
-   const renderedType =
-      type.type === "filter expression"
-         ? `filter<${type.filterType}>`
-         : type.type === "array" && type.elementTypeDef?.type
-           ? `${type.elementTypeDef.type}[]`
-           : type.type;
+   const renderedType = renderGivenType(given.type);
    const allNotes = given.annotations.forRoute(undefined);
    return {
       name: given.name,
@@ -220,6 +216,7 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
       // public `.default` is an AST). A local cast, because widening
       // `MalloyGiven` would collide with the SDK `Given`'s own `_internal` at
       // every `as MalloyGiven` site.
+      // MALLOY-GAP(unfiled): Given.defaultText
       default: (given as { _internal?: { defaultText?: string } })._internal
          ?.defaultText,
       // From the parsed default and the rendered text together, so neither
@@ -321,8 +318,8 @@ export function suggestGivenLookup(
          const name = obj.as || obj.name;
          const refs = new Set<string>();
          collectGivenRefs(obj.filterList, refs);
-         for (const expr of gatesBySource(name) ?? []) {
-            for (const given of referencedGivenNames(expr)) refs.add(given);
+         for (const given of gateGivens(gatesBySource(name) ?? [])) {
+            refs.add(given);
          }
          bySource.set(name, Array.from(refs));
       } else if (obj.type === "query") {

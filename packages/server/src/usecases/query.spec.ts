@@ -21,6 +21,7 @@ import sinon from "sinon";
 import {
    AccessDeniedError,
    BadRequestError,
+   InvalidQueryRequestError,
    ModelCompilationError,
    ModelNotFoundError,
 } from "../errors";
@@ -28,8 +29,12 @@ import { logger } from "../logger";
 import { QuerySlots } from "../query_concurrency";
 import type { AccessRecord } from "../service/access_record";
 import { Model } from "../service/model";
-import { PackageModelPolicy } from "../service/model_policy";
+import { ModelPolicy } from "../service/model_policy";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
+import { internalErrorToHttpError } from "../errors";
+import { classifyToolError, MCP_MODEL_RESOLUTION } from "../mcp/handler_utils";
 import { withSettings } from "../test_helpers/settings_env";
+import { resetInstrumentsForTesting } from "../telemetry";
 import {
    loadTempPackage,
    type LoadedTempPackage,
@@ -200,12 +205,14 @@ describe("QueryUseCase", () => {
       const failure = new ModelCompilationError({
          message: "Error(s) compiling model:\nline 1: 'nope' is not defined",
       });
+      // On the package's surface (it has none): a file off it answers the
+      // query route's 404 instead (below).
       const placeholder = Model.fromCompilationError(
          "pkg",
          "m.malloy",
          "model",
          failure,
-         { policy: new PackageModelPolicy().forModel("m.malloy") },
+         { policy: ModelPolicy.fixed({}) },
       );
       const thrownByGetModel = await placeholder
          .getModel()
@@ -230,30 +237,124 @@ describe("QueryUseCase", () => {
       expect((resolved as Error).message).toBe(failure.message);
    });
 
+   describe("a file that does not compile, off the package's surface", () => {
+      const failure = () =>
+         new ModelCompilationError({
+            message: "Error(s) compiling model:\nline 1: 'nope' is not defined",
+         });
+      /** A placeholder for `h.malloy`, on the surface or off it. */
+      const broken = (onSurface: boolean) =>
+         Model.fromCompilationError("pkg", "h.malloy", "model", failure(), {
+            policy: ModelPolicy.fixed({
+               queryBoundary: {
+                  mode: "declared",
+                  exploresDeclared: true,
+                  isQueryEntryPoint: onSurface,
+               },
+            }),
+         });
+      const useCaseOn = (served: Model) =>
+         new QueryUseCase(
+            fakeOf<PackageLookup>({
+               getEnvironment: async () =>
+                  ({
+                     assertCanAdmitQuery: () => {},
+                     getPackage: async () => ({
+                        getModel: (path: string) =>
+                           path === "h.malloy" ? served : undefined,
+                        getDeclaredQueryMetadata: () => null,
+                        getVersionId: () => undefined,
+                     }),
+                     getApiConnection: () => {
+                        throw new Error("no such connection");
+                     },
+                  }) as never,
+            }),
+            slots,
+         );
+      const MCP: QueryTransportOptions = {
+         ...REST,
+         ...MCP_MODEL_RESOLUTION,
+         shape: "compact",
+      };
+      const HIDDEN = 'No queryable model "h.malloy".';
+      const answer = async (
+         served: Model,
+         options: QueryTransportOptions,
+         includeHiddenFilesAndSources = false,
+      ) => {
+         const error = (await useCaseOn(served)
+            .run(
+               {
+                  ...COMMAND,
+                  modelPath: "h.malloy",
+                  ...(includeHiddenFilesAndSources
+                     ? { includeHiddenFilesAndSources }
+                     : {}),
+               },
+               options,
+               (o) => o,
+            )
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            )) as Error;
+         return {
+            rest: internalErrorToHttpError(error, { log: false }),
+            mcp: classifyToolError("executeQuery", "env/pkg", error).message,
+         };
+      };
+
+      for (const [transport, options] of [
+         ["REST", REST],
+         ["MCP", MCP],
+      ] as const) {
+         it(`${transport}: answers the hidden file's 404, word for word, never its compile error`, async () => {
+            const hiddenModel = broken(false);
+            const hidden = await answer(hiddenModel, options);
+            expect(hidden.rest.status).toBe(404);
+            expect(hidden.rest.json.message).toBe(HIDDEN);
+            expect(hidden.mcp).not.toContain("nope");
+            // Exactly what a query that compiles is refused with: the
+            // surface check the query route runs on every hidden file.
+            const wellFormed = (() => {
+               try {
+                  hiddenModel.assertFileOnSurface();
+               } catch (e) {
+                  return e as Error;
+               }
+               throw new Error("h.malloy is on the surface");
+            })();
+            expect(hidden).toEqual({
+               rest: internalErrorToHttpError(wellFormed, { log: false }),
+               mcp: classifyToolError("executeQuery", "env/pkg", wellFormed)
+                  .message,
+            });
+         });
+
+         it(`${transport}: a file on the surface still answers its compile error`, async () => {
+            const visible = await answer(broken(true), options);
+            expect(visible.rest.status).toBe(424);
+            expect(visible.rest.json.message).toContain(
+               "'nope' is not defined",
+            );
+            expect(visible.mcp).toContain("'nope' is not defined");
+         });
+
+         it(`${transport}: a caller who sees hidden files gets the hidden file's compile error`, async () => {
+            const shown = await answer(broken(false), options, true);
+            expect(shown.rest.status).toBe(424);
+            expect(shown.rest.json.message).toContain("'nope' is not defined");
+         });
+      }
+   });
+
    it("eagerCompile does not build the compiled model of a model that compiled", async () => {
       const getModel = sinon.spy(model, "getModel");
       await useCaseOver()
          .run(COMMAND, { ...REST, eagerCompile: true }, (o) => o)
          .catch(() => undefined);
       expect(getModel.called).toBe(false);
-   });
-
-   it("throws the precondition inside the record, before resolving", async () => {
-      const resolveModel = sinon.stub().rejects(new Error("not reached"));
-      const err = await useCaseOver()
-         .run(
-            COMMAND,
-            {
-               ...REST,
-               resolveModel,
-               precondition: new BadRequestError("bad args"),
-            },
-            (o) => o,
-         )
-         .catch((e: unknown) => e);
-      expect((err as Error).message).toBe("bad args");
-      expect(resolveModel.called).toBe(false);
-      expect(records()[0]).toMatchObject({ status: 400 });
    });
 
    it("refuses malformed query metadata as a 400", async () => {
@@ -321,23 +422,119 @@ describe("QueryUseCase", () => {
       expect(ignored().bypassAuthorize).toBe(false);
    });
 
-   it("runs ad-hoc text alone, still stamping the answering version", async () => {
+   it("refuses ad-hoc text sent with a sourceName as a 400 naming it", async () => {
+      const err = await useCaseOver()
+         .run(
+            { ...COMMAND, queryName: undefined, query: "run: s -> v" },
+            REST,
+            (o) => o,
+         )
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidQueryRequestError);
+      expect((err as Error).message).toContain(
+         "`sourceName` cannot be sent with `query`",
+      );
+      // Refused as malformed, so not recorded as an ad-hoc request.
+      expect(records()[0]).toMatchObject({
+         status: 400,
+         requestedSource: "s",
+         adHoc: false,
+      });
+   });
+
+   it("counts a request refused for its shape once, as rejected, under its model's labels", async () => {
+      const metrics = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         await useCaseOver()
+            .run(
+               { ...COMMAND, queryName: undefined, query: "run: s -> v" },
+               REST,
+               (o) => o,
+            )
+            .catch(() => undefined);
+         const recorded = await metrics.collectAttributes(
+            "malloy_model_query_duration",
+         );
+         // One sample, not merely one label set.
+         expect(
+            (await metrics.collectHistogram("malloy_model_query_duration"))
+               .count,
+         ).toBe(1);
+         expect(recorded).toEqual([
+            {
+               "malloy.model.path": "m.malloy",
+               "malloy.package": "pkg",
+               "malloy.model.query.status": "rejected",
+               "malloy.environment": "env",
+            },
+         ]);
+      } finally {
+         await metrics.shutdown();
+         resetInstrumentsForTesting();
+      }
+   });
+
+   it("records no sample for a malformed request to a model or package that does not resolve", async () => {
+      const metrics = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         // Malformed (`query` beside a view's names), and sent to a made-up
+         // model in a served package, then to a made-up package.
+         const malformed = { ...COMMAND, query: "run: s -> v" };
+         await useCaseOver()
+            .run({ ...malformed, modelPath: "made-up.malloy" }, REST, (o) => o)
+            .catch(() => undefined);
+         await useCaseOver()
+            .run(
+               { ...malformed, packageName: "made-up" },
+               {
+                  ...REST,
+                  resolveModel: sinon.stub().rejects(new Error("no package")),
+               },
+               (o) => o,
+            )
+            .catch(() => undefined);
+         expect(
+            await metrics.collectAttributes("malloy_model_query_duration"),
+         ).toEqual([]);
+      } finally {
+         await metrics.shutdown();
+         resetInstrumentsForTesting();
+      }
+   });
+
+   it("refuses ad-hoc text sent with a queryName, and a request naming nothing to run", async () => {
+      for (const command of [
+         { ...COMMAND, sourceName: undefined, query: "run: s -> v" },
+         { ...COMMAND, query: "run: s -> v" },
+         { ...COMMAND, queryName: undefined },
+         { ...COMMAND, sourceName: undefined, queryName: undefined },
+      ]) {
+         const err = await useCaseOver()
+            .run(command, REST, (o) => o)
+            .catch((e: unknown) => e);
+         expect(err).toBeInstanceOf(InvalidQueryRequestError);
+      }
+   });
+
+   it("runs ad-hoc text, stamping the answering version", async () => {
       const args = spyRun();
       await useCaseOver("1.0.0").run(
-         { ...COMMAND, query: "run: s -> { group_by: a }" },
          {
-            ...REST,
-            shape: "compact",
-            adHocRunsAlone: true,
+            ...COMMAND,
+            sourceName: undefined,
+            queryName: undefined,
+            query: "run: s -> { group_by: a }",
          },
+         { ...REST, shape: "compact" },
          (o) => o,
       );
       const seen = args();
-      expect(seen.sourceName).toBeUndefined();
+      expect(seen.query).toBe("run: s -> { group_by: a }");
       expect(seen.shape).toBe("compact");
       expect(seen.metadata?.version).toBe("1.0.0");
-      // The record still names the source the caller sent.
-      expect(records()[0]).toMatchObject({ requestedSource: "s" });
+      expect(records()[0]).toMatchObject({ adHoc: true });
    });
 
    it("takes the slot only when given a label, and holds it through present", async () => {

@@ -16,7 +16,7 @@
  * Pure.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { annotationTexts, type AnnotationsDef } from "../../annotations";
@@ -204,7 +204,7 @@ export function packageRelativeSourceID(
          .relative(path.resolve(packagePath), file)
          .split(path.sep)
          .join("/");
-      return `${at.name}@${relative}`;
+      return mkSourceID(at.name, relative);
    } catch {
       return sourceID;
    }

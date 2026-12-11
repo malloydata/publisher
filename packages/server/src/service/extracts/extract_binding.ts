@@ -52,6 +52,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { mkSourceID } from "../source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
    Annotations,
@@ -240,6 +241,7 @@ import {
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
+import { quoteIdentifier, sqlString } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -599,6 +601,11 @@ interface BoundTarget {
    originState?: ExtractRefusal;
    /** `<destination>.<schema>.<address>`. */
    qualified: string;
+   /**
+    * The package-file patterns its address hashed, as written: what its
+    * build checks it read as the load did ({@link ExtractBinder.packageFilesChanged}).
+    */
+   packageFiles?: string[];
 }
 
 /** The generation a statement reads in place of a target's address. */
@@ -1001,8 +1008,14 @@ async function packageFilesIdentity(
    return { identity: JSON.stringify(out) };
 }
 
-/** A SQL string literal. */
-const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+/** Whether `error` is the filesystem's (an errno code such as ENOENT, EACCES or EIO). */
+function isFsError(error: unknown): boolean {
+   const code = (error as NodeJS.ErrnoException | undefined)?.code;
+   return typeof code === "string" && /^E[A-Z0-9]+$/.test(code);
+}
+
+/** A DuckDB string literal. */
+const literal = (value: string) => sqlString(value, "duckdb");
 
 /** `extract-into-invalid`'s message, after `#(extract) on <q>: `. */
 const INTO_INVALID =
@@ -1826,7 +1839,7 @@ export class ExtractBoundConnection implements Connection {
       const select = prediction.columns
          .map(
             (c) =>
-               `CAST(NULL AS ${c.duckdbType}) AS "${c.name.replace(/"/g, '""')}"`,
+               `CAST(NULL AS ${c.duckdbType}) AS ${quoteIdentifier(c.name, "duckdb")}`,
          )
          .join(", ");
       const struct = await destination.fetchSchemaForSQLStruct(
@@ -2355,7 +2368,7 @@ export class ExtractBoundConnection implements Connection {
       const rows = (
          await this.internalSQL(
             destination,
-            `SELECT id FROM "${d.name.replace(/"/g, '""')}".current_snapshot()`,
+            `SELECT id FROM ${quoteIdentifier(d.name, "duckdb")}.current_snapshot()`,
          )
       ).rows as { id?: unknown }[];
       return String(rows[0]?.id);
@@ -2544,7 +2557,7 @@ export class ExtractBoundConnection implements Connection {
       const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
+            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM ${quoteIdentifier(d.name, "duckdb")}.snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
       ).rows as { l?: unknown }[];
       const rows = (Array.isArray(listed?.l) ? listed.l : []) as {
@@ -3100,17 +3113,104 @@ export class ExtractBinder {
    private entriesAtLoad: readonly ExtractManifestEntry[] = [];
 
    /**
-    * The package files `relative` names, by content: read at each compile,
-    * each file's hash cached while its real path, mtime and size hold, so
-    * watch mode sees an edited file.
+    * Each pattern's files as this package load read them
+    * ({@link packageFiles}), by the pattern as written.
+    */
+   private readonly loadFiles = new Map<
+      string,
+      ReturnType<typeof packageFilesIdentity>
+   >();
+
+   /** The package-relative files {@link loadFiles} named by content. */
+   private readonly hashed = new Set<string>();
+
+   /**
+    * The package files `relative` names, by content, read once per package
+    * load: the build plan is derived only at a load, so every later compile
+    * of this load (a run's commit recompiling over its tables, a plan
+    * refresh) hashes what the plan hashed, and serving and builds agree on
+    * the extract's address. An edited file is read by the next package
+    * load (a reload; watch mode reloads on it, {@link hashedFiles}), which
+    * derives the plan again. A read that fails is not kept.
     */
    private packageFiles(
       relative: string,
    ): ReturnType<typeof packageFilesIdentity> {
-      return packageFilesIdentity(
-         nodePath.resolve(this.pkg.packagePath),
-         relative,
-      );
+      let found = this.loadFiles.get(relative);
+      if (!found) {
+         found = packageFilesIdentity(
+            nodePath.resolve(this.pkg.packagePath),
+            relative,
+         );
+         this.loadFiles.set(relative, found);
+         found.then(
+            (named) => {
+               if (!("identity" in named)) return;
+               const files = JSON.parse(named.identity) as [string][];
+               for (const [file] of files) this.hashed.add(file);
+            },
+            () => this.loadFiles.delete(relative),
+         );
+      }
+      return found;
+   }
+
+   /**
+    * The package files, package-relative, whose content this load's
+    * extract addresses hash: an edit to one changes what the package
+    * serves only through a package reload.
+    */
+   hashedFiles(): readonly string[] {
+      return [...this.hashed];
+   }
+
+   /**
+    * The first of `patterns` (an extract's `packageFiles`) whose files are
+    * not, now, the files this load hashed into its address, or undefined
+    * when each still is: a build that read them since an edit wrote rows
+    * its address does not name. Each file's hash is cached while its real
+    * path, inode, change time, modification time and size hold, so an
+    * unchanged file is not read again, and a same-size edit within one
+    * coarse timestamp tick can be missed. A file that cannot be read again
+    * (removed while it is read, or unreadable now) is a change, named by
+    * its pattern: the filesystem's error, which carries an absolute path,
+    * never reaches the caller.
+    */
+   async packageFilesChanged(
+      patterns: readonly string[],
+      /** Test seam: how a pattern's files are named now. */
+      identify: typeof packageFilesIdentity = packageFilesIdentity,
+   ): Promise<string | undefined> {
+      for (const pattern of patterns) {
+         let pinned: Awaited<ReturnType<typeof packageFilesIdentity>>;
+         let now: Awaited<ReturnType<typeof packageFilesIdentity>>;
+         try {
+            pinned = await this.packageFiles(pattern);
+            now = await identify(
+               nodePath.resolve(this.pkg.packagePath),
+               pattern,
+            );
+         } catch (error) {
+            if (isFsError(error)) return pattern;
+            throw error;
+         }
+         if (JSON.stringify(pinned) !== JSON.stringify(now)) return pattern;
+      }
+      return undefined;
+   }
+
+   /**
+    * Whether `relative`, a package-relative path, is a file this load's
+    * extracts read by content: one it hashed, or one a pattern it read
+    * matches (a file added under `data/*.csv`, or one that was missing),
+    * so watch mode reloads the package for it.
+    */
+   readsFile(relative: string): boolean {
+      if (this.hashed.has(relative)) return true;
+      for (const pattern of this.loadFiles.keys()) {
+         if (globRe(pattern).test(relative)) return true;
+      }
+      return false;
    }
 
    /** Each declaration's describe notices, by its file and line. */
@@ -4715,6 +4815,8 @@ export class ExtractBinder {
          if (d.rewrite?.refused) refusals.push(d.rewrite.refused);
          /** The package files its query reads, each by path and content. */
          const files: string[] = [];
+         /** The patterns that named them. */
+         const filePatterns: string[] = [];
          /** Each URL it reads as written, by its normalized form where that differs. */
          const urls = new Map<string, string>();
          const configs = new Map<
@@ -4858,6 +4960,7 @@ export class ExtractBinder {
                      });
                   } else if ("identity" in named) {
                      files.push(named.identity);
+                     filePatterns.push(verdict.file);
                   } else {
                      refusals.push({
                         code: "extract-file-outside-package",
@@ -4903,6 +5006,9 @@ export class ExtractBinder {
                address,
                qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
                originState: originFinding,
+               ...(filePatterns.length > 0
+                  ? { packageFiles: filePatterns }
+                  : {}),
             });
             continue;
          }
@@ -4924,6 +5030,7 @@ export class ExtractBinder {
             address,
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
             ...(refusals.length > 0 ? { unaddressable: refusals[0] } : {}),
+            ...(filePatterns.length > 0 ? { packageFiles: filePatterns } : {}),
          });
       }
       const key = JSON.stringify([
@@ -5183,7 +5290,7 @@ export class ExtractBinder {
             : undefined;
          planned.push({
             sourceEntityId: target.address,
-            sourceID: `${d.queryName}@${d.modelPath}`,
+            sourceID: mkSourceID(d.queryName, d.modelPath),
             target: target.declared,
             connection: d.connection,
             table: d.target,
@@ -5242,6 +5349,9 @@ export class ExtractBinder {
                ? { queryMetadata: { ...d.queryMetadata } }
                : {}),
             ...(d.decisionDigest ? { decision: d.decisionDigest } : {}),
+            ...(target.packageFiles
+               ? { packageFiles: [...target.packageFiles] }
+               : {}),
             ...(refusal
                ? {
                     refusal: {

@@ -41,6 +41,7 @@ import type {
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../gate_classification";
 import type { DocumentLocationLike } from "../../filter_binding_guard";
+import { isRuntimeGivenError } from "../../governance/givens";
 import type { ConsideredVariant } from "../../query_router";
 import {
    type Binding,
@@ -479,9 +480,7 @@ export function canDegradeToLive(
       answer.leg === "live" ||
       !opts.hasLiveRunnable ||
       opts.aborted ||
-      String((error as { code?: string })?.code ?? "").startsWith(
-         "runtime-given-",
-      )
+      isRuntimeGivenError(error)
    ) {
       return false;
    }

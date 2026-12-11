@@ -172,6 +172,10 @@ export async function queryDistinctValues(
    }
    const { queryModelResolver } = deps;
    let refusal: SearchErrorDetails | undefined;
+   // Text, not a `Malloy.Query`: a query's expressions have no function call
+   // or comparison, so `count()`, `lower(…)` and `!= null` cannot be built as
+   // one, and a filter string is not the same case-insensitive match.
+   // MALLOY-GAP(unfiled): Malloy.Query expressions for calls and comparisons (count(), lower(), != null), printed by queryToMalloy
    // Each segment of a member's path is quoted on its own:
    // `delivery.city` quoted whole is one name that does not exist.
    const dim =
@@ -200,8 +204,8 @@ export async function queryDistinctValues(
             environmentName: request.environmentName,
             packageName: request.packageName,
             modelPath: request.modelPath,
-            // Recorded as the source the lookup enters; the text runs alone.
-            sourceName: request.source,
+            // Recorded as the source the lookup enters; the text names it.
+            recordedSource: request.source,
             query: `run: ${quotedIdentifier(request.source)} -> { ${body} }`,
             filterParams: request.filterParams,
             givens: request.givens as Record<string, GivenValue> | undefined,
@@ -232,7 +236,6 @@ export async function queryDistinctValues(
             // MCP sends no #(authorize) bypass, ever; nor does value search.
             honorBypassAuthorize: false,
             querySlotLabel: request.routeLabel,
-            adHocRunsAlone: true,
             noLayersLogMessage:
                "No query-metadata layers for connection (value search)",
             system: request.system,

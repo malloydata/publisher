@@ -6,6 +6,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extracts/extract_query_checks";
+import { refusalForCaller } from "./discovery_lock";
 import { noteOpenersIn } from "./extracts/extract_scan";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
@@ -76,11 +77,8 @@ import {
    assertNoRestrictedConstructs,
    exceedsDocumentBudget,
 } from "./compile_restriction";
-import {
-   assertFilterGivensParse,
-   malloyGivenToApi,
-   type MalloyGiven,
-} from "./given";
+import { malloyGivenToApi, type MalloyGiven } from "./given";
+import { GivenBinder, isRuntimeGivenError } from "./governance/givens";
 import { VersionRef } from "./identity";
 import { Model, RENDER_TAG_CODE } from "./model";
 import { extractCheckedModel } from "./model_load_checks";
@@ -115,6 +113,7 @@ import {
    undescribableParameterDefaults,
 } from "./model_info";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
+import { withPackageSandboxUse } from "./package_sandbox_use";
 import {
    overlayByUrl,
    overlaidText,
@@ -289,7 +288,21 @@ interface CompileContext extends CompileRequest {
    extractQueryTargets: ExtractQueryTarget[];
 }
 
-export async function compileSource(
+/**
+ * Compile `source` against a package, as the compile route and tool do. Its
+ * schema reads (a DESCRIBE on a schema-cache miss) are the package's upkeep,
+ * never a query: they leave a package sandbox's `queried` mark alone
+ * (package_sandbox_use.ts), as a load worker's compile does.
+ */
+export function compileSource(
+   ...args: Parameters<typeof compileSourceWork>
+): Promise<CompileSourceResult> {
+   return withPackageSandboxUse({ upkeep: true }, () =>
+      compileSourceWork(...args),
+   );
+}
+
+async function compileSourceWork(
    host: CompileSourceHost,
    packageName: string,
    modelName: string,
@@ -310,10 +323,14 @@ export async function compileSource(
       ...(overlay && overlay.length > 0 ? { overlay } : {}),
    };
    assertValidCompileRequest(request);
+   // A refusal that lists the published sources lists only those the
+   // caller's givens let discovery show, as on the query route.
    const compileIn = (versioned: Package | undefined) =>
       withWhatIfExtracts(host, request, versioned, () =>
          compileWith(versioned),
-      );
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, givens);
+      });
    const compileWith = async (versioned: Package | undefined) => {
       const ctx = await openCompileContext(host, request, versioned);
       // The diagnostics, and a refusal, name the package's files
@@ -1238,7 +1255,7 @@ async function compileAppendDocument(
       source,
       modelName: ctx.modelName,
       gates: {
-         text: (text) =>
+         text: (text, definitions) =>
             gate && exact
                ? denyHiddenAsNotQueryable(
                     () => {
@@ -1246,6 +1263,7 @@ async function compileAppendDocument(
                           undefined,
                           undefined,
                           text,
+                          definitions || undefined,
                        );
                     },
                     () =>
@@ -1581,12 +1599,11 @@ async function compileVirtualFile(
       // checked against the submitted text's givens, since this is the only
       // place /compile binds values.
       if (includeSql && givens) {
-         assertFilterGivensParse(
+         GivenBinder.of(
             Array.from(model.givens.values()).map((g) =>
                malloyGivenToApi(g as MalloyGiven),
             ),
-            givens,
-         );
+         ).assertBound(givens);
       }
       // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
       // materializer, and its getSQL fails as a Malloy "compiler-bug"
@@ -1607,11 +1624,7 @@ async function compileVirtualFile(
             // error: a 400, not a silently omitted `sql`. The prefix is
             // pinned to Malloy's codes (as in model.ts); if renamed upstream
             // a bad given would fall through to the omit branch.
-            const givenCode = (error as { code?: string })?.code;
-            if (
-               typeof givenCode === "string" &&
-               givenCode.startsWith("runtime-given-")
-            ) {
+            if (isRuntimeGivenError(error)) {
                throw new BadRequestError(
                   error instanceof Error ? error.message : String(error),
                );

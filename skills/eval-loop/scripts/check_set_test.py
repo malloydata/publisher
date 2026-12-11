@@ -175,6 +175,10 @@ class Report(unittest.TestCase):
         problems, _ = self.report(a_set(MODEL, [bad]))
         self.assertIn("holds a bare int", "\n".join(problems))
 
+    def test_a_line_that_is_not_an_object_is_a_problem_not_a_crash(self):
+        problems, _ = self.report(a_set(MODEL, [CASE, []]))
+        self.assertTrue(problems)
+
     def test_a_port_held_by_another_process_names_the_key(self):
         d = a_set(MODEL, [CASE])
         with mock.patch.object(check_set.serve, "listening",

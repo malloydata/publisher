@@ -161,6 +161,24 @@ something to check, not a fact.
    the model finding, and leave it held until the model settles it. `--decide` is
    refused for a question that is not held, and records that the agent chose.
 
+**When R starts the repair agent itself.** With an agent set (`$R_AGENT`, a command
+in the environment; `eval.py optimize` always sets one),
+`R decide` starts the repair agent for each question the keep rule held for
+repair or halted on, as soon as the candidate is decided. Nobody waits for
+it. The agent replies with the new golden and three derivations: its own on
+the truth model, an independent agent's that saw only the question and the
+raw tables, and a direct query of the raw data. `R` stores the key as
+`repaired` only when all three return the same rows. Otherwise it holds the
+question for a person. Either way the run goes on. Each repair is still a
+person's to approve: it is listed in the run's pull request with its
+reason, and `R review --accept` or `--reject` settles it.
+
+**What a repair answers again.** A key or rubric repair answers nothing: it
+judges the stored answers to that one question again. A reworded question
+(`--question`) is answered again, that question alone, once for each base
+run, and the new answer replaces the old one in a copy of the run
+(`<run>-rq<n>`). No other question is answered again.
+
 **Reply to the conductor:** the question id; which parts you found wrong;
 what you stored (`repaired`, `reworded`, `held`) and why, in one sentence;
 and, for a model finding, what is wrong in the model and the query that shows

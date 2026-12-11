@@ -50,6 +50,7 @@ import type {
    StructDef,
 } from "@malloydata/malloy";
 import {
+   Annotations,
    expressionIsAggregate,
    expressionIsAnalytic,
    isSourceDef,
@@ -93,10 +94,17 @@ import {
    type AnnotationsDef,
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
+import {
+   invalidQueryMetadataProperties,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "./materialization/domain/query_metadata_group";
+import { parseRouteTag, routeGroup } from "./motly";
 import { readColumnNote } from "./column_note";
 import { DBMETA_CONNECTION_NOTE_URL, dbmetaNoteFindings } from "./dbmeta_note";
 import {
    ANNOTATION_OLD_KEY_FORM_CODE,
+   lastQueryMetadataWrite,
    oldKeyFormMessage,
    oldKeyForms,
 } from "./old_key_forms";
@@ -692,38 +700,152 @@ function dbmetaKeyFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
 function oldKeyFormFindings(
    notes: readonly ScannedNote[],
 ): AnnotationFinding[] {
+   return [
+      ...oldKeyFormFindingsByNote(notes),
+      ...typedQueryMetadataFindings(notes),
+   ];
+}
+
+/**
+ * Whether `note` is checked for old key forms: a `#@ persist` key on a view
+ * or a named query fails the load as `persist-retired-key` instead, whose
+ * rewrite already moves every key to `#(materialize)`
+ * (plan/persisted_view.ts, persisted_query.ts): one finding per note,
+ * never an old-key form beside it.
+ */
+function checksOldForms(note: ScannedNote, route: string): boolean {
+   return !(
+      route === "@" &&
+      (note.placement === "view" || note.placement === "query") &&
+      sigilLineOpens(note.text.trimStart(), "@", "persist")
+   );
+}
+
+/** Each note's old key forms but a typed `query_metadata` value's. */
+function oldKeyFormFindingsByNote(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
    return notes.flatMap((note) => {
       const route = routeOfNote(note.text.trimStart());
       if (route === undefined) return [];
-      // A `#@ persist` key on a view or a named query fails the load as
-      // `persist-retired-key`, whose rewrite already moves every key to
-      // `#(materialize)` (plan/persisted_view.ts, persisted_query.ts): one
-      // finding per note, never an old-key form beside it.
-      if (
-         route === "@" &&
-         (note.placement === "view" || note.placement === "query") &&
-         sigilLineOpens(note.text.trimStart(), "@", "persist")
-      ) {
-         return [];
-      }
+      if (!checksOldForms(note, route)) return [];
       const placement =
          note.placement === "model" || note.placement === "given"
             ? note.placement
             : "field";
-      return oldKeyForms({
-         route,
-         payload: payloadOfNote(note.text),
-         placement,
-      }).map((form) => ({
-         route,
-         outcome: "malformed" as const,
-         code: form.code ?? ANNOTATION_OLD_KEY_FORM_CODE,
-         message: form.message ?? oldKeyFormMessage(form),
-         rewrite: form.rewrite,
-         ...(note.subject ? { subject: note.subject } : {}),
-         ...(note.at ? { at: atLine(note.at, form.line) } : {}),
-      }));
+      const payload = payloadOfNote(note.text);
+      return (
+         oldKeyForms({
+            route,
+            payload,
+            placement,
+         })
+            // Judged on the value in effect, below.
+            .filter((form) => form.code !== QUERY_METADATA_INVALID_CODE)
+            .map((form) => ({
+               route,
+               outcome: "malformed" as const,
+               code: form.code ?? ANNOTATION_OLD_KEY_FORM_CODE,
+               message: form.message ?? oldKeyFormMessage(form),
+               rewrite: form.rewrite,
+               ...(note.subject ? { subject: note.subject } : {}),
+               ...(note.at ? { at: atLine(note.at, form.line) } : {}),
+            }))
+      );
    });
+}
+
+/** Where a note scanned without a location is read: nowhere. */
+const NO_LOCATION: DocumentLocation = {
+   url: "",
+   range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+};
+
+/** The routes whose notes write a `query_metadata` group a reader reads. */
+const QUERY_METADATA_ROUTES: ReadonlySet<string> = new Set([
+   "@",
+   "materialize",
+   "extract",
+]);
+
+/**
+ * Each `query_metadata` property that is not a plain name with a string
+ * value, judged on the value in effect: each object's notes on one route
+ * merged in order by MOTLY (last write wins, `-` deletes, the dotted,
+ * spaced and block forms alike), as its reader reads them. Placed at the
+ * note that last writes the property, with the value to write; unplaced
+ * when no note's own parse can say which writes it.
+ */
+function typedQueryMetadataFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   const objects = new Map<
+      string,
+      { route: string; subject?: string; notes: ScannedNote[] }
+   >();
+   for (const note of notes) {
+      const route = routeOfNote(note.text.trimStart());
+      if (route === undefined || !checksOldForms(note, route)) continue;
+      const reads =
+         QUERY_METADATA_ROUTES.has(route) ||
+         (route === "" && note.placement === "model");
+      if (!reads) continue;
+      const key = JSON.stringify([
+         note.subject ?? "",
+         note.placement ?? "",
+         note.output === true,
+         route,
+      ]);
+      const object = objects.get(key);
+      if (object) object.notes.push(note);
+      else objects.set(key, { route, subject: note.subject, notes: [note] });
+   }
+   const out: AnnotationFinding[] = [];
+   for (const { route, subject, notes: own } of objects.values()) {
+      const payloads = own.map((n) =>
+         payloadOfNote(n.text).replace(/\|##?\s*$/, ""),
+      );
+      if (!payloads.some((p) => p.includes("query_metadata"))) continue;
+      // Merged as the route's reader merges them (`parseRouteTag`), which
+      // reads each note's location: a note scanned without one is read at
+      // none.
+      let tag;
+      try {
+         tag = parseRouteTag(
+            new Annotations({
+               notes: own.map((n) => ({
+                  text: n.text,
+                  at: n.at ?? NO_LOCATION,
+               })),
+            } as unknown as ConstructorParameters<typeof Annotations>[0]),
+            route,
+         ).tag;
+      } catch {
+         continue;
+      }
+      for (const property of invalidQueryMetadataProperties(
+         routeGroup(tag, "query_metadata"),
+      )) {
+         const written = lastQueryMetadataWrite(payloads, property);
+         const at =
+            written?.form && own[written.index].at
+               ? atLine(own[written.index].at!, written.form.line)
+               : undefined;
+         out.push({
+            route,
+            outcome: "malformed",
+            code: QUERY_METADATA_INVALID_CODE,
+            message:
+               written?.form?.message ?? queryMetadataValueProblem(property),
+            rewrite:
+               written?.form?.rewrite ??
+               "write it as a plain name with one string value",
+            ...(subject ? { subject } : {}),
+            ...(at ? { at } : {}),
+         });
+      }
+   }
+   return out;
 }
 
 /** `at` moved down `lines` lines, to the line an old form is on within its note. */

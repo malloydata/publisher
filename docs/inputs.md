@@ -1,0 +1,892 @@
+# Inputs: contracts, providers and one resolution order
+
+> **Status: proposed. A design; nothing in it ships.** Every tag, code, route and event below is a
+> sketch until it is built. It is the one rule that the [testing design](testing-design.md), the
+> [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
+> source's data, and for what happens when the data under a published version changes. Each of them
+> cites this page rather than restating it. Where Publisher runs behind a host that places and
+> reloads versions, this page says what Publisher does and what it asks of the host.
+
+## 1. The rule and its terms
+
+**The rule.** A model depends on contracts, not on tables. Every table a version reads is held to a
+contract stored with the version, and the runtime binds every table explicitly. One resolver chooses
+the relation behind each read; one check holds that relation to its contract. The model never
+changes between a test, a dev environment and production. This is dependency injection, or ports
+and adapters: depend on an abstraction, and supply the concrete thing at the boundary.
+
+**What it buys.** Publishing is strict: a new version that does not fully load against the
+databases as they are now is rejected on any error, with every finding; a warning never rejects
+it ([§4](#4-the-binding-check), "Strict loads"). Once a version is accepted, it keeps
+serving everything that still works. When a database changes under it, only the sources the change
+breaks stop answering, each with an error that names the source, the finding and the fix. When the
+database is put back, those sources serve again, with no republish and no reload.
+
+| Change after publish | Today | Under this design |
+| --- | --- | --- |
+| A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
+| A column changes type | adopted silently | detected by the next check and refused; a widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
+| A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
+| The column comes back | a republish | the source serves again on the next passing check |
+| An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
+
+**A word on "binding".** In this page "binding" is prose only: the runtime's choice of a relation
+for one read. No code, route or event this page introduces uses the word, since Publisher's
+`Binding` type and [materialization](materialization.md)'s "bound table" already own it. What a
+version reads is its **inputs**, and the read that lists them is `…/inputs` ([§7](#7-the-read)).
+
+| Term | Meaning |
+| --- | --- |
+| **Handle** | the name a read is bound by, per connection: `h` in `conn.virtual('h')`, or the table path `t` in `conn.table('t')` |
+| **Contract** | the fields and types a source requires of its table. **Declared** when the author wrote `::T`; otherwise **inferred** by Publisher at publish and stored in the version ([§2](#2-contracts)). The **binding contract** is the contract plus the freshness constraints of the source that reads it |
+| **Input, output and column contract** | an **input contract** is this page's contract: what a source requires of a table it reads; unqualified, "contract" here means one. An **output contract** is what a build promises of the table it writes. A **column contract** ([materialization](materialization.md#the-column-contract-and-what-a-bind-checks)) is the columns a build recorded for a stored table, which a bind checks: an output contract. A **runtime contract** ([materialization architecture](materialization-architecture.md)) is an API shape, such as a plan entry or a manifest, not a table's contract |
+| **Interface** | a declared contract written as a Malloy `type:`: fields and their Malloy types. A field may carry `#(column) compare=`. It never names a producer, a connection, a table or a refresh policy |
+| **Injection point** | a source that names a handle and its contract: `source: orders is lake.virtual('shop.orders')::OrdersT`. Every `conn.table('t')` is one too, with handle `t` |
+| **Provider** | what supplies a relation for a handle: a test fixture, the package's own `#(ingest)`, `#(dbt)` or `#(extract) into=`, an environment binding, the runtime default, or the refusal provider ([§3](#3-resolution-and-binding)) |
+| **Binding record** | one row per `{version, handle}`: provider, target, reason and time |
+| **Refusal provider** | a provider that is not a table. A handle bound to it answers "refused, with this finding", and no statement reaches the warehouse |
+| **Drift** | a bound table that no longer satisfies its binding contract |
+| **Stored table or extract** | a table Publisher builds for a source: a `#(materialize)` table or a rollup, or an extract's generation. [Extracts](extracts.md) keeps "stored table" for the first two; this page says "stored table or extract" where it means all three |
+| **Curated package** | a package with an `index.malloy`, whose exports are the only sources readers see |
+| **Served copy** | a stored table Publisher serves in place of its source, bound under a reserved handle |
+| **Degraded** | an accepted version with at least one refused source, still serving the rest |
+| **Pin-time flag** | a per-handle "refused" mark a query reads when it is pinned to a version, changed without a recompile |
+
+**Interfaces carry no producer.** Two dlt syncs, a dbt model and a fixture can each implement one
+`ChargesT`, so the type names none of them. Shared types live in a contracts file in the package,
+which providers and readers both import. A contracts package shared across packages would be a
+cross-package reference, which is on ice ([§9](#9-decided-and-open), item 3).
+
+```malloy
+// contracts/orders.malloy
+##! experimental.virtual_source
+type: OrdersT is {
+  order_id :: string,
+  order_total :: number,
+  quantity :: number,
+  ordered_at :: timestamp,
+  region :: string
+}
+```
+
+```malloy
+// orders.malloy
+##! experimental.virtual_source
+import "contracts/orders.malloy"
+
+#(dbt) unique_id="model.jaffle_shop.orders"
+source: orders is shop.virtual('model.jaffle_shop.orders')::OrdersT extend {
+  primary_key: order_id
+  measure: revenue is order_total.sum()
+}
+```
+
+One handle's life, in time order:
+
+```
+publish, then load ──▶ bound ──check fails──▶ refused ──check passes──▶ bound (no reload)
+                         │
+                         ├─ its stored table past the freshness bound ──▶ that table unbound
+                         │     (load-table-expired); the source answers per §5: live or refused
+                         ├─ an environment admin rebinds it ──▶ bound to the new target (recompile)
+                         └─ republish ──▶ a new version, with a new contract
+```
+
+Staleness is not a handle state: a built table served past its window is marked stale on the
+serve verdict, and its handle stays bound.
+
+## 2. Contracts
+
+**Every table read has a contract.** Every `conn.table('t')` is an input whose handle is the table
+path `t`, with a contract: the type the author declared (`conn.table('t')::T`), or one Publisher
+infers at publish. A `conn.virtual('<handle>')::T` injection point is the same thing with a handle
+that is not a table path. There is no `virtual()` spelling for a plain table read: writing
+`virtual()::T` for one waits for Malloy's number kinds
+([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
+[malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). A declared contract is
+`T` as written, even when it lists more columns than the model reads.
+
+**An inferred contract covers what the version depends on.** At publish, in the load worker,
+Publisher compiles the version against the live tables (the only compile of a served version that
+fetches live schemas), then reads which columns it depends on:
+
+- the columns the model text references: dimensions, measures, filters, join keys,
+  `primary_key`, views, named queries, and the columns builds read;
+- the columns each gate reads (`#(authorize)`, `#(access_filter)`), each gate compiled as a
+  synthetic `where:` so its columns enter the contract precisely;
+- the columns an exported source exposes after `accept:` and `except:`, since an ad-hoc query can
+  use any of them. In a curated package only the exports of `index.malloy` count, and a source it
+  does not export contributes only what exported things reach through it;
+- the columns builds (`#(materialize)`, rollups, extracts) read from their origin.
+
+The contract holds those columns, in the names and case the connection reports, each with its
+Malloy type (number kind included: integer, float or bigint) and its **native type**
+(`DECIMAL(18,2)`, `BIGINT`), since Malloy has no decimal kind and no raw type on an ordinary column.
+A column outside the contract can be added, dropped or retyped without effect.
+
+**Two cases are opaque.** A `.sql()` source gets a whole-output input contract: its SQL's output columns
+as of publish. A table read through raw SQL expressions or a `%{}` embed widens to all of its
+columns.
+
+**One capture, stored twice.** The version stores the contract as a generated Malloy file,
+`contracts.malloy`, with one `type:` per handle. Authors see it in the dry run and on the version,
+and can copy it into their model to declare it. Where the type text loses information, a comment
+says so (`id :: number  // bigint`, `amount :: number  // DECIMAL(18,2)`). Beside it, the version
+stores the machine form, Malloy's serialized table schema with number kinds and native types, which
+Publisher compiles and checks against. When #3216 and #3330 land, the Malloy file carries
+everything and the machine form goes. Authors' files are never edited. The publish and its dry run
+return the contracts as `inferredContracts` (handle, columns, types, kinds), never as findings.
+
+**Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
+`contracts.malloy` text and the machine form. Publisher never writes either into the package format.
+
+- **Behind a host,** the host stores the contract as a per-version artifact beside
+  `manifestLocation`, and sends its location as `contractLocation` on the placement body, on every
+  placement, bind and reload. A worker reads the contract from there in place of inferring one, so
+  every replica checks against the same capture. On main a placement reads its content only from
+  `location`, into the worker's own root, and nothing is written back, so a contract captured on
+  one worker reaches no other replica.
+- **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
+
+**A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
+republish of the same files, which makes a new version.
+
+**A declared contract must cover what the model reads.** A declared type that omits a column the
+model reads rejects the publish, with a finding naming the column.
+
+**A version published before contracts** has its contract captured once, from the live tables.
+Behind a host, the host sends a one-time **capture load** for a version that has no contract: a
+reload with `strict=true`, allowed only for this case ([§4](#4-the-binding-check)). Its answer
+returns the contract, which the host stores and sends as `contractLocation` from then on; a worker
+given a `contractLocation` never infers its own. Standalone, the first load on a release that has
+contracts captures it into `publisher.db`. Either load counts it.
+
+**The type binds every provider, in Malloy types alone.** A provider whose own types differ fails
+the check; it does not widen the type. An ingest goes further: it passes the type's columns and
+types to dlt as column hints, so the table is created in the declared types from its first run
+([§9](#9-decided-and-open), item 2). A declared type states no physical type: Malloy's `type:` is
+logical (`number`), and there is no `#(column) type=` (item 4).
+[Appendix C](#appendix-c-what-a-declared-type-cannot-say-yet)
+lists what a declared type cannot say yet.
+
+## 3. Resolution and binding
+
+### Providers
+
+A provider tag sits on the injection point it provides. An extract is the one exception: its tag
+sits on the query that produces it.
+
+| Provider | Declared | Handle | Scope | Who may set it |
+| --- | --- | --- | --- | --- |
+| **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
+| **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
+| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide | the package | whoever publishes the package |
+| **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
+| **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request |
+| **Runtime default** | nothing | the handle, read as a table path (identity) | any handle no earlier step resolves | nobody: the runtime applies it, and records it with reason `runtime-default` |
+| **Refusal provider** | nothing | any handle whose check fails | until the check passes | the runtime only ([below](#who-may-rebind)) |
+
+**Handle rules.** A handle is unique per connection within its scope. This design introduces a
+reserved prefix for served copies (on main, a served copy's handle is a bare content digest), and
+handles that begin with it are reserved at every step: an author's handle with that prefix is
+refused, and a served copy's handle never goes through the resolution order. An extract handle is
+one identifier: `into="credible.shop.orders"` is not an extract target, because a schema-qualified
+name reads the database's own schema.
+
+### The resolution order
+
+For each `{connection, handle}` a version reads, the first match wins:
+
+1. **A test fixture**, in a test run only. Fixtures are all or nothing per tested source: either
+   every table a tested source reads (its root and its joins) is bound to a fixture, or none is. A
+   partial set is a test-setup error naming the missing fixtures; it never surfaces as Malloy's
+   cross-connection join error ([§9](#9-decided-and-open), item 22). Rebinding to a fixture of
+   another dialect (Snowflake to DuckDB, say) is unprobed (I15), and a source whose model uses
+   dialect-specific SQL cannot run against a fixture of another dialect.
+2. **The package's own provider** of that handle: its `#(ingest)`, `#(dbt)` or `#(extract)`.
+3. **An environment binding.**
+4. **The runtime default**: the handle read as a table path. This is the runtime's explicit choice,
+   written to the binding record like any other, so no handle is ever left unbound.
+
+A package's own provider comes before the environment because it is the author's explicit choice
+inside the package. The environment binds what no package provides, which is how a dev environment
+swaps a production table for a sample. The two never supply one handle:
+
+- **An environment-binding write that collides with a package's provider** fails its check before
+  it applies, and is never applied.
+- **A package published after such a binding** fails its strict load with
+  `load-virtual-source-bound-twice`, naming the handle and both suppliers. The fix is to remove the
+  environment binding or drop the package's provider.
+
+**Cross-package references are not supported; they are on ice.** No step resolves a handle to
+another package's provider. So publishing one package can never redirect another package's readers:
+nothing reads another package's provider, and only an environment admin rebinds what readers see.
+
+**An extract resolves to a pinned relation, not a path.** A reader of an extract reads one
+generation at one snapshot ([extracts](extracts.md#readers-are-bound-at-load)). Resolving a handle
+to an extract needs the resolver to hand Malloy a snapshot-pinned relation, which Malloy cannot take
+today. Until it can, a package reads its own extracts as it does now, through the target's
+`.table()`, which is an ordinary handle.
+
+### Ownership
+
+Each provider keeps its own ownership rule. This page adds none.
+
+- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
+  package's ingest of the same sync is refused alone at load.
+- **Extract:** none across packages, because the address is per package. Within a package, one
+  declaration per target.
+- **dbt:** none: the handle is the table path, or in the literal `virtual()` form the `unique_id`,
+  and either names one relation.
+- **Environment binding:** stored by the host with the environment's configuration, not on a
+  table.
+
+Within one package, two providers of one handle fail the load.
+
+### The binding record
+
+**The runtime owns every binding.** It keeps one binding record per `{version, handle}`: the
+provider, the target relation, the reason and the time. The reasons are exactly `fixture`,
+`provider`, `environment`, `runtime-default`, `refused` and `healed`. Staleness is not a binding: it
+belongs on the serve verdict. Expiry removes the stored table's binding: its record says
+`refused`, with `load-table-expired`, and the source answers per [§5](#5-serving-and-refusal), live
+or refused.
+
+- **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
+  rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
+- **Behind a host,** the host keeps the record and sends it to every replica of the version.
+  I13 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse, heal and a
+  binding-target change without a reload; a target change then starts the recompile
+  ([below](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)), which the host coordinates.
+  Later writes come from a replica's reported refusal or heal, and from an admin's
+  environment-binding write. The host records a replica's report before it converges anyone, and
+  never reverts a refusal or heal newer than the record.
+- **Standalone,** with no host, Publisher keeps the record itself, per version.
+
+### Refusal is a flag; a rebind is treated like a republish
+
+- **Refused and back is a flag.** Binding a handle to the refusal provider, or back to the target
+  the resolution order chose, changes no path. It is a flag a query reads when it is pinned to the
+  version, set with no reload and no recompile. Behind a host, I13
+  ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) applies refuse and heal without a
+  reload; without it, a refusal costs a reload, which defeats the flag. Queries already pinned
+  finish as they started.
+- **A rebind is treated like a republish.** A `table()` path is fixed at compile, so moving a handle
+  to a different target (an environment binding, a provider, a fixture) recompiles that version
+  against the new target, which is checked against the same contract. I13 applies the binding-target
+  change without a reload; the target change then starts this recompile, which the host coordinates
+  as it coordinates a reload. The stored tables, rollups and extracts over that handle are
+  invalidated and rebuilt, since their input changed and so did their build identity, and the values
+  index for those sources is rebuilt. Until a rebuild lands, those sources follow
+  [§5](#5-serving-and-refusal)'s rule for a source no stored table satisfies, and are never served
+  from the old target: a warehouse-backed source under `live` answers live with a healthy upstream,
+  and otherwise the source is refused. In-flight queries finish on the snapshot they pinned.
+
+### Who may rebind
+
+- **The runtime,** automatically, and only to the refusal provider or back to the target the
+  resolution order chose.
+- **Environment admins,** through environment bindings.
+- **Never a request.** No query, compile, load or MCP request accepts a binding: there is no
+  `virtualMap` parameter anywhere.
+
+**Environment bindings are governance configuration.** A rebind changes which rows a source's gates
+filter, so the write is admin-only at the gateway, like a connection. A binding names a path on the
+same connection, so it reaches nothing that connection's credential cannot. A connection shared
+across environments applies the same schema allowlist to bindings as to `table()`, and DuckDB paths
+go through the same lockdown. The access record names the bound physical table. An environment
+rebind runs the binding check on the new target before it applies, and refuses to apply on a
+mismatch; a binding whose handle no version reads is accepted with a warning naming it, to catch
+typos.
+
+## 4. The binding check
+
+**What it compares.** Publisher checks every handle's bound table against its contract after the
+file compiles, in the load worker, never on the main thread. It fetches each distinct bound path's
+live schema once, then:
+
+- **for an inferred contract,** compares the fetched schema with the stored contract column by
+  column: Malloy type, number kind and native type. This is Publisher's own comparison, since
+  Malloy `type:` text cannot carry a number kind or a native type. So `DECIMAL(18,2)` becoming
+  `DOUBLE` is seen, though both are Malloy `number`;
+- **for a declared contract,** writes one check file per load, one
+  `source: chk_<n> is <conn>.table('<bound path>')::<T_n>` per distinct bound path and `T`, and
+  compiles it once against the fetched schemas. Each `T_n` is emitted as text by the served copy's
+  type generator (`typeDeclaration` in `serve/served_copy.ts`), extended to emit `sql native`
+  columns, which it leaves out today. One compile reports every problem at its `chk_<n>`, which
+  maps back to the handles and sources behind it.
+
+Only contract columns are compared. The check reads the catalog, not the data. Its cost is one
+schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
+and the compile itself now fetches nothing), plus one small compile per load with declared
+contracts. On Snowflake each check is a `DESCRIBE` of the bound path, plus a sampling query where
+the table has semi-structured columns (`VARIANT`), so a check is not free there: a re-check reads
+`INFORMATION_SCHEMA` or describes the table, which can resume a suspended warehouse, and on BigQuery
+a catalog read is billed. Malloy does not check a virtual source against the relation it is mapped to: it takes the
+type on trust. So the check is Publisher's, until Malloy offers one
+([Appendix D](#appendix-d-publisher-work-and-malloy-asks)).
+
+**The binding contract includes freshness.** The resolver binds a table to a source only while the
+table matches the type and satisfies the source's freshness annotations, and it binds such a table
+whenever one exists. A table past its source's freshness bound loses its binding, with
+`load-table-expired`, and the source then answers as [§5](#5-serving-and-refusal) says for a source
+no stored table satisfies. The freshness keys follow the annotation pass
+([freshness](freshness.md)).
+
+**When it runs.**
+
+- **On every load:** publish, placement, reload and manifest bind.
+- **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
+  handles, or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
+- **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
+  version with a gate for `mode: gates`, with caps per connection. Standalone, there is no built-in
+  sweep; a cron job that calls the re-check gives one (below).
+- **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
+- **At query time:** a warehouse rejection ("column does not exist") makes Publisher re-check the
+  handles the query read, rate-limited per handle. A finding from this re-check carries
+  `phase: query`.
+- **On the clock:** at `dataAsOf + freshness.max` of each bound stored table or extract generation,
+  the binding expires ([§5](#5-serving-and-refusal), "Expiry is a contract break"). Every replica
+  computes the same instant from the same binding record, so expiry needs no report between
+  replicas and no retry on another replica.
+
+**A periodic check, standalone (proposed: the `…/checks` route does not exist on main).** A crontab
+that re-checks refused handles every 15 minutes, and gate collations every hour:
+
+```
+V=http://localhost:4000/api/v0/environments/<env>/packages/<pkg>/versions/<v>
+*/15 * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"refused"}'
+0    * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"gates"}'
+```
+
+In this design the re-check route is unauthenticated, like every Publisher route, so it belongs
+behind the gateway.
+
+**The residual, plainly.** Checks read the catalog on a cadence. Between them, a column whose type
+changed may serve wrong values, and a dropped column fails at the warehouse rather than as a
+refusal, until the query-time re-check refuses it. The sweep's cadence bounds that window. Some
+paths still read live and are outside the contract: `compile_model`, schema search and the
+connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
+`#(authorize)`, the index-reach check, notebook cells, and builds.
+
+**A missing table is refused at once, for now.** Whether a `load-table-missing` waits for a short
+confirmation delay, a second check before the refusal, so that a table dropped and recreated by a
+deploy is not refused in between, is open ([§9](#9-decided-and-open), Decision 1). The collation
+rule below takes no delay either way.
+
+**The collation rule.** A column a gate compares must have a deterministic collation, or the gate
+could fail open. A column without one refuses that source at once, `load-gate-collation-unsafe`,
+on every load and re-check, whatever it was at publish, with no confirming delay. The rule needs no
+stored baseline. Publisher reads collation per column where the warehouse exposes it (Postgres,
+Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read is
+`load-table-unreadable`, not a collation change.
+
+**Strict loads.** Every load path takes `strict`: `POST …/packages?strict=`,
+`GET …/packages/{pkg}?reload=true&strict=`, and the manifest bind (`strict=false` only). A strict
+load refuses only on a finding with `severity: error`, and so does a host's publish gate built on
+it; a warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load
+reports today) is returned with the answer and never refuses. Publish, its dry run, a draft
+checkpoint and, under `strictPublish` ([§8](#8-how-publisher-builds-it)), a configured package's
+first load on a fresh server root are strict. Placement,
+manifest bind and the reload of an accepted version are not: an accepted version degrades rather
+than failing. The one exception is the host's **capture load** ([§2](#2-contracts)): a one-time
+reload with `strict=true` of a version that has no contract yet, whose answer returns the contract
+it captures. A compile failure is not drift. A strict publish fails on any compile error. On a
+non-strict reload of an accepted version, the file that fails to compile is refused with its
+importers ([§5](#5-serving-and-refusal), "A file is refused only for a compile failure"). Since
+every table read compiles against its stored contract, a change in a database never becomes one.
+
+**What a load answers.**
+
+| Answer | Meaning |
+| --- | --- |
+| 200 with findings | parts refused, the rest serves |
+| 200 with `load-nothing-servable` | every part refused; the version stays loaded, serving nothing |
+| 422 `VERSION_LOAD_REFUSED` | refused whole: its `index.malloy` is refused (`load-curation-refused`) |
+| 400 with findings | a strict publish refused because the package text is wrong: an annotation, or `publisher.json` |
+| 424 with findings | a strict load refused because its inputs fail the binding check |
+
+A strict publish's rejection says whose problem it is: 400 when the package's own text is wrong,
+424 when the text is fine and its inputs fail the binding check. Today some unusable
+`publisher.json` keys answer 424 ([materialization](materialization.md#freshness-a-window-and-a-fallback),
+"One grammar, checked at load"); under this design they answer 400.
+
+**The finding shape** is the [check format](check-format.md#a-problem)'s, which owns it; `detail` is
+operator-only. `message` uses model names; physical names go in `detail`, with
+`detail.provider` and, on every finding about one input's contract, `detail.contractOrigin`
+(`declared` or `inferred`). A finding with no single contract (`load-nothing-servable`,
+`load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in
+`why` as written, and `why` is never parsed for a field name: a finding names a field only once
+Malloy supplies it structured ([Appendix D](#appendix-d-publisher-work-and-malloy-asks), Malloy
+ask 2). A refusal because a grant was revoked or a table is no longer visible to the connection
+carries `cause: connection`. For a contract finding the subject is the source and the handle is
+`detail.virtualName`, so a rebind to another broken table keeps the same
+`id`. The `id` hash has a published test vector. Every code is in
+[Appendix A](#appendix-a-codes-and-warnings).
+
+**A provider that writes a table checks before it commits.** Ingest and extracts check the staged
+data against the type and fail that build with their own code, so a mismatch never lands in a table
+readers can see.
+
+**A build checks its origin first.** Before a build starts, it checks its origin against the
+source's input contract. A mismatch fails the build, never the table that is serving.
+
+**A fixture has two checks.** `fixture-*` reports a fixture file checked against its type on its
+own, when it is captured or edited and by the static check. Once a test run loads with it, its
+binding check reports `load-*`, as for any provider.
+
+## 5. Serving and refusal
+
+Publisher routes and governs a query against the version's compiled model, then runs it. Gates
+evaluate against whatever is bound: `#(authorize)`, `#(access_filter)` and `#(secure)` givens filter
+the bound table's rows. A refused source runs nothing, so it cannot leak.
+
+**Refusal is whole-source.** A failed check binds the handle to the refusal provider at once. Its
+sources are refused with everything that depends on them: their views, the sources that extend or
+join them, the named queries over them, and the indexes built from them. The dependency walk
+follows extend, join, query base and imports across files. Each refused source reports one finding,
+and one alert; the rest of the package serves. There are no field-level partial answers.
+`load-virtual-source-bound-twice`, a configuration conflict, is the exception: it fails the load
+rather than refusing a handle.
+
+**A file is refused only for a compile failure.** `MODEL_REFUSED` (the file, plus every file that
+imports it, `load-import-refused`) applies only to a compile failure on a non-strict reload of an
+accepted version: the compile error is the file's finding, and the rest of the package serves. A
+strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
+as above.
+
+**The 409.** A query that reaches a refused source answers **409 `SOURCE_REFUSED`** (or
+`MODEL_REFUSED` for a refused model file), with the finding, its `why` and its `fix`, and MCP advice
+as the `extract_unavailable` error kind gives today. Neither 409 is retried on another replica.
+
+**The invariant: no statement reaches the warehouse.** Routing and governance still generate SQL,
+and the refusal is checked after the access boundary and the gates and before the query runs. So a
+reader the source's gate denies gets the gate's own 403, identical to a healthy denial, and learns
+nothing about a source it cannot see. One hook covers REST, MCP, the report panel's calls and value
+search.
+
+**A source is refused only when no binding satisfies its contract.** A source that serves from a
+stored table keeps serving from it while that table satisfies the source's binding contract, even
+when the broken binding is upstream, the input a build reads:
+
+- **Within the bound,** the source answers from its stored table: fresh within its window, marked
+  stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
+- **When no stored table satisfies the contract** (none built yet, past its freshness bound,
+  explicit or the default of twice its window, or failing its check), what answers depends on where the data lives:
+  - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
+    `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
+    upstream is healthy. If the upstream is broken (it fails its own contract), the source is
+    refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
+    too much, it is refused, `409 SOURCE_REFUSED`, instead of running live;
+  - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
+    back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
+- **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
+  falls to its base source, which follows the same rule.
+- **A plain source with no stored table** over a broken upstream is refused, whole-source with its
+  dependents.
+- **During a dbt run,** [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) applies: within
+  the bound the last good table answers; past it, a warehouse-backed source under `live` answers
+  live, marked `upstream_rebuilding`, and an extract or ingest source is refused.
+
+`refuse` changes only the case where no stored table satisfies the contract: within the bound,
+the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
+`stale_ok` is retired in 0.24.0: it is read as `refuse` past the bound, with a load warning (code
+name pending) telling the author to write `refuse`; within the bound the table serves stale
+anyway.
+
+This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
+no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
+
+**Before a provider's first build,** a reader answers that provider's awaiting code
+(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`). Each answer's body
+carries `{handle, provider, …}` in one shape.
+
+**Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
+table and extract generation. A stored table that declares a freshness window and no
+`freshness.max` takes a default bound of twice its window, unless the author sets one, and is
+treated past it exactly as past an explicit bound ([freshness](freshness.md), Decision 12). At that instant it removes the stored table's binding, with
+`load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
+upstream is healthy, and is refused under `refuse`; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
+`load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
+binding record, so no replica answers differently and nothing is retried on another replica.
+Staleness stays separate: past the window and within the bound, the table still serves, marked
+stale on the serve verdict, and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
+extract follows the same rule: in 0.24.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
+replica, are replaced by this refusal.
+
+**A source heals** when the check passes again: the runtime binds the handle back to its resolved
+target, the record says `healed`, and the source serves. No reload: the path is unchanged.
+
+## 6. Drift and recovery
+
+**What each change does.**
+
+| Change after publish | What happens |
+| --- | --- |
+| A contract column is dropped or renamed | `load-type-field-missing`: the handle is refused, its sources and their dependents answer `SOURCE_REFUSED`, and the rest serves |
+| A table or view is dropped | `load-table-missing`: the same, for every source on it |
+| A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
+| A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
+| A column outside the contract changes, or a column is added | nothing |
+| A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
+| A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe`, at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
+| A grant is revoked, or a table is no longer visible to the connection | the handles read through it are refused, with `cause: connection`; if that is every part, the version is degraded, serving nothing |
+| The database is briefly unreachable | retried; never refused for an outage alone |
+| The upstream of a stored table breaks | the source keeps answering from its stored table, by [§5](#5-serving-and-refusal)'s rule; rebuilds fail |
+| The upstream of a plain source breaks | refused whole, with its dependents |
+| A managed database's tables are lost | the readers of what is lost are refused; recovery is a rebuild |
+| An environment admin rebinds a handle | the version recompiles against the new target, which is checked against the same contract |
+
+**Refusal spreads to every replica.** A replica that refuses a handle reports it in `/status`
+`degraded`. Behind a host, the host records the refusal and sends it to every replica, so all of
+them refuse the handle. Until it lands, a replica that has not refused it serves on its current
+binding. A transient outage is retried, never refused, so one replica's refusal spreads only for a
+real check failure.
+
+**New data arrived.** An input changes when an environment rebinds a handle, an ingest commits, an
+extract's generation moves, or a dbt run finishes. Each producer emits one event, **new data
+arrived**, once per run, as a batch: `{changed[], failed[], asOf}`, each item shaped like a
+`TableRead` plus its handle. A run that lands `orders` and then `customers` therefore never rebuilds
+a reader that joins them in between. The dbt roadmap's
+[S6](dbt-roadmap.md#the-open-source-primitives) `table-changes` core is the one implementation, and
+every producer calls it. The package version does not change. The affected handles are checked
+again, and the stored tables that read them rebuild: by the data-version rule where one exists (a
+lake table's snapshot id), and with `forceRefresh` where one does not.
+
+**A new extract generation rebuilds nothing.** Its readers answer from the new generation once it
+binds, with no build and no recompile, and no stored table over a reader is rebuilt, because none is
+ever built: a stored table over an extract's reader is refused at load
+([extracts](extracts.md#stored-tables-over-an-extract)). For a new generation the event drives only
+the re-check of the affected handles.
+
+Data tests written `on="data"` and a refresh-on-change trigger would subscribe to the event; both
+are pending the annotation pass on freshness and schedules ([freshness](freshness.md)).
+
+**Recovery.**
+
+- **A check passes, and the handle is bound back.** Healing is the pin-time flag, so it needs no
+  reload. A refusal one replica saw in error heals everywhere on the next passing check.
+- **A lost built table heals by a rebuild.** `load-table-missing` on a source with a stored table,
+  or `load-connection-unavailable` naming its own managed destination, starts a full build of that
+  source, deduplicated and counted against its failure budget. If the managed database itself is
+  gone, the build starts once it is restored.
+- **A broken upstream of a stored table heals when the next build succeeds:** the rebuilt table is
+  bound and fresh.
+- **A changed contract means a republish.** If the change upstream is intended, the refusal's
+  `fix` says to restore the column, or to republish to adopt it.
+- **A refused source keeps its last good table.** It stays in the build plan's refused sources with
+  its code as the reason, so its last good table is not reclaimed while it is refused.
+
+## 7. The read
+
+`GET …/versions/{v}/inputs` lists one row per `{connection, handle}` the version reads, from the
+binding record: the relation it resolved to, the provider's kind and scope, the reason and the step
+that resolved it, the contract and its origin, the verdict and its findings, `dataAsOf` and
+`dataVersion`. The `extracts[]` status rows are this row filtered by provider kind. Ingest proposes
+generations (the dlt syncs design), with a `kind` on the extract status row; that is a proposal, not
+today's behaviour. The Console, an agent and lineage read it to answer "where does this source's data
+come from?".
+
+## 8. How Publisher builds it
+
+**The contract-backed connection.** Publisher compiles every source on a table against the
+version's stored contract, never a live schema fetch. The mechanism is plain `table()` plus a
+connection that answers Malloy's `fetchSchemaForTables` from the stored contract. Malloy fetches
+every table schema through that call, and Publisher already answers it for other purposes (the
+extract-bound connection, and the load pool's schema handler). A probe on Malloy 0.0.442 compiled
+`table('x')` from a supplied schema and kept `id` as a bigint. So:
+
+- drift never becomes a compile error;
+- bigint survives, which `virtual()::T` loses today;
+- records, arrays, `timestamptz` and `sql native` types are kept;
+- no `##! experimental.virtual_source` line is needed.
+
+A declared `table('t')::T` compiles against `T`. The same connection answers
+`fetchSchemaForSQLStruct` for a `.sql()` source from its whole-output input contract. For a handle bound
+to a target other than its own path, it answers with the bound target's path, so the compiled SQL
+reads the target, and the rebind recompiles the version
+([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). **Probed and confirmed on Malloy
+0.0.442:** the answered definition's `tablePath` drives the `FROM`, and the `connection` in the
+answer decides which connection runs the query. A rebind to another connection is refused by Malloy
+inside a join; a re-path on the same connection through a join works. Malloy does not validate the
+answered path, so Publisher validates it before answering ([§9](#9-decided-and-open), item 22).
+Authoring paths (`compile_model`, a
+newly written `table()`) keep fetching live. For a literal `conn.virtual()` handle, the output is
+still the `virtualMap` Malloy compiles with, built from the binding record for each compile.
+
+**Column reads.** Malloy's `expandedFieldUsage` gives the columns a version reads. It is transitive,
+and covers views, named queries, builds and the `on` and `where` of joins, but it is internal: it
+is read through the compiled model definition. Gates are compiled as a synthetic `where:` so their
+columns enter it (today gates are lexed). The exported surface after `accept:` and `except:` is
+read precisely. An opaque read widens the contract, and a `.sql()` source gets a whole-output
+contract ([§2](#2-contracts)). Malloy's read sets and column lineage would replace the internal read
+([Appendix D](#appendix-d-publisher-work-and-malloy-asks)).
+
+**The governance fix.** Governance's `relationReads` throws for a virtual relation today, which
+refuses every gated virtual source and turns off freshness and gate-table reads for it. It gains a
+case for a handle.
+
+**Model info.** `modelInfoOf` compiles every query to SQL only to read its output schema. It
+compiles through the contract-backed connection, as the load does.
+
+**Two settings carry the rollout.** Both are proposed in #2372, which adds them to the settings
+registry, on by default:
+
+- `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish, and a configured
+  package's first load on a fresh server root, load strictly, refusing on an error-severity finding
+  and returning warnings ([§4](#4-the-binding-check), "Strict loads"). A publish request's `strict`
+  parameter overrides it for that request.
+- `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
+  binding check fails on a later load refuses only the sources the failure breaks, with
+  `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
+  compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off restores today's behaviour: such a load fails, and a
+  manifest bind keeps serving the last compiled model. It is the switch that turns drift refusal
+  off if it misbehaves.
+
+**What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It keeps:
+
+- `wholeFileRefusal`, which refuses one model file whole (`MODEL_REFUSED`), with
+  `load-import-refused` when what failed is a file it imports, for the one case
+  [§5](#5-serving-and-refusal) allows: a compile failure on a non-strict reload of an accepted
+  version;
+- `driftRefusals`, the dependency walk over the compiled model that refuses the definitions a
+  drifted table or column reaches, and everything that extends, joins or queries them;
+- the table half of `planReads`, keyed by handle rather than by table path (its column half goes:
+  columns come from the contract, [§2](#2-contracts));
+- the finding `id` hash (`loadFindingId`: the first 16 hex characters of a SHA-256 over a fixed
+  eleven-element JSON array), with its published test vector.
+
+It drops `load-type-changed` and `load-gate-compare-changed`, which [Appendix A](#appendix-a-codes-and-warnings)'s
+codes replace, and the tolerant load with `load-compile-failed`. A compile failure is reported as
+the compile error itself, never as drift ([§4](#4-the-binding-check), "Strict loads"), so #2372
+must not emit `load-compile-failed`: `wholeFileRefusal`'s branch that returns it goes.
+
+## 9. Decided, and open
+
+Decided:
+
+1. **A package's own provider comes before the environment,** and the two never supply one handle:
+   [§3](#the-resolution-order).
+2. **The type steers dlt.** An ingest passes the type's declared columns and types to dlt as
+   column hints, from Malloy types alone, so the table is created in the declared types from the
+   first run, and a field declared `string` lands as a string. The mapping: `number` to `double`,
+   `string` to `text`, `boolean` to `bool`, `date` to `date`, `timestamp` to `timestamp` with the
+   `timezone` hint false, `timestamptz` to `timestamp` with the `timezone` hint true (dlt's
+   default), and the integer and decimal kinds once Malloy has them. Two guards: the sync sets
+   dlt's schema contract to `data_type: "freeze"`, so a value that does not fit a hinted column
+   fails the run rather than landing in a variant column (`created_at__v_text`); and the check
+   before commit still runs, for a declared column the source never sent and for nullability.
+   Hinting only where dlt's own type is wider was rejected, because the table's types would then
+   depend on the first batch.
+3. **Cross-package references are on ice.** No reader resolves another package's provider, so no
+   resolution step and no spelling exists for one. A contracts package shared across packages waits
+   with them.
+4. **No `#(column) type=` until Malloy declares number kinds.** Malloy's `type:` and casts are
+   logical (`number`), so a physical-type tag would be a Publisher side channel standing in for
+   Malloy. `#(column)` keeps only `compare=`, and `type=` stays `column-unknown-key`, as it is
+   today, until Malloy can declare a bigint in a `type:`
+   ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216)) and read and
+   declare DECIMAL precision and scale
+   ([malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). Then the declared
+   `type:` carries the kind, and no tag is needed. Neither a provider nor `dbt import` writes one.
+5. **In a type an ingest lands, integer ids and exact money amounts are declared `string`** until
+   then: an integer id that may exceed 2^53, and a money amount that must stay exact. With the
+   column hints above, they land as strings. (A type over a relation another provider made must
+   match that relation's columns; this rule is for tables an ingest creates.) A string loses
+   nothing for an id, which is compared and joined, never added, and a silently wrong id or amount
+   is the worst kind of wrong answer. The cost: when Malloy is fixed, switching back is a
+   column-type change, so the table needs a rebuild or a migration; until then a join to an integer
+   id needs a cast, and arithmetic on an amount needs one too.
+6. **A declared `number` over a bigint or a wide decimal warns.** Until #3216 and #3330 land, a
+   **declared** `number` over a bigint, or over a decimal beyond 2^53, is accepted with the warning
+   `load-type-field-precision`, not refused as `load-type-field-mismatch`. Never on an inferred
+   contract, which keeps bigint as a number kind; a decimal there reads as Malloy reads it live
+   today. The warning carries `detail.provider`, says that values beyond 2^53 are rounded when read
+   through Malloy, repeats on each load and shows in `/status`. A source over that column already
+   reads it as `number` today, so refusing the pair would refuse what is already served. Ids known
+   to exceed 2^53, and exact money, are still declared `string` (item 5). Ingest is unaffected: its
+   hints map `number` to `double`. When #3216 and #3330 land, the type can say the kind and the
+   warning goes.
+7. **Refusal is whole-source, permanently,** with no field-level partial answers:
+   [§5](#5-serving-and-refusal).
+8. **Freshness is part of the contract:** [§4](#4-the-binding-check), "The binding contract includes
+   freshness". Past its bound a stored table loses its binding, and the source answers as
+   [§5](#5-serving-and-refusal) says; the keys follow [freshness](freshness.md).
+9. **Every `conn.table('t')` is an input** with the table path as its handle and a contract,
+   declared by the author or inferred at publish and stored in the version. It compiles through a
+   contract-backed connection that answers Malloy's schema fetch from the stored contract, never a
+   live fetch, keeping bigint as a number kind and storing each column's native type beside it.
+   Authors' files are never edited. Literal `virtual()::T` text for these waits for #3216 and
+   #3330.
+10. **An inferred contract covers what the version depends on:** referenced columns, gate columns
+    (each gate compiled as a synthetic `where:`), exported columns after `accept:` and `except:`
+    (only `index.malloy`'s exports in a curated package) and columns builds read. A `.sql()` source
+    gets a whole-output input contract; a table read through raw SQL expressions or a `%{}` embed widens
+    to all its columns. It changes only on republish, and per draft checkpoint.
+11. **The runtime owns every binding,** one record per `{version, handle}` with its provider,
+    target, reason and time, read by `…/inputs`. The runtime default is recorded with reason
+    `runtime-default`, so no handle is ever unbound. Refused and back is a pin-time flag with no
+    reload; a rebind to another target recompiles the version, coordinated by the host like a
+    reload. Only the runtime (to refused and back) and environment admins rebind, never a request.
+12. **Drift is detected** by a catalog check at load, on a re-check, on a periodic sweep, when new
+    data arrives, and when the warehouse rejects a query. Between checks, a changed column type may
+    serve wrong values and a dropped column fails at the warehouse rather than as a 409; the
+    sweep's cadence bounds that.
+13. **A source is refused only when no binding satisfies its contract.** Within its bound a source
+    serves from its stored table; with no stored table satisfying it, a warehouse-backed source
+    answers live under `live` with a healthy upstream, and an extract or ingest source is refused:
+    [§5](#5-serving-and-refusal).
+14. **Codes:** [Appendix A](#appendix-a-codes-and-warnings).
+15. **The contract is stored twice:** a generated `contracts.malloy` (one `type:` per handle, with
+    comments where type text loses a native type) that authors can read and copy, and the machine
+    form Publisher compiles against. The machine form goes when #3216 and #3330 land.
+16. **A declared contract that omits a column the model reads rejects the publish.** A version
+    published before contracts has its contract captured once: behind a host by the host's one-time
+    capture load, standalone by its first load; a worker given a `contractLocation` never infers its
+    own ([§2](#2-contracts)).
+17. **A build checks its origin against the contract before it starts;** a mismatch fails the
+    build, never the serving table. An environment rebind runs the binding check before it applies,
+    and a binding no version reads warns.
+18. **Wide exported sources.** An inferred contract covers the whole exported surface. An author
+    narrows it by curation, with `accept:` and `except:`.
+19. **Contract size has no cap.** A load warning, `load-contract-large`, fires above a threshold,
+    naming the contract's column and table counts. The threshold is a setting.
+20. **Gate collation:** [§4](#4-the-binding-check), "The collation rule".
+21. **A rebind to a different target is treated like a republish:**
+    [§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish).
+22. **Re-pointing a handle through the schema answer works** (probed and confirmed on Malloy
+    0.0.442, formerly open): the answered `tablePath` drives the `FROM`, the answer's `connection`
+    runs the query, a rebind to another connection is refused by Malloy inside a join (a
+    same-connection re-path through a join works), and Publisher validates the answered path
+    itself, since Malloy does not: [§8](#8-how-publisher-builds-it).
+
+Open:
+
+1. **Decision 1 (open, for the maintainers): a confirmation delay before a missing table is
+   refused.** Options: (a) refuse `load-table-missing` at once, as this page says today; (b) wait a
+   short, configurable delay and check again before refusing, so a table a deploy drops and
+   recreates is not refused in between; (c) delay only on a re-check or a sweep, never on a
+   publish. The collation rule takes no delay under any option.
+
+Decision 2, re-pointing a handle through the schema answer, was probed and confirmed; it is decided
+item 22.
+
+Pending elsewhere: freshness and schedule keys on providers, and which checks subscribe to "new
+data arrived", wait for the annotation pass ([freshness](freshness.md)). A host's sweep cadence and caps are the host's.
+
+## Appendix A: codes and warnings
+
+A finding about one input carries `detail.provider` and `detail.virtualName`, the handle; one about
+that input's contract also carries `detail.contractOrigin`. `load-virtual-source-bound-twice` names
+one handle, so it carries `detail.virtualName`, and its `detail.provider` names both suppliers, the
+environment and the package's provider; it omits `detail.contractOrigin`. `load-nothing-servable`
+and `load-curation-refused` concern no single input, so they omit all three. Each v1 reason is its
+code upper-cased.
+
+| Code | Severity | When | Refuses |
+| --- | --- | --- | --- |
+| `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
+| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind | the same |
+| `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
+| `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
+| `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
+| `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
+| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
+| `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
+| `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
+| `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
+| `load-dependency-refused` | error | a source depends on a refused source | that source |
+| `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
+| `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
+| `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
+
+Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
+and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
+freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
+"Expiry is a contract break"); in 0.24.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
+another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
+other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
+`extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
+fixture's own check. A dbt binding reports the `load-*` codes with `detail.provider: "dbt"`.
+
+## Appendix B: where bindings and contracts must reach
+
+Today Publisher's binding map reaches only served copies, rollups and views. Bindings, the
+contract-backed connection and the refused flag must also reach:
+
+- author queries, and the worker's compile;
+- build plans: `getBuildTargets` is called with no map today, and different bindings give different
+  build ids, so built tables are per binding;
+- governance's `relationReads` ([§8](#8-how-publisher-builds-it)), relation keys and plan reads;
+- the access record;
+- indexing's sample and value queries;
+- extracts, whose scan treats a `.virtual()` read as unchained today;
+- `modelInfoOf`;
+- a `.sql()` whose `%{}` embeds a handle, which needs a map at translation time.
+
+The contract must reach every replica of its version. Behind a host, every placement, bind and
+reload carries it (`contractLocation`), and the worker reads it in place of inference
+([§2](#2-contracts)); standalone, it is read from `publisher.db`. Binding and flag changes reach
+every replica through the per-version push (I13), with no reload.
+
+The paths that still read live are listed in [§4](#4-the-binding-check).
+
+## Appendix C: what a declared type cannot say yet
+
+Probed on Malloy 0.0.442. An inferred contract carries Malloy's number kind, the column's native
+type and the connection's own name case, so only the last two limits apply to it.
+
+- **Number kinds and decimal precision:** integer, bigint and `decimal(18,4)` all pass as `number`,
+  hence the precision warning. Malloy's number kinds are integer, float and bigint; a live DECIMAL
+  is already float.
+- **Raw-type case:** `'json'` does not match `JSON`.
+- **Name case:** a lowercase type, or one written against DuckDB fixtures, refuses every field of a
+  Snowflake table that reports upper-case names. A fixture must use the production dialect's case.
+- **Nullability:** a dropped `NOT NULL` passes, which matters for `primary_key`, join keys and merge
+  keys.
+- **MAP parameters:** DuckDB reports `'MAP'`, so `MAP(VARCHAR, INT)` becoming
+  `MAP(VARCHAR, DOUBLE)` is not seen.
+
+## Appendix D: Publisher work and Malloy asks
+
+**Publisher work,** in dependency order, numbered I1 to I15 (I for inputs, so they are not
+confused with the dbt roadmap's phases P0 to P5). Probed on Publisher main and Malloy 0.0.442. Sizes are
+relative only: S is the smallest, L the largest; they are not time estimates. I10 to I15 are not
+sized yet.
+
+| # | What changes | Depends on | Size |
+| --- | --- | --- | --- |
+| I1 | **The governance fix:** a handle case in `relationReads` | — | S |
+| I2 | **Column reads** from `expandedFieldUsage`; the exported surface after `accept:` and `except:`; gates compiled as a synthetic `where:`; opaque reads widen; `.sql()` whole-output input contracts | I1 | M |
+| I3 | **Inferred contracts:** captured at publish and per draft checkpoint, with native types; `contracts.malloy` and the machine form; `inferredContracts` on publish and the dry run; `inputs` on the publish answer | I2 | M |
+| I4 | **The contract-backed connection:** `fetchSchemaForTables` and `fetchSchemaForSQLStruct` from the stored contract on every load of a served version; a handle bound elsewhere answered with the target's path (probed and confirmed on Malloy 0.0.442; Publisher validates the answered path, [§9](#9-decided-and-open) item 22) | I3 | M |
+| I5 | **Model info** through the contract-backed connection | I4 | S |
+| I6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones (each `T` emitted through `serve/served_copy.ts` `typeDeclaration`, which exists on main, extended to emit `sql native` columns), the codes, `detail.contractOrigin` | I4 | M |
+| I7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | I1, I6 | M |
+| I8 | **Stored tables under the contract:** serve within the bound, stale past the window; with no stored table satisfying the contract, a warehouse-backed source under `live` answers live with a healthy upstream, and an extract or ingest source is refused; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | I7 | M |
+| I9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings proposed in #2372, both on by default ([§8](#8-how-publisher-builds-it)). Reuses #2372's `wholeFileRefusal`, `driftRefusals`, the table half of `planReads` keyed by handle, and the finding `id` hash; drops `load-type-changed`, `load-gate-compare-changed` and `load-compile-failed` ([§8](#8-how-publisher-builds-it), "What #2372 brings") | I6, I7 | M |
+| I10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy. A join stored with `inline=` on another connection is already refused at plan, because the check compares the join's connection with the source's (`inlineRefusal`, `plan/materialize_plan.ts`: "reads another connection than the source, so one build query cannot read both") | I8 | not sized |
+| I11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan, with the proposed plan code `cross_connection_cycle` (name pending) | I10 | not sized |
+| I12 | **Builds that span warehouse locations.** No plan check compares the locations of the sides a database build reads (only a `name=` container's location is checked), so a BigQuery build reading datasets in two locations fails at the warehouse. Read each side's dataset location at plan and refuse a build that spans two, with the proposed plan code `cross_connection_location` (name pending), advising an extract of each side into one database. Publisher never moves a database-tier source on its own: the refusal advises, and the author declares the extract | — | not sized |
+| I13 | **A per-version push of bindings and flags.** It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
+| I14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`) and read it in place of inference; a pre-contract version captured once, by the host's capture load (a reload with `strict=true`, allowed only for a version with no contract); standalone, the contract kept in `publisher.db`. Publisher never writes the package format | I3, I4 | not sized |
+| I15 | **A dialect-rebind probe:** compile and run a source bound through the contract-backed connection to a fixture of another dialect (Snowflake to DuckDB, say), and record what holds, what fails to compile and what answers differently | I4 | not sized |
+
+Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
+`…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector.
+
+**Malloy asks.** No Publisher work waits on these except where it says so.
+
+| # | Ask | Unblocks |
+| --- | --- | --- |
+| 1 | Check a binding against its type, and report a binding that breaks its type as unbuildable from `getBuildTargets` | replaces Publisher's check file |
+| 2 | Compare records and arrays by subset; structured `field`, `declared` and `found` on `user-type-*`; dialect name folding; a case-insensitive `sql native` compare | a field added inside a record stops being drift; findings name the field |
+| 3 | Number kinds, a decimal kind with precision, and optionally nullability in `type:`; no bigint precision loss through `virtual()::T` ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216), [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)) | exact decimals; retires `load-type-field-precision`; contracts written as literal `virtual()::T` text without loss |
+| 4 | Graduate `type:` and `::` on tables | declared contracts without `##! experimental.virtual_source` |
+| 5 | Graduate `virtual()` and `virtualMap`. **Required for the final step:** author `virtual()` handles, and environment bindings on them, wait on it | environment bindings on named handles without the flag |
+| 6 | `TableRead { kind: 'virtual', … }` in read sets | Publisher drops its own handle keying |
+| 7 | A stable schema for sampled semi-structured columns (Snowflake `VARIANT`) | such a column compared by shape; until then it is recorded as opaque |
+| 8 | Field usage as public API: read sets and column lineage | column reads without the internal model read; precise contracts for gates and opaque reads |
+
+Compiling against a supplied schema needs no Malloy change. There is no ask for field-level
+refusal: refusal is whole-source.

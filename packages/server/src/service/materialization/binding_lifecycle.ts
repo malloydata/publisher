@@ -80,7 +80,7 @@ import {
    persistStoredColumnsOf,
 } from "./serve/bind";
 import type { ContractVerdict } from "./serve/serve_verdict";
-import { tablePathParts } from "../quoting";
+import { TablePath } from "../quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
@@ -124,7 +124,7 @@ export function toTableNameManifest(
 /** A bound table's path as a person reads it: its parts, unquoted. */
 function tableNameOf(name: string | undefined): { tableName?: string } {
    if (!name) return {};
-   return { tableName: (tablePathParts(name, "") ?? [name]).join(".") };
+   return { tableName: (TablePath.parts(name, "") ?? [name]).join(".") };
 }
 
 /** Tries to read a table a bind left unread, before polls alone retry it. */
@@ -1669,6 +1669,46 @@ export class BindingLifecycle implements BoundTables {
    /** The bound extract generations. */
    boundExtractEntries(): readonly ManifestEntry[] {
       return Object.values(this.extractEntries);
+   }
+
+   /**
+    * Which build of each bound table is bound, by content address: its
+    * table, its `dataAsOf` and its `builtAt`, and an extract's generation.
+    * A bind that serves new data for an address changes its identity, and
+    * one that binds the same tables again changes none.
+    *
+    * What queries read now: while a commit compiles, the database entries
+    * from before it ({@link servedDatabaseEntries}), and the extract
+    * generations it binds, which a query reads at once. So a value read
+    * keyed on an identity reads the data of that identity or newer, never
+    * older.
+    */
+   boundDataIdentities(): ReadonlyMap<string, string> {
+      const out = new Map<string, string>();
+      for (const [address, e] of Object.entries(
+         this.servedDatabaseEntries() ?? {},
+      )) {
+         out.set(
+            address,
+            JSON.stringify([
+               e.tableName,
+               e.dataAsOf ?? null,
+               e.builtAt ?? null,
+            ]),
+         );
+      }
+      for (const [address, e] of Object.entries(this.extractEntries)) {
+         out.set(
+            address,
+            JSON.stringify([
+               e.physicalTableName,
+               e.extract?.generation ?? null,
+               e.dataAsOf ?? null,
+               e.builtAt ?? null,
+            ]),
+         );
+      }
+      return out;
    }
 
    /**

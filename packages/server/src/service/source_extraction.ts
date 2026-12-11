@@ -23,7 +23,7 @@ import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    annotationTexts,
    isOwnDocument,
-   modelAnnotations,
+   modelNoteTexts,
    notePositionKey,
    ownLevelNotes,
    ownLevelNoteTexts,
@@ -44,7 +44,7 @@ import {
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
 } from "./authorize_routes";
-import { modelInfoOf } from "./model_info";
+import { sourceInfoOf } from "./model_info";
 import {
    parseFilterNotes,
    servedFilters,
@@ -181,20 +181,13 @@ function considerNoteOwner(
  * The `SourceInfo` for every source THIS model can resolve: `modelDef.contents`,
  * its own declarations plus exactly the names its imports selected (the same
  * set as Malloy's `Model.explores`). Not every source of each imported file,
- * which would report names that resolve nowhere here.
- *
- * `modelDefToModelInfo` emits only `exports`, and imported names are stored
- * `exported: false`, so `exports` is widened for the call
- * (`sourceDefToSourceInfo` is not exported).
+ * which would report names that resolve nowhere here, and not its named
+ * queries, which the model's `queries` lists.
  */
 export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
-   const names = Object.keys(modelDef.contents).filter((name) =>
-      isSourceDef(modelDef.contents[name]),
-   );
-   const exports = [...new Set([...modelDef.exports, ...names])];
-   return modelInfoOf({ ...modelDef, exports }).entries.filter(
-      (entry) => entry.kind === "source",
-   ) as Malloy.SourceInfo[];
+   return Object.entries(modelDef.contents)
+      .filter(([, entry]) => isSourceDef(entry))
+      .map(([name]) => sourceInfoOf(modelDef, name));
 }
 
 /**
@@ -229,11 +222,16 @@ export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
  * `assertNoMisplacedAuthorizeAnnotations`). An unannotated join of a gated
  * source carries Malloy's by-reference copy of that source's gate note,
  * which is not misplaced; see the join handling in the field loop.
+ *
+ * `modelNotes` are the model's `##` note texts at every level of its import
+ * lineage: pass `Model.modelAnnotations.texts()` where a compiled `Model` is
+ * in hand. Omitted, they are folded from `modelDef` ({@link modelNoteTexts}).
  */
 export function extractSourcesFromModelDef(
    modelDef: ModelDef,
    givens: unknown,
    onParseError?: (sourceName: string, err: unknown) => void,
+   modelNotes: readonly string[] = modelNoteTexts(modelDef),
 ): {
    sources: ExtractedSource[];
    filterMap: Map<string, FilterDefinition[]>;
@@ -372,10 +370,7 @@ export function extractSourcesFromModelDef(
    // The model's `##` notes at every level of its import lineage, as the
    // `##(authorize)` refusal below reads them.
    nearMissAuthorize.push(
-      ...collectAuthorizeNearMissesAllRoutes(
-         // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
-         annotationTexts(modelAnnotations(modelDef)) ?? [],
-      ),
+      ...collectAuthorizeNearMissesAllRoutes([...modelNotes]),
    );
    assertNoAuthorizeNearMisses(nearMissAuthorize);
 
@@ -388,8 +383,7 @@ export function extractSourcesFromModelDef(
    // in an imported file is refused too, whatever `##` notes the importer has.
    // At most one finding: a `"file"` finding has no name to tell two apart.
    {
-      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
-      const fileNoteTexts = annotationTexts(modelAnnotations(modelDef)) ?? [];
+      const fileNoteTexts = [...modelNotes];
       if (containsAuthorizeAnnotationTag(fileNoteTexts)) {
          misplacedAuthorize.push({
             kind: "file",

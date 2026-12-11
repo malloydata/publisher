@@ -20,7 +20,7 @@
           },
           "query": {
             "type": "string",
-            "description": "Ad-hoc Malloy query code with exactly one run: statement; source: and query: definitions may come before it. Text with more than one run: is refused, so send each as its own call. Runs in restricted mode: it may not use raw SQL (duckdb.sql(...) / connection.sql(...)), direct SQL function calls (name!type(...)), the sql_* function family (sql_number, sql_string, sql_date, sql_timestamp, sql_boolean), import statements, ##! flags, or new sources from connection.table(...) — put those in a model file and reload instead."
+            "description": "Ad-hoc Malloy query code with exactly one run: statement; source: and query: definitions may come before it. Text with more than one run: is refused, so send each as its own call. Send it without sourceName and queryName: either one beside it is refused. Runs in restricted mode: it may not use raw SQL (duckdb.sql(...) / connection.sql(...)), direct SQL function calls (name!type(...)), the sql_* function family (sql_number, sql_string, sql_date, sql_timestamp, sql_boolean), import statements, ##! flags, or new sources from connection.table(...) — put those in a model file and reload instead."
           },
           "sourceName": {
             "type": "string",
@@ -912,6 +912,10 @@
       "description": "Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no answer key. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a key (eval-answer) or edits anything (eval-improve)."
     },
     {
+      "name": "intro-to-publisher",
+      "description": "A guided, hands-on tour of Publisher on Project FeederWatch bird counts, run step by step from a clone of the Publisher repo. Use when the user says \"run the intro to Publisher\", \"give me a tour of Publisher\", \"walk me through Publisher\", or wants to learn modeling, reports, data apps, access rules, evaluation and materialization on one dataset."
+    },
+    {
       "name": "malloy-analysis",
       "description": "Read before your first get_context call on any business or data question. The required workflow, not background: which source, which rows, how to verify. Skipping it causes confident wrong answers."
     },
@@ -1021,7 +1025,7 @@
     },
     {
       "name": "malloy-source-unreachable",
-      "description": "Work out why a source is missing from get_context, or why a query against it was refused with a 404 or a 403, and what to do next. Use when a source you expect is absent from discovery, when execute_query answers \"No queryable source\", when a query that used to work stops working, or when deciding whether a package's curation is hiding something you need."
+      "description": "Work out why a source is missing from get_context, or why a query against it was refused with a 404 or a 403, and what to do next. Use when a source you expect is absent from discovery, when execute_query answers \"No published source named\", when a query that used to work stops working, or when deciding whether a package's curation is hiding something you need."
     }
   ]
 }

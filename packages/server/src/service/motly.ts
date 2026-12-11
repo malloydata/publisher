@@ -21,16 +21,15 @@ import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
 /**
  * Whether an annotation is on the MOTLY route (plain `#`/`##`), separate from
  * whether it should be read: `parseMotly` must tell "not MOTLY" from "MOTLY but
- * dropped for `@env.`" to report the second. Per Malloy's `parsePrefix`, the
- * MOTLY route is the one where nothing remains after stripping the sigil.
+ * dropped for `@env.`" to report the second. Malloy's `routeOf` decides it: the
+ * MOTLY route is `""`, and a malformed prefix (a pasted U+00A0 after `#`) is
+ * no route at all, so that line is dropped here as Malloy drops it.
  */
 export function onMotlyRoute(text: string): boolean {
-   const afterSigil = text.replace(/^##?\|?/, "");
-   // `[ \t\r\n]`, not `\s`: Malloy's separator class is narrower, and a
-   // pasted U+00A0 admitted here would make the parser swallow
-   // `# label="Region"` as the route. Malloy drops that line as
-   // `malformed-route`, so dropping it here agrees.
-   return afterSigil === "" || /^[ \t\r\n]/.test(afterSigil);
+   return (
+      routeOf({ value: text.trimStart() } as Parameters<typeof routeOf>[0]) ===
+      ""
+   );
 }
 
 /**

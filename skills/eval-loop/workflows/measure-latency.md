@@ -54,17 +54,19 @@ set's `eval.toml` records their yes (`[performance] replay_approved =
 true`). A smaller written workload (`R measure --workload <file>`) runs
 fewer.
 
-**Locally, a speed loop predicts and proposes; it never accepts.** The
-measured effect of a table comes only from a confirm replay on the host,
-after a person publishes it.
-
-**On a local server, every time is live.** A local server cannot build a
-table, so it times the warehouse, never a stored table. Label each local
-number `live`, and say which connection timed it: a direct one (laptop to
-warehouse), or a proxy to a host (`type: "publisher"`), whose time includes
-the hop through the host. A table's time is measured only by a confirm
-replay on the host after it is published. `../reference/optimizing-locally.md`,
-"Latency, measured locally", has the rule and its sources.
+**A table's effect is measured only over the built table.** Each replayed
+query says what answered it (`servedFrom` and its path): label each number
+`live` or by the table that answered it, or `unknown` when the server sent
+no path report (older than 0.13), never `live` by default. A time whose `measuredOn` is
+`live` is the warehouse's, even when a table is named (under simulated
+materialization the table is planned, not built). Say which connection timed it: a
+direct one (laptop to warehouse, or local DuckDB), or a proxy to a host
+(`type: "publisher"`), whose time includes the hop through the host. On a
+direct connection a local server builds tables for real, so a candidate
+can be confirmed here (`improve-latency.md`, step 3.7). Over a proxy, its
+tables are the host's, and only a confirm replay on the host after a person
+publishes measures them. `../reference/optimizing-locally.md`, "Latency,
+measured locally", has the rule and its sources.
 
 ## Steps
 
