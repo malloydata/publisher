@@ -160,11 +160,11 @@ proportions. Choose the split once, before the first run, and freeze it
 
 ## The set audit
 
-`python3 scripts/set_audit.py --set <set> [--baseline <run>]... [--traffic <file>]`
+`python3 scripts/set_audit.py --set <set> [--baseline <run>]... [--traffic <file>] [--publisher <url> --environment <env> --package <package>]`
 
 `R begin` runs it before every new quality run (`measure-quality`,
 `improve-quality`, `sample-logs`), and `eval.py check` prints it. It reads
-each case's split, state, patterns, family, question and key query, from the
+each case's split, state, patterns, family, question, key query and needs, from the
 working copy (a sealed key is not there). It prints ids and pattern names,
 never a key. The checks:
 
@@ -178,10 +178,20 @@ never a key. The checks:
 | duplicates | no two questions share a key query, and no two ask nearly the same thing (95% of their words alike) | keep one, or list the other as a paraphrase |
 | parity | with more than one group, on the newest stored baseline, the first-try pass rate of working and of each held-out group do not differ (Fisher's exact test, p of 0.10 or more) | re-split by family, then measure a baseline again |
 | traffic | with real questions tagged by pattern: every pattern of 1% or more of traffic is in the set, and the mix is within 0.2 of traffic's (total variation distance) | add questions on the patterns traffic asks more than the set does |
+| needs | every question with a value key lists the fields its answer needs (`expectedEntities`); given the model's fields, each need names a field the model has | list the fields each key's query reads; name the field the model has now, or drop the need |
 
 Parity needs a baseline, so it does not run on a new set; it runs from the
 first run after a baseline is stored. Traffic runs only with `--traffic`, a
 JSONL of real questions each with `patterns` and an optional `weight`.
+
+**Needs only notes.** A question with a value key and no needs has a search
+nobody scores, and a need naming a field the model does not have reads as a
+retrieval miss on every run. The audit prints each as a note marked `~`,
+which never stops a run and does not change the exit code. The second half
+needs the model's fields: `--publisher <url> --environment <env> --package
+<package>` reads them from the compiled model (or `audit(..., declared=)`
+from code). Without them only the first half runs. A model serving a stale
+compile is not read, and the audit says so.
 
 Working and held-out groups that differ do not help: a holdout full of easy
 questions keeps every edit, and one full of hard questions keeps none. That is
