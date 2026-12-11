@@ -157,6 +157,39 @@ describe("a package load past its deadline", () => {
       expect(await lockIsFree(env)).toBe(true);
    });
 
+   it("removes a reinstall's downloaded tree when its wait for the lock is cancelled", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const good = path.join(rootDir, "good");
+      writePackage(good, GOOD_MODEL);
+      await env.installPackage("pkg", (staging) =>
+         fs.cp(good, staging, { recursive: true }),
+      );
+      deadline(300);
+      let release!: () => void;
+      const held = env.withPackageLock(
+         "pkg",
+         () => new Promise<void>((r) => (release = r)),
+      );
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         () =>
+            env.installPackage("pkg", (staging) =>
+               fs.cp(good, staging, { recursive: true }),
+            ),
+         { startedAt: performance.now() },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect((failure as PackageLoadTimeoutError).phase).toBe(
+         "waiting for the package lock",
+      );
+      release();
+      await held;
+      const left = await fs
+         .readdir(path.join(envPath, ".staging"))
+         .catch(() => []);
+      expect(left).toEqual([]);
+   });
+
    it("stops a reload in a main-thread phase, keeps serving the last model and reports it in loadErrors with its code", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");

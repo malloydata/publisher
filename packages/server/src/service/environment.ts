@@ -5031,171 +5031,192 @@ export class Environment {
       options: { update?: ApiPackage },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
-
-      return this.withPackageLock(packageName, async () => {
-         try {
-            await this.assertNotVersionedLocked(
-               packageName,
-               this.packages.get(packageName),
-            );
-         } catch (err) {
+      // Set once the lock is held, from where the callback owns the staging
+      // tree; a wait for the lock that a cancel ends removes it here.
+      let locked = false;
+      try {
+         return await this.withPackageLock(packageName, async () => {
+            locked = true;
+            return this._installStagedLocked(packageName, stagingPath, options);
+         });
+      } catch (error) {
+         if (!locked) {
             await fs.promises
                .rm(stagingPath, { recursive: true, force: true })
                .catch(() => {});
-            throw err;
          }
-         logger.debug("install.phase2.swap.started", {
+         throw error;
+      }
+   }
+
+   /** Phases 2 and 3 of an install, holding the package lock. */
+   private async _installStagedLocked(
+      packageName: string,
+      stagingPath: string,
+      options: { update?: ApiPackage },
+   ): Promise<Package> {
+      try {
+         await this.assertNotVersionedLocked(
+            packageName,
+            this.packages.get(packageName),
+         );
+      } catch (err) {
+         await fs.promises
+            .rm(stagingPath, { recursive: true, force: true })
+            .catch(() => {});
+         throw err;
+      }
+      logger.debug("install.phase2.swap.started", {
+         environmentName: this.environmentName,
+         packageName,
+      });
+      const canonicalPath = safeJoinUnderRoot(
+         this.environmentPath,
+         packageName,
+      );
+      let retiredPath: string | undefined;
+
+      const oldPackage = this.packages.get(packageName);
+      const oldExistsOnDisk = await fs.promises
+         .access(canonicalPath)
+         .then(() => true)
+         .catch(() => false);
+
+      if (oldExistsOnDisk) {
+         retiredPath = this.allocateRetiredPath(packageName);
+         await fs.promises.mkdir(path.dirname(retiredPath), {
+            recursive: true,
+         });
+         await fs.promises.rename(canonicalPath, retiredPath);
+         logger.debug("install.phase2.retired_old", {
             environmentName: this.environmentName,
             packageName,
+            retiredPath,
          });
-         const canonicalPath = safeJoinUnderRoot(
-            this.environmentPath,
+      }
+
+      const update = options.update;
+
+      let newPackage: Package;
+      try {
+         await fs.promises.rename(stagingPath, canonicalPath);
+
+         this.transition(packageName, { type: "beginLoad" });
+         // A refusal is thrown inside the try so the swap rolls back.
+         newPackage = await this.loadStagedTree(
             packageName,
+            canonicalPath,
+            undefined,
+            { dryRun: false },
          );
-         let retiredPath: string | undefined;
-
-         const oldPackage = this.packages.get(packageName);
-         const oldExistsOnDisk = await fs.promises
-            .access(canonicalPath)
-            .then(() => true)
-            .catch(() => false);
-
-         if (oldExistsOnDisk) {
-            retiredPath = this.allocateRetiredPath(packageName);
-            await fs.promises.mkdir(path.dirname(retiredPath), {
-               recursive: true,
-            });
-            await fs.promises.rename(canonicalPath, retiredPath);
-            logger.debug("install.phase2.retired_old", {
-               environmentName: this.environmentName,
-               packageName,
-               retiredPath,
-            });
+         // The body's listing decides what the gates judge, so a refusal
+         // here rolls the swap back rather than 400ing a tree already live.
+         const gateMsg = update
+            ? await this.gatesRefuseUnder(newPackage, update)
+            : "";
+         if (gateMsg) {
+            throw new BadRequestError(gateMsg);
          }
-
-         const update = options.update;
-
-         let newPackage: Package;
-         try {
-            await fs.promises.rename(stagingPath, canonicalPath);
-
-            this.transition(packageName, { type: "beginLoad" });
-            // A refusal is thrown inside the try so the swap rolls back.
-            newPackage = await this.loadStagedTree(
-               packageName,
-               canonicalPath,
-               undefined,
-               { dryRun: false },
-            );
-            // The body's listing decides what the gates judge, so a refusal
-            // here rolls the swap back rather than 400ing a tree already live.
-            const gateMsg = update
-               ? await this.gatesRefuseUnder(newPackage, update)
-               : "";
-            if (gateMsg) {
-               throw new BadRequestError(gateMsg);
-            }
-            // Inside the rollback window: a load cancelled by now puts the
-            // old tree back, and one that passes commits below.
-            await this.commitOrRelease(newPackage, packageName);
-            logger.debug("install.phase2.committed", {
-               environmentName: this.environmentName,
-               packageName,
-               canonicalPath,
-            });
-         } catch (err) {
-            await this.rollbackInstallSwap(packageName, err, {
-               canonicalPath,
-               retiredPath,
-               stagingPath,
-               oldPackage,
-            });
-            // The package it would have replaced keeps serving: like a failed
-            // reload, it stops serving the stored tables built from an
-            // upstream table that changed (the publish refetched them).
-            if (
-               oldPackage !== undefined &&
-               this.packages.get(packageName) === oldPackage
-            ) {
-               // One it could not read keeps serving, read again in the
-               // background (see the failed reload above).
-               const withdrawn = await outsideLoadSignal(() =>
-                  oldPackage.withdrawChangedUpstreams({
-                     hold: true,
-                     keepUnread: true,
-                  }),
-               );
-               if (withdrawn.sources.length > 0) {
-                  logger.warn(
-                     "A failed publish found upstream tables changed; their stored tables answer live",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.sources,
-                     },
-                  );
-               }
-               if (withdrawn.unread.sources.length > 0) {
-                  logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables answer live until a read succeeds",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.unread.sources,
-                     },
-                  );
-               }
-               if ((withdrawn.keptUnread?.sources.length ?? 0) > 0) {
-                  logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables keep serving while they are read again",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.keptUnread!.sources,
-                     },
-                  );
-               }
-            }
-            throw err;
-         }
-
-         // Outside the rollback window: an unfetchable manifest must not undo
-         // a successful install (it serves live instead).
-         await this.commitLoadedPackage(packageName, newPackage, {
-            bindServeState: true,
-            replaces: oldPackage,
+         // Inside the rollback window: a load cancelled by now puts the
+         // old tree back, and one that passes commits below.
+         await this.commitOrRelease(newPackage, packageName);
+         logger.debug("install.phase2.committed", {
+            environmentName: this.environmentName,
+            packageName,
+            canonicalPath,
          });
-
-         if (retiredPath) {
-            this.scheduleRetiredTreeCleanup(packageName, retiredPath);
-         }
-
-         // Same lock hold: as a separate step, a delete queued behind the
-         // swap could run first and the update would 404 for completed work.
-         // The install has committed and is serving, so a metadata update
-         // that fails now (a read-only manifest, a full disk) is logged, not
-         // answered as a failure of the publish that already took effect.
-         if (update !== undefined) {
-            try {
-               await this._updatePackageLocked(packageName, update, {
-                  recordLocation: true,
-                  regated: true,
-               });
-            } catch (error) {
-               logger.error(
-                  "The package installed and is serving, but its metadata " +
-                     "update after the install failed",
+      } catch (err) {
+         await this.rollbackInstallSwap(packageName, err, {
+            canonicalPath,
+            retiredPath,
+            stagingPath,
+            oldPackage,
+         });
+         // The package it would have replaced keeps serving: like a failed
+         // reload, it stops serving the stored tables built from an
+         // upstream table that changed (the publish refetched them).
+         if (
+            oldPackage !== undefined &&
+            this.packages.get(packageName) === oldPackage
+         ) {
+            // One it could not read keeps serving, read again in the
+            // background (see the failed reload above).
+            const withdrawn = await outsideLoadSignal(() =>
+               oldPackage.withdrawChangedUpstreams({
+                  hold: true,
+                  keepUnread: true,
+               }),
+            );
+            if (withdrawn.sources.length > 0) {
+               logger.warn(
+                  "A failed publish found upstream tables changed; their stored tables answer live",
                   {
                      environmentName: this.environmentName,
                      packageName,
-                     error,
+                     sources: withdrawn.sources,
+                  },
+               );
+            }
+            if (withdrawn.unread.sources.length > 0) {
+               logger.warn(
+                  "A failed publish could not read upstream tables; their stored tables answer live until a read succeeds",
+                  {
+                     environmentName: this.environmentName,
+                     packageName,
+                     sources: withdrawn.unread.sources,
+                  },
+               );
+            }
+            if ((withdrawn.keptUnread?.sources.length ?? 0) > 0) {
+               logger.warn(
+                  "A failed publish could not read upstream tables; their stored tables keep serving while they are read again",
+                  {
+                     environmentName: this.environmentName,
+                     packageName,
+                     sources: withdrawn.keptUnread!.sources,
                   },
                );
             }
          }
+         throw err;
+      }
 
-         return newPackage;
+      // Outside the rollback window: an unfetchable manifest must not undo
+      // a successful install (it serves live instead).
+      await this.commitLoadedPackage(packageName, newPackage, {
+         bindServeState: true,
+         replaces: oldPackage,
       });
+
+      if (retiredPath) {
+         this.scheduleRetiredTreeCleanup(packageName, retiredPath);
+      }
+
+      // Same lock hold: as a separate step, a delete queued behind the
+      // swap could run first and the update would 404 for completed work.
+      // The install has committed and is serving, so a metadata update
+      // that fails now (a read-only manifest, a full disk) is logged, not
+      // answered as a failure of the publish that already took effect.
+      if (update !== undefined) {
+         try {
+            await this._updatePackageLocked(packageName, update, {
+               recordLocation: true,
+               regated: true,
+            });
+         } catch (error) {
+            logger.error(
+               "The package installed and is serving, but its metadata " +
+                  "update after the install failed",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  error,
+               },
+            );
+         }
+      }
+
+      return newPackage;
    }
 
    /**
