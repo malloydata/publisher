@@ -22,7 +22,7 @@ each time. Every field is optional, and the tour bar ignores a field it does not
     ],
     "do": [
       "Under **Views**, click `top_species_by_state` to run it.",
-      "On the open view, click **Malloy**, then **SQL**.",
+      "On the open view, click the **<>** (Malloy) button, then **SQL**.",
       "Say *show me the file*, and I open the whole model file."
     ],
     "rev": 2

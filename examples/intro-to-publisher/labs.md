@@ -92,8 +92,10 @@ The agent creates a starter package for you, named `feederwatch`, with the bird 
 
 The agent does all of this, and shows each command before it runs it:
 
-- Checks ports 4000 and 4040 are free. If another program holds one, it names the program and
-  its folder and stops. It never stops another program; you decide what to do.
+- Checks ports 4000 and 4040 are free. The tour needs exactly these: every address here uses
+  4000, and the tour bar does not work on another port. If another program holds one, the agent
+  names the program and its folder and stops. It never stops another program; you decide what to
+  do.
 - Downloads FeederWatch's May 2024 files from Cornell with `examples/feederwatch/scripts/fetch.sh`
   (about a minute). It also downloads the recording Lab 2 shows, with
   `examples/feederwatch-evals/scripts/fetch-recording.sh` (1.5 MB, a few seconds).
@@ -130,6 +132,9 @@ The agent does all of this, and shows each command before it runs it:
 3. Choose **Reconnect**. Ignore "Authenticate", which the panel lists first.
 
 Claude Code tried to connect before Publisher was running, so it has to connect again.
+
+The package page also lists the tour bar under **Apps**, as "Intro to Publisher: FeederWatch".
+Ignore it: it is already open.
 
 Skills: malloy-getting-started.
 
@@ -172,8 +177,8 @@ builds it in several minutes, and tells you when it is done.
 1. **The raw data.** While the agent builds, you look at the data as it arrived: on the package
    page, under **Data**, click `data/observations.parquet` to see its columns. They are codes,
    such as `SUBNATIONAL1_CODE` for the state and `HOW_MANY` for the count.
-2. **The starter model.** The agent shows the starter's model file: one source, and one count of
-   rows. That is all it knows.
+2. **The starter model.** On the package page, under **Models**, click `feederwatch.malloy`: one
+   source, and one count of rows. That is all the starter knows.
 3. **The model.** The agent builds the model without stopping to ask. The data raises choices,
    such as whether to keep counts FeederWatch's reviewers have not yet checked. For each, the
    agent takes the default its skills recommend, and writes the choice into the description of
@@ -188,8 +193,8 @@ builds it in several minutes, and tells you when it is done.
    Every field has a description. Publisher shows it on the model page, and it is what an
    agent's search reads to find the right field when you ask a question in plain words (step 4).
 4. **Look at it.** On the model page you run the nested view, and see its Malloy, about 7 lines,
-   beside the SQL Publisher wrote for it, about 50. (The **Malloy** and **SQL** buttons on a
-   view are in Publisher 0.23.2 and later. On 0.23.1, the agent shows both in the chat.)
+   beside the SQL Publisher wrote for it, about 50: the **<>** (Malloy) and **SQL** buttons on
+   the open view.
 
 Skills: malloy-modeling and the skills it routes to, malloy-queries, malloy-charts. Look at: the
 package page, http://localhost:4000/default/feederwatch, and the model page,
@@ -206,7 +211,8 @@ The agent writes a report: a page of charts on the model's views, laid out as a 
 in Publisher. Then you:
 
 1. Click **Edit**, top right.
-2. Drag a chart's edge to resize it, or click **+ Add** for a new one. Each change saves itself.
+2. Drag a chart's edge to resize it, or click **+ Add** for a new one. The bar says "Draft
+   saved" as you go; the file is written only when you click **Done**.
 3. Click **Done**, then **View code** to see the file.
 
 The agent shows you the lines of the file that changed, and what each does.
@@ -241,8 +247,9 @@ state, then one species.
 
 The agent names the app first, then builds it on the model's views and opens it. Building it
 takes several minutes. Its first load reads 11 million rows and can take a minute; later loads
-are faster. The **ⓘ** in a chart's corner shows how that chart is made, with its Malloy and its
-SQL. For ideas, the agent can look at the finished app in `examples/feederwatch/public/`.
+are faster. The **ⓘ** in a chart's corner shows how that chart is made: click it, then open "Its
+query: the Malloy, the SQL and the rows". For ideas, the agent can look at the finished app in
+`examples/feederwatch/public/`.
 
 Skills: malloy-html-data-apps. Look at: your app, at
 http://localhost:4000/environments/default/packages/feederwatch/.

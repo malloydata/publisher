@@ -29,13 +29,15 @@ Start building (2c) and show this page while you work.
 
 ### 2b. The starter model
 
-- `show.url`: http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code (the
-  starter's model file; the package page lists only `index.malloy`, so show this address).
+- `show.url`: the package page, http://localhost:4000/default/feederwatch
 - Say: this is all the starter knows. One source over the file, and one count of rows. A
   source is one table as the model describes it.
 - The list:
-  1. Read the code: one `source:`, one `measure:` that counts rows, and one `view:`.
-  2. Say *done* when you have read it.
+  1. Under **Models**, click `feederwatch.malloy`.
+  2. Read the code: one `source:`, one `measure:` that counts rows, and one `view:`.
+  3. Say *done* when you have read it.
+- If the package page lists only `index.malloy`, show
+  http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code instead, and drop item 1.
 
 ### 2c. Build the model
 
@@ -49,15 +51,17 @@ include these, because 2d and step 4 point at them:
   project period (named by its start year), and
   `housing_density` in words (Rural, Suburban, Urban) from the site's code, read through the
   `sites` join.
-- **A dimension for the species name,** `species_name is species.common_name`, on
-  `observations` itself.
+- **A species name on both sources.** On `species`, `common_name is american_english_name`
+  (the nested view below groups by it). On `observations` itself, `species_name is
+  species.common_name`. If the model already names the species' English name differently, use
+  that name in both places.
 - **A ratio measure:** `birds_per_checklist`, birds counted divided by checklists, beside the
   plain totals `birds_counted` and `checklist_count`.
 - **`#(index)` on `species_name`, `state_province` and `housing_density`.** It tells Publisher
   to keep a list of each field's values for search. Without it, step 4's search cannot find
-  "Dark-eyed Junco" or "Urban". On Publisher 0.23.1, a value is found only for an indexed
-  dimension declared on the source itself, not for a field reached through a join, which is why
-  `species_name` and `housing_density` are declared on `observations`.
+  "Dark-eyed Junco" or "Urban". A value is found only for an indexed dimension declared on the
+  source itself, not for a field reached through a join, which is why `species_name` and
+  `housing_density` are declared on `observations`.
 - **A `#(doc)` on every field,** in plain words, with an example value.
 - **A few views,** and one nested view as the showpiece, declared on `observations`:
   ```malloy
@@ -95,16 +99,13 @@ step 4 shows that search.
 - `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=observations
 - `show.summary`, for example: "Dimensions slice, measures total, joins connect tables, views
   are saved queries." and "Each field's description is what a search reads to find it."
-- The list, on Publisher 0.23.2 or later (the version step 1 read):
+- The list:
   1. Under **Views**, click `top_species_by_state` to run it.
-  2. On the open view, click **Malloy**, then **SQL**: about 7 lines of Malloy, about 50 of SQL.
+  2. On the open view, click the **<>** (Malloy) button, then **SQL**: about 7 lines of Malloy,
+     about 50 of SQL.
   3. Say *show me the file*, and I open the whole model file.
-- On 0.23.1 a view declared in an imported file has no **Malloy** or **SQL** button (its code
-  button says "No Malloy code to show for this view"). There, paste the view's Malloy in the
-  chat with the SQL's real line count, and give this list:
-  1. Under **Views**, click `top_species_by_state` to run it.
-  2. Under **Measures**, read the description beside `birds_per_checklist`.
-  3. Say *show me the file*, and I open the whole model file.
+- If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
+  in the chat instead.
 - On "show me the file", show
   http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code , with the list: "1.
   Find `housing_density`, `birds_per_checklist` and `join_one: sites`. 2. Read the `#(doc)` line
@@ -120,7 +121,8 @@ show it.
 - `show.url`: http://localhost:4000/default/feederwatch/<path without .malloy>
 - Before the builder, copy the report to `<name>.malloy.before` in
   `examples/intro-to-publisher/work/` (outside the package, so Publisher never reads it).
-- The list (the builder saves each change by itself; the top bar says **Saved**):
+- The list (the builder keeps a draft as you go, "Draft saved", and writes the file only on
+  **Done**):
   1. Click **Edit**, top right.
   2. Drag a tile's edge to resize it, or click **+ Add** for a new tile.
   3. Click **Done**, then **View code** to see the file.
@@ -144,9 +146,9 @@ question needs:
  {"target_type": "dimension", "search_text": "season"}]
 ```
 
-Checked on Publisher 0.23.1, with the fields step 2 builds: the reply puts `birds_counted`,
-`season`, `species_name` with the value `Dark-eyed Junco`, and `housing_density` with the value
-`Urban` in the `observations` source. A state the person names in words does not match a code:
+With the fields step 2 builds, the reply puts `birds_counted`, `season`, `species_name` with the
+value `Dark-eyed Junco`, and `housing_density` with the value `Urban` in the `observations`
+source (checked on Publisher 0.23.1). A state the person names in words does not match a code:
 "Ohio" finds nothing in `state_province`, whose values are codes such as `US-OH`, so do not
 suggest a question that names a state.
 
@@ -163,15 +165,15 @@ index found. Say that the descriptions from step 2 are what the search read.
 Publisher keeps a log of every tool call when it was started with `--logs-enabled` (step 1). It
 is served as a package of its own, `logs`, in an environment named `logs`.
 
-First check for the logs app: `curl -s -o /dev/null -w '%{http_code}'
-http://localhost:4000/environments/logs/packages/logs/index.html`. On 200, show that address,
-with this list:
+Show the logs app, http://localhost:4000/environments/logs/packages/logs/index.html , with this
+list:
 
 1. Click the newest `get_context` call: the search targets I sent.
 2. Go back, then click the newest `execute_query` call: the Malloy I ran.
 3. Under it, read the query it ran: the source it read and how long it took.
 
-Otherwise (Publisher 0.23.1 has no logs app) show the logs model page:
+If that address answers 404 (`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no
+logs app; show the logs model page instead:
 
 - `show.url`: http://localhost:4000/logs/logs/logs.malloy?source=tool_calls
 - The list:
@@ -196,7 +198,8 @@ model compiles, not before. Tell the person in one line when it is built, and ch
 - The list:
   1. Click a state row to see that state.
   2. Click a species to see that species.
-  3. Click the **ⓘ** in a chart's corner: how it is made, its Malloy and its SQL.
+  3. Click the **ⓘ** in a chart's corner, then open "Its query: the Malloy, the SQL and the
+     rows".
 
 ## Step 6: decide who sees what
 

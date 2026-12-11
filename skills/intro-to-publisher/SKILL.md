@@ -177,7 +177,8 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 
 - **Ports first.** Run `lsof -nP -iTCP:4000 -iTCP:4040 -sTCP:LISTEN`. If either is held, name the
   process and its folder (`lsof -a -p <pid> -d cwd`), say what it is, and stop. Never stop another
-  process. Do not move to other ports: the repo's `.mcp.json` points at 4040.
+  process. Do not move to other ports: the repo's `.mcp.json` points at 4040, every address in
+  this tour uses 4000, and the tour bar refuses to run on another port.
 - **Node 24 and DuckDB.** Check `node --version` and `duckdb --version`. If Node is older, find a
   Node 24 a version manager already has (`ls ~/.nvm/versions/node`, `mise where node@24`) and put
   its `bin` first on PATH in the commands you run. If one is missing, offer to install it with the
@@ -199,15 +200,14 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   which step 4 opens.
 - **Server.** Start `npm start` in `examples/intro-to-publisher/work/`, with Node 24 on PATH, as
   a background task, so you can read its output. Wait for its `PUBLISHER_READY` line. On
-  `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop. Read the
-  version once: `curl -s http://localhost:4000/api/v0/status | jq -r .version`. Steps 2 and 4
-  say what differs by version.
+  `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop.
 - **Words first.** When it is serving, say, in this order: "A package is a folder Publisher
   serves: the data, a model that describes it, and any apps." Then: "I've created a starter
   package for today, `feederwatch`, with the bird data in it." Then open Publisher with the tour
   bar (write the first `tour-progress.json`, then `open <url>` on macOS, otherwise print the
   address) and say once: "The bar along the top of Publisher says which step you're on and what
-  to do next."
+  to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
+  Publisher: FeederWatch"; say to ignore it.
 - **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
   Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
   Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the
@@ -277,15 +277,6 @@ Walk through it in three stops, one message each, each ending with "Next stop?" 
 Tell one story: the score before, the change kept, the score after. Leave out older runs, voided
 tries and anything else in the app unless the person asks. If a change was not kept, say why in
 one sentence, in the words the app uses, and move on.
-
-## Rules that hold throughout
-
-- Work only in `examples/intro-to-publisher/work/`. Never edit the reference model in
-  `examples/feederwatch/` or the eval sets.
-- Publisher logs no one in. Each request says who it is for (Publisher calls these values givens,
-  for example "analyst, New York"). When you query "as" someone, say that you are filling these in
-  by hand. On a laptop anyone can pick anyone, so the rules show how access behaves but lock
-  nothing. In a real deployment, a gateway in front of Publisher logs the person in, fills these in
 
 ## Rules that hold throughout
 
