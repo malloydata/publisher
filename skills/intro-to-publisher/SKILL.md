@@ -297,6 +297,16 @@ given:
 source: observations_secured is observations extend {}
 ```
 
+The rules can break the step-3 report with no error on screen. A report that imports only the
+source (`import { observations } from "feederwatch.malloy"`) is denied on every query once the
+source has an access rule. So, after writing the rules, change every report's import to bring
+the givens by name too (`import { observations, ROLE, STATES } from "feederwatch.malloy"`), or
+import the whole file (`import "feederwatch.malloy"`). Importing from `index.malloy` does not
+work. When the rule's `where:` sits on a base source the published source extends, import that
+base source as well. Reload, then read the package's warnings (`reload_package`'s reply,
+`get_status`, or `warnings` on `GET /api/v0/environments/default/packages/<pkg>`). Do not go on
+while a `row-level-gate-unexpressible` or `INHERITED_FILTER_UNVERIFIED` warning names a report.
+
 When the rules are written, keep the message short, in this shape (intent, not wording):
 
 1. One sentence on what changed, such as "analysts now see only their own state's rows".
