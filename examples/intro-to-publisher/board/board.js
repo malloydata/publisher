@@ -1,16 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 //
-// The tour board: a presenter the agent drives by writing tour-progress.json into the package's
-// public/ folder (board-steps.js describes the file). It shows:
-//   1. The tour's steps in a thin bar across the top: done steps as a checked dot, the current
-//      and next steps with their titles, later steps as their number.
-//   2. Under it, what the agent just said: up to three short lines (`show.summary`, or
-//      `show.why` without one) and what the person does now (`show.do`).
-//   3. Tabs for the board's pages. The first is the Publisher page the agent is showing
-//      (`show.url`), in a same-origin frame. The others are the board's own pages
-//      (board-pages.js): how it works, a query as Malloy, SQL and answer, how an agent answered,
-//      and every step. The progress file's `page` picks the one in front.
+// The tour bar: a light bar along the top of Publisher's own pages, which the agent drives by
+// writing tour-progress.json into the package's public/ folder (board-steps.js describes the
+// file). It shows:
+//   1. The tour's steps in a strip: done steps as a checked dot, the current and next steps with
+//      their titles, later steps as their number. Each step's goal is its tooltip.
+//   2. Under it, the current step and its goal, what the agent just said (`show.summary`, up to
+//      two lines, or `show.why` without one), and "Your turn": the person's numbered actions
+//      (`show.do`, a list, or one string).
+//   3. Two tabs. This step is the Publisher page the agent is showing (`show.url`), in a
+//      same-origin frame under the bar. All steps is every step, its goal and the pages shown in
+//      it (board-pages.js); it is in front once every step is done.
 //   4. A one-line banner when the package's last save did not compile and is still failing
 //      a few seconds later.
 //
@@ -22,20 +23,18 @@
 // the agent showed. Every value from the server is set with textContent, never innerHTML.
 
 import { TOUR } from './board-steps.js'
-import { $, ctx, getJson, h, pkgApi, str } from './board-util.js'
-import {
-  connectPages, forgetPackage, hasTrace, recordShown, renderHowItWorks, renderOverview, renderQuery, renderTrace,
-} from './board-pages.js'
+import { $, ctx, getJson, h, packagePageUrl, pkgApi, str } from './board-util.js'
+import { connectPages, recordShown, renderOverview } from './board-pages.js'
 
-// ---- the step bar ----
+// ---- the step strip ----
 
 const taskById = new Map(TOUR.tasks.map((t, i) => [t.id, { ...t, index: i }]))
 
-/** Each task's state, 'done' | 'now' | 'next' | 'later'. A task done, or current, marks every
- *  task before it done. The next step is the first one after the current step that is not done,
- *  or with no current step, the first one not done. */
+/** Each step's state, 'done' | 'now' | 'next' | 'later'. A step done, or current, marks every
+ *  step before it done. The next step is the first one after the current step that is not done,
+ *  or with no current step, the first one not done. Ids the list does not hold are ignored. */
 function taskStates(progress) {
-  const done = new Set((progress?.done || []).filter((id) => taskById.has(id)))
+  const done = new Set((Array.isArray(progress?.done) ? progress.done : []).filter((id) => taskById.has(id)))
   const current = taskById.has(progress?.current) ? progress.current : null
   let furthest = -1
   for (const id of done) furthest = Math.max(furthest, taskById.get(id).index)
@@ -52,22 +51,22 @@ function taskStates(progress) {
 
 const STATE_WORDS = { done: 'done', now: 'current step', next: 'next step', later: 'to come' }
 
-function renderSteps(progress) {
+function renderSteps(states) {
   const items = []
   let lab = null
-  for (const t of taskStates(progress)) {
+  for (const t of states) {
     if (lab !== null && t.lab !== lab) {
       items.push(h('li', { class: 'lab-split', 'aria-hidden': 'true' },
-        h('span', { class: 'label', text: `Lab ${lab}` }), h('span', { class: 'rule' }),
-        h('span', { class: 'label', text: `Lab ${t.lab}` })))
+        h('span', { class: 'rule' }), h('span', { class: 'label', text: `Lab ${t.lab}` })))
     }
     lab = t.lab
     const withTitle = t.state === 'now' || t.state === 'next'
     items.push(h('li', {
-      class: `step is-${t.state}`, 'data-task': t.id, title: `${t.number}. ${t.title} (${STATE_WORDS[t.state]})`,
+      class: `step is-${t.state}`, 'data-task': t.id,
+      title: `${t.number}. ${t.title} (${STATE_WORDS[t.state]}): ${t.goal}`,
       'aria-current': t.state === 'now' ? 'step' : null,
     },
-    h('span', { class: 'dot', 'aria-hidden': 'true', text: t.state === 'done' ? '\u2713' : String(t.number) }),
+    h('span', { class: 'dot', 'aria-hidden': 'true', text: t.state === 'done' ? '✓' : String(t.number) }),
     h('span', { class: withTitle ? 'step-title' : 'sr-only', text: `${withTitle ? '' : `${t.number}. `}${t.title}` }),
     withTitle ? null : h('span', { class: 'sr-only', text: ` (${STATE_WORDS[t.state]})` })))
   }
@@ -94,8 +93,8 @@ const shown = { key: null, url: null } // what the agent asked for last
 // The frame's address once it settled on the shown page, taken at the person's first click
 // inside it. Until then the frame counts as on the step's page, whatever redirects it made.
 let home = null
-// The page the board last pointed the frame at: the step's page, or one reopened from a board
-// page (a box in "How it works", a link in "All steps").
+// The page the tour bar last pointed the frame at: the step's page, or one reopened from All
+// steps.
 let framedUrl = null
 
 const frameHref = () => { try { return frame.contentWindow.location.href } catch { return null } }
@@ -116,13 +115,12 @@ frame.addEventListener('load', () => {
   syncControls()
 })
 
-/** "Back to this step's page" when the frame is off it; "Open in new tab" for whatever the
- *  frame shows. Both only while the frame is in front. */
+/** "Back to this step" when the frame is off the step's page; "Open in new tab" for whatever
+ *  the frame shows. Both only while This step is in front. */
 function syncControls() {
-  if (!$('back-to-step')) return // inside another page's frame: the board shows one line only
   const inFront = page === 'frame'
   const href = frameHref()
-  // An address the board cannot read means the frame left this server: that is off the page too.
+  // An address the tour bar cannot read means the frame left this server: that is off the page too.
   const away = !!(shown.url && ((framedUrl && framedUrl !== shown.url) || (home && href !== home)))
   $('back-to-step').hidden = !(inFront && away)
   const open = $('open-tab')
@@ -130,23 +128,19 @@ function syncControls() {
   open.hidden = !(inFront && target)
   if (target) open.href = target
 }
-setInterval(syncControls, 500)
-$('back-to-step').addEventListener('click', () => { if (shown.url) frameTo(shown.url) })
 
-/** The page a progress file asks for, as a URL this board may frame, or null. */
-function showUrl(progress) {
-  const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
+/** The page a progress file asks for, as a URL the tour bar may frame, or null. */
+function showUrl(show) {
   const raw = str(show?.url)
-  // The board never frames itself (its own address, or the Console's page for it): show the
-  // package page instead.
+  // The tour bar never frames itself: show the package page instead.
   const own = (u) => { try { return new URL(u).pathname.endsWith('/board.html') } catch { return false } }
   let url = raw ? onThisServer(raw) : null
-  if (url && own(url)) url = new URL(`/${encodeURIComponent(ctx.environment)}/${encodeURIComponent(ctx.package)}`, location.origin).href
-  return { show, raw, url }
+  if (url && own(url)) url = packagePageUrl()
+  return { raw, url }
 }
 
-function renderShow(progress) {
-  const { show, raw, url } = showUrl(progress)
+function renderShow(progress, show, note) {
+  const { raw, url } = showUrl(show)
   const offsite = $('offsite')
   offsite.hidden = !(raw && !url)
   if (raw && !url) {
@@ -154,8 +148,7 @@ function renderShow(progress) {
       h('a', { href: raw, target: '_blank', rel: 'noopener', text: raw }))
   }
   if (!url) return
-  const why = str(show?.why)
-  recordShown(str(progress?.current) || 'other', url, why)
+  recordShown(str(progress?.current) || 'other', url, note)
   const key = `${url}\n${show.rev ?? ''}`
   if (key === shown.key) return
   const sameUrl = url === shown.url
@@ -163,115 +156,136 @@ function renderShow(progress) {
   frameTo(url, { reload: sameUrl })
 }
 
-// ---- what the agent just said ----
+// ---- this step: what the agent just said, and the person's turn ----
 
-/** Up to three short lines (`show.summary`, else `show.why`), and the person's next move. */
-function renderBrief(progress) {
-  const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
-  const summary = (Array.isArray(show?.summary) ? show.summary : []).map(str).filter(Boolean).slice(0, 3)
-  const why = str(show?.why)
-  const list = $('summary')
-  list.replaceChildren(...summary.map((line) => h('li', { text: line })))
-  list.hidden = !summary.length
-  if (!summary.length && why) $('why').textContent = why
-  $('why').hidden = summary.length > 0
-  const doLine = str(show?.do).trim()
-  const doEl = $('do')
-  doEl.hidden = !doLine
-  if (doLine) {
-    const rest = doLine.replace(/^your turn\s*:\s*/i, '')
-    doEl.replaceChildren(h('strong', { text: 'Your turn: ' }), rest)
+const clean = (lines) => lines.map(str).map((s) => s.trim()).filter(Boolean)
+
+/** One line, with the chat's inline marks drawn as the chat draws them: `code`, **bold** and
+ *  *emphasis*. Built from text nodes, so nothing in the line is read as HTML. */
+function marked(line) {
+  const out = []
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g
+  let at = 0
+  for (const m of line.matchAll(re)) {
+    if (m.index > at) out.push(line.slice(at, m.index))
+    if (m[1] !== undefined) out.push(h('code', { text: m[1] }))
+    else if (m[2] !== undefined) out.push(h('strong', { text: m[2] }))
+    else out.push(h('em', { text: m[3] }))
+    at = m.index + m[0].length
   }
+  if (at < line.length) out.push(line.slice(at))
+  return out
 }
 
-// ---- the board's pages ----
+/** The person's actions: `show.do` as a list, or one string. A string that numbers its own
+ *  actions ("1. Click X. 2. Click Y.") is split on the numbers. */
+function actions(raw) {
+  if (Array.isArray(raw)) return clean(raw).map((s) => s.replace(/^\d+[.)]\s+/, '')).slice(0, 3)
+  const one = str(raw).trim().replace(/^your turn\s*:\s*/i, '')
+  if (!one) return []
+  if (/^1[.)]\s/.test(one)) return clean(one.split(/(?:^|\s)\d+[.)]\s+/)).slice(0, 3)
+  return [one]
+}
 
-const PAGES = ['frame', 'how-it-works', 'query', 'trace', 'overview']
+function renderBrief(progress, show, states) {
+  const now = states.find((t) => t.state === 'now')
+  const allDone = states.every((t) => t.state === 'done')
+  const line = $('step-line')
+  if (now) {
+    line.replaceChildren(
+      h('span', { class: 'step-num', text: `Step ${now.number} of ${states.length}` }),
+      h('strong', { text: now.title }),
+      h('span', { class: 'goal', text: now.goal }))
+  } else {
+    line.replaceChildren(h('strong', { text: allDone ? 'Every step is done.' : 'Intro to Publisher' }),
+      h('span', { class: 'goal', text: allDone
+        ? 'All steps lists each page you saw. Click one to open it again.'
+        : 'This bar says which step you are on and what to do next. Keep it open beside Claude Code.' }))
+  }
+  const summary = clean(Array.isArray(show?.summary) ? show.summary : []).slice(0, 2)
+  const why = str(show?.why).trim()
+  const lines = summary.length ? summary : why ? [why] : []
+  const list = $('summary')
+  list.replaceChildren(...lines.map((s) => h('li', {}, marked(s))))
+  list.hidden = !lines.length
+  const todo = actions(show?.do)
+  $('do').replaceChildren(...todo.map((s) => h('li', {}, marked(s))))
+  $('turn').hidden = !todo.length
+  return (lines[0] || '').replace(/\*\*|[`*]/g, '')
+}
+
+// ---- the two tabs ----
+
 let page = 'frame'
 let progressNow = null
 
-function allDone(progress) {
-  const done = new Set(Array.isArray(progress?.done) ? progress.done : [])
-  return TOUR.tasks.every((t) => done.has(t.id))
-}
-
-/** Bring `next` to the front and fill it from the progress file. */
+/** Bring `next` ('frame' or 'overview') to the front. */
 function openPage(next) {
-  if (!PAGES.includes(next)) next = 'frame'
-  if (next === 'trace' && !hasTrace(progressNow)) next = 'frame'
-  page = next
+  page = next === 'overview' ? 'overview' : 'frame'
   frame.hidden = page !== 'frame' || !framedUrl
-  for (const p of PAGES.slice(1)) $(`page-${p}`).hidden = p !== page
+  $('page-overview').hidden = page !== 'overview'
+  document.body.dataset.page = page
   for (const b of document.querySelectorAll('#tabs button')) {
     b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false')
   }
-  fillPage()
+  if (page === 'overview') renderOverview(taskStates(progressNow))
   syncControls()
 }
 
-function fillPage() {
-  if (page === 'how-it-works') renderHowItWorks(progressNow)
-  else if (page === 'query') renderQuery(progressNow)
-  else if (page === 'trace') renderTrace(progressNow)
-  else if (page === 'overview') renderOverview(taskStates(progressNow))
-}
-
 for (const b of document.querySelectorAll('#tabs button')) {
-  b.addEventListener('click', () => {
-    if (b.dataset.page === 'frame' && page === 'frame' && shown.url && framedUrl !== shown.url) frameTo(shown.url)
-    openPage(b.dataset.page)
-  })
+  b.addEventListener('click', () => openPage(b.dataset.page))
 }
+$('back-to-step').addEventListener('click', () => { if (shown.url) frameTo(shown.url) })
 
 connectPages({
-  openPage,
   openInFrame: (url) => {
     openPage('frame')
     frameTo(url)
   },
 })
 
-// What the progress file last asked to be in front. The board moves only when this changes, so
-// a person who opened another tab stays there until the agent shows something new.
+// What the progress file last asked to be in front. The tour bar moves only when this changes, so
+// a person who opened the other tab stays there until the agent shows something new.
 let lastAsk = null
 
-function applyPages(progress) {
-  $('tabs').querySelector('[data-page="trace"]').hidden = !hasTrace(progress)
-  const asked = PAGES.includes(progress?.page) ? progress.page : (allDone(progress) ? 'overview' : 'frame')
-  const ask = JSON.stringify([asked, shown.key, progress?.query?.rev ?? null, progress?.trace?.rev ?? null])
+function applyPage(states) {
+  const asked = states.every((t) => t.state === 'done') ? 'overview' : 'frame'
+  const ask = JSON.stringify([asked, shown.key])
   if (ask !== lastAsk) {
     lastAsk = ask
     openPage(asked)
-  } else {
-    fillPage() // the page in front picks up a change it shows (a new query, a step done)
+  } else if (page === 'overview') {
+    renderOverview(states) // a step done, or a page shown, while All steps is in front
   }
 }
 
 // ---- the progress file ----
 
 let lastText = null
-async function readProgress({ force = false } = {}) {
+async function readProgress() {
   let text = null
   try {
     const res = await fetch(`./${TOUR.progressFile}?t=${Date.now()}`, { credentials: 'include', cache: 'no-store' })
     text = res.ok ? await res.text() : ''
   } catch { return }
-  if (text === lastText && !force) return
+  if (text === lastText) return
   lastText = text
   let progress = null
   try { progress = text ? JSON.parse(text) : null } catch { return } // a half-written file: wait for the next read
-  if (progress !== null && typeof progress !== 'object') progress = null
+  if (progress === null || typeof progress !== 'object' || Array.isArray(progress)) progress = null
   progressNow = progress
-  renderSteps(progress)
-  renderBrief(progress)
-  renderShow(progress)
-  applyPages(progress)
+  const show = progress?.show && typeof progress.show === 'object' ? progress.show : null
+  const states = taskStates(progress)
+  renderSteps(states)
+  const note = renderBrief(progress, show, states)
+  renderShow(progress, show, note)
+  applyPage(states)
 }
 
 // A hidden page closes its stream and opens a new one when shown again. Each open
 // stream holds one of the browser's six connections to this server, across every
 // tab, so a few background tabs would otherwise freeze any new page. On return the
-// board re-reads the progress file, which catches a save made while it was hidden.
+// tour bar re-reads the progress file, which catches a save made while it was hidden.
 function listen() {
   if (typeof EventSource === 'undefined') return
   let es = null
@@ -282,12 +296,7 @@ function listen() {
       es = new EventSource(`${pkgApi}/events`, { withCredentials: true })
       es.addEventListener('changed', () => {
         clearTimeout(pending)
-        pending = setTimeout(() => {
-          // A save may have changed the model: "How it works" reads it again.
-          forgetPackage()
-          if (page === 'how-it-works') renderHowItWorks(progressNow)
-          readProgress()
-        }, 100)
+        pending = setTimeout(readProgress, 100)
       })
     } catch { es = null } // the poll still runs
   }
@@ -324,7 +333,6 @@ async function pollStatus() {
   if (!mine) failingSince = null
   else if (failingSince === null) failingSince = now
   const banner = $('banner')
-  if (!banner) return // inside another page's frame: no banner
   if (!mine || now - failingSince < TOUR.statusFailureSeconds * 1000) {
     banner.hidden = true
     return
@@ -336,34 +344,34 @@ async function pollStatus() {
   banner.hidden = false
 }
 
-$('banner-toggle').addEventListener('click', () => {
-  const detail = $('banner-detail')
-  detail.hidden = !detail.hidden
-  $('banner-toggle').setAttribute('aria-expanded', String(!detail.hidden))
-  $('banner-toggle').textContent = detail.hidden ? 'Details' : 'Hide details'
-})
-
 // ---- the page ----
 
-// Inside another page's frame (the Console's app viewer, or the board itself), the board does not
-// try to fit: it is meant to have its own tab. It shows one line and a button, and reports its
-// height the way a data app does, so the host sizes the frame to it.
+// Inside another page's frame (the Console's app viewer, or the tour bar's own frame), the tour
+// bar does not try to fit: it is meant to have its own tab. It shows one line and a link, and
+// reports its height the way a data app does, so the host sizes the frame to it.
 let framed = false
 try { framed = window.self !== window.top } catch { framed = true }
 if (framed) {
   document.body.replaceChildren(h('p', { class: 'framed-note' },
-    'The board works only in its own tab. ',
-    h('a', { href: location.href, target: '_blank', rel: 'noopener', text: 'Open the board' })))
+    'The tour bar works only in its own tab. ',
+    h('a', { href: location.href, target: '_blank', rel: 'noopener', text: 'Open it in a new tab' })))
   document.body.classList.add('is-framed')
   const post = () => { try { window.parent.postMessage({ type: 'publisher:resize', height: Math.ceil(document.body.scrollHeight) + 24 }, '*') } catch {} }
   post(); setTimeout(post, 200)
-}
-
-if (!framed) {
-  renderSteps(null)
+} else {
+  $('banner-toggle').addEventListener('click', () => {
+    const detail = $('banner-detail')
+    detail.hidden = !detail.hidden
+    $('banner-toggle').setAttribute('aria-expanded', String(!detail.hidden))
+    $('banner-toggle').textContent = detail.hidden ? 'Details' : 'Hide details'
+  })
+  const states = taskStates(null)
+  renderSteps(states)
+  renderBrief(null, null, states)
   openPage('frame')
   readProgress()
   listen()
+  setInterval(syncControls, 500)
   setInterval(readProgress, TOUR.progressPollSeconds * 1000)
   pollStatus()
   setInterval(pollStatus, TOUR.statusPollSeconds * 1000)
