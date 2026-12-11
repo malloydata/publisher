@@ -209,25 +209,26 @@ source: orders is shop.table('main.orders')::OrdersT extend {
 ```
 
 When inputs' literal virtual form lands (testing T3), the injection point of a dbt import becomes
-`shop.virtual('model.jaffle_shop.orders')::OrdersT` and nothing else in the files changes. The
-#2447 review sketched `shop.virtual('orders')`, "with the same handle"; inputs fixes the handle of a
+`shop.virtual('model.jaffle_shop.orders')::OrdersT` and nothing else in the files changes. The #2447
+review sketched `shop.virtual('orders')`, "with the same handle"; inputs fixes the handle of a
 literal `virtual()` read of a dbt node as its `unique_id` ([inputs §3](inputs.md#providers)), so for
 dbt the handle changes from the table path to the `unique_id` at that step. The generated file is
-not the only thing affected: fixture data is keyed by `<connection>.<handle>` (the fixture file,
-a set's `fixture-set.json` defaults, a test's inline `fixture_rows`). A tested source whose set
-misses one of its handles is a test-setup error, and one with no fixture at all resolves through
-the provider instead, reading real data ([inputs §3](inputs.md#the-resolution-order)). The importer
+not the only thing affected: fixture data is keyed by `<connection>.<handle>` (the fixture file, a
+set's `fixture-set.json` defaults, a test's inline `fixture_rows`). A tested source whose set misses
+one of its handles is a test-setup error, and one with no fixture at all resolves through the
+provider instead, reading real data ([inputs §3](inputs.md#the-resolution-order)). The importer
 never writes under `tests/fixtures/` or into test files, which the author owns. It reports a finding
-(code name pending: Kyle) that names, in its `why`, every reference to the old handle to copy under
-the new one (`shop.main.orders` to `shop.model.jaffle_shop.orders`), keeping the old key wherever
-another source still reads it (a Snowflake import over the same table keeps reading
-`shop.main.orders`). The finding carries no `fix`: the check format's edit kinds cannot express a
-file copy, so the advice goes in `why`, as the [check format](check-format.md#a-problem) says for a
-problem with no edit to offer. The importer switches the generated file to the virtual form only
-once that finding is clear, so no fixture test runs against the new handle before its data has
-moved. For a Snowflake, Databricks or Ossie import there is no such step:
-`conn.table('<path>')::T` is final, because inputs has no `virtual()` spelling for a plain table
-read ([inputs §2](inputs.md#2-contracts)).
+that names, in its `why`, every reference to the old handle to copy under the new one
+(`shop.main.orders` to `shop.model.jaffle_shop.orders`), keeping the old key wherever another source
+still reads it (a Snowflake import over the same table keeps reading `shop.main.orders`). The
+finding arises only for a dbt import, the one front end with a `virtual()` step, so its code belongs
+to the dbt-named family, as decision 11 keeps dbt-only checks (`dbt-*`, name pending: Kyle). It
+carries no `fix`: no edit kind defined today expresses a file copy, so the advice goes in `why`, as
+the [check format](check-format.md#a-problem) says for a problem with no edit to offer. The importer
+switches the generated file to the virtual form only once that finding is clear, so no fixture test
+runs against the new handle before its data has moved. For a Snowflake, Databricks or Ossie import
+there is no such step: `conn.table('<path>')::T` is final, because inputs has no `virtual()`
+spelling for a plain table read ([inputs §2](inputs.md#2-contracts)).
 
 **Declared from the first import** ([decision 10](#12-decided-and-open)). P2's import writes `conn.table()::T`,
 so every generated file and every contracts file carries `##! experimental.virtual_source`. The flag
@@ -746,20 +747,20 @@ Open:
    importer stops reading the table while another still does; and which finding reports a shared
    type that no longer matches one importer's view of the table, without giving
    `import-generated-stale` a second meaning. (a) The declaring importer's block keeps the type and
-   writes the union of the columns every source in the package reads from the table, generated
-   and hand-written; when it stops reading the table, the next importer that reads it takes the
-   type over. (b) Once a second importer reads the table, the type moves out of every importer's
-   block into the hand-written part of the contracts file; importers then only check it, each
-   reporting a finding of its own (code name pending: Kyle) with a `fix` naming the columns to
-   add. **Recommend (b):** the author owns a type that several imports and hand-written sources
-   depend on, so neither the union nor an orphan needs a rule of its own, and the check gets its
-   own code.
+   writes the union of the columns every source in the package reads from the table, generated and
+   hand-written; when it stops reading the table, the next importer that reads it takes the type
+   over. (b) Once a second importer reads the table, the type moves out of every importer's block
+   into the hand-written part of the contracts file; importers then only check it, instead of
+   reporting it as a hand-written type (the §3 rule for a relation an importer also reads), each
+   reporting a finding of its own (code name pending: Kyle) naming the columns to add. **Recommend
+   (b):** the author owns a type that several imports and hand-written sources depend on, so neither
+   the union nor an orphan needs a rule of its own, and the check gets its own code.
 
-Names still pending: `expect.sql=`, the per-run expected-directory flag, the annotations file's
-name and format, the importer's marked-block spelling in a contracts file, the fixture-migration
-finding's code, the `malloy-pub import` and `malloy-pub export` commands, and the MV1–MV3 labels,
-each marked (name pending: Kyle) where it appears. SV3 chooses between DDL and an Ossie document
-in its own design ([section 7](#7-export)).
+Names still pending: `expect.sql=`, the per-run expected-directory flag, the annotations file's name
+and format, the importer's marked-block spelling in a contracts file, the dbt fixture-migration
+finding's code (a `dbt-*` code), the `malloy-pub import` and `malloy-pub export` commands, and the
+MV1–MV3 labels, each marked (name pending: Kyle) where it appears. SV3 chooses between DDL and an
+Ossie document in its own design ([section 7](#7-export)).
 
 Not verified for this draft: Databricks metric views' overall release status (the pages read label
 individual features Beta and the rest without a status); which Ossie version `export_to_ossie`
