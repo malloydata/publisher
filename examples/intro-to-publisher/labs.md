@@ -11,7 +11,7 @@ code. You make the decisions. The agent does the work, shows you what it wrote, 
 where to look.
 
 The tour runs in steps. Each starts with one line you type in Claude Code, shown in the step's
-heading. The agent ends each step by offering the next one. Pick it, or type the next line in
+heading. The agent ends each step by offering the next one, except at the break between the labs. Pick it, or type the next line in
 Claude Code yourself.
 
 The tour has two labs.
@@ -19,10 +19,12 @@ The tour has two labs.
 - **Lab 1, steps 1 to 6: your own model, built live.** The agent models the data, builds a
   report on it, answers your questions, builds a data app, and sets who sees what. There is no
   single right model to match. The model follows your choices.
-- **Lab 2, step 7: a walkthrough.** You look at a finished app and model, and at a recording of
-  how we improved them. An agent answered test questions against the model, and one change made
-  more of its answers right. Then Publisher saved the results of slow queries as tables, which
-  made the slowest dashboard fast. Nothing reruns live.
+- **Lab 2, step 7: a walkthrough.** You look at a recording of how we improved a finished
+  model. An app walks you through it: one question the agent got wrong, and the change to the
+  model that made it right; then one slow query, and the change that made it fast. Nothing
+  reruns live.
+
+Between the labs there is a stop: a good place for a break.
 
 If you fall behind in Lab 1, the agent can load a finished copy beside yours so you can look at
 it. It never changes your own work.
@@ -284,7 +286,8 @@ The steps:
 - The agent shows the few lines of Malloy that enforce the rule, including the `#(secure)` mark
   on the values that say who you are: the ones a login system must always set. The menu is
   testing them, and every app, report and agent gets the same rule.
-- When you type *done*, the agent sums up Lab 1 and offers Lab 2.
+- When you type *done*, the agent sums up Lab 1 and stops. The tour bar says "Lab 1 complete".
+  It is a good place for a break. When you're ready, type *start lab 2* in Claude Code.
 
 Publisher logs no one in. Instead, each request says who it is for, for example "analyst, New
 York". Publisher calls these values givens. On your laptop, the app's "Viewing as" menu fills
@@ -296,21 +299,23 @@ That holds only while it is the only way to reach Publisher.
 Skills: malloy-model, its access-control section; malloy-html-data-apps for the app's "Viewing
 as" menu. Look at: the package page, your app.
 
-## Step 7 (Lab 2): "Walk through a real optimization."
+## Step 7 (Lab 2): "Start lab 2."
 
 **Goal:** see, on a real run, how an agent working with Publisher made a model's answers more
 often right and its queries faster.
 
-In Lab 2 we switch to a finished app and model, and walk through how we improved them. It is a
-recording, made on December 9, 2026. Nothing in it reruns live, and nothing changes your own
-package. Running it live takes a long time and costs real money, which is why it is recorded.
+In Lab 1 you published a model, and people and agents asked it questions. Over time you want
+those answers right, and fast. A loop does that work: an agent answers test questions whose
+right answers are known, and a change to the model is kept only if more answers come out right.
+It takes a while and costs money to run, so Lab 2 is a recording of one run on a finished
+FeederWatch model. Nothing in it reruns live, and nothing changes your own package.
 
 The agent loads two packages into your running Publisher, beside yours, with no restart:
 
 - `feederwatch-reference`: the finished model, `examples/feederwatch`, and its own app (the
   command is under "If you're behind").
-- `feederwatch-optimization`, in a separate environment named `recordings`: the recorded runs
-  and an app that shows them. The agent runs, from the clone's root:
+- `feederwatch-optimization`, in a separate environment named `recordings`: the recorded run and
+  an app that shows it. The agent runs, from the clone's root:
 
 ```bash
 examples/feederwatch-evals/scripts/fetch-recording.sh   # does nothing if Step 1 already fetched it
@@ -321,24 +326,19 @@ curl -s -X POST localhost:4000/api/v0/environments/recordings/packages \
   -d "{\"name\":\"feederwatch-optimization\",\"location\":\"$PWD/examples/feederwatch-evals/recorded-run/feederwatch-optimization\"}"
 ```
 
-Then it walks you through three stops, in Publisher:
+Then, in Publisher:
 
-1. **Quality.** An agent answered 88 test questions whose right answers were already known, and
-   each answer was scored. Then a change to the model was kept only if more answers came out
-   right. You see how one question is answered and scored
-   (http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question),
-   the score before and after on the Overview page, and the changes that were kept, with their
-   code: clearer descriptions on several fields, so the agent picks the right one, and a few new
-   measures, such as a count of sites with cats.
-2. **Speed.** You see how Publisher saves a query's results as a table and answers later queries
-   from it
-   (http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table).
-   Then the Latency page: a dashboard of ten charts, over every FeederWatch season since 1988-89,
-   went from about half a minute to under two seconds. Every answer stayed the same. The code is
-   `examples/feederwatch-evals/latency/slow-to-fast.diff`: a few tags in the model that tell
-   Publisher which results to save.
-3. **The record.** Each run has its own page in the app, showing what was tried. In real use, a
-   person would review each kept change as a pull request.
+1. **How it works.** The app's first page shows the two loops: one makes answers right, one
+   makes queries fast.
+2. **Quality.** The app walks you through one real question, from wrong to right, in bubbles on
+   its own pages: what the agent answered, what its search missed, the change to the model, and
+   the same question answered again. Click **Next** in each bubble, and ask the agent anything as
+   you go.
+3. **Latency.** The same, for one slow query: how slow it was, the change that stored its
+   result as a table, and the same query after.
+4. **The result.** The Overview page: how many answers were right, and how fast a typical query
+   was, at the first measurement and at the latest. In real use, a person reviews each kept
+   change as a pull request.
 
 What was recorded, and how, is in `examples/feederwatch-evals/README.md`.
 

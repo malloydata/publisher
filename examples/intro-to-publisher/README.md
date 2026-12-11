@@ -8,8 +8,8 @@ SPDX-License-Identifier: MIT
 A hands-on tour of Publisher on real data: Project FeederWatch's winter bird counts at backyard
 feeders across the US and Canada. An agent models the data from scratch while you watch. Then it
 builds a report and a data app on the model, answers your questions and shows you how it found
-each answer, and you decide who sees what. Last, you watch a recording of how we made a finished
-model's answers more often right and its queries faster. About an hour, on a laptop, with no account anywhere.
+each answer, and you decide who sees what. After a break, an app walks you through a recording of
+how we made a finished model's answers more often right and its queries faster. About an hour, on a laptop, with no account anywhere.
 
 ## Start
 
