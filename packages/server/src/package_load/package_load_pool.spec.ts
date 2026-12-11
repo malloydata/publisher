@@ -54,7 +54,10 @@ import {
 } from "../errors";
 import { packageLoadFailureStatus } from "../service/package";
 import { loadOutcomeOrThrow } from "../service/package_load_gates";
-import { withPackageLoadDeadline } from "../service/package_load_deadline";
+import {
+   packageLoadSignal,
+   withPackageLoadDeadline,
+} from "../service/package_load_deadline";
 import { currentSessionScope } from "../service/sessions/scope";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
@@ -593,9 +596,14 @@ describe("PackageLoadPool (work for the main thread)", () => {
          jobTimeoutMs?: number;
          mainThreadWorkBudgetMs?: number;
          refusedReadRetry?: RefusedReadRetry;
+         workers?: number;
       } = {},
    ) {
-      const pool = new PackageLoadPool(1, undefined, options);
+      const pool = new PackageLoadPool(
+         options.workers ?? 1,
+         undefined,
+         options,
+      );
       const { malloyConfig, duckdb } = memoryDuckdbConfig();
       const tableFetches: string[][] = [];
       const fetch = duckdb.fetchSchemaForTables.bind(duckdb);
@@ -1996,6 +2004,79 @@ source: orders is duckdb.table('shared_t') extend {
       } finally {
          settings.restore();
          release();
+         await tearDown();
+      }
+   });
+
+   it("reads a table again for a reload whose shared refetch the other reload's cancel stopped", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "shared.malloy"),
+         `source: shared is duckdb.table('shared_t')\n`,
+      );
+      // The first read of the table, under whichever reload asks first, waits
+      // until that reload is cancelled and then fails as a cancelled statement
+      // does; the other reload shares that refetch.
+      let held: AbortSignal | undefined;
+      let heldAsked!: () => void;
+      const heldReading = new Promise<void>((r) => (heldAsked = r));
+      let reads = 0;
+      let armed = false;
+      const { duckdb, load, tearDown } = await setUp(
+         (tables) => {
+            if (!armed || !tables.includes("shared_t")) {
+               return Promise.resolve();
+            }
+            reads += 1;
+            const signal = currentSessionScope()?.signal;
+            if (reads > 1 || !signal) return Promise.resolve();
+            held = signal;
+            heldAsked();
+            return new Promise<void>((_, reject) =>
+               signal.addEventListener("abort", () =>
+                  reject(new Error("canceling statement due to user request")),
+               ),
+            );
+         },
+         { workers: 2 },
+      );
+      try {
+         await duckdb.runSQL(
+            "create or replace table shared_t as select 1 as a",
+         );
+         // Both workers started, so the two reloads compile at once.
+         await Promise.all([load(false), load(false)]);
+         armed = true;
+         const reloads = [0, 1].map(() => {
+            const disconnect = new AbortController();
+            let signal: AbortSignal | undefined;
+            const outcome = withPackageLoadDeadline(
+               "pkg",
+               () => {
+                  signal = packageLoadSignal();
+                  return load(false, true);
+               },
+               { disconnect: disconnect.signal },
+            );
+            outcome.catch(() => undefined);
+            return { disconnect, outcome, signal: () => signal };
+         });
+         // Both were requested before either read began, so the one that
+         // asks second shares the first one's refetch.
+         await heldReading;
+         await new Promise((r) => setTimeout(r, 300));
+         expect(reads).toBe(1);
+         const holder = reloads.find((r) => r.signal() === held)!;
+         const sharer = reloads.find((r) => r !== holder)!;
+         expect(holder).toBeDefined();
+         holder.disconnect.abort(new Error("client disconnected"));
+         await expect(holder.outcome).rejects.toThrow("client disconnected");
+         // The sharer read the table again for itself, and loaded.
+         const outcome = await sharer.outcome;
+         expect(outcome.models.map((m) => m.compilationError)).toEqual([
+            undefined,
+         ]);
+         expect(reads).toBe(2);
+      } finally {
          await tearDown();
       }
    });

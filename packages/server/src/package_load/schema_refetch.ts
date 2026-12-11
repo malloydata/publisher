@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { currentSessionScope } from "../service/sessions/scope";
+
 /**
  * The main thread's side of a refreshing load's schema fetches (see
  * LoadPackageRequest.refreshTimestamp).
@@ -18,12 +20,15 @@
  * Refreshing loads that overlap share refetches: a key another load began
  * refetching after this load was requested takes that refetch's answer,
  * rather than being fetched again or read back from the connection's cache
- * (which an older, unrefreshed fetch may have overwritten meanwhile).
+ * (which an older, unrefreshed fetch may have overwritten meanwhile). A
+ * refetch another load began is shared only while that load stands: once it
+ * is cancelled, which cancels its statements, a load sharing it reads the
+ * key again for itself rather than take the other load's cancellation.
  */
 export class SchemaRefetches<A> {
    private readonly byConnection = new WeakMap<
       object,
-      Map<string, { startedAt: number; answer: Promise<A | undefined> }>
+      Map<string, Refetch<A>>
    >();
 
    /**
@@ -58,12 +63,35 @@ export class SchemaRefetches<A> {
       for (const [key, earlier] of recent) {
          if (now - earlier.startedAt > this.maxAgeMs) recent.delete(key);
       }
+      // The load this refetch is for: its statements run under its signal.
+      const signal = currentSessionScope()?.signal;
       const answers = new Map<string, Promise<A | undefined>>();
       const toRefetch: string[] = [];
+      /** `key` read again for this load alone, replacing a cancelled refetch. */
+      const readAgain = (key: string): Promise<A | undefined> => {
+         dropCachedSchema(conn, key);
+         const answer = refetch([key]).then((byKey) => byKey.get(key));
+         answer.catch(() => undefined);
+         recent.set(key, { startedAt: this.now(), answer, signal });
+         return answer;
+      };
       for (const key of new Set(keys)) {
          const earlier = recent.get(key);
-         if (earlier && earlier.startedAt >= requestedAt) {
-            answers.set(key, earlier.answer);
+         const cancelled = () =>
+            earlier?.signal !== undefined &&
+            earlier.signal !== signal &&
+            earlier.signal.aborted;
+         if (earlier && earlier.startedAt >= requestedAt && !cancelled()) {
+            answers.set(
+               key,
+               earlier.answer.then(
+                  (answer) => (cancelled() ? readAgain(key) : answer),
+                  (error: unknown) => {
+                     if (cancelled()) return readAgain(key);
+                     throw error;
+                  },
+               ),
+            );
          } else {
             toRefetch.push(key);
             dropCachedSchema(conn, key);
@@ -77,7 +105,7 @@ export class SchemaRefetches<A> {
             // sharing it gets the same failure.
             answer.catch(() => undefined);
             answers.set(key, answer);
-            recent.set(key, { startedAt: now, answer });
+            recent.set(key, { startedAt: now, answer, signal });
          }
       }
       const settled = await Promise.all(
@@ -88,6 +116,13 @@ export class SchemaRefetches<A> {
       return new Map(settled);
    }
 }
+/** A refetch under way or done, and the signal of the load it was read for. */
+interface Refetch<A> {
+   startedAt: number;
+   answer: Promise<A | undefined>;
+   signal?: AbortSignal;
+}
+
 /** Drop `key` from a Malloy connection's schema cache, if it has one. */
 function dropCachedSchema(conn: object, key: string): void {
    const cache = (conn as { schemaCache?: unknown }).schemaCache;
