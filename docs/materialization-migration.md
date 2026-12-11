@@ -117,7 +117,11 @@ named query or rollup over stored sources, joined or in another file, reads thei
 downstream's model imports each stored source's declaring file itself. A base reached only through
 another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not
 substituted: the downstream is refused (`upstream_table_unusable`) and answered live, never
-recomputed from the warehouse. Import the stored source's file directly in the downstream's model.
+recomputed from the warehouse. To read the table, have the downstream read the stored source through
+its own model's import of the source's file: declare the refinement it reads in that model
+(`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct
+import beside a refinement another file defines does not rebind that refinement, so the downstream
+is still refused.
 An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when
