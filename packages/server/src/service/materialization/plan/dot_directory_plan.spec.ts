@@ -521,3 +521,45 @@ describe("a dot-directory file whose own compile fails", () => {
       });
    }
 });
+
+describe("a dot-directory reader's freshness vote, whichever model plans its table", () => {
+   const FILES = {
+      ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dv_a" freshness.window="24h"
+source: a is raw -> { select: a }
+#@ freshness.window="1h"
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+      "ma.malloy": importing(".shared", "a"),
+      "me.malloy": `##! experimental { persistence }
+import { e } from ".shared/base.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+   };
+   for (const mode of MODES) {
+      for (const models of [
+         ["ma.malloy", "me.malloy"],
+         ["me.malloy", "ma.malloy"],
+      ]) {
+         it(`folds e's window into a's (${models.join(", ")}; ${mode})`, async () => {
+            const parts = await planPackage(FILES, models, mode);
+            const plan = derivePackagePlan(
+               finishBuildPlan(parts, {
+                  connectionDigests: { duckdb: "digest" },
+                  connections: new Map(),
+                  versionScoped: false,
+                  keepIncrementalUnbuildable: true,
+               }),
+               null,
+            ).plan;
+            expect(
+               Object.values(plan?.sources ?? {}).map((s) => [
+                  s.name,
+                  s.freshness,
+               ]),
+            ).toEqual([["a", { window: "1h" }]]);
+         });
+      }
+   }
+});
