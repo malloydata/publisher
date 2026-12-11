@@ -74,8 +74,9 @@ leaves out one of its own stored sources still plans that source. To do that, Pu
 it to the build it generates, and to nothing else. A file that imports such a model without a
 name list (`import "a.malloy"`), declares its own source under the unexported stored source's
 name, and also extends a source of that model, can collide with it in its own build. Each of its
-stored sources whose build meets the collision is refused (`generated_build_failed`, "Cannot
-redefine …") and answered live, with the same answers. Rename one of the two sources, or import
+stored sources whose build meets the collision is refused (`generated_build_failed`, "the
+model's export list hides '…', which an importing model redefines") and answered live, with the
+same answers. Rename one of the two sources, or import
 the model with a name list (`import { a } from "a.malloy"`).
 
 **What now loads or builds that did not:**
