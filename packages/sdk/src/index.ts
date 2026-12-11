@@ -45,6 +45,8 @@ export {
    type PublisherPayloads,
    type PublisherQueryRan,
    type PublisherReply,
+   type PublisherReplyPayload,
+   type PublisherReplyPayloads,
    withDataAppNonce,
 } from "./utils/dataAppBridge";
 export * from "./constants/docLinks";

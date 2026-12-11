@@ -28,6 +28,7 @@ import {
    PublisherBridgeError,
    type PublisherHelloReply,
    type PublisherPayloads,
+   type PublisherReply,
    withDataAppNonce,
 } from "./dataAppBridge";
 import fixture from "./dataAppBus.fixture.json";
@@ -39,8 +40,8 @@ const advance = (ms: number) =>
    (
       jest as unknown as { advanceTimersByTime(ms: number): void }
    ).advanceTimersByTime(ms);
-// What a promise has settled to once the microtasks have run. Never `await` one that may not settle: the fake
-// timers stand in for the test's own timeout too, so a regression would hang the run instead of failing it.
+// What a promise has settled to once the microtasks have run. One that may not settle reads as pending and fails its
+// assertion by name, where awaiting it would fail only at the test timeout.
 async function outcome(promise: Promise<unknown>): Promise<Json> {
    let result: Json = { pending: true };
    promise.then(
@@ -411,17 +412,50 @@ describe("what a host may send and listen for", () => {
       const noGivens: PublisherHelloReply = { kind: "bind" };
       // Parameters, so that nothing is narrowed by an assignment before the check.
       const narrows = (hello: PublisherPayloads["hello"]) => {
-         // @ts-expect-error a window hello or a proof has no token
+         // @ts-expect-error a window hello or a proof has no token: the bind is a reply, not a request
          void hello.token;
-         if ("kind" in hello) {
-            const token: string | undefined = hello.token;
-            const givens: Record<string, unknown> = hello.givens;
-            void token;
-            void givens;
-         }
       };
-      narrows({ kind: "bind", token: "t", givens: {} });
+      narrows({ host: "h", n: 1 });
+      // @ts-expect-error the bind is the reply to the proof, not a hello a host or a page sends
+      narrows({ kind: "bind", givens: {} });
       expect([unkinded, noGivens].length).toBe(2);
+   });
+
+   it("types a reply by what answers its request: the token, the applied givens and the bind", () => {
+      const head = { protocol: "publisher", v: 1, id: 1, reply: true } as const;
+      const token: PublisherReply<"auth.token.request"> = {
+         ...head,
+         type: "auth.token.request",
+         payload: { token: "t" },
+      };
+      const applied: PublisherReply<"givens.set"> = {
+         ...head,
+         type: "givens.set",
+         payload: { applied: true, givens: { a: 1 } },
+      };
+      const bind: PublisherReply<"hello"> = {
+         ...head,
+         type: "hello",
+         payload: { kind: "bind", token: "t", givens: {} },
+      };
+      const custom: PublisherReply<"app.x"> = {
+         ...head,
+         type: "app.x",
+         payload: { anything: 1 },
+      };
+      const noToken: PublisherReply<"auth.token.request"> = {
+         ...head,
+         type: "auth.token.request",
+         // @ts-expect-error a token reply carries a token
+         payload: {},
+      };
+      const proof: PublisherReply<"hello"> = {
+         ...head,
+         type: "hello",
+         // @ts-expect-error the proof is a request's payload, not a reply's
+         payload: { nonce: "n", handles: [], n: 1 },
+      };
+      expect([token, applied, bind, custom, noToken, proof]).toHaveLength(6);
    });
 });
 
@@ -467,9 +501,9 @@ describe("ready and handles", () => {
 
    it("rejects ready when destroyed first, with no unhandled rejection for a host that never awaits it", async () => {
       const m = mount();
-      const ready = m.bridge.ready.catch((e: Json) => e);
+      const ready = outcome(m.bridge.ready);
       m.bridge.destroy();
-      const err = (await ready) as Json;
+      const err = (await ready).error as Json;
       expect(err).toBeInstanceOf(PublisherBridgeError);
       expect(err.message).toContain("destroyed");
       mount().bridge.destroy();
@@ -658,9 +692,7 @@ describe("send after destroy", () => {
    it("rejects with a PublisherBridgeError, and destroy is idempotent", async () => {
       const m = mount();
       m.bridge.destroy();
-      const err = (await m.bridge
-         .send("app.again")
-         .catch((e: Json) => e)) as Json;
+      const err = (await outcome(m.bridge.send("app.again"))).error as Json;
       expect(err).toBeInstanceOf(PublisherBridgeError);
       expect(err.message).toContain("destroyed");
       m.bridge.destroy();

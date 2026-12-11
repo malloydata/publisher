@@ -309,8 +309,15 @@ const fill = (v: unknown, subs: Record<string, string>): unknown => {
    }
    return v;
 };
-// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY", "$SPARSE", "$INSTANCE", "$TOJSON" (an object whose non-enumerable toJSON returns a string) and "$CYCLE" (an object holding itself), whatever its depth: values a host's givens.set refuses, though most can be cloned.
+// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY", "$SPARSE", "$INSTANCE", "$TOJSON" (an object whose non-enumerable toJSON returns a string), "$CYCLE" (an object holding itself) and "$DEEP" (objects nested too deep for the stack to walk), whatever its depth: values a host's givens.set refuses, though most can be cloned. "$SHARED" is one object that every "$SHARED" stands for, which a host accepts.
+const shared = { n: 1 };
 const nonJson = (v: unknown): unknown => {
+   if (v === "$SHARED") return shared;
+   if (v === "$DEEP") {
+      let deep: Json = { leaf: true };
+      for (let i = 0; i < 200_000; i++) deep = { d: deep };
+      return deep;
+   }
    if (v === "$UNCLONEABLE") return () => {};
    if (v === "$BIGINT") return 1n;
    if (v === "$UNDEFINED") return undefined;

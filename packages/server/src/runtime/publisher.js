@@ -134,29 +134,39 @@
       var proto = Object.getPrototypeOf(v);
       return proto === null || Object.getPrototypeOf(proto) === null;
    }
-   // What JSON carries as it is: strings, finite numbers, booleans, null, and dense arrays and plain objects of them. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
-   function isJson(v, parents) {
+   // What JSON carries as it is: strings, finite numbers, booleans, null, and dense arrays and plain objects of them, none with a toJSON. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent. `ancestors` holds the objects being walked, so a cycle is refused and an object under two keys is not.
+   function isJson(v, ancestors) {
       if (v === null || typeof v === "string" || typeof v === "boolean") {
          return true;
       }
       if (typeof v === "number") return Number.isFinite(v);
-      if (typeof v !== "object" || parents.indexOf(v) !== -1) return false;
-      var within = parents.concat([v]);
-      var inner = function (x) {
-         return isJson(x, within);
-      };
-      if (Array.isArray(v)) {
-         for (var i = 0; i < v.length; i++) {
-            if (!(i in v) || !inner(v[i])) return false;
-         }
-         return true;
+      if (
+         typeof v !== "object" ||
+         ancestors.has(v) ||
+         typeof v.toJSON === "function"
+      ) {
+         return false;
       }
-      return hasPlainPrototype(v) && Object.values(v).every(inner);
+      ancestors.add(v);
+      var inner = function (x) {
+         return isJson(x, ancestors);
+      };
+      var ok;
+      if (Array.isArray(v)) {
+         ok = true;
+         for (var i = 0; ok && i < v.length; i++) {
+            ok = i in v && inner(v[i]);
+         }
+      } else {
+         ok = hasPlainPrototype(v) && Object.values(v).every(inner);
+      }
+      ancestors.delete(v);
+      return ok;
    }
-   // The JSON copy of a givens.set's `givens`; undefined unless it is a JSON object and still one once its toJSON has run.
+   // The JSON copy of a givens.set's `givens`; undefined unless it is a JSON object. The walk is inside the try: one too deep for the stack is refused like any other value.
    function jsonObjectCopy(v) {
-      if (!isPlainObject(v) || !isJson(v, [])) return undefined;
       try {
+         if (!isPlainObject(v) || !isJson(v, new Set())) return undefined;
          var json = JSON.stringify(v);
          var copy = json === undefined ? undefined : JSON.parse(json);
          return isPlainObject(copy) ? copy : undefined;

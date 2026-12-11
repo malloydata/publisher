@@ -23,7 +23,7 @@
 /** Payload of each known event type. */
 export interface PublisherPayloads {
    offer: undefined;
-   hello: PublisherHello | PublisherHelloProof | PublisherHelloReply;
+   hello: PublisherHello | PublisherHelloProof;
    "hello.seen": PublisherHelloSeen;
    "handles.changed": HandlesPayload;
    "givens.set": PublisherGivensPayload;
@@ -103,12 +103,25 @@ export interface PublisherEnvelope<
 
 export type PublisherErrorCode = "unhandled" | "handler_error" | (string & {});
 
+/** The payload of the reply to each request type whose answer differs from its request; any other type's reply carries its request's payload type. */
+export interface PublisherReplyPayloads {
+   "auth.token.request": { token: string };
+   "givens.set": { applied: boolean; givens: Record<string, unknown> };
+   hello: PublisherHelloReply;
+}
+
+export type PublisherReplyPayload<T extends PublisherEventType> =
+   T extends keyof PublisherReplyPayloads
+      ? PublisherReplyPayloads[T]
+      : PublisherPayload<T>;
+
 /** The answer to a request: the same `type` and `id`, with a payload or an error. */
 export interface PublisherReply<
    T extends PublisherEventType = PublisherEventType,
-> extends PublisherEnvelope<T> {
+> extends Omit<PublisherEnvelope<T>, "payload"> {
    id: string | number;
    reply: true;
+   payload?: PublisherReplyPayload<T>;
    error?: { code: PublisherErrorCode; message: string };
 }
 
@@ -233,29 +246,39 @@ function hasPlainPrototype(v: object): boolean {
    return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
-// What JSON carries as it is: strings, finite numbers, booleans, null, and dense arrays and plain objects of them. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
-function isJson(v: unknown, parents: unknown[] = []): boolean {
+// What JSON carries as it is: strings, finite numbers, booleans, null, and dense arrays and plain objects of them, none with a toJSON. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent. `ancestors` holds the objects being walked, so a cycle is refused and an object under two keys is not.
+function isJson(v: unknown, ancestors: Set<object>): boolean {
    if (v === null || typeof v === "string" || typeof v === "boolean") {
       return true;
    }
    if (typeof v === "number") return Number.isFinite(v);
-   if (typeof v !== "object" || parents.includes(v)) return false;
-   const within = [...parents, v];
-   if (Array.isArray(v)) {
-      for (let i = 0; i < v.length; i++) {
-         if (!(i in v) || !isJson(v[i], within)) return false;
-      }
-      return true;
+   if (
+      typeof v !== "object" ||
+      ancestors.has(v) ||
+      typeof (v as { toJSON?: unknown }).toJSON === "function"
+   ) {
+      return false;
    }
-   return (
-      hasPlainPrototype(v) && Object.values(v).every((x) => isJson(x, within))
-   );
+   ancestors.add(v);
+   let ok: boolean;
+   if (Array.isArray(v)) {
+      ok = true;
+      for (let i = 0; ok && i < v.length; i++) {
+         ok = i in v && isJson(v[i], ancestors);
+      }
+   } else {
+      ok =
+         hasPlainPrototype(v) &&
+         Object.values(v).every((x) => isJson(x, ancestors));
+   }
+   ancestors.delete(v);
+   return ok;
 }
 
-// The JSON copy of a givens.set's `givens`; undefined unless it is a JSON object and still one once its toJSON has run.
+// The JSON copy of a givens.set's `givens`; undefined unless it is a JSON object. The walk is inside the try: one too deep for the stack is refused like any other value.
 function jsonObjectCopy(v: unknown): Record<string, unknown> | undefined {
-   if (!isPlainObject(v) || !isJson(v)) return undefined;
    try {
+      if (!isPlainObject(v) || !isJson(v, new Set())) return undefined;
       const json = JSON.stringify(v) as string | undefined;
       const copy: unknown = json === undefined ? undefined : JSON.parse(json);
       return isPlainObject(copy) ? copy : undefined;
