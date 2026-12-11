@@ -104,4 +104,24 @@ describe("the unproven-answer cap", () => {
          { modelPath: "b.malloy", leg: "rollup", sourceName: "t" },
       ]);
    });
+
+   it("moves its status revision when a report is kept or cleared, and not otherwise", () => {
+      const model = {};
+      const { m, report } = facade(new Map([["m.malloy", model]]));
+      m.wireServingResolvers();
+      const start = m.statusRevision();
+      report()("m.malloy", { leg: "rollup", sourceName: "s" }, model);
+      const kept = m.statusRevision();
+      expect(kept).not.toBe(start);
+      // A repeat, or a report from a model not in service, changes nothing.
+      report()("m.malloy", { leg: "rollup", sourceName: "s" }, model);
+      report()("m.malloy", { leg: "rollup", sourceName: "t" }, {});
+      expect(m.statusRevision()).toBe(kept);
+      // A wiring that clears kept reports changes it; one with none does not.
+      m.wireServingResolvers();
+      const cleared = m.statusRevision();
+      expect(cleared).not.toBe(kept);
+      m.wireServingResolvers();
+      expect(m.statusRevision()).toBe(cleared);
+   });
 });

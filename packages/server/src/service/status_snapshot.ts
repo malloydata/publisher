@@ -34,7 +34,11 @@ export interface StatusVersionRecords {
  * environment already holds.
  */
 export class StatusSnapshot {
-   private readonly metadata = new WeakMap<Package, ApiPackage>();
+   /** Each copy's captured metadata, with its {@link Package.statusRevision} then. */
+   private readonly metadata = new WeakMap<
+      Package,
+      { revision: number; metadata: ApiPackage }
+   >();
    private readonly versionRecords = new Map<string, StatusVersionRecords>();
    /** Orders version reads: each takes a ticket when it starts. */
    private tickets = 0;
@@ -65,14 +69,24 @@ export class StatusSnapshot {
     */
    metadataOf(pkg: Package): ApiPackage {
       const captured = this.metadata.get(pkg);
-      if (captured !== undefined) return captured;
+      const revision = pkg.statusRevision();
+      if (captured !== undefined) {
+         if (captured.revision === revision) return captured.metadata;
+         // A warning a query added since the capture: taken again, once
+         // per change, which the package caps.
+         return this.capture(pkg, revision);
+      }
       this.misses += 1;
       logger.debug("Status snapshot built a package's metadata on a poll", {
          environmentName: this.environmentName,
          packageName: pkg.getPackageName(),
       });
+      return this.capture(pkg, revision);
+   }
+
+   private capture(pkg: Package, revision: number): ApiPackage {
       const metadata = pkg.getPackageMetadata();
-      this.metadata.set(pkg, metadata);
+      this.metadata.set(pkg, { revision, metadata });
       return metadata;
    }
 
@@ -182,7 +196,7 @@ export class StatusSnapshot {
 
    private tryCapture(pkg: Package): void {
       try {
-         this.metadata.set(pkg, pkg.getPackageMetadata());
+         this.capture(pkg, pkg.statusRevision());
       } catch (error) {
          // Left to the poll, which builds it once; an observer must never
          // fail the operation it observes.

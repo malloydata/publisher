@@ -2937,6 +2937,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Changes whenever {@link getPackageMetadata} would answer differently
+    * for a reason no settled operation captures: a warning a query added.
+    */
+   public statusRevision(): number {
+      return this.mz.statusRevision();
+   }
+
+   /**
     * ON THE `/status` POLL PATH: runs for every package every few seconds.
     * Anything added below must be trivially cheap or memoized on the Model; an
     * unmemoized walk over model fields blocks the event loop for seconds.

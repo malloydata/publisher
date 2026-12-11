@@ -194,6 +194,8 @@ export class PackageMaterialization {
    private unprovenAnswers = new Map<string, UnprovenAnswer>();
    /** Reports {@link noteUnprovenAnswer} dropped past the cap since the last wiring. */
    private droppedUnprovenAnswers = 0;
+   /** Bumped each time {@link unprovenAnswers} changes: see {@link statusRevision}. */
+   private unprovenRevision = 0;
    /**
     * A host owns this version's binding: a manifest it named bound, or its
     * instructed run committed (see Environment.isHostOwned). Never cleared:
@@ -518,6 +520,7 @@ export class PackageMaterialization {
             },
          );
       }
+      if (this.unprovenAnswers.size > 0) this.unprovenRevision++;
       this.unprovenAnswers.clear();
       this.droppedUnprovenAnswers = 0;
       this.owner.modelPolicy().setServingResolvers({
@@ -562,6 +565,16 @@ export class PackageMaterialization {
          return;
       }
       this.unprovenAnswers.set(key, { modelPath, ...report });
+      this.unprovenRevision++;
+   }
+
+   /**
+    * Changes whenever a warning this package reports changes after load
+    * without a settled operation (an unproven stored answer a query
+    * reported), so the `/status` snapshot knows its capture is out of date.
+    */
+   statusRevision(): number {
+      return this.unprovenRevision;
    }
 
    /**
