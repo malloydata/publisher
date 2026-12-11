@@ -37,7 +37,8 @@ async function boot(args: string[] = []): Promise<Boot> {
    const server = await spawnServer({
       serverRoot: root,
       args,
-      env: { LOG_LEVEL: "info" },
+      // Pinned: each refusal case must refuse, whatever the shell exports.
+      env: { LOG_LEVEL: "info", PUBLISHER_STORE_ON_UNUSABLE: "refuse" },
    });
    try {
       await pollUntil(
