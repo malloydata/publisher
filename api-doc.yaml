@@ -11170,8 +11170,11 @@ components:
             own, closed after it, and no per-session setting (a lane's
             statement timeout, read-only, application name) is applied, since
             the pooler may run the next statement on another server session.
-            `none`, the default, reuses sessions. Applies to Postgres and SQL
-            Server connections; other types ignore it for now.
+            `none`, the default, reuses sessions. Applies to Postgres
+            connections. A SQL Server connection ignores it, with a warning:
+            there is no transaction-mode pooler for SQL Server, so its
+            sessions are reused and lent with their lane's settings either
+            way. Other types ignore it for now.
         queryMetadata:
           $ref: "#/components/schemas/QueryMetadata"
           description: >-
