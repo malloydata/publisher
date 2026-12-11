@@ -32,9 +32,13 @@ describe("a publish waiting for a version's lock", () => {
          "1.0.0",
          () => new Promise<void>((r) => (release = r)),
       );
+      let ran = false;
       const failure = await withPackageLoadDeadline(
          "pkg",
-         () => versions.withVersionLock("pkg", "1.0.0", async () => "ran"),
+         () =>
+            versions.withVersionLock("pkg", "1.0.0", async () => {
+               ran = true;
+            }),
          { startedAt: performance.now() },
       ).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
@@ -48,5 +52,8 @@ describe("a publish waiting for a version's lock", () => {
          new Promise((r) => setTimeout(() => r("held"), 1000)),
       ]);
       expect(next).toBe("free");
+      // The cancelled waiter's work never ran, then or once the lock came free.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(ran).toBe(false);
    });
 });
