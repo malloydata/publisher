@@ -71,7 +71,7 @@ const CSV_ROWS_EDITED = "id,amount\n1,1.5\n2,2.25\n3,9.75\n";
 
 const PACKAGES: Record<string, Record<string, string>> = {
    [WATCHED]: { csv: csvPackage("w_csv"), pg: pgPackage("w_pg") },
-   [MOUNTED]: { csv: csvPackage("m_csv") },
+   [MOUNTED]: { csv: csvPackage("m_csv"), repro: csvPackage("m_repro") },
 };
 
 type Answer = { status: number; rows?: unknown[]; code?: string };
@@ -93,8 +93,11 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
    const api = (env: string, pkg: string) =>
       `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}`;
 
-   /** Build every source of the package; the address of each entry, by source. */
-   async function build(env: string, pkg: string) {
+   /**
+    * Run a build of every source of the package: its status, the address of
+    * each entry by source, and the extract's failure, if it failed.
+    */
+   async function runBuild(env: string, pkg: string) {
       const res = await fetch(`${api(env, pkg)}/materializations`, {
          method: "POST",
          headers: { "content-type": "application/json" },
@@ -114,21 +117,45 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
             "MANIFEST_FAILED",
          ].includes(String(run.status));
       }, 240_000);
-      expect(run.status).toBe("MANIFEST_FILE_READY");
-      const entries = Object.values(
-         (
-            run.manifest as {
-               entries?: Record<string, Record<string, string>>;
-            }
-         )?.entries ?? {},
-      );
+      const manifest = run.manifest as
+         | {
+              entries?: Record<string, Record<string, string>>;
+              failures?: Record<
+                 string,
+                 { sourceName?: string; reason?: string }
+              >;
+           }
+         | undefined;
+      const entries = Object.values(manifest?.entries ?? {});
       const physical = (source: string) =>
          entries.find((e) => e.sourceName === source)?.physicalTableName;
       return {
+         status: run.status,
          /** The extract's address: its table's name without the generation. */
          extract: physical("a")?.replace(/__g\d+$/, ""),
          stored: physical("stored"),
+         extractFailure: Object.values(manifest?.failures ?? {}).find(
+            (f) => f.sourceName === "a",
+         )?.reason,
       };
+   }
+
+   /** {@link runBuild}, which must build every source. */
+   async function build(env: string, pkg: string) {
+      const run = await runBuild(env, pkg);
+      expect(run.status).toBe("MANIFEST_FILE_READY");
+      expect(run.extractFailure).toBeUndefined();
+      return run;
+   }
+
+   /** {@link runBuild} after an in-load edit: the extract's build is refused, never committed. */
+   async function refusedBuild(env: string, pkg: string) {
+      const run = await runBuild(env, pkg);
+      expect(run.extract).toBeUndefined();
+      expect(run.extractFailure).toContain(
+         "the package file data/orders.csv it reads changed since the package loaded",
+      );
+      return run;
    }
 
    async function answer(env: string, pkg: string, query: string) {
@@ -318,14 +345,17 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
          CSV_ROWS_EDITED,
       );
       // This environment is never reloaded on a save: the load's hash of
-      // the file holds until a reload, for the plan and serving alike. The
-      // run commits its stored table, which recompiles the models.
+      // the file holds until a reload, for the plan and serving alike, so
+      // a build that read the edit is refused rather than written under an
+      // address that names the old bytes. The run still commits its stored
+      // table; the extract, failed in it as any failed target is, awaits a
+      // build, and never answers from rows its address does not name.
       for (let i = 0; i < 2; i++) {
-         const next = await build(MOUNTED, "csv");
-         expect(next.extract).toBe(first.extract);
-         expect(await extractCount(MOUNTED, "csv")).toEqual({
-            status: 200,
-            rows: [{ c: 3 }],
+         const next = await refusedBuild(MOUNTED, "csv");
+         expect(next.stored).toBeDefined();
+         expect(await extractCount(MOUNTED, "csv")).toMatchObject({
+            status: 409,
+            code: "EXTRACT_AWAITING_BUILD",
          });
       }
 
@@ -348,6 +378,32 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
       expect(await extractCount(MOUNTED, "csv")).toEqual({
          status: 200,
          rows: [{ c: 3 }],
+      });
+   });
+
+   it("never serves a build of an edit that was undone before a reload", async () => {
+      // An edit, a build, the edit undone, a reload: the address the reload
+      // computes names the original bytes, so a generation built from the
+      // edit must never be what it serves.
+      await build(MOUNTED, "repro");
+      expect(await extractCount(MOUNTED, "repro")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
+      });
+      const csv = path.join(dirs[MOUNTED].repro, "data", "orders.csv");
+      fs.writeFileSync(csv, CSV_ROWS_EDITED);
+      await refusedBuild(MOUNTED, "repro");
+      fs.writeFileSync(csv, CSV_ROWS);
+      await reload(MOUNTED, "repro");
+      // Never the edit's three rows: the refused build committed nothing.
+      expect(await extractCount(MOUNTED, "repro")).toMatchObject({
+         status: 409,
+         code: "EXTRACT_AWAITING_BUILD",
+      });
+      await build(MOUNTED, "repro");
+      expect(await extractCount(MOUNTED, "repro")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
       });
    });
 

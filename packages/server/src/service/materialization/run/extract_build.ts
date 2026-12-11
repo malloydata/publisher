@@ -47,6 +47,7 @@ import {
    type EchoedGeneration,
    type ExtractBuildOrder,
    type ExtractBuildOutcome,
+   type PlannedExtract,
 } from "../domain/extract_generation";
 import { taggedSnapshots } from "../domain/extract_snapshots";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
@@ -129,6 +130,12 @@ export interface ExtractBuildContext {
     * no stored table answers it. Absent: no such extract is built.
     */
    storedRead?(order: ExtractBuildOrder): Promise<StoredRead>;
+   /**
+    * The first package-file pattern an extract reads whose files are not
+    * the ones its address hashed (`MaterializationPackage.extractPackageFilesChanged`),
+    * asked once its build has read them. Absent: nothing is checked.
+    */
+   packageFilesChanged?(planned: PlannedExtract): Promise<string | undefined>;
    signal?: AbortSignal;
    now?: () => Date;
    /** Test seam for the passthrough (`buildGeneration`). */
@@ -226,6 +233,16 @@ export async function buildExtracts(
             );
             order = asFullGeneration(order);
             outcome = await buildOne(order, written, context);
+         }
+         // Its address hashes the package files it reads as the load read
+         // them: a build that read them since an edit wrote rows its
+         // address does not name, and is never committed. A reload hashes
+         // them again, and builds at the address that names them.
+         const changed = await context.packageFilesChanged?.(planned);
+         if (changed !== undefined) {
+            throw new ExtractBuildRefusedError(
+               `the package file ${changed} it reads changed since the package loaded, so this generation was not committed: its table's address names the file as the load read it. Reload the package, then build again`,
+            );
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;

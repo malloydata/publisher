@@ -2477,6 +2477,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
    }
 
+   /** See {@link MaterializationPackage.extractPackageFilesChanged}. */
+   public async extractPackageFilesChanged(
+      planned: PlannedExtract,
+   ): Promise<string | undefined> {
+      if (!planned.packageFiles?.length) return undefined;
+      return extractBinderOf(this.malloyConfig)?.packageFilesChanged(
+         planned.packageFiles,
+      );
+   }
+
    /** An extract origin's columns as it describes them now: a staged build's types. */
    public readonly describeExtractOrigin: OriginDescribe = (
       connection,

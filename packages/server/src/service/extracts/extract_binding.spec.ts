@@ -2753,6 +2753,24 @@ query: q_extract is pg.table('data/a.csv') -> { select: * }
       expect(third).not.toBe(second);
    });
 
+   it("names a package file that changed since the load hashed it, and none once it holds what the load read", async () => {
+      const dir = writePackage("drifted", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/a.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("drifted", dir);
+      await binder.lookup("credible", await binder.scan());
+      expect(await binder.packageFilesChanged(["data/a.csv"])).toBeUndefined();
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n2\n");
+      expect(await binder.packageFilesChanged(["data/a.csv"])).toBe(
+         "data/a.csv",
+      );
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n");
+      expect(await binder.packageFilesChanged(["data/a.csv"])).toBeUndefined();
+   });
+
    it("reads a file added under a pattern it reads as one of its files", async () => {
       const dir = writePackage("globbed", {
          "q.malloy": `#(extract) into="credible.q"

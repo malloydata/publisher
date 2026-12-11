@@ -595,6 +595,11 @@ interface BoundTarget {
    originState?: ExtractRefusal;
    /** `<destination>.<schema>.<address>`. */
    qualified: string;
+   /**
+    * The package-file patterns its address hashed, as written: what its
+    * build checks it read as the load did ({@link ExtractBinder.packageFilesChanged}).
+    */
+   packageFiles?: string[];
 }
 
 /** The generation a statement reads in place of a target's address. */
@@ -3148,6 +3153,28 @@ export class ExtractBinder {
    }
 
    /**
+    * The first of `patterns` (an extract's `packageFiles`) whose files are
+    * not, now, the files this load hashed into its address, or undefined
+    * when each still is: a build that read them since an edit wrote rows
+    * its address does not name. Each file's hash is cached while its real
+    * path, change time and size hold, so an unchanged file is not read
+    * again.
+    */
+   async packageFilesChanged(
+      patterns: readonly string[],
+   ): Promise<string | undefined> {
+      for (const pattern of patterns) {
+         const pinned = await this.packageFiles(pattern);
+         const now = await packageFilesIdentity(
+            nodePath.resolve(this.pkg.packagePath),
+            pattern,
+         );
+         if (JSON.stringify(pinned) !== JSON.stringify(now)) return pattern;
+      }
+      return undefined;
+   }
+
+   /**
     * Whether `relative`, a package-relative path, is a file this load's
     * extracts read by content: one it hashed, or one a pattern it read
     * matches (a file added under `data/*.csv`, or one that was missing),
@@ -4763,6 +4790,8 @@ export class ExtractBinder {
          if (d.rewrite?.refused) refusals.push(d.rewrite.refused);
          /** The package files its query reads, each by path and content. */
          const files: string[] = [];
+         /** The patterns that named them. */
+         const filePatterns: string[] = [];
          /** Each URL it reads as written, by its normalized form where that differs. */
          const urls = new Map<string, string>();
          const configs = new Map<
@@ -4906,6 +4935,7 @@ export class ExtractBinder {
                      });
                   } else if ("identity" in named) {
                      files.push(named.identity);
+                     filePatterns.push(verdict.file);
                   } else {
                      refusals.push({
                         code: "extract-file-outside-package",
@@ -4951,6 +4981,9 @@ export class ExtractBinder {
                address,
                qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
                originState: originFinding,
+               ...(filePatterns.length > 0
+                  ? { packageFiles: filePatterns }
+                  : {}),
             });
             continue;
          }
@@ -4972,6 +5005,7 @@ export class ExtractBinder {
             address,
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
             ...(refusals.length > 0 ? { unaddressable: refusals[0] } : {}),
+            ...(filePatterns.length > 0 ? { packageFiles: filePatterns } : {}),
          });
       }
       const key = JSON.stringify([
@@ -5287,6 +5321,9 @@ export class ExtractBinder {
                ? { queryMetadata: { ...d.queryMetadata } }
                : {}),
             ...(d.decisionDigest ? { decision: d.decisionDigest } : {}),
+            ...(target.packageFiles
+               ? { packageFiles: [...target.packageFiles] }
+               : {}),
             ...(refusal
                ? {
                     refusal: {
