@@ -228,21 +228,17 @@ Skills: malloy-reports. Look at: your report in Publisher.
 
 **Goal:** a plain-language answer from your model, and how the agent found it.
 
-- The agent suggests a question built from your own model, of a shape such as "How many
-  Dark-eyed Juncos were counted at urban sites last winter?", and answers it. For more ideas, see `examples/feederwatch/QUESTIONS.md`, or ask
-  your own.
-- Then it stops and shows how it searched your model. First the assumptions the answer made.
-  Then one line for each thing the question needs: the field it matched, or the value it found
-  in your data, with the lines of your model that made it match: the description you saw in
-  step 2 (its `#(doc)` line), the field itself, and `#(index)` when a value was found. The
-  search reads those descriptions, so a clearer description is how a plain-English question
-  finds the right field. If a question finds the wrong one, improve its description.
-- It answers from your model, never from the raw tables under it, because the raw tables skip
-  the model's rules, such as which counts are kept. It says which source and measures it used.
-- Then you open Publisher's logs, where every tool call the agent made is recorded, and find
-  both of its calls: the search, with its targets, and the query, with its Malloy.
-- When a question needs a measure or a view your model does not have yet, the agent adds it to
-  the model and tells you.
+1. **Ask.** The agent suggests a few questions in the chat, built from your own model, of a
+   shape such as "How many Dark-eyed Juncos were counted at urban sites last winter?". Ask one
+   or two, or your own. It answers from your model, never from the raw tables under it, and
+   states its assumptions. When a question needs a measure or a view your model does not have
+   yet, the agent adds it and tells you.
+2. **How it found the answers.** Once, the agent says what its search matched and why: the
+   descriptions you saw in step 2, and, for a value such as "urban", the field it indexed. The
+   search reads those descriptions, so a clearer one is how a plain-English question finds the
+   right field.
+3. **The logs.** You open Publisher's logs, where every call the agent just made is listed: each
+   search with its targets, each query with its Malloy. That ends the step.
 
 Skills: malloy-analysis, malloy-phrase-detection, and malloy-model when a question needs a new
 measure or view. This step needs the Malloy tools: if they are missing, reconnect `/mcp` first.

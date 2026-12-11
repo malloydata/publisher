@@ -112,8 +112,10 @@ built, in four or five lines, ending on the app opened as two different people s
   put the explanation at the top of the step's hand-over.
 - **Say where to look: Publisher's own pages only.** Show each page on the tour bar (see "Update
   the tour bar"), and give it in the chat too as its full address, so the person can click it,
-  never a page's name alone. A file you point at, such as `modeling-notes.md`, gets its full
-  path. The addresses, for a package named `feederwatch` in the `default` environment:
+  never a page's name alone. Never send the person to a file in the repository (a notes file, a
+  diff, a list of questions, `labs.md`): clicking a path opens an editor, which is slow and often
+  absent. Put what they need in the chat instead (a few suggested questions, the lines that
+  matter, quoted briefly) or show it as a page in Publisher. The addresses, for a package named `feederwatch` in the `default` environment:
 
   | Page | Address |
   |---|---|
@@ -155,8 +157,8 @@ built, in four or five lines, ending on the app opened as two different people s
   ends. When a model choice touches this, say so, and recommend the start year so the person's
   numbers line up with Lab 2.
 - **Examples are for ideas, not specs.** `examples/feederwatch/QUESTIONS.md` and the app in
-  `examples/feederwatch/public/` show what is possible. Do not copy them into the person's
-  package.
+  `examples/feederwatch/public/` show what is possible. Draw ideas from them for the person, in
+  the chat; do not copy them into the person's package.
 - **Update the tour bar.** The tour bar sits along the top of Publisher in the browser: the
   steps, a short summary, and what to do now, above the Publisher page you show. Drive it by
   writing `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`; it re-reads
@@ -246,11 +248,9 @@ points to make. In short:
   matter. The person runs the nested view and sees its Malloy beside its SQL.
 - **Step 3, build a report.** Write a grid report on the model's views and open it. The person
   edits it in Publisher and sees the lines that changed.
-- **Step 4, ask questions.** Answer a suggested question, then stop and explain the search you
-  ran: one target per measure, dimension and value, what matched, and the person's own
-  `#(doc)` (and `#(index)`) lines that made it match. The search reads those descriptions, so a
-  clearer one is how a question finds the right field. The person then finds both of your calls
-  in Publisher's logs.
+- **Step 4, ask questions.** Suggest a few questions in the chat and answer the person's. Then,
+  once, say how you found the answers, tied to their `#(doc)` and `#(index)` lines: the search
+  reads the descriptions. The logs app, listing every call they just made, closes the step.
 - **Step 5, build a data app.** Set the app's title first, then build it on the same views.
 - **Step 6, decide who sees what.** Curate, then the access rules, as below.
 
@@ -281,14 +281,15 @@ Walk through it in three stops, one message each, each ending with "Next stop?" 
 1. **Quality.** First say what was done, in plain words: an agent answered 88 test questions whose
    right answers were already known, each answer was scored, and a change to the model was kept
    only if more answers came out right. Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/overview . Say the "Before and
-   after" numbers as the app says them, then show the kept change's code from
-   `examples/feederwatch-evals/recorded-run/edits/` with one sentence on what it does.
+   after" numbers as the app says them, then quote the kept change's few key lines in the chat,
+   from `examples/feederwatch-evals/recorded-run/edits/`, with one sentence on what it does.
 2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run
    used a bigger dataset than the person's: every FeederWatch season since 1988-89, 45 million
    counts, behind a dashboard of ten charts. Say first, in plain words, that Publisher stored a copy of
    some of the data and a few small summaries as tables, answered some slow queries from those, and
-   ran the rest on the raw data as before. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
-   with one sentence on what it does. Never run `fetch.sh --all` or load the slow and fast
+   ran the rest on the raw data as before. Quote the few key lines of
+   `examples/feederwatch-evals/latency/slow-to-fast.diff` in the chat, with one sentence on what
+   they do. Never run `fetch.sh --all` or load the slow and fast
    packages unless the person asks.
 3. **The record.** Show the runs' pages from the table in `examples/feederwatch-evals/README.md`
    ("Each page below is that address plus the part after `#`"), as full addresses, and say that in

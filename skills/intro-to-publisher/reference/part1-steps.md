@@ -166,61 +166,50 @@ with no `tiles=` loads with a warning and shows nothing). Once the file compiles
 
 ## Step 4: ask questions
 
-### 4a. The question
+Three parts, in this order: ask, then look under the hood once, then the logs close the step.
 
-Compose a suggested question from the person's own model (the names in `modeling-notes.md`): a
-measure, plus one or two values of the indexed dimensions, and a time if the model has one.
-Check each value exists with a quick query first. State the question in plain words, then answer
-it with malloy-analysis. For instance, the shape "How many Dark-eyed Juncos were counted at urban
-sites last winter?": a measure (birds counted), two values (a species, a place type), and a
-season. Do not name a place the column holds as a code (see 2c, "Value search").
+### 4a. Ask
 
-Send one `get_context` call, scoped to the person's package, with one target per thing the
-question needs, each value inside the dimension that holds it:
+Suggest three or four questions in the chat, built from the person's own model (the names in
+`modeling-notes.md`), each a measure plus one or two values of the indexed dimensions, and a time
+if the model has one. Check each value exists with a quick query first. You may draw ideas from
+`examples/feederwatch/QUESTIONS.md`, but put the questions themselves in the chat. For instance,
+the shape "How many Dark-eyed Juncos were counted at urban sites last winter?". Do not name a
+place the column holds as a code (see 2c, "Value search"). The person asks one or two, theirs or
+yours; answer each with malloy-analysis, stating its assumptions.
+
+For each, send one `get_context` call scoped to the person's package, one target per thing the
+question needs, each value inside the dimension that holds it, for instance:
 
 ```json
 [{"target_type": "measure", "search_text": "<the measure, in the question's words>"},
- {"target_type": "dimension", "search_text": "<what the first value is>", "example_values": ["<value>"]},
- {"target_type": "dimension", "search_text": "<what the second value is>", "example_values": ["<value>"]},
+ {"target_type": "dimension", "search_text": "<what the value is>", "example_values": ["<value>"]},
  {"target_type": "dimension", "search_text": "<the time, if the question has one>"}]
 ```
 
-Each value should come back on the indexed dimension that holds it. If one does not, say so: it
-is what step 2 built the index for.
-
 If the reply says the package's search index is still being built, send the same call again in
-a few seconds. Run the query on the model's source with `execute_query`, and give the answer.
+a few seconds.
 
-Then **stop and explain the search**, before anything else:
+### 4b. How the answers were found
 
-1. The assumptions the answer made (a definition, which season "last winter" is), one line each.
-2. One numbered line per search target you sent (one for the measure, one per dimension, each
-   value inside the dimension that holds it): what it matched, and for a value, the stored value
-   found. Under each, quote the person's own lines that made it match, as a short Malloy block
-   copied from their file: the field's `#(doc)` line, which you call "the description you saw in
-   step 2", and its declaration, plus its `#(index)` line when a value was found. For instance:
+Once, after the person's questions, explain briefly and in your own words how you found the
+answers: what each search target matched, and why. Connect each match to the field's `#(doc)`
+(the description they saw in step 2), and a found value to its `#(index)`, quoting the model's
+lines where that helps. Make the point that the search reads those descriptions, so a clearer one
+is how a plain-English question finds the right field. For example, "urban" found the stored
+value `Urban` because that field is tagged `#(index)`.
 
-   ```malloy
-   #(index)
-   #(doc) Housing density around the count site: Rural, Rural/suburban, Suburban or Urban.
-   housing_density is sites.housing_density_label
-   ```
-
-   "Found the stored value `Urban` because the field is tagged `#(index)`."
-3. Close with one plain point: the search reads your `#(doc)` lines, so a clearer description is
-   how a plain-English question finds the right field. If a question finds the wrong one,
-   improve its `#(doc)`.
-
-### 4b. Find both calls in the logs
+### 4c. The logs, which close the step
 
 Publisher keeps a log of every tool call when it was started with `--logs-enabled` (step 1). It
-is served as a package of its own, `logs`, in an environment named `logs`.
+is served as a package of its own, `logs`, in an environment named `logs`. Every call you just
+made is there.
 
 Show the logs app, http://localhost:4000/environments/logs/packages/logs/index.html , with this
 list:
 
-1. Click the newest `get_context` call: the search targets I sent.
-2. Go back, then click the newest `execute_query` call: the Malloy I ran.
+1. Click a `get_context` call: the search targets I sent.
+2. Go back, then click an `execute_query` call: the Malloy I ran.
 3. Under it, read the query it ran: the source it read and how long it took.
 
 If that address answers 404 (`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no
@@ -229,12 +218,12 @@ logs app; show the logs model page instead:
 - `show.url`: http://localhost:4000/logs/logs/logs.malloy?source=tool_calls
 - The list:
   1. Under **Views**, click `recent`: the newest calls, first.
-  2. Find the `get_context` row: its `arguments` hold the search targets I sent.
-  3. Find the `execute_query` row: its `arguments` hold the Malloy I ran.
-- Say: every agent's search and query is recorded like this, so a person can check how an
-  answer was found.
+  2. Find a `get_context` row: its `arguments` hold the search targets I sent.
+  3. Find an `execute_query` row: its `arguments` hold the Malloy I ran.
 
-The rows appear within a few seconds of each call.
+Say that every agent's search and query is recorded like this, so a person can check how an
+answer was found. The rows appear within a few seconds of each call. Then end the step: offer
+step 5, not another question.
 
 ## Step 5: build a data app
 
