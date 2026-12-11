@@ -174,7 +174,6 @@ a credential rotation is picked up.
   `pg_pool_acquire_mode = 'wait'`, so a scan that wants more waits instead of opening one. Parallel
   scans are bounded (DuckDB's threads, or the extension's scan parallelism) so the pool cannot
   overshoot. The pool's connection cache stays on: turning it off logs in once per transaction;
-
 - the admin API's DuckLake advisory-lock session. It is on the admin catalog's database, not a
   connection's, and holds its own small fixed reservation there: one session per lock held.
 
@@ -182,8 +181,9 @@ a credential rotation is picked up.
 
 **Decided.** Logins to one database go through a token bucket: 5 new sessions a second, with a
 burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A caller that finds no idle session
-and no token waits in the queue. This bounds churn even when the cap is high, and it is the control
-aimed at the incident above.
+and no token waits in the queue. A login that fails still spends its token, so a database refusing
+logins is not retried faster than the rate. This bounds churn even when the cap is high, and it is
+the control aimed at the incident above.
 
 Publisher does not stagger or jitter package loads. If a fleet ever needs its cold loads spread
 out, the host's control plane does it, by how it rolls out.
@@ -205,19 +205,23 @@ concurrent builds, which is missing today. When builds move to per-build runners
 A runner has its own broker, with a small cap per database: 3 by default.
 
 **Concurrent statements.** Separate from sessions, a cap on statements in flight per database
-(`sessions.statementsPerDatabase`), which defaults to the database's session cap. Sessions can be
-idle (held between a load's statements, or by a DuckDB attach); statements are what press on the
-database's locks and memory. The `metadata` lane is held tighter: at most 2 catalog statements in
-flight per database, however many loads are running. That is what limits many loads reading the
-catalog at once.
+(`sessions.statementsPerDatabase`). A Postgres session runs one statement at a time, so for
+Postgres this cap binds only when it is set below the session cap; it defaults to the session cap.
+It matters most for HTTP drivers (BigQuery, Trino), which have no sessions; for them it defaults to
+the existing process-wide `query.maxConcurrent` (32), not 5. The `metadata` lane is held tighter
+for every driver: at most 2 catalog statements in flight per database, however many loads are
+running. That is what limits many loads reading the catalog at once, and it is the answer to
+`out of shared memory` (`53200`), which the breaker does not handle.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`). When the queue is full (`sessions.queueMax`), or the deadline
 passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. The message
 names the connection and the lane. A load's metadata read keeps today's `503 DATABASE_BUSY`.
 
-**The breaker.** A login refused with `53300` (too many connections), a role's connection limit, or
-a pooler's refusal opens a breaker for that database. While it is open the effective cap drops (to
+**The breaker.** A login refused with `53300` (too many connections, which covers a role's
+connection limit too) or by a pooler opens a breaker for that database. It does not open on
+`53200` (`out of shared memory`); the metadata limit above addresses that.
+ While it is open the effective cap drops (to
 the sessions open now, less one, at least one) for a cool-down, then climbs back one session at a
 time. The breaker is on by default; `sessions.breaker` turns it off.
 
