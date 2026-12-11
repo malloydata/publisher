@@ -5510,12 +5510,14 @@ class SetAuditBeginTest(Base):
         self.cfg = self.set / "eval.toml"
         self.cfg.write_text('[storage]\nkind = "local"\ndir = "%s"\n' % (self.tmp / "store"))
         record.init_local_store(self.tmp / "store")
-        # No model server is read here: the test that needs a mode sets one.
-        self._mode = record.configured_retrieval
+        # No model server is read here: the test that needs a mode, or the
+        # model's fields, sets one.
+        self._mode, self._entities = record.configured_retrieval, record.model_entities
         record.configured_retrieval = lambda a: None
+        record.model_entities = lambda a: None
 
     def tearDown(self):
-        record.configured_retrieval = self._mode
+        record.configured_retrieval, record.model_entities = self._mode, self._entities
         super().tearDown()
 
     def cases(self, rows):
@@ -5591,6 +5593,38 @@ class SetAuditBeginTest(Base):
         self.assertIn("set up for lexical search; the previous run searched semantic", self.err)
         [row] = self.audit_rows()
         self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
+
+    def test_a_need_the_model_lacks_is_noted_and_does_not_stop_the_run(self):
+        rows = self.tagged()
+        rows[0].update(golden={"kind": "scalar", "value": {"n": 2}},
+                       expectedEntities={"required": ["dimension:orders:region"]})
+        self.cases(rows)
+        record.model_entities = lambda a: {"orders": {"source:orders", "measure:region"}}
+        rc, _ = self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("# set audit: ~ needs (a note, it does not stop a run): a need names something the model "
+                      "does not have: dimension:orders:region: orders.region is declared measure, not dimension",
+                      self.err)
+        [row] = self.audit_rows()
+        self.assertEqual((row["ok"], json.loads(row["checks_json"])["needs"]), ("true", "note"))
+
+    def test_the_models_fields_are_read_from_the_model_server_eval_toml_names(self):
+        import check_findable
+        record.model_entities = self._entities
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set)])
+        self.assertIsNone(record.model_entities(a))  # no [model] environment and package: nothing read
+        self.cfg.write_text(self.cfg.read_text() + '[model]\nport = 4984\nenvironment = "e"\npackage = "p"\n')
+        old, asked = check_findable.current_entities, []
+        check_findable.current_entities = lambda url, env, pkg: (asked.append((url, env, pkg))
+                                                                 or ({"o": {"source:o"}}, "e/p is serving a STALE model"))
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(record.model_entities(a), {"o": {"source:o"}})
+        finally:
+            check_findable.current_entities = old
+        self.assertEqual(asked, [("http://localhost:4984", "e", "p")])
+        self.assertEqual(err.getvalue(), "# set audit: needs: e/p is serving a STALE model\n")
 
     def test_the_search_mode_is_read_from_the_model_servers_index(self):
         import serve

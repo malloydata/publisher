@@ -2015,7 +2015,8 @@ def run_set_audit(a) -> dict | None:
         return None
     rows_dir = local_rows_dir(a)
     target = a.target or set_target(a.set_dir)
-    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None)
+    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None,
+                        declared=model_entities(a))
     mode, previous = configured_retrieval(a), previous_retrieval(rows_dir, target) if rows_dir else None
     for line in set_audit.lines(r):
         print(f"# set audit: {line}", file=sys.stderr)
@@ -2096,6 +2097,28 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
         out.append({x["qid"]: {"verdict": x.get("verdict") or None, "passed": truthy(x.get("passed"))}
                     for x in sorted(ans, key=lambda x: x.get("attempt") or "")})
     return out or None
+
+
+def model_entities(a) -> dict[str, set[str]] | None:
+    """The compiled model's entities by source, for the audit's needs check,
+    read as set_audit.py --publisher reads them (check_findable.current_entities)
+    from the model server eval.toml's [model] names. R begin may run before
+    that server is up, so this is best effort: no [model] section, or a server
+    that does not answer, gives None, and the audit then checks only that each
+    value key lists its needs. A warning (a stale model, say) is printed."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        env, pkg = cfg.get("model", "environment"), cfg.get("model", "package")
+        if not (env and pkg and (cfg.get("model", "publisher") or cfg.get("model", "port"))):
+            return None
+        import check_findable
+        declared, warning = check_findable.current_entities(cfg.model_publisher(), env, pkg)
+    except Exception:  # noqa: BLE001
+        return None
+    if warning:
+        print(f"# set audit: needs: {warning}", file=sys.stderr)
+    return declared
 
 
 # What the model server's embedding index says, as the search mode it gives.

@@ -190,8 +190,9 @@ retrieval miss on every run. The audit prints each as a note marked `~`,
 which never stops a run and does not change the exit code. The second half
 needs the model's fields: `--publisher <url> --environment <env> --package
 <package>` reads them from the compiled model (or `audit(..., declared=)`
-from code). Without them only the first half runs. A model serving a stale
-compile is not read, and the audit says so.
+from code). `R begin` reads them from the model server `eval.toml`'s
+`[model]` names, when that server answers. Without them only the first half
+runs. A model serving a stale compile is not read, and the audit says so.
 
 Working and held-out groups that differ do not help: a holdout full of easy
 questions keeps every edit, and one full of hard questions keeps none. That is
