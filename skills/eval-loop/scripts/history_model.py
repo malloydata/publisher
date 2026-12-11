@@ -2364,19 +2364,6 @@ source: kept_changes is {db}.sql(\"\"\"{kept_changes}\"\"\") extend {{
   }}
 }}
 
-#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + wrong_answers + no_verdict_answers = answers. A near match counts as not right.
-source: quality_tries is {db}.sql(\"\"\"{quality_tries}\"\"\") extend {{
-  primary_key: try_key
-  #(doc) Each try's answers, split into right, near match, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions. Filter by run_id for one measurement, or by check_key for the tries of one check.
-  view: outcomes is {{
-    select: try_key, check_key, run_id, run_ids, workflow_run_id, check_n, side, started_at, role, candidate_id,
-      answers, right_answers, near_answers, wrong_answers, no_verdict_answers,
-      working_answers, working_right, holdout_answers, holdout_right
-    order_by: started_at
-    limit: 5000
-  }}
-}}
-
 #(doc) One row per full quality measurement (a check: its tries together), each number averaged over its tries, with the tries listed ("81, 74", try 1 first). in_use: it measured the model people use. is_first and is_latest mark "before" and "after". state_label says which model it measured; open_run_id is the measurement a click opens.
 source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
   primary_key: check_key
@@ -2404,6 +2391,22 @@ source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
     where: not in_use
     select: check_key, started_at, workflow_run_id, check_n, candidate_id, candidate_name, state_label, tries,
       answers, right_avg, right_tries, open_run_id
+    order_by: started_at
+    limit: 5000
+  }}
+}}
+
+#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + wrong_answers + no_verdict_answers = answers. A near match counts as not right.
+source: quality_tries is {db}.sql(\"\"\"{quality_tries}\"\"\") extend {{
+  primary_key: try_key
+  join_one: quality_history on check_key = quality_history.check_key
+  #(doc) Each try's answers, split into right, near match, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions; which model it measured (state_label) and whether that is the model people use (in_use). Filter by run_id for one measurement, or by check_key for the tries of one check.
+  view: outcomes is {{
+    select: try_key, check_key, run_id, run_ids, workflow_run_id, check_n, side, started_at, role, candidate_id,
+      answers, right_answers, near_answers, wrong_answers, no_verdict_answers,
+      working_answers, working_right, holdout_answers, holdout_right,
+      state_label is quality_history.state_label, in_use is quality_history.in_use,
+      tries is quality_history.tries
     order_by: started_at
     limit: 5000
   }}
