@@ -47,7 +47,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -1477,7 +1477,6 @@ const askedLine = (w) => { const t = shortAsk(w); return t ? `“${/[.!?]$/.test
 // A latency run asked to make named workload queries fast: which of them are still slow when it ended, from the
 // rows. "Still slow" is over 1 second at its last replay of the model it left in use (its kept change's, else its
 // baseline). A request that names no workload query shows nothing.
-const STILL_SLOW_MS = 1000
 function askedMet(w, ms, cands) {
   const replays = ms.filter((m) => m.kind === 'latency' && m.run_id).sort((x, y) => new Date(x.started_at) - new Date(y.started_at))
   if (!replays.length) return null
@@ -1491,14 +1490,17 @@ function askedMet(w, ms, cands) {
     const named = arr(z).filter((t) => t.query_id && new RegExp(`(^|[^\\w-])${String(t.query_id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(text))
     if (!named.length) return
     const before = new Map(arr(a).map((t) => [t.query_id, t.median_ms]))
-    const slow = named.filter((t) => Number(t.median_ms) > STILL_SLOW_MS)
-    const was = (t) => (before.has(t.query_id) ? Number(before.get(t.query_id)) : null)
+    // Three groups (words.js askedSplit): a query that failed or has no time is in neither of the other two.
+    const { slow, fast, unmeasured } = askedSplit(named)
+    const was = (t) => (before.has(t.query_id) && before.get(t.query_id) != null ? Number(before.get(t.query_id)) : null)
     const say = (t) => [link('query', t.query_id, t.query_id), ` (${was(t) === null ? secs(t.median_ms) : movedBy(was(t), Number(t.median_ms)) === 'same' ? `${secs(t.median_ms)}, about the same as at its start` : secsChange(was(t), t.median_ms)})`]
-    const list = (xs) => xs.flatMap((t, i) => [i ? (i === xs.length - 1 ? ' and ' : ', ') : '', ...say(t)])
-    el.replaceChildren(...[slow.length
-      ? [`It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast. At its end, ${slow.length === named.length ? (named.length === 1 ? 'it is' : 'all are') : `${slow.length} of them ${slow.length === 1 ? 'is' : 'are'}`} still over 1 s: `, ...list(slow), '.',
-        named.length > slow.length ? [' Made fast: ', ...list(named.filter((t) => !slow.includes(t))), '.'] : '']
-      : [`It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast. At its end each takes under 1 s: `, ...list(named), '.']].flat(Infinity))
+    const list = (xs, sayOne = say) => xs.flatMap((t, i) => [i ? (i === xs.length - 1 ? ' and ' : ', ') : '', ...sayOne(t)])
+    const asked = `It was asked to make ${plural(named.length, 'workload query', 'workload queries')} fast.`
+    const failed = unmeasured.length ? [` ${unmeasured.length === named.length ? (named.length === 1 ? 'It' : 'All of them') : `${unmeasured.length} of them`} failed or ${unmeasured.length === 1 ? 'was' : 'were'} not measured at its end: `, ...list(unmeasured, (t) => [link('query', t.query_id, t.query_id)]), '.'] : ''
+    el.replaceChildren(...[asked,
+      slow.length ? [` At its end, ${slow.length === named.length ? (named.length === 1 ? 'it is' : 'all are') : `${slow.length} of them ${slow.length === 1 ? 'is' : 'are'}`} still over 1 s: `, ...list(slow), '.'] : '',
+      fast.length ? (slow.length || unmeasured.length ? [' Made fast or already fast: ', ...list(fast), '.'] : [' At its end each takes under 1 s: ', ...list(fast), '.']) : '',
+      failed].flat(Infinity))
     el.hidden = false
   }, () => {})
   return el
@@ -1717,10 +1719,10 @@ function candidateWhy(c, st) {
   if (c.undecided) return `Its run stopped before the keep rule decided it${c.stop_reason_label ? `: ${c.stop_reason_label}` : '; the run recorded no reason'}.`
   // Rejected: said from the stored reason codes and the evidence behind each (words.js, rejectedWhy).
   if (c.status === 'rejected') return rejectedWhy(c, st, regressed)
-  if (c.status === 'inconclusive') return 'Inconclusive: its targets passed more often with it, but had fewer tries than the keep rule needs.'
+  if (c.status === 'inconclusive') return 'Inconclusive: after every rerun allowed, a question the keep rule reads still had fewer tries than it needs, so the rule could not decide. It is not a rejection.'
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
-  if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
+  if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
   if (c.status === 'slower') return `Not kept: with the new tables, at least one query was slower than before. ${LATENCY_KEEP_RULE}`
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest replay with the change settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
@@ -1773,7 +1775,7 @@ function candidatePage(s) {
     detail(blocks(
       block({
         kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.builtTables(id)],
-        what: 'The candidate’s story in one line, then what it changed in the model’s files (added lines in green, removed in red; a long diff opens closed), then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with 3 tries a side (5 for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when net is above 0 and no holdout question that always passed fails with it. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept candidate asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.',
+        what: 'The candidate’s story in one line, then what it changed in the model’s files (added lines in green, removed in red; a long diff opens closed), then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with 3 tries a side (5 for a single target). The keep rule decides on every dev question: a question is gained when it passes more of its tries with the candidate, lost when fewer, and net is gained minus lost. A candidate is kept when the pass rate over the dev questions rises, net is above 0, and no holdout question that passed every try before fails with it. The targets’ own pass rate decides nothing by itself. Every lost question is listed. A lot of movement (lost at least as many as net), a lost question that passed every try before, a lost question tagged critical, or undoing an earlier kept candidate asks the conductor to explain the trade, and that explanation is shown here. Why it ended as it did is written from that evidence, not from the name of the rule.',
         headline: (rs) => {
           const c = row(rs)
           if (!c) return 'This candidate is not in the history.'
@@ -1883,8 +1885,8 @@ function runPlaces(w) {
 const hostWords = (t) => (!t.measured_host ? 'Not recorded' : isLocalHost(t.measured_host) ? `This machine${t.measured_environment ? ` (${t.measured_environment})` : ''}`
   : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
-const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Tried, not kept', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
-  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Kept, built and checked by a replay of the published version', answers_changed: 'Tried, not kept: an answer changed in the replay of the published version', slower: 'Tried, not kept: a query was slower in the replay of the published version',
+const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Tried, not kept', inconclusive: 'Inconclusive: the tries allowed were too few for the keep rule to decide', predicted: 'Proposed, with its prediction',
+  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Kept, built and checked by a replay of the published version', answers_changed: 'Tried, not kept: in the replay of the published version, a query failed, or an answer changed or could not be checked', slower: 'Tried, not kept: a query was slower in the replay of the published version',
   undecided: 'Undecided by a replay of the published version' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.

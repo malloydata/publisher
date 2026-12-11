@@ -206,9 +206,14 @@ rows (a focus run, a confirm check), and the questions run a answered come back
 from its folder or its stored answer rows, so run b answers the same ones. One
 that cannot be finished is dropped with `R check --abandon`.
 
-A run that ends incomplete or aborted does not count. The next `R measure`
-moves its folder to `<workdir>/set-aside/` and runs it again under the same
-label, or `R check --abandon` drops the check.
+A run that ends incomplete or aborted does not count. Void it with
+`R void --run <run_id> --why "<text>"`: the reason is stored beside the run,
+and every reader leaves it out. The next `R measure` runs it again under a
+new id of its own, so the first run's rows are never written over. A step
+that went wrong is voided the same way, `R void --step <n> --why "<text>"`:
+it adds a row marking the step voided and changes no older row. To drop a
+whole check instead, `R check --abandon`. Never redo a run by hand under
+the label it already had, and never edit `state.json` to void one.
 
 `python3 record.py --help` lists every verb and flag.
 

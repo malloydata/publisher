@@ -1,6 +1,6 @@
 # Pinning a run: the call budget, and what may move between arms
 
-`eval-loop`'s SKILL.md, "Before you start", step 6, in full. `eval.py run`
+`before-you-start.md`, step 6, in full. `eval.py run`
 freezes the run's pins in `run.json`; this file says how to choose the call
 budget and what may change between two arms you mean to compare.
 
