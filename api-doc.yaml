@@ -13218,6 +13218,9 @@ components:
                 type: string
               message:
                 type: string
+              file:
+                type: string
+                description: The package-relative file the problem is about, e.g. a test file a server run does not run (`test-file-not-run`).
         error:
           type: string
           description: Why the run itself failed, when it did; its text only to a reader holding what the run held.

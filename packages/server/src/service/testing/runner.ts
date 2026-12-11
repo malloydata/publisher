@@ -1395,6 +1395,53 @@ function truncate(text: string, max: number): string {
    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+/**
+ * The test files a server run cannot reach. A server loads no test file (the
+ * skip rule in test_files.ts), so the tests in one run only in CI and from
+ * the CLI. Each such file that holds a `#(test)` note is named in the run's
+ * problems, so its tests are never left out without a word. Only the text is
+ * read: nothing here compiles a model.
+ */
+export async function testFilesNotRunOnServer(
+   dir: string,
+   where: { environment: string; package: string },
+): Promise<RunProblem[]> {
+   const found: string[] = [];
+   const walk = async (rel: string): Promise<void> => {
+      let entries: fs.Dirent[];
+      try {
+         entries = await fs.promises.readdir(path.join(dir, rel), {
+            withFileTypes: true,
+         });
+      } catch {
+         return;
+      }
+      for (const entry of entries) {
+         if (entry.name.startsWith(".") || entry.name === "node_modules")
+            continue;
+         const next = rel ? `${rel}/${entry.name}` : entry.name;
+         if (entry.isDirectory()) {
+            if (next === "tests/fixtures" || next === "tests/expected")
+               continue;
+            await walk(next);
+         } else if (next.endsWith(".malloy") && isTestPath(next)) {
+            const text = await fs.promises
+               .readFile(path.join(dir, next), "utf8")
+               .catch(() => "");
+            if (/#\|?\(test\)/.test(text)) found.push(next);
+         }
+      }
+   };
+   await walk("");
+   return found.sort().map((file) => ({
+      severity: "warning" as const,
+      code: "test-file-not-run",
+      message: `${file} holds #(test) notes a server run does not run: a server loads no test file, so they run in CI and from the CLI (publisher --check --check-tests)`,
+      ...where,
+      file,
+   }));
+}
+
 /** A data run of one package a serving server holds (`POST …/test-runs`). */
 export interface DataRunRequest {
    environment: string;
@@ -1444,6 +1491,7 @@ export async function runDataTests(
       bypass: request.bypass,
       requestGivens: request.givens,
    };
+   problems.push(...(await testFilesNotRunOnServer(request.packageDir, where)));
    return runPlanned(
       store,
       [plan],

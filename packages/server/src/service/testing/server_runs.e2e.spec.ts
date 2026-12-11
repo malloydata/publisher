@@ -236,6 +236,15 @@ describe("data runs on a serving server (e2e)", () => {
       });
       expect(run.status).toBe("failed");
       expect(run.recorded).toBe(true);
+      // A server loads no test file, so orders.test.malloy's tests run only
+      // in CI and the CLI, and the run says so rather than leaving them out.
+      expect(run.problems).toContainEqual(
+         expect.objectContaining({
+            code: "test-file-not-run",
+            severity: "warning",
+            file: "orders.test.malloy",
+         }),
+      );
       const byName = Object.fromEntries(
          run.results.map((r: any) => [r.name, r]),
       );

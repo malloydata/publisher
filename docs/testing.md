@@ -412,6 +412,11 @@ curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-results
 | `GET …/packages/{pkg}/test-runs/{runId}` | the run as its caller reads it: status, counts, each result, and `detail` where the runner said more. The server keeps its last 100 runs |
 | `GET …/packages/{pkg}/test-results` | the latest result of each test of the version, `test-not-applicable` included |
 
+A server loads no test file ([the skip rule](#fixtures)), so the
+tests in a `*.test.malloy` file run in CI and from the CLI, never in a server
+run. A server run names each such file in its `problems` as
+`test-file-not-run`, rather than leaving its tests out without a word.
+
 **Where the results go.** A run with the bypass and the package's own givens
 records its results as the version's latest (`recorded: true` on the run). A
 run with less (no bypass, MCP's, or givens of its own) reports to its caller
@@ -542,6 +547,7 @@ fields above except `settings`, `expected`, `actual` and `ranAt`, and adds
 | `test-skipped`, `test-xfailed` | not run; failed as expected |
 | `test-xpassed` | passed while marked `xfail`: remove the marker. Fails the run |
 | `test-not-applicable` | the object is outside the package's published set |
+| `test-file-not-run` | a server run's warning: a test file holds `#(test)` notes, which run in CI and from the CLI, never on a server |
 | `test-golden-orphan`, `test-golden-pending` | a golden no test names; an unreviewed `.new` under CI |
 | `test-override-unmatched` | a `publisher.json` override that names no test |
 | `fixture-*` | a fixture file or `fixture-set.json` that cannot be read |
