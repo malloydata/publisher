@@ -213,12 +213,16 @@ When inputs' literal virtual form lands (testing T3), the injection point of a d
 #2447 review sketched `shop.virtual('orders')`, "with the same handle"; inputs fixes the handle of a
 literal `virtual()` read of a dbt node as its `unique_id` ([inputs §3](inputs.md#providers)), so for
 dbt the handle changes from the table path to the `unique_id` at that step. The generated file is
-not the only thing affected: fixtures are named `<connection>.<handle>`, and a tested source whose
-fixture set misses a handle is a test-setup error ([inputs §3](inputs.md#the-resolution-order)).
-The importer never writes under `tests/fixtures/`, which the author owns. It reports a finding (code
-name pending: Kyle) whose `fix` lists the edits: copy `tests/fixtures/<set>/shop.main.orders.csv`
-to `shop.model.jaffle_shop.orders.csv`, and remove the old file only when no other source still
-reads the old handle (a Snowflake import over the same table keeps reading `shop.main.orders`).
+not the only thing affected: fixture data is keyed by `<connection>.<handle>` (the fixture file,
+a set's `fixture-set.json` defaults, a test's inline `fixture_rows`). A tested source whose set
+misses one of its handles is a test-setup error, and one with no fixture at all resolves through
+the provider instead, reading real data ([inputs §3](inputs.md#the-resolution-order)). The importer
+never writes under `tests/fixtures/` or into test files, which the author owns. It reports a finding
+(code name pending: Kyle) whose `fix` lists every reference to the old handle to copy under the new
+one (`shop.main.orders` to `shop.model.jaffle_shop.orders`), keeping the old key wherever another
+source still reads it (a Snowflake import over the same table keeps reading `shop.main.orders`).
+It switches the generated file to the virtual form only once that finding is clear, so no fixture
+test runs against the new handle before its data has moved.
 For a Snowflake, Databricks or Ossie import there is no such step:
 `conn.table('<path>')::T` is final, because inputs has no `virtual()` spelling for a plain table
 read ([inputs §2](inputs.md#2-contracts)).
