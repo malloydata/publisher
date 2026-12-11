@@ -145,5 +145,26 @@ class ModelInUse(unittest.TestCase):
         self.assertEqual(out, "q-t_2612100000-2b")
 
 
+class OptionChosen(unittest.TestCase):
+    def test_an_option_two_candidates_chose_is_one_row_named_by_the_kept_one(self):
+        """audit N-9: two candidates on one option doubled the option and every forecast row under it."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wf, sim = "t_2612100000", "sim-1"
+        write(d, "option", [{"workflow_run_id": wf, "simulation_id": sim, "option": o} for o in ("baseline", "fastest")])
+        write(d, "option_query", [{"workflow_run_id": wf, "simulation_id": sim, "option": "fastest", "query_id": q}
+                                  for q in ("a", "b")])
+        write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
+                                "option_id": "fastest", "simulation_id": sim, "title": f"edit {n}"} for n in (1, 2)])
+        write(d, "candidate_event", [
+            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "confirmed"},
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T03:00:00+00:00", "event": "slower"}])
+        out = run_sql(d, "option_chosen", "select option, chosen, candidate_id, candidates from {x} order by option")
+        self.assertEqual(out.splitlines(), ["baseline,false,NULL,0", f"fastest,true,{wf}_c2,2"])
+        self.assertEqual(run_sql(d, "option_rows", "select count(*) from {x}"), "2")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1437,13 +1437,27 @@ SET_MEASURED = """select k.workflow_run_id, max(k.target) as target, min(k."at")
     from ({check}) k group by k.workflow_run_id"""
 
 # One row per simulated option, with the candidate that wrote it, if one did.
-OPTION_CHOSEN = """select o.*, c.candidate_id, s.status as candidate_status, s.status_label as candidate_status_label,
-      c.candidate_id is not null as chosen, w.started_at as simulated_at
+# Several candidates can choose one option (a try that was not kept, then
+# another that was): the option is still one row. `candidate_id` and its
+# status are the kept one's, else the newest's; `candidates` counts them and
+# `candidates_words` names each with its status, oldest first ("Latency try 2:
+# tried, not kept; Latency try 3: kept").
+OPTION_CHOSEN = """with ch as (
+      select c.target, c.option_id, c.simulation_id,
+        arg_max(c.candidate_id, (case when s.status in ({kept}) then '1' else '0' end) || c.candidate_id) as candidate_id,
+        count(*) as candidates,
+        string_agg(regexp_extract(s.title, '^[^:]*') || ': ' || s.status_label, '; ' order by c.candidate_id)
+          as candidates_words
+      from ({candidate}) c left join ({candidate_status}) s on s.candidate_id = c.candidate_id
+      where c.kind = 'latency' and nullif(c.option_id, '') is not null
+      group by all)
+    select o.*, ch.candidate_id, s.status as candidate_status, s.status_label as candidate_status_label,
+      coalesce(ch.candidates, 0) as candidates, ch.candidates_words,
+      ch.candidate_id is not null as chosen, w.started_at as simulated_at
     from ({option}) o
     left join ({workflow}) w on w.workflow_run_id = o.workflow_run_id
-    left join ({candidate}) c on c.target = o.target and c.option_id = o.option
-      and c.simulation_id = o.simulation_id and c.kind = 'latency'
-    left join ({candidate_status}) s on s.candidate_id = c.candidate_id"""
+    left join ch on ch.target = o.target and ch.option_id = o.option and ch.simulation_id = o.simulation_id
+    left join ({candidate_status}) s on s.candidate_id = ch.candidate_id"""
 
 # Each target's newest price card (record.py's `price_card`), `basis`
 # `price_card`: what cost.malloy prices a replayed row and an option with. A
@@ -2386,7 +2400,7 @@ source: options is {db}.sql(\"\"\"{option_chosen}\"\"\") extend {{
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
       warehouse_bytes_per_day, warehouse_ms_per_day, feasible, why_not, chosen,
-      candidate_id, candidate_status, candidate_status_label, simulated_at, `key`
+      candidate_id, candidate_status, candidate_status_label, candidates, candidates_words, simulated_at, `key`
     order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after
     limit: 2000
   }}
@@ -2917,7 +2931,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL))
     part("targets", TARGETS, "workflow case steps target")
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
-    part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
+    part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow",
+         kept=", ".join(f"'{k}'" for k in KEPT))
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
     part("query_pairs", QUERY_PAIRS, "candidate_run timing")
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
