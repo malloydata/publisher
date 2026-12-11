@@ -691,13 +691,14 @@ export const TRIGGER_WORDS = { movement: 'a lot of movement (it lost at least as
 export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`) {
   const sc = st?.score
   const t = st?.targets
-  const tl = t && t.ca ? `its ${plural(t.n, 'target')} failed ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : ''
-  if (!sc || sc.net == null) return `Kept by the keep rule${tl ? `: ${tl}, and no other question regressed.` : '.'}`
-  const lost = (st.lost || []).map(name)
-  const triggers = String(sc.triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k.replace(/_/g, ' '))
-  return `Kept by the keep rule: it gained ${sc.gained}, lost ${sc.lost}, net ${signed(sc.net)}${tl ? `; ${tl}` : ''}.`
-    + (lost.length ? ` Lost: ${lost.join('; ')}.` : '')
-    + (triggers.length ? ` The rule asked for judgement because ${triggers.join(', and ')}. The explanation: “${sc.explanation || 'none recorded'}”` : '')
+  const tl = t && t.ca ? `its ${plural(t.n, 'target')} ${t.n === 1 ? 'was' : 'were'} wrong in ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : ''
+  // Said from the evidence rows: a question that got worse is named, whether it was a target or not.
+  const lost = (st?.lost || []).map(name)
+  const worse = lost.length ? ` ${lost.length === 1 ? 'One question got worse' : `${cap1(numberWord(lost.length))} questions got worse`}: ${lost.join('; ')}.` : ' No question got worse.'
+  const triggers = String(sc?.triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k.replace(/_/g, ' '))
+  const asked = triggers.length ? ` The keep rule left the call to the agent running the loop, because ${triggers.join(', and ')}; it kept the change. Its reasons are on the change’s page.` : ''
+  if (!sc || sc.net == null) return `Kept by the keep rule${tl ? `: ${tl}.` : '.'}${worse}${asked}`
+  return `Kept by the keep rule: ${plural(sc.gained, 'question')} came out right more often with it and ${sc.lost} less often (net ${signed(sc.net)})${tl ? `; ${tl}` : ''}.${worse}${asked}`
 }
 
 // ---- A try measured in parts ----
@@ -1739,7 +1740,14 @@ export function notRightReason(a) {
 /** Holdout questions, defined once in the words every page uses. */
 export const HOLDOUT_WORDS = 'Holdout questions are ones the loop never looks at while choosing a change: they check that a change helps beyond the questions it studied.'
 /** An issue the diagnosis named, as words: its id's slug after the measurement ("count-measures-…" -> "Count measures …"). */
-export const issueWords = (id) => cap1(String(id ?? '').split(':').at(-1).replace(/[-_]+/g, ' ').trim() || String(id ?? ''))
+// A slug this long was cut by the diagnosis mid-word ("…plain-entr"): it ends at the last whole word, with "…".
+const SLUG_CUT = 58
+export const issueWords = (id) => {
+  const slug = String(id ?? '').split(':').at(-1)
+  const words = slug.replace(/[-_]+/g, ' ').trim()
+  if (!words) return String(id ?? '')
+  return cap1(slug.length >= SLUG_CUT && words.includes(' ') ? `${words.replace(/\s+\S*$/, '')}…` : words)
+}
 /** The kinds of gap a diagnosis names (eval-diagnose's codes), in plain words. */
 export const GAP_WORDS = {
   'NEVER-ASKED': 'The agent never searched for it', 'NOT-RETURNED': 'Searched for, not returned', 'UNDEFINED-TERM': 'A word the model does not define',
@@ -1937,8 +1945,24 @@ export function storedWords(p) {
 // ---- A query, and a set of tables ----
 /** A simulator's reason without its code: "DISTINCT_NOT_IN_GRAIN: a distinct count needs …" -> "A distinct count needs …". */
 export const plainReason = (why) => (why ? cap1(String(why).replace(/^[A-Z][A-Z_]+:\s*/, '').trim()) : '')
+/**
+ * A simulator's set of tables, from its id, in words: "rollup-observations-SUB_ID-count_month-season" -> "A rollup of
+ * observations by SUB_ID, count_month and season"; "answer-stored-result-of-widespread-species" -> "The stored result of
+ * widespread-species"; "materialized-species-all" -> "species, stored whole"; "all" -> "Every table it could build".
+ * An id of another shape is given as it is.
+ */
+export function optionWords(id) {
+  const s = String(id ?? '')
+  let m
+  if (s === 'all') return 'Every table it could build'
+  if (s === 'baseline') return 'No new table: the model as it is'
+  if ((m = /^answer-stored-result-of-(.+)$/.exec(s))) return `The stored result of ${m[1]}`
+  if ((m = /^materialized-([^-]+)-all$/.exec(s))) return `${m[1]}, stored whole`
+  if ((m = /^rollup-([^-]+)-(.+)$/.exec(s))) return `A rollup of ${m[1]} by ${andList(m[2].split('-'))}`
+  return s
+}
 /** A set of tables, named by the change that chose it when one did: "The tables Latency change 1 chose". */
-export const optionTitle = (o, changeName = null) => (changeName ? `The tables ${changeName} chose` : `A set of tables the simulator scored: ${o?.option ?? ''}`)
+export const optionTitle = (o, changeName = null) => (changeName ? `The tables ${changeName} chose` : `A set of tables the simulator scored: ${optionWords(o?.option)}`)
 /** The queries a set of tables leaves live, grouped by reason, the largest group first: [{ reason, n }]. */
 export function leftLive(rows) {
   const by = new Map()
@@ -2185,4 +2209,18 @@ export function mdBlocks(text) {
   // A label with nothing under it: a trailing heading, or a trailing line that ends in a colon.
   while (out.length && (out.at(-1).t === 'h' || (out.at(-1).t === 'p' && /:\s*$/.test(out.at(-1).v) && out.at(-1).v.length < 60))) out.pop()
   return out
+}
+
+/**
+ * Where some questions came from, from a set's stored `source` text: "13 questions written on Dec 10, 2026 to fill …",
+ * "40 questions from as-received/questions.jsonl (…)". A source that starts with a past participle reads after the
+ * count; a file or anything else after "from". ISO dates read as days.
+ */
+export function originWords(n, source) {
+  const said = String(source ?? '').trim().replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (d) => day(`${d}T00:00:00Z`))
+  const count = plural(n, 'question')
+  if (!said) return `${count}, source not recorded`
+  const m = /^(written|added|imported|sampled|drawn|taken|generated|copied|made|repaired|split)\b\s*(.*)$/i.exec(said)
+  if (m) return `${count} ${m[1].toLowerCase()}${/^[A-Z][a-z]{2} \d/.test(m[2]) ? ' on' : ''} ${m[2]}`.replace(/\s+/g, ' ').trim()
+  return `${count} from ${said}`
 }

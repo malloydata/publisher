@@ -290,11 +290,14 @@ test('a search target reads as its type, its text and what came back', () => {
 test('a kept candidate names what it gained and lost, and the explanation when the rule asked for one', () => {
   const t = { n: 1, bf: 5, ba: 5, cf: 0, ca: 5 }
   assert.equal(keptWhy({ targets: t, lost: [], score: { gained: 1, lost: 0, net: 1, triggers: '', explanation: '' } }),
-    'Kept by the keep rule: it gained 1, lost 0, net +1; its 1 target failed 5 of 5 tries before and 0 of 5 with it.')
+    'Kept by the keep rule: 1 question came out right more often with it and 0 less often (net +1); its 1 target was wrong in 5 of 5 tries before and 0 of 5 with it. No question got worse.')
   assert.equal(keptWhy({ targets: null, lost: [{ qid: 'q7', question: 'What is revenue?' }], score: { gained: 40, lost: 1, net: 39, triggers: 'easy_lost,critical_lost', explanation: 'q7 was cut off twice.' } }),
-    'Kept by the keep rule: it gained 40, lost 1, net +39. Lost: “What is revenue?”. The rule asked for judgement because it lost a question that passed every try before, and it lost a question tagged critical. The explanation: “q7 was cut off twice.”')
+    'Kept by the keep rule: 40 questions came out right more often with it and 1 less often (net +39). One question got worse: “What is revenue?”. The keep rule left the call to the agent running the loop, because it lost a question that passed every try before, and it lost a question tagged critical; it kept the change. Its reasons are on the change’s page.')
   // A decision stored before the score decided says what it can.
-  assert.equal(keptWhy({ targets: t, lost: [], score: null }), 'Kept by the keep rule: its 1 target failed 5 of 5 tries before and 0 of 5 with it, and no other question regressed.')
+  assert.equal(keptWhy({ targets: t, lost: [], score: null }), 'Kept by the keep rule: its 1 target was wrong in 5 of 5 tries before and 0 of 5 with it. No question got worse.')
+  // audit T-11: a lost row is named, never "no other question regressed" above it.
+  assert.equal(keptWhy({ targets: { n: 5, bf: 11, ba: 25, cf: 3, ca: 25 }, lost: [{ qid: 's', question: 'How many states?' }], score: null }),
+    'Kept by the keep rule: its 5 targets were wrong in 11 of 25 tries before and 3 of 25 with it. One question got worse: “How many states?”.')
 })
 
 test('a candidate rejected on the score says what it gained and lost', () => {
@@ -1180,7 +1183,7 @@ test('a set of tables is named by its change, and its reasons lose their codes',
   assert.equal(plainReason('DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID'), 'A distinct count needs SUB_ID')
   assert.equal(plainReason(null), '')
   assert.equal(optionTitle({ option: 'fastest' }, 'Latency change 1'), 'The tables Latency change 1 chose')
-  assert.equal(optionTitle({ option: 'all' }), 'A set of tables the simulator scored: all')
+  assert.equal(optionTitle({ option: 'all' }), 'A set of tables the simulator scored: Every table it could build')
   assert.deepEqual(leftLive([{ why_not: 'AB: x' }, { why_not: 'AB: x' }, { why_not: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
 })
 
@@ -1421,4 +1424,25 @@ test('an agent’s answer is read from its markdown, as blocks and inline runs, 
   // A trailing label with nothing after it is dropped.
   assert.deepEqual(mdBlocks('The answer is 5.\n\nFinal query:\n').map((x) => x.t), ['p'])
   assert.deepEqual(mdBlocks('site_count and has_cats').map((x) => x.v), ['site_count and has_cats'])
+})
+
+test('an issue’s title is never cut mid-word', async () => {
+  const { issueWords } = await import('./words.js')
+  assert.equal(issueWords('q-1a:model-gap-fox-sparrow-species-level-grouping-vs-plain-entr'), 'Model gap fox sparrow species level grouping vs plain…')
+  assert.equal(issueWords('q-1a:count-measures-unrequested-under-dimension-only-targets'), 'Count measures unrequested under dimension only targets')
+})
+
+test('a simulator’s set of tables reads as words, not its id', async () => {
+  const { optionWords } = await import('./words.js')
+  assert.equal(optionWords('rollup-observations-SUB_ID-count_month-season'), 'A rollup of observations by SUB_ID, count_month and season')
+  assert.equal(optionWords('answer-stored-result-of-widespread-species'), 'The stored result of widespread-species')
+  assert.equal(optionWords('materialized-species-all'), 'species, stored whole')
+  assert.equal(optionWords('fastest'), 'fastest')
+})
+
+test('where questions came from reads as a sentence', async () => {
+  const { originWords } = await import('./words.js')
+  assert.equal(originWords(13, 'written 2026-12-10 to fill the pattern pairs'), '13 questions written on Dec 10, 2026 to fill the pattern pairs')
+  assert.equal(originWords(40, 'as-received/questions.jsonl'), '40 questions from as-received/questions.jsonl')
+  assert.equal(originWords(1, ''), '1 question, source not recorded')
 })
