@@ -74,9 +74,10 @@ function getContextArgs(a) {
   }
   const scopes = Array.isArray(a.scopes) ? a.scopes : []
   out.push(section('Where it looked', scopes.length
-    ? h('ul', { class: 'args__list' }, ...scopes.map((sc) => h('li', { text: [sc?.environment, sc?.package, sc?.source].filter(Boolean).join(' / ') + (sc?.version ? ` (version ${sc.version})` : '') })))
+    ? h('ul', { class: 'args__list' }, ...scopes.map((sc) => h('li', { text: [sc?.environment, sc?.package, sc?.model_path, sc?.source, sc?.entity_name].filter(Boolean).join(' / ') + (sc?.version ? ` (version ${sc.version})` : '') })))
     : h('p', { text: a.environment ? `The ${a.environment} environment, no package named.` : 'No scope named: the whole server.' })))
-  const rest = Object.entries(a).filter(([k]) => !['search_targets', 'scopes'].includes(k))
+  // Targets and scopes, drawn above, are left out here unless they were not lists, which the sections above cannot show.
+  const rest = Object.entries(a).filter(([k, v]) => !(['search_targets', 'scopes'].includes(k) && Array.isArray(v)))
   if (rest.length) out.push(section('Other settings', facts(rest.map(([k, v]) => [k, asText(v)]))))
   return out
 }
@@ -240,8 +241,12 @@ function queriesBySource() {
   ]
   return block({
     key: 'queries-by-source', kicker: 'Queries by source', span: 12, reserve: 220, ignore: ['tool', 'outcome', 'caller'],
-    what: 'Every query this server answered in the period, over REST or MCP, by the source it read, slowest mean first (logs.malloy, queries -> latency_by_source). The tool, outcome and caller filters are for tool calls and do not apply here. Queries this app sends to the logs environment are left out.',
-    queries: (s) => [`run: queries -> latency_by_source${S.range(s) ? ` + { where: query_day >= @${S.range(s).from} and query_day < @${S.range(s).to} }` : ''}`],
+    what: 'Every query this server answered in the period, over REST or MCP, by the source it read, slowest mean first (logs.malloy, queries -> latency_by_source). The page’s periods are counted from its tool calls, so All time here is every query, REST ones from before the first tool call or after the last included. The tool, outcome and caller filters are for tool calls and do not apply here. Queries this app sends to the logs environment are left out.',
+    queries: (s) => {
+      // All time is every query, not the tool calls' first to last day: a REST query outside those days counts too.
+      const r = s.period.preset === 'all' ? null : S.range(s)
+      return [`run: queries -> latency_by_source${r ? ` + { where: query_day >= @${r.from} and query_day < @${r.to} }` : ''}`]
+    },
     draw: ([rows], body) => plainTable(body, rows, columns),
     headline: ([rows]) => {
       const total = rows.reduce((t, r) => t + (r.query_count || 0), 0)
