@@ -41,6 +41,7 @@ import {
    loadLayout,
    objectUnreadable,
 } from "./materialization/run/storage_table_load";
+import { ownedTableComment } from "./materialization/run/table_ownership";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 
 const SERVER_SRC = resolve(__dirname, "..");
@@ -1214,6 +1215,89 @@ describe("a table PUT that outgrows its write session", () => {
          'IO Error: Could not write file "/tmp/duckdb_temp_storage-0.tmp": No space left on device',
       );
       expect(await put(full)).toBe(full);
+   });
+});
+
+describe("a write into a table a build marked as its own", () => {
+   const attempt = async (
+      write: (target: CatalogAdmin) => Promise<unknown>,
+   ) => {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const read: string[] = [];
+      const pg = async (sql: string) => {
+         if (sql.includes("ducklake_tag")) {
+            read.push(sql);
+            return [{ value: ownedTableComment("env/pkg") }];
+         }
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               pgAfterCommit: pg,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               assertLockHeld: async () => undefined,
+               fence: async () => ({ ended: 0, stuck: [] }),
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+      ];
+      const writes = [
+         spyOn(tableLoad, "loadStorageTable"),
+         spyOn(tableLoad, "mergeStorageTable"),
+      ];
+      try {
+         const error = await write(target).then(
+            () => undefined,
+            (e) => e,
+         );
+         return {
+            error,
+            read,
+            written: writes.some((w) => w.mock.calls.length),
+         };
+      } finally {
+         for (const spy of [...spies, ...writes]) spy.mockRestore();
+      }
+   };
+
+   it("refuses a copy with 409 TABLE_OWNED_ELSEWHERE and writes nothing", async () => {
+      const { error, read, written } = await attempt((t) =>
+         t.putTable("c", "STAGE", "t", { source }, false),
+      );
+      expect(error).toBeInstanceOf(CatalogAdminError);
+      expect([error.status, error.reason]).toEqual([
+         409,
+         "TABLE_OWNED_ELSEWHERE",
+      ]);
+      expect(written).toBe(false);
+      // The catalog folds a schema as a table; its read must too.
+      expect(read[0]).toContain("lower(sc.schema_name) = lower('STAGE')");
+   });
+
+   it("refuses a load with 409 TABLE_OWNED_ELSEWHERE and writes nothing", async () => {
+      const { error, written } = await attempt((t) =>
+         t.loadTable("c", "s", "t", valid),
+      );
+      expect(error).toBeInstanceOf(CatalogAdminError);
+      expect([error.status, error.reason]).toEqual([
+         409,
+         "TABLE_OWNED_ELSEWHERE",
+      ]);
+      expect(written).toBe(false);
    });
 });
 

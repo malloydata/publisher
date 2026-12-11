@@ -796,6 +796,51 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
+         it("never writes through a schema spelled in another case, as a copy or a load", async () => {
+            await marked("owned_schema", ownedTableComment("env/pkg"));
+            try {
+               for (const schema of ["STAGE", "Stage"]) {
+                  const put = await refusal(
+                     admin.putTable(
+                        "ds_standalone",
+                        schema,
+                        "owned_schema",
+                        {
+                           source: csv(
+                              "owned_schema_copy",
+                              "id,amount\n9,90\n",
+                           ),
+                        },
+                        false,
+                     ),
+                  );
+                  // The recorded-schema gate answers before the owner mark is read.
+                  expect([put.status, put.reason]).toEqual([
+                     404,
+                     "SCHEMA_NOT_FOUND",
+                  ]);
+                  const load = await refusal(
+                     admin.loadTable("ds_standalone", schema, "owned_schema", {
+                        mode: "merge",
+                        key: ["id"],
+                        objects: [await parquet("owned_schema")],
+                     }),
+                  );
+                  expect([load.status, load.reason]).toEqual([
+                     404,
+                     "SCHEMA_NOT_FOUND",
+                  ]);
+               }
+               expect(await rows("owned_schema")).toBe(2);
+            } finally {
+               await admin.deleteTable(
+                  "ds_standalone",
+                  "stage",
+                  "owned_schema",
+               );
+            }
+         });
+
          it("writes the table again once it is dropped", async () => {
             await marked("owned_drop", ownedTableComment("env/pkg"));
             try {

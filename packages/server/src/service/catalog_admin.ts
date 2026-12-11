@@ -2762,7 +2762,7 @@ async function readSnapshotHorizon(
    return Number(row?.id ?? 0);
 }
 
-/** A live table's `column` (a scalar subquery), found by its folded name in the catalog's own tables. */
+/** A live table's `column` (a scalar subquery), found by its folded schema and table names in the catalog's own tables. */
 const liveTable = (
    meta: string,
    schema: string,
@@ -2770,7 +2770,7 @@ const liveTable = (
    column: "table_id" | "begin_snapshot",
 ) =>
    `(SELECT t.${column} FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
-   `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
+   `WHERE lower(sc.schema_name) = lower(${pgLiteral(schema)}) AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
    "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
 
 /** Whether the catalog records a live table by this folded name. */
