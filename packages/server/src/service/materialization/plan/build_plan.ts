@@ -2849,6 +2849,7 @@ export function finishBuildPlan(
       (p) => missingContainers(p, ctx.targetContainers),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
+      sameBuildStoredApart,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
@@ -2911,6 +2912,58 @@ function unusableUpstreams(
             sourceID,
             UPSTREAM_TABLE_UNUSABLE_REASON,
             why,
+         ),
+      );
+   }
+   return { findings, dropped };
+}
+
+/**
+ * Refuse, as `upstream_table_unusable`, each persisted view or query, or
+ * rollup, planned over the stored tables of two upstreams built by the same
+ * SQL but placed at two addresses (`name=` gives each its own table). Malloy
+ * reads a table by its build's key alone, which they share, so its build
+ * would read one of them in both places, the other's possibly of another
+ * age. Two at one address are one table, read once, and build.
+ */
+function sameBuildStoredApart(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      if (table.kind !== "view" && table.kind !== "rollup") continue;
+      const upstreamIDs = table.overStoredBase?.upstreamSourceIDs ?? [];
+      const byKey = new Map<string, { address: string; name: string }[]>();
+      for (const id of upstreamIDs) {
+         const upstream = compiled.tables[id];
+         if (!upstream) continue;
+         try {
+            const key = compilerBuildId(upstream.source, upstream.target);
+            const placed = byKey.get(key) ?? [];
+            placed.push({
+               address: planAddressOf(compiled, id),
+               name: upstream.source.name,
+            });
+            byKey.set(key, placed);
+         } catch {
+            // Unaddressable: refused on its own path.
+         }
+      }
+      const apart = [...byKey.values()].find(
+         (placed) => new Set(placed.map((p) => p.address)).size > 1,
+      );
+      if (!apart) continue;
+      dropped.add(sourceID);
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            UPSTREAM_TABLE_UNUSABLE_REASON,
+            `it reads ${apart.map((p) => `'${p.name}'`).join(", ")}, ` +
+               "built by the same SQL but stored as separate tables, and a " +
+               "build reads a table by its SQL alone, so it cannot read each " +
+               `one's own table; ${NEVER_RECOMPUTED}`,
          ),
       );
    }

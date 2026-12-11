@@ -296,12 +296,15 @@ describe("a downstream over a join of two stored sources of one build", () => {
    // reads a table by (and, at their default names, their address). The
    // proof wrote both into one manifest under that key, the second
    // overwrote the first, and it refused each downstream as
-   // `generated_build_failed`, "a Publisher bug worth reporting".
-   for (const [label, keys] of [
-      ["at one address", { a: "", b: "" }],
-      ["placed apart by name=", { a: ` name="sb_a"`, b: ` name="sb_b"` }],
+   // `generated_build_failed`, "a Publisher bug worth reporting". At one
+   // address they are one table, which each downstream reads. Placed apart
+   // by `name=`, a build could read only one of the two tables in both
+   // places: each downstream is refused, naming them.
+   for (const [label, keys, apart] of [
+      ["at one address", { a: "", b: "" }, false],
+      ["placed apart by name=", { a: ` name="sb_a"`, b: ` name="sb_b"` }, true],
    ] as const) {
-      it(`builds a view, a query and a rollup over both tables, ${label}`, async () => {
+      it(`${apart ? "refuses" : "builds"} a view, a query and a rollup over both tables, ${label}`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `${RAW}
 #(materialize)${keys.a}
@@ -346,12 +349,40 @@ source: jm is a extend { join_one: b on b.cat = cat }
             expect([
                String(pattern),
                (over(pattern)?.upstreamSourceIDs ?? []).map(name).sort(),
-            ]).toEqual([String(pattern), ["a", "b"]]);
+            ]).toEqual([String(pattern), apart ? [] : ["a", "b"]]);
          }
          expect(
             Object.values(c.tables).some((t) => t.source.name === "jm"),
          ).toBe(true);
-         expect((c.annotationFindings ?? []).map((f) => f.message)).toEqual([]);
+         expect(
+            (c.annotationFindings ?? []).map((f) => ({
+               subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),
+               reason: f.refused?.reason,
+               names: /'a', 'b', built by the same SQL but stored as separate tables/.test(
+                  f.message,
+               ),
+            })),
+         ).toEqual(
+            apart
+               ? [
+                    {
+                       subject: "j -> by_cat",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                    {
+                       subject: "q",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                    {
+                       subject: "r__rollup__cat",
+                       reason: "upstream_table_unusable",
+                       names: true,
+                    },
+                 ]
+               : [],
+         );
       });
    }
 });
