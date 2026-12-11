@@ -5430,6 +5430,7 @@ export class ExtractBinder {
             modelPath: d.modelPath,
             line: d.at.line,
             message: `${targetLabel(d)}'s copy cannot carry its outputs' classes: ${why}`,
+            into: intoOf(d),
          });
       if (d.targetKind === "view") {
          const name = identifier(d.generatedQuery!);

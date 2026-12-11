@@ -1744,6 +1744,9 @@ source: obs_short is obs -> { group_by: st; aggregate: total is birds }
          expect((error as Error).message).toContain(
             "c.malloy:11: [extract-notes-no-room] obs_short's copy cannot carry its outputs' classes: each note takes a line of its own, and its query is written on 1 line where its notes need 3. Spread the query over at least 3 lines.",
          );
+         expect(
+            (error as ExtractDeclarationError).findings.map((f) => f.into),
+         ).toEqual([{ connection: "credible", table: "obs_short" }]);
 
          // Three lines are enough: a note may start mid-line, so each takes
          // one line break, not one per output as well.
