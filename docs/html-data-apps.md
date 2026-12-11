@@ -701,7 +701,7 @@ no host binds, the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host holds what the page last reported, plus its own `givens.set` sends
-the page hasn't answered yet. A `givens.set` that fails or times out stays held until the page next reports, and the host takes the givens a bind carries as the page's report until then. A given the host removes returns to the page's default
+the page hasn't answered yet. A `givens.set` that fails or times out stays in what the host holds until the page next reports or answers another `givens.set`; until the page first reports, the givens the host's bind carried stand in for its report. A given the host removes returns to the page's default
 after a reload. The host puts what it holds in every bind. A `givens.set` patch is an
 object that holds only what JSON carries as it is: strings, finite numbers, booleans,
 `null`, and dense arrays and plain objects of them. Anything else (`undefined`, a
