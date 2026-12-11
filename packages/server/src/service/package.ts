@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../settings";
 import {
    finishFinding,
    inputCheckMode,
@@ -2012,6 +2013,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                       inputs: {
                          contract: inputs.contract,
                          mode: inputCheckMode(),
+                         contractLargeColumns: settings.get(
+                            "contractLargeColumns",
+                         ),
                          ...(checkFileOf(inputs.contract)
                             ? { checkFile: checkFileOf(inputs.contract) }
                             : {}),

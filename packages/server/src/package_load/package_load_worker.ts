@@ -181,6 +181,9 @@ import { buildContract } from "../service/inputs/contract";
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../error_code";
 import { ContractSchemas } from "../service/inputs/contract_schemas";
+
+/** The `contractLargeColumns` default, for a job that names none. */
+const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
 import {
    checkDeclaredPrecision,
    checkInferred,
@@ -2196,7 +2199,10 @@ async function checkInputs(
       findings.push(
          ...(await checkDeclared(job, malloyConfig, declared, sourcesOf)),
       );
-      const large = contractLarge(contract);
+      const large = contractLarge(
+         contract,
+         job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
+      );
       if (large) findings.push(large);
       return { findings };
    } catch (error) {

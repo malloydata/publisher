@@ -72,6 +72,14 @@ export const server = [
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
    }),
    setting({
+      key: "contractLargeColumns",
+      type: integer({ min: 1 }),
+      default: 5000,
+      description:
+         "Columns above which a version's inferred input contract warns `load-contract-large`.",
+      notes: "A published version's inferred input contract (docs/inputs.md) covers every column of every source it exports, and the columns everything else in it reads. Above this many columns, summed over every table it reads, each load that checks the contract reports the warning `load-contract-large`, naming the column and table counts. It never refuses anything, and there is no cap. Narrow the package's exported sources with `accept:` and `except:` to shrink the contract. Must be a positive integer, or startup fails.",
+   }),
+   setting({
       key: "frameAncestors",
       type: string(),
       default: "'self'",

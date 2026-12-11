@@ -51,9 +51,6 @@ export function setInputCheckModeForTests(
    modeForTests = mode;
 }
 
-/** A contract larger than this many columns warns `load-contract-large`. */
-export const CONTRACT_LARGE_COLUMNS = 5000;
-
 export type LoadFinding = components["schemas"]["LoadFinding"];
 
 /** A finding as the worker drafts it; the main thread gives it its `id` and time. */
@@ -410,19 +407,23 @@ export function declaredDrafts(
    });
 }
 
-/** `load-contract-large` for a contract above {@link CONTRACT_LARGE_COLUMNS}. */
+/**
+ * `load-contract-large` for a contract above `threshold` columns (the
+ * `contractLargeColumns` setting).
+ */
 export function contractLarge(
    contract: VersionContract,
+   threshold: number,
 ): FindingDraft | undefined {
    const columns = contract.inputs.reduce((n, i) => n + i.columns.length, 0);
-   if (columns <= CONTRACT_LARGE_COLUMNS) return undefined;
+   if (columns <= threshold) return undefined;
    return {
       scope: "package",
       cause: "model_text",
       code: "load-contract-large",
       severity: "warn",
       message: `The version's inferred contract holds ${columns} columns of ${contract.inputs.length} tables.`,
-      why: `Every column of an exported source is in the contract. Narrow what the package exports with accept: and except: to make it smaller. The warning fires above ${CONTRACT_LARGE_COLUMNS} columns.`,
+      why: `Every column of an exported source is in the contract. Narrow what the package exports with accept: and except: to make it smaller. The warning fires above ${threshold} columns.`,
       detail: { columns, tables: contract.inputs.length },
    } as FindingDraft;
 }

@@ -5,6 +5,7 @@
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "contractLargeColumns": 5000,
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",

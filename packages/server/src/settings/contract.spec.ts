@@ -310,6 +310,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_RATE_LIMIT"),
       },
    ],
+   contractLargeColumns: [
+      { name: "unset is 5000", expect: value(5000) },
+      {
+         name: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "200" },
+         expect: value(200),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "0" },
+         expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "many" },
+         expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {

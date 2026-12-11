@@ -1853,6 +1853,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--port",
    "--host",
    "--rate-limit",
+   "--contract-large-columns",
    "--frame-ancestors",
    "--caller-header",
    "--version-promotion",

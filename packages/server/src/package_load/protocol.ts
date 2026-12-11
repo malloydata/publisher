@@ -157,6 +157,8 @@ export interface LoadInputsRequest {
     * every input the contract holds compiles against it.
     */
    mode?: "observe" | "enforce";
+   /** The `contractLargeColumns` setting, read on the main thread. */
+   contractLargeColumns?: number;
 }
 
 /** What a load returns about a version's input contracts. */

@@ -40,6 +40,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
+   contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
