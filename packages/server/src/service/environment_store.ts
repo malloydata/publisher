@@ -756,6 +756,15 @@ export class EnvironmentStore
       }
    }
 
+   /** How many packages are loading now, across every environment. */
+   public packageLoadsInFlight(): number {
+      let loading = 0;
+      for (const env of this.environments.values()) {
+         loading += env.packageLoadsInFlight();
+      }
+      return loading;
+   }
+
    /**
     * Attach (or detach with `null`) a callback run for every package that
     * enters an Environment's package map: at boot, on add, on install and on

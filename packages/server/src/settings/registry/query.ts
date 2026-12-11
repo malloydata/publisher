@@ -154,6 +154,24 @@ export const query = [
       aliases: { env: ["PUBLISHER_MEMORY_BACKPRESSURE"] },
    }),
    setting({
+      key: "memory.stuckReadinessAfterMs",
+      type: integer({ min: 0 }),
+      default: 600_000,
+      description:
+         "How long the memory governor may stay back-pressured on native memory, idle and not shrinking, before /health/readiness fails, in ms; 0 turns this off.",
+      notes: "The memory governor's escape from a pressure it cannot relieve. Refusing work frees nothing when the memory above the high-water mark is native (DuckDB's buffers and allocator, not the JS heap), so back-pressure can hold for good on a pod that answers every query 503. The governor counts it stuck once back-pressure has held this long with native memory (RSS less the heap in use) outweighing the heap, no query, package load, admin table load or materialization build in flight at any sample, and RSS never falling 5% below where the window began. Any sample that breaks a condition starts the window again. Stuck, `/health/readiness` answers 503 so the orchestrator routes elsewhere, a warning logs RSS, heap, native and the open DuckDB instances by owner, and `publisher_memory_stuck` reads 1. It clears when back-pressure clears, RSS falls, or work starts. Heap pressure never counts: refusing work lets the collector catch up. `0` turns the rule off, and with it `memory.stuckExitAfterMs`. Read only while `memory.maxBytes` is set.",
+      defaultText: "`600000` (10 minutes)",
+   }),
+   setting({
+      key: "memory.stuckExitAfterMs",
+      type: integer({ min: 0 }),
+      default: 1_200_000,
+      description:
+         "How long readiness fails on a stuck memory governor before the process exits so it is restarted, in ms; 0 keeps it running, unready.",
+      notes: "The last resort after `memory.stuckReadinessAfterMs`: still stuck this long after readiness began failing, the governor logs an error with RSS, heap, native and the open DuckDB instances by owner and exits the process with code `1`, so the orchestrator (or the container's restart policy) starts a fresh one. A restart releases the native memory nothing else could, and drops every loaded package, which the new process loads again. With the defaults the process exits 30 minutes after back-pressure set in. `0` keeps the process running and unready until the condition clears. Read only while `memory.maxBytes` is set.",
+      defaultText: "`1200000` (20 minutes)",
+   }),
+   setting({
       key: "packageLoad.workers",
       type: integer({ min: 1 }),
       default: 1,

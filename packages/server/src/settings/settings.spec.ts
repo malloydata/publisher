@@ -91,6 +91,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
    "memory.checkIntervalMs": "PUBLISHER_MEMORY_CHECK_INTERVAL_MS",
    "memory.backpressureEnabled": "PUBLISHER_MEMORY_BACKPRESSURE_ENABLED",
+   "memory.stuckReadinessAfterMs": "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+   "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",

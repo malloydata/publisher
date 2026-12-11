@@ -117,10 +117,19 @@ const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
  */
 export class QuerySlots {
    #active = 0;
+   #running = 0;
 
    /** Slots currently held. */
    get active(): number {
       return this.#active;
+   }
+
+   /**
+    * Queries running now, counted under the cap and with the cap off (`0`)
+    * alike: what the memory governor's stuck rule reads.
+    */
+   get running(): number {
+      return this.#running;
    }
 
    /**
@@ -137,8 +146,9 @@ export class QuerySlots {
 
       const limit = getMaxConcurrentQueries();
       if (limit <= 0) {
-         // Opt-out: for deployments with an upstream concurrency bound.
-         return { release: () => undefined };
+         // Opt-out: for deployments with an upstream concurrency bound. No
+         // slot is held, but the query still counts as running.
+         return this.#run();
       }
 
       if (this.#active >= limit) {
@@ -156,12 +166,27 @@ export class QuerySlots {
       }
 
       this.#active += 1;
+      const run = this.#run();
       let released = false;
       return {
          release: () => {
             if (released) return;
             released = true;
             this.#active = Math.max(0, this.#active - 1);
+            run.release();
+         },
+      };
+   }
+
+   /** Count one running query until its handle is released. */
+   #run(): QuerySlotHandle {
+      this.#running += 1;
+      let released = false;
+      return {
+         release: () => {
+            if (released) return;
+            released = true;
+            this.#running = Math.max(0, this.#running - 1);
          },
       };
    }

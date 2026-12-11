@@ -510,6 +510,11 @@ export class PackageLoadTracker {
       return this.loads.has(packageName);
    }
 
+   /** How many packages are loading now. */
+   get size(): number {
+      return this.loads.size;
+   }
+
    names(): IterableIterator<string> {
       return this.loads.keys();
    }

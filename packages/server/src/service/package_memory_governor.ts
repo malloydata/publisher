@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import * as v8 from "v8";
+
 import { lazyCounter, lazyInstrument, publisherMeter } from "../telemetry";
 
 import type { MemoryGovernorConfig } from "../config";
@@ -15,7 +17,18 @@ export interface MemoryGovernorStatus {
    backpressured: boolean;
    /** Wall-clock ms of the last successful RSS sample. */
    lastSampledAt: number | null;
+   /**
+    * What the last sample under back-pressure found holding the memory:
+    * `native` when RSS minus the JS heap outweighs the heap (DuckDB and other
+    * native allocators), `heap` otherwise. Null while not back-pressured.
+    */
+   pressure: MemoryPressureSource | null;
+   /** True while the governor is stuck: readiness fails (see {@link PackageMemoryGovernor.isStuck}). */
+   stuck: boolean;
 }
+
+/** What holds the memory under back-pressure. */
+export type MemoryPressureSource = "native" | "heap";
 
 /** Returns the current process RSS in bytes; injectable for tests. */
 export type RssSampler = () => number;
@@ -26,6 +39,43 @@ export type RssSampler = () => number;
  * and is paid on the main thread every tick (ms2data/service#7795).
  */
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
+
+/**
+ * The JS heap in use. Read only under back-pressure (and at a metrics
+ * scrape), never on every tick: computing heap statistics costs time that
+ * grows with live objects, on the main thread.
+ */
+const DEFAULT_HEAP_USED_SAMPLER: RssSampler = () =>
+   v8.getHeapStatistics().used_heap_size;
+
+/**
+ * How far RSS must fall below where a stuck window began for the governor to
+ * count it as progress and start the window again: 5% of that RSS.
+ */
+export const STUCK_RSS_FALL_FRACTION = 0.05;
+
+/** What the stuck rule reads besides RSS; each is injectable for tests. */
+export interface MemoryGovernorProbes {
+   /** The JS heap in use, in bytes. */
+   heapUsedSampler?: RssSampler;
+   /** Wall-clock ms. */
+   now?: () => number;
+   /**
+    * Work in flight that could still be using, or about to free, memory:
+    * queries holding a slot, package loads, admin table loads and
+    * materialization builds. Absent reads as 0. Settable after construction
+    * with {@link PackageMemoryGovernor.setInFlightProbe}, since the pools it
+    * counts are built after the governor.
+    */
+   inFlight?: () => number;
+   /** Open DuckDB instances by owner, for the stuck warnings. */
+   duckdbInstances?: () => Map<string, number>;
+   /** Ends the process; `process.exit` unless a test injects its own. */
+   exit?: (code: number) => void;
+}
+
+/** The exit code of a process the stuck rule ends. */
+export const MEMORY_STUCK_EXIT_CODE = 1;
 
 /** Counts false → true transitions, for alerting on a flapping pod. */
 const backpressureActivations = lazyCounter(
@@ -40,17 +90,41 @@ const backpressureActivations = lazyCounter(
  * than push the pod into an OOM kill. It is admission control, not eviction:
  * loaded packages keep serving.
  *
+ * Refusing work frees nothing, so when the memory is native (DuckDB) with
+ * nothing running, back-pressure never clears on its own. The stuck rule is
+ * the escape: back-pressured for `stuckReadinessAfterMs` with native memory
+ * dominating, nothing in flight at any sample and RSS never falling by
+ * {@link STUCK_RSS_FALL_FRACTION}, the governor is stuck and readiness fails;
+ * still stuck `stuckExitAfterMs` later, it ends the process so the
+ * orchestrator restarts it. Any sample that breaks a condition starts the
+ * window again.
+ *
  * Only constructed when `PUBLISHER_MAX_MEMORY_BYTES` is set.
  */
 export class PackageMemoryGovernor {
    private readonly config: MemoryGovernorConfig;
    private readonly rssSampler: RssSampler;
+   private readonly heapUsedSampler: RssSampler;
+   private readonly now: () => number;
+   private inFlight: () => number;
+   private readonly duckdbInstances: () => Map<string, number>;
+   private readonly exit: (code: number) => void;
    private readonly highWaterBytes: number;
    private readonly lowWaterBytes: number;
    private timer: ReturnType<typeof setInterval> | null = null;
    private backpressured = false;
    private lastSampledRss = 0;
    private lastSampledAt: number | null = null;
+   /** What held the memory at the last sample under back-pressure. */
+   private pressure: MemoryPressureSource | null = null;
+   /**
+    * The stuck rule's window: when every condition began holding, and the
+    * RSS then. Null while some condition does not hold.
+    */
+   private stuckWindow: { since: number; rss: number } | null = null;
+   /** When readiness began failing; null while not stuck. */
+   private stuckSince: number | null = null;
+   private exited = false;
    /** The governor the gauges read: the one constructed last. */
    private static observed: PackageMemoryGovernor | null = null;
    private static gauges = lazyInstrument(() => {
@@ -103,12 +177,53 @@ export class PackageMemoryGovernor {
             (g) => g.lowWaterBytes,
             "By",
          ),
+         gauge(
+            "publisher_memory_native_bytes",
+            "Process RSS less the JS heap in use: memory held by native allocators (DuckDB and the runtime). Compare with publisher_heap_used_bytes to tell native from heap pressure.",
+            (g) => g.nativeBytesNow(),
+            "By",
+         ),
+         gauge(
+            "publisher_memory_stuck",
+            "1 when the memory governor is stuck (back-pressured on native memory with nothing in flight and RSS not falling) and /health/readiness fails; 0 otherwise",
+            (g) => (g.stuckSince !== null ? 1 : 0),
+         ),
+         (() => {
+            const instrument = meter.createObservableGauge(
+               "publisher_memory_pressure_source",
+               {
+                  description:
+                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off.",
+               },
+            );
+            instrument.addCallback((observation) => {
+               const g = governor();
+               if (!g) return;
+               for (const source of ["native", "heap"] as const) {
+                  observation.observe(
+                     g.backpressured && g.pressure === source ? 1 : 0,
+                     { source },
+                  );
+               }
+            });
+            return instrument;
+         })(),
       ];
    });
 
-   constructor(config: MemoryGovernorConfig, rssSampler?: RssSampler) {
+   constructor(
+      config: MemoryGovernorConfig,
+      rssSampler?: RssSampler,
+      probes: MemoryGovernorProbes = {},
+   ) {
       this.config = config;
       this.rssSampler = rssSampler ?? DEFAULT_RSS_SAMPLER;
+      this.heapUsedSampler =
+         probes.heapUsedSampler ?? DEFAULT_HEAP_USED_SAMPLER;
+      this.now = probes.now ?? Date.now;
+      this.inFlight = probes.inFlight ?? (() => 0);
+      this.duckdbInstances = probes.duckdbInstances ?? (() => new Map());
+      this.exit = probes.exit ?? ((code) => process.exit(code));
       this.highWaterBytes = Math.floor(
          config.maxMemoryBytes * config.highWaterFraction,
       );
@@ -137,8 +252,13 @@ export class PackageMemoryGovernor {
          }
       ).unref?.();
       logger.info(
-         `PackageMemoryGovernor started (max=${this.config.maxMemoryBytes}B, high=${this.highWaterBytes}B, low=${this.lowWaterBytes}B, interval=${this.config.checkIntervalMs}ms, backpressure=${this.config.backpressureEnabled})`,
+         `PackageMemoryGovernor started (max=${this.config.maxMemoryBytes}B, high=${this.highWaterBytes}B, low=${this.lowWaterBytes}B, interval=${this.config.checkIntervalMs}ms, backpressure=${this.config.backpressureEnabled}, stuckReadinessAfter=${this.config.stuckReadinessAfterMs}ms, stuckExitAfter=${this.config.stuckExitAfterMs}ms)`,
       );
+   }
+
+   /** Count the work in flight the stuck rule waits on (see {@link MemoryGovernorProbes.inFlight}). */
+   public setInFlightProbe(inFlight: () => number): void {
+      this.inFlight = inFlight;
    }
 
    /** Stop sampling (idempotent) and clear back-pressure for shutdown. */
@@ -148,6 +268,9 @@ export class PackageMemoryGovernor {
          this.timer = null;
       }
       this.backpressured = false;
+      this.pressure = null;
+      this.stuckWindow = null;
+      this.stuckSince = null;
    }
 
    /**
@@ -167,7 +290,7 @@ export class PackageMemoryGovernor {
          return;
       }
       this.lastSampledRss = rss;
-      this.lastSampledAt = Date.now();
+      this.lastSampledAt = this.now();
 
       if (!this.config.backpressureEnabled) {
          // Monitoring-only mode: sample for metrics, never flip the flag.
@@ -186,6 +309,137 @@ export class PackageMemoryGovernor {
             `PackageMemoryGovernor: clearing back-pressure (rss=${rss}B <= low=${this.lowWaterBytes}B).`,
          );
       }
+      this.applyStuckRule(rss);
+   }
+
+   /**
+    * One step of the stuck rule, after the band has been applied. Reads the
+    * heap only while back-pressured.
+    */
+   private applyStuckRule(rss: number): void {
+      if (!this.backpressured) {
+         this.pressure = null;
+         this.leaveStuckWindow(`back-pressure cleared (rss=${rss}B)`);
+         return;
+      }
+      let heapUsed: number;
+      try {
+         heapUsed = this.heapUsedSampler();
+      } catch (err) {
+         // Without the heap there is no telling native from heap pressure:
+         // leave everything as it is and decide on the next sample.
+         logger.error("PackageMemoryGovernor: heap sample failed", {
+            error: err,
+         });
+         return;
+      }
+      const nativeBytes = Math.max(0, rss - heapUsed);
+      this.pressure = nativeBytes > heapUsed ? "native" : "heap";
+
+      const readinessAfterMs = this.config.stuckReadinessAfterMs;
+      if (readinessAfterMs === 0) return;
+      const now = this.now();
+
+      // Heap pressure is the JS engine's to collect; refusing work lets the
+      // garbage collector catch up, so it is never stuck in this sense.
+      if (this.pressure === "heap") {
+         this.leaveStuckWindow(
+            `pressure is heap (rss=${rss}B, heapUsed=${heapUsed}B)`,
+         );
+         return;
+      }
+      let inFlight: number;
+      try {
+         inFlight = this.inFlight();
+      } catch {
+         inFlight = 1; // Unknown counts as busy: never stuck on a guess.
+      }
+      if (inFlight > 0) {
+         this.leaveStuckWindow(`${inFlight} queries or loads in flight`);
+         return;
+      }
+      const stuckWindow = this.stuckWindow;
+      if (stuckWindow === null) {
+         this.stuckWindow = { since: now, rss };
+         return;
+      }
+      if (rss < stuckWindow.rss * (1 - STUCK_RSS_FALL_FRACTION)) {
+         this.leaveStuckWindow(`RSS fell from ${stuckWindow.rss}B to ${rss}B`);
+         this.stuckWindow = { since: now, rss };
+         return;
+      }
+
+      if (this.stuckSince === null) {
+         if (now - stuckWindow.since < readinessAfterMs) return;
+         this.stuckSince = now;
+         logger.warn(
+            `PackageMemoryGovernor: stuck on native memory; /health/readiness now fails so traffic routes elsewhere. Back-pressured for ${now - stuckWindow.since}ms with nothing in flight and RSS not falling (rss=${rss}B, heapUsed=${heapUsed}B, native=${nativeBytes}B).` +
+               (this.config.stuckExitAfterMs > 0
+                  ? ` The process exits in ${this.config.stuckExitAfterMs}ms if it stays stuck.`
+                  : ""),
+            this.stuckLogFields(rss, heapUsed, nativeBytes, stuckWindow.since),
+         );
+         return;
+      }
+      const exitAfterMs = this.config.stuckExitAfterMs;
+      if (exitAfterMs === 0 || this.exited) return;
+      if (now - this.stuckSince < exitAfterMs) return;
+      this.exited = true;
+      logger.error(
+         `PackageMemoryGovernor: still stuck on native memory ${now - this.stuckSince}ms after readiness failed; exiting with code ${MEMORY_STUCK_EXIT_CODE} so the orchestrator restarts the process (rss=${rss}B, heapUsed=${heapUsed}B, native=${nativeBytes}B).`,
+         this.stuckLogFields(rss, heapUsed, nativeBytes, stuckWindow.since),
+      );
+      this.exit(MEMORY_STUCK_EXIT_CODE);
+   }
+
+   /** Break the stuck window; restores readiness when it was failing. */
+   private leaveStuckWindow(why: string): void {
+      this.stuckWindow = null;
+      if (this.stuckSince === null) return;
+      this.stuckSince = null;
+      logger.info(
+         `PackageMemoryGovernor: no longer stuck (${why}); /health/readiness passes again.`,
+      );
+   }
+
+   private stuckLogFields(
+      rssBytes: number,
+      heapUsedBytes: number,
+      nativeBytes: number,
+      backpressuredWindowSince: number,
+   ): Record<string, unknown> {
+      let duckdbInstances: Record<string, number> | string;
+      try {
+         duckdbInstances = Object.fromEntries(this.duckdbInstances());
+      } catch {
+         duckdbInstances = "unavailable";
+      }
+      return {
+         rssBytes,
+         heapUsedBytes,
+         nativeBytes,
+         highWaterBytes: this.highWaterBytes,
+         lowWaterBytes: this.lowWaterBytes,
+         stuckWindowSince: new Date(backpressuredWindowSince).toISOString(),
+         duckdbInstances,
+      };
+   }
+
+   /**
+    * True while the governor is stuck on native memory: `/health/readiness`
+    * fails so the orchestrator stops routing here.
+    */
+   public isStuck(): boolean {
+      return this.stuckSince !== null;
+   }
+
+   /** RSS less the heap in use, sampled now (a metrics scrape). */
+   private nativeBytesNow(): number {
+      try {
+         return Math.max(0, this.rssSampler() - this.heapUsedSampler());
+      } catch {
+         return 0;
+      }
    }
 
    /** True iff new package loads should be rejected with a 503. */
@@ -201,6 +455,8 @@ export class PackageMemoryGovernor {
          lowWaterBytes: this.lowWaterBytes,
          backpressured: this.backpressured,
          lastSampledAt: this.lastSampledAt,
+         pressure: this.pressure,
+         stuck: this.stuckSince !== null,
       };
    }
 }

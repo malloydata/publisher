@@ -32,6 +32,7 @@ import { WatchModeController } from "./controller/watch-mode.controller";
 import {
    drainAndShutdown,
    registerSignalHandlers,
+   setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
 import { logListening, longTimeouts } from "./listen";
@@ -372,10 +373,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    }
    const memoryGovernorConfig = getMemoryGovernorConfig();
    const memoryGovernor = memoryGovernorConfig
-      ? new PackageMemoryGovernor(memoryGovernorConfig)
+      ? new PackageMemoryGovernor(memoryGovernorConfig, undefined, {
+           duckdbInstances: openDuckDBInstancesByOwner,
+        })
       : null;
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
+   setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);
@@ -414,6 +418,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   // The work the memory governor's stuck rule waits on: while any of it runs,
+   // memory may still be in use or about to be freed.
+   memoryGovernor?.setInFlightProbe(
+      () =>
+         querySlots.running +
+         environmentStore.packageLoadsInFlight() +
+         (ADMIN_CATALOGS?.slots.active ?? 0) +
+         materializationService.buildsInFlightCount,
+   );
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       retrieval.onPackageLoaded(environmentName, pkg);
       // A load derived the package's build plan: what its swept runs owe

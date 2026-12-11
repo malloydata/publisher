@@ -20,6 +20,27 @@ export type OperationalState =
 let operationalState: OperationalState = "initializing" as OperationalState;
 let ready: boolean = false;
 let preGracefulShutdownCompleted: boolean = false;
+/** True while the memory governor is stuck; see {@link setMemoryStuckProbe}. */
+let memoryStuck: () => boolean = () => false;
+
+/**
+ * Let readiness fail while the memory governor is stuck on memory it cannot
+ * release (`PackageMemoryGovernor.isStuck`), so the orchestrator routes
+ * elsewhere. `null` detaches it.
+ */
+export function setMemoryStuckProbe(probe: (() => boolean) | null): void {
+   memoryStuck = probe ?? (() => false);
+}
+
+/** Ready, and not held unready by a stuck memory governor. */
+function isReady(): boolean {
+   if (!ready) return false;
+   try {
+      return !memoryStuck();
+   } catch {
+      return true; // A broken probe must not take the pod out of rotation.
+   }
+}
 
 /**
  * Publisher's own database, closed last on shutdown so the next process opens
@@ -378,7 +399,7 @@ export function registerHealthEndpoints(
             livenessState: {
                status: isStoreUnrecoverable() ? "DOWN" : "UP",
             },
-            readinessState: { status: ready ? "UP" : "DOWN" },
+            readinessState: { status: isReady() ? "UP" : "DOWN" },
          },
          groups: ["livenessState", "readinessState"],
       });
@@ -434,6 +455,18 @@ export function registerHealthEndpoints(
       }
       if (!ready) {
          res.status(503).json({ status: "DOWN" });
+         return;
+      }
+      // Stuck on memory it cannot release: out of rotation, and liveness
+      // stays up so the process keeps its own exit as the last resort
+      // (memory.stuckExitAfterMs). Plain readiness, not only strict.
+      if (!isReady()) {
+         res.status(503).json({
+            status: "DOWN",
+            reason: "MEMORY_STUCK",
+            details:
+               "The memory governor is back-pressured on native memory it cannot release; GET /metrics publisher_memory_* and the server log say more.",
+         });
          return;
       }
       const problems = strict.value ? (options.loadProblems?.() ?? []) : [];

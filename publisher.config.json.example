@@ -53,7 +53,9 @@
     "highWaterFraction": 0.8,
     "lowWaterFraction": 0.7,
     "checkIntervalMs": 5000,
-    "backpressureEnabled": true
+    "backpressureEnabled": true,
+    "stuckReadinessAfterMs": 600000,
+    "stuckExitAfterMs": 1200000
   },
   "packageLoad": {
     "workers": 1,

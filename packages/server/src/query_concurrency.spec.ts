@@ -104,6 +104,23 @@ describe("QuerySlots.middleware", () => {
       expect(slots.active).toBe(0);
    });
 
+   it("counts running queries with the cap on and off, for the memory governor", () => {
+      setCap("0");
+      const uncapped = makeRes();
+      callMiddleware(makeReq(), uncapped);
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      setCap("2");
+      const capped = makeRes();
+      callMiddleware(makeReq(), capped);
+      expect([slots.active, slots.running]).toEqual([1, 2]);
+      capped.fireFinish();
+      capped.fireClose();
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      uncapped.fireFinish();
+      uncapped.fireClose();
+      expect([slots.active, slots.running]).toEqual([0, 0]);
+   });
+
    it("admits the first request under the cap and increments the gauge", () => {
       setCap("2");
       const { error } = callMiddleware(makeReq(), makeRes());

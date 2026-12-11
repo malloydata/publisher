@@ -2407,6 +2407,11 @@ export class Environment {
       this.memoryGovernor = governor;
    }
 
+   /** How many of this environment's packages are loading now. */
+   public packageLoadsInFlight(): number {
+      return this.loadsInFlight.size;
+   }
+
    /**
     * Attach (or detach with `null`) a callback run each time a package enters
     * the package map (boot, add, install, reload). It must only schedule work.

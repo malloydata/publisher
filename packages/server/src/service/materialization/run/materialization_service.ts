@@ -1544,6 +1544,11 @@ export class MaterializationService {
       }
    }
 
+   /** How many runs in this process are writing tables now. */
+   get buildsInFlightCount(): number {
+      return this.buildsInFlight.size;
+   }
+
    /** Record that `run` started writing `table` (see buildsInFlight). */
    private buildInFlight(run: RunScope, table: string): void {
       const { id, environmentName, packageName } = run;

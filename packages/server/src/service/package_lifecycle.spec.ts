@@ -140,6 +140,11 @@ describe("PackageLoadTracker", () => {
          expect(tracker.has("p")).toBe(true);
          await gate;
       });
+      const other = tracker.track("q", async () => {});
+      // Packages loading, not loads: the nested load of "p" counts once.
+      expect(tracker.size).toBe(2);
+      await other;
+      expect(tracker.size).toBe(1);
       const since = tracker.since("p");
       expect(since).toBeNumber();
       let settled = false;
@@ -151,5 +156,6 @@ describe("PackageLoadTracker", () => {
       await waiting;
       expect(tracker.has("p")).toBe(false);
       expect([...tracker.names()]).toEqual([]);
+      expect(tracker.size).toBe(0);
    });
 });

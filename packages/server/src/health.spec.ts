@@ -19,6 +19,7 @@ import request from "supertest";
 import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
+import { PackageMemoryGovernor } from "./service/package_memory_governor";
 
 type Health = typeof import("./health");
 
@@ -252,6 +253,95 @@ describe("operational state and probes", () => {
       expect((await request(app).get("/api/v0/status")).status).toBe(200);
       health.markReady();
       expect((await request(app).get("/api/v0/status")).status).toBe(200);
+   });
+});
+
+describe("readiness while the memory governor is stuck", () => {
+   /** A governor back-pressured on native memory, idle, with a hand-set clock. */
+   function stuckGovernor() {
+      const state = { now: 0, rss: 900, inFlight: 0 };
+      const governor = new PackageMemoryGovernor(
+         {
+            maxMemoryBytes: 1000,
+            highWaterFraction: 0.8,
+            lowWaterFraction: 0.7,
+            checkIntervalMs: 5_000,
+            backpressureEnabled: true,
+            stuckReadinessAfterMs: 60_000,
+            stuckExitAfterMs: 0,
+         },
+         () => state.rss,
+         {
+            heapUsedSampler: () => 100,
+            now: () => state.now,
+            inFlight: () => state.inFlight,
+         },
+      );
+      const at = (ms: number) => {
+         state.now += ms;
+         governor.tick();
+      };
+      return { state, governor, at };
+   }
+
+   it("fails plain and strict readiness and /health's readinessState, and leaves liveness up", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const { governor, at } = stuckGovernor();
+      health.setMemoryStuckProbe(() => governor.isStuck());
+      const app = appFor(health, { loadProblems: () => [] });
+
+      at(0);
+      expect(governor.isBackpressured()).toBe(true);
+      expect(await probes(app)).toEqual({
+         health: [200, "UP"],
+         liveness: [200, "UP"],
+         readiness: [200, "UP"],
+      });
+
+      at(60_000);
+      expect(governor.isStuck()).toBe(true);
+      expect(await probes(app)).toEqual({
+         health: [200, "DOWN"],
+         liveness: [200, "UP"],
+         readiness: [503, "DOWN"],
+      });
+      const plain = await request(app).get("/health/readiness");
+      expect(plain.body.reason).toBe("MEMORY_STUCK");
+      const strict = await request(app).get("/health/readiness?strict=true");
+      expect([strict.status, strict.body.reason]).toEqual([
+         503,
+         "MEMORY_STUCK",
+      ]);
+   });
+
+   it("passes again once the governor is no longer stuck", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const { state, governor, at } = stuckGovernor();
+      health.setMemoryStuckProbe(() => governor.isStuck());
+      const app = appFor(health);
+      at(0);
+      at(60_000);
+      expect((await request(app).get("/health/readiness")).status).toBe(503);
+      state.inFlight = 1;
+      at(5_000);
+      expect((await request(app).get("/health/readiness")).status).toBe(200);
+   });
+
+   it("is plain readiness with no governor attached, or one that throws", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      health.setMemoryStuckProbe(null);
+      expect(
+         (await request(appFor(health)).get("/health/readiness")).status,
+      ).toBe(200);
+      health.setMemoryStuckProbe(() => {
+         throw new Error("broken");
+      });
+      expect(
+         (await request(appFor(health)).get("/health/readiness")).status,
+      ).toBe(200);
    });
 });
 
