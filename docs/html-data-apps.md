@@ -700,8 +700,7 @@ off, or whose parent's origin is known and matches no `hostOrigins` pattern. If
 no host binds, the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
-store. The host holds what the page last reported, plus its own `givens.set` sends
-the page hasn't answered yet. A `givens.set` that fails or times out stays in what the host holds until the page next reports or answers another `givens.set`; until the page first reports, the givens the host's bind carried stand in for its report. A given the host removes returns to the page's default
+store. The host holds what the page last reported, plus its own `givens.set` sends still pending over it, in send order; until the page first reports on a link, the givens that link's bind carried stand in for its report, and sends merged before that bind are part of them. The host rebuilds this when the page reports, when it answers a `givens.set` successfully, and when the link starts taking `givens.set` (until then only the host's own sends change it); a `givens.set` that fails (an error, `unhandled`) or times out stays held until the next rebuild. A given the host removes returns to the page's default
 after a reload. The host puts what it holds in every bind. A `givens.set` patch is an
 object that holds only what JSON carries as it is: strings, finite numbers, booleans,
 `null`, and dense arrays and plain objects of them. Anything else (`undefined`, a
