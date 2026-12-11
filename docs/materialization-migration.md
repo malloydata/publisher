@@ -159,7 +159,12 @@ no future in v2:
    `VERSION_CONFLICT`). In watch mode the edited files are the package: reload it instead
    (`GET …/packages/{pkg}?reload=true`). On a standalone server nothing builds on publish: run
    `malloy-pub materialize --environment <env> --package <pkg> --wait`, or
-   `POST …/packages/{pkg}/materializations`. Expect every migrated source to build once, even with
+   `POST …/packages/{pkg}/materializations`. Both build the package's `latest`. Under
+   `versionPromotion: "explicit"` a publish does not move `latest`, so they would build the old
+   version: build the new one by id (`POST …/packages/{pkg}/materializations` with
+   `{"versionId": "<new version>"}`; the CLI takes no version), or promote it first
+   (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`) and then build as above.
+   Expect every migrated source to build once, even with
    `name=` unchanged ([addresses](#addresses-what-moves-once)). An incremental source starts again
    from a full build. A source whose build cannot be generated or compiled is refused on its own
    (`materialize-not-built`), and the rest of the package still builds; an extension whose build
