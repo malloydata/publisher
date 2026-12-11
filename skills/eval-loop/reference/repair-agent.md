@@ -2,8 +2,8 @@
 
 # The repair agent
 
-Read `../workflows/concepts.md` first: "Who reads which key", "Set states"
-and "When something is stuck".
+Read `../workflows/concepts.md` first: "Who reads which key" and "When
+something is stuck". Then `set-states.md`.
 
 **Who runs this:** the repair agent, a fresh agent the conductor starts. You
 are not the conductor. You may read what the conductor may not: the keys
