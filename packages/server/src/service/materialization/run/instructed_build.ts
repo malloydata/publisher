@@ -2353,7 +2353,18 @@ async function overStoredBaseSource(
          connection,
          baseID,
       );
-      if (address === undefined) return undefined;
+      // The plan built it over this base's table: one this run cannot
+      // address (withheld, or no stored table) refuses the rollup, never a
+      // build from the warehouse.
+      if (address === undefined) {
+         throw refusedRollupBase(
+            persistSource.name,
+            compiled.tables[baseID]?.source.name ??
+               parseSourceID(baseID)?.name ??
+               baseID,
+            "its table has no address this run can read",
+         );
+      }
       addresses.push(address);
    }
    (run.readFrom ??= new Map()).set(gated.sourceEntityId, addresses);
