@@ -51,7 +51,7 @@ import { Request as TdsRequest } from "tedious";
 import {
    driverConfig,
    type SQLServerConfiguration,
-} from "@malloydata/db-sqlserver/dist/sqlserver_connection";
+} from "@malloydata/db-sqlserver/dist/sqlserver_connection.js";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
 import { sessionBroker } from "./instance";
 import {
