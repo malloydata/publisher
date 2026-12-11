@@ -26,6 +26,28 @@ Publisher-run ingest. Until M1 the
 `dlt-sync` skill stays as it ships, loading one table per stream through Publisher's admin API, and a table it loaded
 becomes generation 1 of the package that ingests it. Nothing reads `#(ingest)` before M1.
 
+A sync is declared under the connection its rows land in (`connections[].syncs` in `publisher.config.json`, or an
+environment push). It names the dlt source, its settings and its write-only `secrets`; `shop.py` is the operator's file
+in `sync.sourcesDir` (§8):
+
+```json
+{
+  "name": "lake",
+  "type": "ducklake",
+  "ducklakeConnection": { "…": "…" },
+  "syncs": [
+    {
+      "name": "shop",
+      "source": "shop.py:shop",
+      "settings": { "base_url": "https://shop.example.com/api" },
+      "secrets": { "api_key": "${SHOP_API_KEY}" }
+    }
+  ]
+}
+```
+
+A package reads one of the sync's streams, `shop.orders`, through a source that declares it:
+
 ```malloy
 ##! experimental.virtual_source
 type: OrdersT is { id :: string, amount_cents :: number, created_at :: timestamptz, updated_at :: timestamptz }
@@ -249,7 +271,7 @@ bind the manifest the host distributes ([build runner §1](build-runner.md#1-wha
   setting is writable over either. A host may accept only built-in sources.
 - **Who starts a pull:** now, whoever runs the skill with the admin API's address; from M1, the publisher of a
   package with `#(ingest)` over a sync.
-- **The secret** is in dlt's config now; from M1, write-only on the sync, as a connection's is
+- **The credentials** are in dlt's config now; from M1, the sync's write-only `secrets`, as a connection's are
   (`connection_public_view.ts:6-20`). A host pushes it with the environment, never in an instruction, a run record or
   a log.
 
@@ -264,7 +286,7 @@ no dlt child until it provides them. Appendix F lists what the child asks of wha
 
 | Route | Does |
 |---|---|
-| `…/connections/{c}/syncs/{s}` | create, read, update, delete; the secret write-only; keyed by connection id, so a recreated connection inherits no secret; deleting one a package uses answers 409 `SYNC_IN_USE`, by route or environment PATCH, and so does deleting a connection whose sync a package uses; otherwise a connection's syncs go with it. The resource is defined with the connection. A host may own the record and push it with the environment, as it does connections |
+| `…/connections/{c}/syncs/{s}` | create, read, update, delete; `secrets` write-only; keyed by connection id, so a recreated connection inherits no secrets; deleting one a package uses answers 409 `SYNC_IN_USE`, by route or environment PATCH, and so does deleting a connection whose sync a package uses; otherwise a connection's syncs go with it. The resource is defined with the connection. A host may own the record and push it with the environment, as it does connections |
 | `POST …/packages/{p}/materializations` | the existing run route: `sourceNames`, `reseed`, which applies to the selected sources (every ingest in the run without a selection), and `sources: {<key>: {maxDroppedRows?, interval?}}`, keyed by source name in v0 and by `sourceEntityId` in v1 (`RunOptions.sources`), mirrored per entry on the instruction; a field that doesn't fit the source's kind, an unknown source, or an interval that leaves a gap (`INTERVAL_LEAVES_GAP`) answers 400; `sources` sets options and never selects |
 | `GET …/packages/{p}/status` | `extracts[]` rows with `kind: "ingest"`; the live warning `ingest-pulled-twice` (D17) |
 | `GET …/versions/{v}/inputs` | each handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
@@ -571,7 +593,7 @@ means exit, which is also how a cancel reaches the child.
 
 ## Appendix H. The worked example and its test
 
-One sync, one ingest, a named query, a chained extract and a test. The sync's source, `shop.py:shop`, is the
+One sync, one ingest, a named query, a chained extract and a test. The sync is the Summary's (`shop`, on `lake`); its source, `shop.py:shop`, is the
 operator's file in `sync.sourcesDir`, outside the package (§8). Probed on Malloy 0.0.442 with an in-memory DuckDB
 connection `lake` holding the fixture: bound, `revenue` is 42.5; `lake.table('shop.orders')::OrdersT` passes with
 `created_at :: timestamptz` and fails with `timestamp`, so the check catches a type that misstates a zoned column.
