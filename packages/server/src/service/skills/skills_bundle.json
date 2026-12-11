@@ -660,8 +660,8 @@
                "size": 35608
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:cf739b4ef41b1f939a69c0f2f39c77413a4b45356f0d35025230565803c83df6",
-               "size": 279725
+               "digest": "sha256:9afb42217f26fbfb5eb66e9d580625a04cd7b3e4a62cacd51d02f56e7e4f77dc",
+               "size": 279953
             },
             "templates/history-package/public/guide.js": {
                "digest": "sha256:1efeefbd3bc01d0e6d2878e6379ab4dfb7ca10f44a5cd2898d73aa381076c44e",
