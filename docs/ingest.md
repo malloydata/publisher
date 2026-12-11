@@ -468,8 +468,8 @@ them, so a v0 client that rejects an unknown enum value meets one only from a pa
 - a prefix commit adds `failureCode`, since `failures` names only sources that built nothing.
 
 **The commit's snapshot tag** holds the address, the generation, the boundary (the end of the last range committed
-in order, §6), the stream's cursor, key and mode as the source code gave them, that code's identity (the sha256 of
-the run's sources copy, or the image's built-in version, shown on status), and the
+in order, §6), the stream's cursor, key and mode as the source code gave them, that code's identity (the sources
+copy's sha256, or a built-in's `sourceVersion`; shown on status), and the
 source account the child reports (`planned.sourceAccount`). A different account, or none where the tag has one,
 refuses the commit, `ingest-source-account-changed`; an account where the tag has none is recorded, and a reseed
 accepts any. `dataAsOf` is `max(base's dataAsOf, the to of the last range committed in order)`, so a repair never
@@ -538,16 +538,16 @@ means exit, which is also how a cancel reaches the child.
 | `RunEvent` | Fields | Meaning |
 |---|---|---|
 | `protocol` | `version` | the first line; another version is `ingest-child-unavailable` |
-| `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]`, `sourceAccount` (optional) | the stream's plan, a pure function of the input; `sourceAccount` names the account the source credential reaches (Appendix D) |
+| `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]`, `sourceAccount` and `sourceVersion` (optional) | the stream's plan, a pure function of the input; `sourceAccount` and `sourceVersion` name the account the credential reaches and a built-in's version (Appendix D) |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
 | `stream_failed` | `stream`, `range`, `code`, `message` (fixed per code) | the stream ends; an open set: `CREDENTIAL_REJECTED`, `SOURCE_ERROR`, `STREAM_UNKNOWN`, `STREAM_TOO_LARGE`, `STAGING_FULL`, `TYPE_MISMATCH`. The host maps each to its kebab build-failure code (`ingest-credential-rejected`, `ingest-source-error`, `ingest-stream-unknown`, `ingest-stream-too-large`, `ingest-staging-full`, `ingest-type-mismatch`) under `SourceFailure.code: extract_finding` (`types.ts:81-91`; [build failure codes](materialization.md#build-failure-codes)), an unknown one to `ingest-source-error` |
 | `failed` | `code`, `message` (fixed per code) | the run can't go on |
 | `done` | | the last line; a child that exits without `done` or `failed` is `ingest-child-lost` |
 
 **The built-in sources** each report `sourceAccount`. `url` has one stream, `file`, and reports a digest of its URL's
-scheme, host and path. Its `settings.url` refuses a query string; a URL that carries a token goes in `secrets.url`,
-which the source reads first. An operator's source that reports no account gets a live status warning, `ingest-source-account-unreported`, since the
-account check can't fire for it.
+scheme, host, non-default port and path. Any `settings` URL with a query string is refused at write; a tokened URL
+goes in `secrets.url`, read first. An operator's source that reports no account gets a live status warning,
+`ingest-source-account-unreported`, since the account check can't fire for it.
 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
