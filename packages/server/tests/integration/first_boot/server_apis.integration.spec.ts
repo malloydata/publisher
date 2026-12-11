@@ -12,7 +12,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { getFreePort as freePort } from "../../harness/spawn_server";
+import {
+   getFreePort as freePort,
+   pollUntil,
+   statusWithHost,
+} from "../../harness/spawn_server";
 
 const SERVER_ENTRY = join(import.meta.dir, "../../../src/server.ts");
 
@@ -22,6 +26,16 @@ async function answers(url: string): Promise<number | null> {
    } catch {
       return null;
    }
+}
+
+async function adminReady(port: number): Promise<void> {
+   const ready = await pollUntil(
+      async () =>
+         (await answers(`http://127.0.0.1:${port}/health/readiness`)) === 200,
+      30_000,
+      250,
+   );
+   if (!ready) throw new Error("admin never became ready");
 }
 
 describe("servingApiEnabled and adminApiEnabled", () => {
@@ -83,17 +97,28 @@ describe("servingApiEnabled and adminApiEnabled", () => {
          JSON.stringify({ servingApiEnabled: false }),
       );
       const admin = `http://127.0.0.1:${port}`;
-      const deadline = Date.now() + 30_000;
-      while ((await answers(`${admin}/health/readiness`)) !== 200) {
-         if (Date.now() > deadline) throw new Error("admin never became ready");
-         await Bun.sleep(250);
-      }
+      await adminReady(port);
       // No catalog database is configured, so the catalog routes say so.
       expect(await answers(`${admin}/api/v0/catalogs`)).toBe(503);
       // No environments to watch, so no watch-mode resource.
       expect(await answers(`${admin}/api/v0/watch-mode`)).toBe(404);
       expect(await answers(`http://127.0.0.1:${ports.main}/health`)).toBeNull();
       expect(await answers(`http://127.0.0.1:${ports.mcp}/mcp`)).toBeNull();
+   });
+
+   it("with serving off, answers the Hosts of admin.allowedHosts and refuses another", async () => {
+      const port = await freePort();
+      await boot(
+         {
+            PUBLISHER_ADMIN_PORT: String(port),
+            PUBLISHER_ADMIN_ALLOWED_HOSTS: "publisher-admin",
+         },
+         JSON.stringify({ servingApiEnabled: false }),
+      );
+      await adminReady(port);
+      // No catalog database is configured, so a route that is reached answers 503.
+      expect(await statusWithHost(port, "publisher-admin")).toBe(503);
+      expect(await statusWithHost(port, "other")).toBe(403);
    });
 
    it("with serving off, refuses a config that declares environments", async () => {
@@ -130,13 +155,7 @@ describe("servingApiEnabled and adminApiEnabled", () => {
          },
          JSON.stringify({ servingApiEnabled: true }),
       );
-      const deadline = Date.now() + 30_000;
-      while (
-         (await answers(`http://127.0.0.1:${port}/health/readiness`)) !== 200
-      ) {
-         if (Date.now() > deadline) throw new Error("admin never became ready");
-         await Bun.sleep(250);
-      }
+      await adminReady(port);
       expect(await answers(`http://127.0.0.1:${ports.main}/health`)).toBeNull();
    });
 
