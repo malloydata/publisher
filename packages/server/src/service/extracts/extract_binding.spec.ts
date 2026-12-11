@@ -2771,6 +2771,27 @@ query: q_extract is pg.table('data/a.csv') -> { select: * }
       expect(await binder.packageFilesChanged(["data/a.csv"])).toBeUndefined();
    });
 
+   it("names a pattern whose files changed: one added under it, or one removed", async () => {
+      const dir = writePackage("globdrift", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("globdrift", dir);
+      await binder.lookup("credible", await binder.scan());
+      expect(await binder.packageFilesChanged(["data/*.csv"])).toBeUndefined();
+      fs.writeFileSync(path.join(dir, "data/b.csv"), "id\n2\n");
+      expect(await binder.packageFilesChanged(["data/*.csv"])).toBe(
+         "data/*.csv",
+      );
+      fs.rmSync(path.join(dir, "data/b.csv"));
+      fs.rmSync(path.join(dir, "data/a.csv"));
+      expect(await binder.packageFilesChanged(["data/*.csv"])).toBe(
+         "data/*.csv",
+      );
+   });
+
    it("reads a file added under a pattern it reads as one of its files", async () => {
       const dir = writePackage("globbed", {
          "q.malloy": `#(extract) into="credible.q"

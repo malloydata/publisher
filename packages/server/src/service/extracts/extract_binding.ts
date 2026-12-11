@@ -3157,18 +3157,27 @@ export class ExtractBinder {
     * not, now, the files this load hashed into its address, or undefined
     * when each still is: a build that read them since an edit wrote rows
     * its address does not name. Each file's hash is cached while its real
-    * path, change time and size hold, so an unchanged file is not read
-    * again.
+    * path, inode, change time, modification time and size hold, so an
+    * unchanged file is not read again, and a same-size edit within one
+    * coarse timestamp tick can be missed. A file removed while it is read
+    * is a change.
     */
    async packageFilesChanged(
       patterns: readonly string[],
    ): Promise<string | undefined> {
       for (const pattern of patterns) {
          const pinned = await this.packageFiles(pattern);
-         const now = await packageFilesIdentity(
-            nodePath.resolve(this.pkg.packagePath),
-            pattern,
-         );
+         let now: Awaited<ReturnType<typeof packageFilesIdentity>>;
+         try {
+            now = await packageFilesIdentity(
+               nodePath.resolve(this.pkg.packagePath),
+               pattern,
+            );
+         } catch (error) {
+            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+            if (code === "ENOENT" || code === "ENOTDIR") return pattern;
+            throw error;
+         }
          if (JSON.stringify(pinned) !== JSON.stringify(now)) return pattern;
       }
       return undefined;

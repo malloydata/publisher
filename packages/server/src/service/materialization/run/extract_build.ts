@@ -68,6 +68,7 @@ import {
    confirmedWithRowCount,
    fullGenerationCommit,
    buildWatermark,
+   withClaimCheck,
 } from "./extract_catalog";
 import { markRule } from "../domain/watermark";
 import {
@@ -210,8 +211,28 @@ export async function buildExtracts(
          }
          let outcome: ExtractBuildOutcome;
          building = true;
+         // Its address hashes the package files it reads as the load read
+         // them: a build that read them since an edit would write rows its
+         // address does not name. Checked once the build has read them, in
+         // its transaction before it claims the generation, so a refused
+         // build writes and tags nothing. A reload hashes them again, and
+         // builds at the address that names them.
+         // Its limits: an edit undone while the build reads is not seen,
+         // and an unchanged hash is trusted while a file's real path, inode,
+         // change time, modification time and size hold, so a same-size
+         // edit within one coarse timestamp tick can be missed.
+         const checkFiles = async () => {
+            const changed = await context.packageFilesChanged?.(planned);
+            if (changed !== undefined) {
+               throw new ExtractBuildRefusedError(
+                  `the package file ${changed} it reads changed since the package loaded, so this generation was not written: its table's address names the file as the load read it. Reload the package, then build again`,
+               );
+            }
+         };
+         const build = (o: ExtractBuildOrder) =>
+            withClaimCheck(checkFiles, () => buildOne(o, written, context));
          try {
-            outcome = await buildOne(order, written, context);
+            outcome = await build(order);
          } catch (error) {
             // A standalone run reseeds itself: the same generation, in full.
             if (
@@ -232,17 +253,7 @@ export async function buildExtracts(
                },
             );
             order = asFullGeneration(order);
-            outcome = await buildOne(order, written, context);
-         }
-         // Its address hashes the package files it reads as the load read
-         // them: a build that read them since an edit wrote rows its
-         // address does not name, and is never committed. A reload hashes
-         // them again, and builds at the address that names them.
-         const changed = await context.packageFilesChanged?.(planned);
-         if (changed !== undefined) {
-            throw new ExtractBuildRefusedError(
-               `the package file ${changed} it reads changed since the package loaded, so this generation was not committed: its table's address names the file as the load read it. Reload the package, then build again`,
-            );
+            outcome = await build(order);
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;

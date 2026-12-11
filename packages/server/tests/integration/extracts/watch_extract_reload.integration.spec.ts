@@ -57,9 +57,9 @@ const STORED = `
 #(materialize)
 source: stored is pg.table('public.amounts') extend { measure: total is amount.sum() }
 `;
-const csvPackage = (into: string) =>
+const csvPackage = (into: string, file = "data/orders.csv") =>
    `#(extract) into="credible.${into}"
-query: a is duckdb.table('data/orders.csv') -> { select: id, amount }
+query: a is duckdb.table('${file}') -> { select: id, amount }
 ${STORED}`;
 const pgPackage = (into: string) =>
    `#(extract) into="credible.${into}"
@@ -71,7 +71,11 @@ const CSV_ROWS_EDITED = "id,amount\n1,1.5\n2,2.25\n3,9.75\n";
 
 const PACKAGES: Record<string, Record<string, string>> = {
    [WATCHED]: { csv: csvPackage("w_csv"), pg: pgPackage("w_pg") },
-   [MOUNTED]: { csv: csvPackage("m_csv"), repro: csvPackage("m_repro") },
+   [MOUNTED]: {
+      csv: csvPackage("m_csv"),
+      repro: csvPackage("m_repro"),
+      glob: csvPackage("m_glob", "data/*.csv"),
+   },
 };
 
 type Answer = { status: number; rows?: unknown[]; code?: string };
@@ -89,6 +93,8 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
    /** Each package's directory, by environment then package. */
    const dirs: Record<string, Record<string, string>> = {};
    let server: SpawnedServer;
+   /** Each environment's DuckLake catalog: what a spec reads its tables from. */
+   const lakes: Record<string, string> = {};
 
    const api = (env: string, pkg: string) =>
       `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}`;
@@ -133,6 +139,7 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
          status: run.status,
          /** The extract's address: its table's name without the generation. */
          extract: physical("a")?.replace(/__g\d+$/, ""),
+         extractTable: physical("a"),
          stored: physical("stored"),
          extractFailure: Object.values(manifest?.failures ?? {}).find(
             (f) => f.sourceName === "a",
@@ -148,14 +155,42 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
       return run;
    }
 
-   /** {@link runBuild} after an in-load edit: the extract's build is refused, never committed. */
-   async function refusedBuild(env: string, pkg: string) {
+   /**
+    * {@link runBuild} after an in-load edit: the extract's build is refused,
+    * and writes nothing: `address`'s generations in the destination are
+    * still `written`.
+    */
+   async function refusedBuild(
+      env: string,
+      pkg: string,
+      address: string,
+      written: string[],
+      pattern = "data/orders.csv",
+   ) {
       const run = await runBuild(env, pkg);
       expect(run.extract).toBeUndefined();
       expect(run.extractFailure).toContain(
-         "the package file data/orders.csv it reads changed since the package loaded",
+         `the package file ${pattern} it reads changed since the package loaded`,
       );
+      expect(await generationTables(env, address)).toEqual(written);
       return run;
+   }
+
+   /** The generation tables of `address` in `env`'s destination, by name. */
+   async function generationTables(env: string, address: string) {
+      const instance = await DuckDBInstance.create(":memory:");
+      const c = await instance.connect();
+      try {
+         await c.run("LOAD ducklake; LOAD postgres;");
+         await c.run(`ATTACH ${lakes[env]}`);
+         const reader = await c.runAndReadAll(
+            `SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' AND schema_name = 'extracts' AND table_name LIKE '${address}__g%' ORDER BY table_name`,
+         );
+         return reader.getRowObjects().map((r) => String(r.table_name));
+      } finally {
+         c.closeSync();
+         instance.closeSync();
+      }
    }
 
    async function answer(env: string, pkg: string, query: string) {
@@ -215,9 +250,9 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
          await w.run(
             "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
          );
-         await w.run(
-            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
-         );
+         lakes[env] =
+            `'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`;
+         await w.run(`ATTACH ${lakes[env]}`);
          await w.run("CREATE SCHEMA lake.extracts");
          w.closeSync();
          instance.closeSync();
@@ -231,6 +266,13 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
                path.join(dir.dir, "data", "orders.csv"),
                CSV_ROWS,
             );
+            // A pattern's second file, which a spec removes.
+            if (name === "glob") {
+               fs.writeFileSync(
+                  path.join(dir.dir, "data", "extra.csv"),
+                  "id,amount\n5,5.5\n",
+               );
+            }
             fs.writeFileSync(
                path.join(dir.dir, "publisher.json"),
                JSON.stringify({ name, version: "0.0.1" }),
@@ -351,7 +393,9 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
       // table; the extract, failed in it as any failed target is, awaits a
       // build, and never answers from rows its address does not name.
       for (let i = 0; i < 2; i++) {
-         const next = await refusedBuild(MOUNTED, "csv");
+         const next = await refusedBuild(MOUNTED, "csv", first.extract!, [
+            first.extractTable!,
+         ]);
          expect(next.stored).toBeDefined();
          expect(await extractCount(MOUNTED, "csv")).toMatchObject({
             status: 409,
@@ -385,14 +429,16 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
       // An edit, a build, the edit undone, a reload: the address the reload
       // computes names the original bytes, so a generation built from the
       // edit must never be what it serves.
-      await build(MOUNTED, "repro");
+      const built = await build(MOUNTED, "repro");
       expect(await extractCount(MOUNTED, "repro")).toEqual({
          status: 200,
          rows: [{ c: 2 }],
       });
       const csv = path.join(dirs[MOUNTED].repro, "data", "orders.csv");
       fs.writeFileSync(csv, CSV_ROWS_EDITED);
-      await refusedBuild(MOUNTED, "repro");
+      await refusedBuild(MOUNTED, "repro", built.extract!, [
+         built.extractTable!,
+      ]);
       fs.writeFileSync(csv, CSV_ROWS);
       await reload(MOUNTED, "repro");
       // Never the edit's three rows: the refused build committed nothing.
@@ -405,6 +451,30 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
          status: 200,
          rows: [{ c: 2 }],
       });
+   });
+
+   it("refuses a build after a file is added under its pattern, or a file it read is removed", async () => {
+      const first = await build(MOUNTED, "glob");
+      const written = [first.extractTable!];
+      const data = path.join(dirs[MOUNTED].glob, "data");
+      fs.writeFileSync(path.join(data, "more.csv"), "id,amount\n7,7.5\n");
+      await refusedBuild(
+         MOUNTED,
+         "glob",
+         first.extract!,
+         written,
+         "data/*.csv",
+      );
+      // A file the load read, removed: the pattern still matches orders.csv.
+      fs.rmSync(path.join(data, "more.csv"));
+      fs.rmSync(path.join(data, "extra.csv"));
+      await refusedBuild(
+         MOUNTED,
+         "glob",
+         first.extract!,
+         written,
+         "data/*.csv",
+      );
    });
 
    it("watch mode reloads a package when a data file its extract hashes is saved", async () => {
