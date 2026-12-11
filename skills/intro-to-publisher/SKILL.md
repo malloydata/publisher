@@ -58,7 +58,7 @@ first" as another. Step 6 is the exception: it ends at the break between the lab
 question.
 
 **Never offer the next step, or a recap, in a message that gives the person something to do.**
-End that message on the numbered list and wait until they type *done* or *skip this*. The
+End that message on the numbered list and wait until they type *done* or *skip*. The
 checkpoint and the choice of the next step come in a message of their own after that.
 
 ## How to conduct
@@ -84,14 +84,15 @@ checkpoint and the choice of the next step come in a message of their own after 
   in code. For example: "1. Under **Views**, click `by_state` to run it. 2. Click the **<>**
   (Malloy) button. 3. Click **SQL**. Then, in Claude Code, type *done*." The last item always
   says how to come back: what to type in Claude Code when they have finished (*done*, or the
-  step's own word), so the tour bar alone tells them. After the list in the chat, add: "Type
-  *skip this* in Claude Code to move on."
+  step's own word), so the tour bar alone tells them. Do not add a second line about skipping
+  to each list: two instructions that lead to the same place read as a puzzle. Say once, with
+  the first list of the tour: "At any step, type *skip* in Claude Code to move past it."
   Write the same list, at most three items, to the tour bar's `show.do` (see "Update the tour
   bar"). Never describe an action in a sentence ("have a look at the model page") instead.
 - **Click first, typing second.** Anything the person can do in Publisher is a click, with
   typing in Claude Code as the alternative: "Click **Code** (top right) to see the whole file, or
   in Claude Code type *next* and I'll open it." Make typing the main instruction only when there
-  is nothing to click, such as "In Claude Code, type *build it*" or "type *skip this*". Name the
+  is nothing to click, such as "In Claude Code, type *build it*". Name the
   place for anything typed ("In Claude Code, type *done*."), never "Say *done*".
 - **Short turns.** One part of a step, in at most about three minutes of work, then hand back:
   what changed, and where to look.
@@ -189,7 +190,8 @@ checkpoint and the choice of the next step come in a message of their own after 
     words".
   - **Before any task that takes more than about a minute** (building the model, the report,
     the data app), write the working state first: `show.working` with a `label` that says what
-    and how long ("Building the model, about 5 minutes"), an optional `meanwhile` (one thing the
+    and roughly how long ("Building the model, about 5 minutes"; never guess high: a report
+    takes well under a minute), an optional `meanwhile` (one thing the
     person can look at while they wait), and `since`, the time now in ISO form. Point
     `show.url` at what is changing, say in `show.summary` what is happening, and write no
     `show.do`. The tour bar shows a quiet working line with the time so far instead of "Your

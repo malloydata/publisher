@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT
 # Steps 2 to 6, page by page
 
 Each part below is one page shown on the tour bar and one message in the chat. Each message
-gives the person a numbered list, one click or one thing to type per item, ending with "Type
-*skip this* in Claude Code to move on." Anything the person can do in Publisher is a click,
+gives the person a numbered list, one click or one thing to type per item, its last item saying
+what to type in Claude Code when they have finished. Anything the person can do in Publisher is a click,
 with typing in Claude Code as the alternative; typing is the main instruction only when there is
 nothing to click (SKILL.md, "Click first, typing second"). Write the same list to `show.do` and up to two lines to
 `show.summary` (see `tour-bar.md`). The addresses are for a package named `feederwatch` in the
@@ -145,7 +145,7 @@ The names below are the ones you wrote in `modeling-notes.md`.
 
 ## Step 3: build a report
 
-Write the working state first: `label` "Building the report, about 2 minutes", `show.url` the
+Write the working state first: `label` "Building the report, under a minute", `show.url` the
 package page, `show.summary` what the report will show. Then write a grid report with
 malloy-reports: a `.malloy` file at the package root with an `## artifact` tag,
 `layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's views (a report
