@@ -125,6 +125,8 @@ code, pre { font-family: var(--mono); }
 .menu__sep { height: 1px; background: var(--rule); margin: 6px 4px; }
 .menu__foot { margin: 0; padding: 6px 10px 4px; font-size: 12px; color: var(--faint); }
 .menu__search { width: 100%; height: 36px; border: 0; border-bottom: 1px solid var(--rule); background: none; padding: 0 10px; font: inherit; color: var(--ink); outline: none; margin-bottom: 6px; }
+/* The focus ring is replaced, not removed: the line under the search turns the accent colour, as a table's does. */
+.menu__search:focus-visible { border-bottom-color: var(--accent); box-shadow: inset 0 -1px 0 var(--accent); }
 .menu__search::placeholder { color: var(--faint); }
 .menu__back { font-size: 12px; color: var(--muted); padding: 6px 10px 2px; font-weight: 500; }
 .menu__back:hover { color: var(--ink); }
@@ -348,7 +350,8 @@ tr.is-breach td.rank__name, tr.is-watch td.rank__name, tr.is-ok td.rank__name { 
 
 /* ---- Share of a whole ---- */
 .seg { display: flex; gap: 2px; height: 28px; margin: 0 0 16px; }
-.seg__part { border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; font-weight: 500; color: #fff; white-space: nowrap; overflow: hidden; min-width: 3px; cursor: pointer; transition: filter 120ms; }
+/* The labels take the card colour: on the accent it reads in light and dark, where white fails on a dark mode's lighter accent. */
+.seg__part { border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--surface); white-space: nowrap; overflow: hidden; min-width: 3px; cursor: pointer; transition: filter 120ms; }
 .seg__part:hover { filter: brightness(1.08); }
 .s1 { background: var(--accent); } .s2 { background: var(--s2); color: #21201c; } .s3 { background: var(--s3); color: #21201c; } .s4 { background: var(--s4); color: #21201c; } .s5 { background: var(--s5); color: #21201c; } .s6 { background: var(--s6); color: #21201c; }
 .seg__other { background: var(--cmp-bar); color: var(--muted); cursor: default; }
@@ -358,10 +361,10 @@ tr.is-breach td.rank__name, tr.is-watch td.rank__name, tr.is-ok td.rank__name { 
 .dt__bar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .dt__search { height: 32px; min-width: 0; flex: 0 1 280px; border: 0; border-bottom: 1px solid var(--rule-strong); background: none; color: var(--ink); padding: 0 2px; font: inherit; outline: none; }
 .dt__search:focus { border-bottom-color: var(--accent); }
-.dt__count { color: var(--faint); font-size: 12px; margin-right: auto; }
+.dt__count { color: var(--muted); font-size: 12px; margin-right: auto; }
 .dt__scroll { overflow-x: auto; }
 .dt { width: 100%; border-collapse: collapse; font-size: 13px; }
-.dt th { text-align: left; font-weight: 500; color: var(--faint); font-size: 12px; padding: 6px 8px 8px; border-bottom: 1px solid var(--rule-strong); white-space: nowrap; }
+.dt th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 6px 8px 8px; border-bottom: 1px solid var(--rule-strong); white-space: nowrap; }
 .dt th button { padding: 0; display: inline-flex; gap: 4px; vertical-align: bottom; }
 .dt th.num { text-align: right; }
 .dt th.num button { flex-direction: row-reverse; }
