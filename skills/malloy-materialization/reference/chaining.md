@@ -27,7 +27,7 @@ source: recent_orders is daily_orders extend {
 ## The two rules that decide reuse
 
 1. **Declare the stored roots before the sources that read them.** Malloy resolves names in file order. A rollup rewired to read a stored root that is declared further down fails to compile with `Reference to undefined object`, and so does everything after it. When you chain an existing package onto its roots, move the roots up.
-2. **An extension decides for itself whether it is a new table.** `rollup_base is daily_orders extend { ... }` with no `#(materialize)` of its own reads the parent's table and is not a build target. With its own `#(materialize)` it gets a table of its own, built by reading the parent's table rather than recomputing the chain. The same holds for an extension of a source that carries `#@ persist`: its own `#(materialize)` builds over the base's stored table.
+2. **An extension decides for itself whether it is a new table.** `rollup_base is daily_orders extend { ... }` with no `#(materialize)` and no `#@ persist` line of its own reads the parent's table and is not a build target. With its own `#(materialize)` it gets a table of its own, built by reading the parent's table rather than recomputing the chain. The same holds for an extension of a source that carries `#@ persist`: its own `#(materialize)` builds over the base's stored table. An extension that writes its own `#@ persist` line (`#@ persist name="daily_with_avg_tbl"`) also gets a table of its own, with its own plan entry, but that table is its own build from the warehouse, as a `#@ persist` extension's always was, not a build over the parent's table.
 
 ## What the build does when it cannot reuse
 
