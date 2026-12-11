@@ -379,3 +379,18 @@ export function withRequestLoadDeadline<T>(
       startedAt,
    });
 }
+
+/**
+ * Whether the current load was cancelled by its client (a disconnect), not
+ * stopped at its deadline: for a caller classifying how the load ended,
+ * whichever error the cancel surfaced as (a cancelled statement, say).
+ */
+export function loadCancelledByClient(): boolean {
+   const load = frames.getStore();
+   return (
+      load !== undefined &&
+      !load.committed &&
+      load.signal.aborted &&
+      !(load.signal.reason instanceof PackageLoadTimeoutError)
+   );
+}
