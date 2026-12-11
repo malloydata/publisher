@@ -9256,7 +9256,9 @@ components:
             `#@` line spans more than one line), `BUILD_NAME_COLLISION` (its generated build source's name is taken),
             `RUN_TARGET_UNSUPPORTED` (its source is declared in another file or cannot be read), `NESTED_RESULT` (a
             result that nests), `NO_STORED_COLUMNS` (nothing to store) and `GENERATED_BUILD_FAILED` (its build does
-            not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (it inherits `#@ persist`),
+            not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (whether its own statement or a source it is built on
+            wrote its `#@ persist` cannot be told; a source that only inherits `#@ persist` is planned as an ordinary
+            extension, and `#(materialize)` on it gives it a table over its base's),
             `INLINE_UNSUPPORTED` (an `inline=` join or pair-table layout the build cannot store), `NO_STORED_COLUMNS`,
             `TIME_ZONE` (the source sets its own time zone, which its stored columns cannot follow) and
             `GENERATED_BUILD_FAILED`. A rollup: `HIDDEN_FIELD` (a measure or grain dimension the published surface
