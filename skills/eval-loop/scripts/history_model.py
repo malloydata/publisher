@@ -1566,11 +1566,11 @@ ATTENTION = """with t as (select target from ({workflow}) union select target fr
       select target, 'open_candidates', count(*) from ({candidate_status}) where undecided group by target)
     select t.target, a.what, a.label, a.todo, a.loop, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
     from t cross join (values
-        ('keys', 'Answer keys that need review', 'Check each key, then accept or reject it.', 'quality', 'questions'),
-        ('no_key', 'Selected questions with no usable key', 'Derive a key for each, or retire the question.', 'quality', 'questions'),
+        ('keys', 'Right answers that need a person to review them', 'Check each right answer, then accept or reject it.', 'quality', 'questions'),
+        ('no_key', 'Selected questions with no usable right answer', 'Work out a right answer for each, or retire the question.', 'quality', 'questions'),
         ('invalid_checks', 'Checks that came out invalid', 'Open the run to see why, then measure again.', 'quality', 'runs'),
         ('stopped', 'Runs that stopped early and were not run again', 'Open each to see why it stopped, then start it again.', 'both', 'runs'),
-        ('open_candidates', 'Candidates a run stopped before deciding', 'Decide each one, or start its run again.', 'both', 'candidates')) a(what, label, todo, loop, opens)
+        ('open_candidates', 'Changes a run stopped before deciding', 'Decide each one, or start its run again.', 'both', 'candidates')) a(what, label, todo, loop, opens)
     left join n on n.target = t.target and n.what = a.what"""
 
 # The set over time: one row per day, workflow run and kind of change.
@@ -3421,7 +3421,7 @@ def main(argv: list[str]) -> int:
                     help="with --package: the copy is a recording kept to read, such as a worked example; every "
                          "page says that nothing in it runs live")
     ap.add_argument("--run", default=None,
-                    help="with --package: the workflow run this version is built after; the Overview links to it")
+                    help="with --package: the workflow run this version is built after; the Runs page links to it first")
     ap.add_argument("--publisher", default=None,
                     help="with --package: the Publisher that publishes the copy, to read its highest "
                          "published version")

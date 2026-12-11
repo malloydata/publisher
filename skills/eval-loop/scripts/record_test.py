@@ -5189,7 +5189,7 @@ class HistoryAppTest(unittest.TestCase):
     def test_the_app_is_one_page_that_names_the_run_it_was_built_after(self):
         """A console lists every .html file under public/ as a data app, so a
         second page for the run showed as a second app. The one page names the
-        run, and the Overview links to it."""
+        run, and the Runs page links to it first."""
         out = self.build("--run", "ev_registrations_2026_20261202_0710", "--new-package")
         self.assertIn("page index.html#/run/ev_registrations_2026_20261202_0710", out)
         self.assertTrue((self.copy / "history.malloy").is_file())
