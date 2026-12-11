@@ -295,14 +295,27 @@ function persistNotesAsMaterialize(
    try {
       const parsed = readNotes(notes, "@");
       if (parsed.log.some((m) => m.severity === "error")) return asWritten;
-      const chain = readRouteIfAny(
-         new Annotations(
-            (def.annotations ?? {}) as ConstructorParameters<
-               typeof Annotations
-            >[0],
-         ),
-         "@",
+      const chainAnnotations = new Annotations(
+         (def.annotations ?? {}) as ConstructorParameters<
+            typeof Annotations
+         >[0],
       );
+      // A line the source inherits that reads the environment drops the
+      // whole `#@` route its inherited keys are read from: handed over with
+      // it, so the reader refuses the line as it refuses one that reads the
+      // environment itself, rather than building without those keys.
+      const inheritedEnv = chainAnnotations
+         .texts("@")
+         .filter((text) => hasEnvReference(text));
+      if (inheritedEnv.length > 0) {
+         return [
+            asWritten,
+            ...inheritedEnv.map((text) =>
+               payloadOfNote(text).split("\n").join(" ").trim(),
+            ),
+         ].join(" ");
+      }
+      const chain = readRouteIfAny(chainAnnotations, "@");
       const inherited = new Set<string>(INHERITED_KEYS);
       const properties = Object.fromEntries([
          ...writtenEntries(parsed.tag).filter(

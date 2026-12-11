@@ -35,7 +35,10 @@ import { pathToFileURL } from "url";
 import { modelDefOf } from "../../governance/ir/compiled_model";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { planPackages } from "../../../test_helpers/materialization_fixture";
+import {
+   materializePlanNamed,
+   planPackages,
+} from "../../../test_helpers/materialization_fixture";
 import {
    collectModelBuildPlan,
    derivePackagePlan,
@@ -990,4 +993,37 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() } extend {
          ).toEqual([]);
       });
    }
+});
+
+/**
+ * A `#@` line the source inherits that reads the environment drops the
+ * whole `#@` route its inherited keys are read from. On main the source was
+ * refused (`persist-invalid`); the synonym refuses it as `#(materialize)`
+ * refuses a line that reads the environment, never building it without the
+ * keys its own line wrote.
+ */
+describe("a #@ persist source under a #@ line that reads the environment", () => {
+   const packages = planPackages({}, { keepIncrementalUnbuildable: true });
+   const model = (meta: string) => `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS id, TIMESTAMP '2026-01-01' AS updated_at")
+#@ query_metadata.note=${meta}
+source: p is raw extend { primary_key: id }
+#@ persist refresh="incremental" watermark="updated_at"
+source: s is p extend { dimension: x is id + 1 }
+`;
+   it("is refused as a line that reads the environment", async () => {
+      const { c } = await packages.plan(model("@env.EXAMPLE"));
+      expect(materializePlanNamed(c, "s")).toBeUndefined();
+      expect((c.annotationFindings ?? []).map((f) => f.code)).toEqual([
+         "materialize-invalid",
+      ]);
+   });
+
+   it("keeps its own incremental keys when no line reads the environment", async () => {
+      const { c } = await packages.plan(model('"x"'));
+      expect(materializePlanNamed(c, "s")?.persist).toMatchObject({
+         refresh: "incremental",
+         watermark: "updated_at",
+      });
+   });
 });
