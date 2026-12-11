@@ -3421,6 +3421,31 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, re
     return f"index.html#/run/{run}" if run else "index.html"
 
 
+def refuse_dangling(folder: pathlib.Path | None, target: str | None) -> None:
+    """Refuse to model a record whose set members or answers name a case or
+    golden row no stored row has (set_store.dangling_hashes): the app would
+    show those questions as missing from the set. Reads the rows in `folder`
+    (local storage, or a folder of record.py's CSVs). Rows in a database are
+    not read here, so they are not checked: it says so. R publish-recording
+    checks a run's own references before it builds."""
+    if folder is None:
+        print("# the record's hashes were not checked: its rows are in a database this script does not read",
+              file=sys.stderr)
+        return
+    import pull_set
+    import set_store
+    rows = pull_set.from_csv([folder], tables={t: None for t in ("case", "golden", "set_member", "answer")})
+    if target:
+        rows = {t: [r for r in rs if r.get("target") == target] for t, rs in rows.items()}
+    missing = set_store.dangling_hashes(rows)
+    if missing:
+        lines = set_store.dangling_lines(missing)
+        raise SystemExit(f"Refused: the record in {folder} is incomplete: {len(lines)} question(s) name a case or "
+                         f"golden row that is not stored, so the app would lose them:\n  " + "\n  ".join(lines)
+                         + "\nFix: store the rows of the set those runs measured (R set-rows --from <that set>), "
+                           "or load the batches that hold them, then build again.")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = ap.add_mutually_exclusive_group()
@@ -3533,6 +3558,7 @@ def main(argv: list[str]) -> int:
                          f"{'case' if not batches['case'] else 'golden'} table, so the app and the next set "
                          f"pull would read none.\nFix: list the keyed tables in the `{a.schema}` schema "
                          f"(`{a.schema}.case`, `{a.schema}.golden`, ...) with the rest, and run this again.")
+    refuse_dangling(a.local.resolve() if a.local else a.csv.resolve() if a.csv else None, a.target)
     # Checked against every table listed; then only this target's batches are read.
     published = a.published_version
     if a.package and a.publisher and not published:

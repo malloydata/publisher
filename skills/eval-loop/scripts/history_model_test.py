@@ -298,5 +298,26 @@ class BeforeAndAfter(unittest.TestCase):
         self.assertEqual(out.splitlines(), [f"l-{wf}-1,true,false", f"l-{wf}-3,false,true"])
 
 
+class IncompleteRecord(unittest.TestCase):
+    def test_a_member_with_no_case_row_fails_the_build_naming_the_question(self):
+        """plan B3: a hand-trimmed recording lost 35 questions' case rows, and the app showed gaps."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        import pull_set
+        for t in ("case", "golden"):
+            write(d, t, [{"qid": q, "revision": 1, "question": f"question {q}"} for q in ("q1", "q2")])
+        sha = {(t, r["qid"]): r["content_sha"]
+               for t, rs in pull_set.from_csv([d], tables={"case": None, "golden": None}).items() for r in rs}
+        write(d, "set_member", [{"set_sha": "s", "qid": q, "split": "dev", "case_sha": sha["case", q],
+                                 "golden_sha": sha["golden", q]} for q in ("q1", "q2")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            history_model.main(["--csv", str(d), "--out", str(d / "history.malloy")])  # complete: it builds
+        (d / f"{record.PREFIX}case__case_1.csv").unlink()  # q2's case row
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+            history_model.main(["--csv", str(d), "--out", str(d / "history.malloy")])
+        self.assertIn("1 question(s) name a case or golden row that is not stored", str(e.exception))
+        self.assertIn(f"t/q2: case_sha {sha['case', 'q2'][:12]} named by set_member s", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
