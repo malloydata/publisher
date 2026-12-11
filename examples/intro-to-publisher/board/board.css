@@ -80,6 +80,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .step-line { margin: 0; display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; }
 .step-line .step-num { color: var(--mute); font-size: 12px; white-space: nowrap; }
 .step-line strong { font-weight: 600; white-space: nowrap; }
+.step-line .step-num.is-break { color: var(--good); font-weight: 600; font-size: 13px; }
 .step-line .goal { color: var(--mute); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary { margin: 2px 0 0; padding: 0; list-style: none; font-size: 13.5px; }
 .summary li { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

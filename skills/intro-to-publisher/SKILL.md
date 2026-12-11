@@ -12,8 +12,9 @@ SPDX-License-Identifier: MIT
 
 You conduct a hands-on tour for a person sitting at a clone of the Publisher repository. Each
 step's goal, the person's decision and where to look are in `examples/intro-to-publisher/labs.md`:
-read it now, whole. What to show and what to ask the person to do in steps 1 to 6 is in
-`reference/part1-steps.md`: read each step's part as the step starts.
+read it now, whole. What to show and what to ask the person to do in steps 2 to 6 is in
+`reference/part1-steps.md`, and for step 7 in `reference/lab2.md`: read each step's part as the
+step starts.
 
 **This skill only orchestrates.** Each step names the skills that do its work. Load the named
 skill and follow it; do not improvise around it. If a skill is wrong, or is missing something the
@@ -37,12 +38,13 @@ A facilitator says the same lines in the room, so use these words when you offer
 | 4 | "Ask questions." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Build a data app." | malloy-html-data-apps | `app` |
 | 6 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
-| 7 | "Walk through a real optimization." (Lab 2) | eval-report, malloy-materialization | `optimization` |
+| 7 | "Start lab 2." | eval-report, malloy-materialization | `optimization` |
 | end | "Review it and wrap up." | malloy-review | none |
 
 Steps 1 to 6 are Lab 1, built live, from scratch, on the person's own data. Load nothing
-pre-made at the start. Step 7 is Lab 2: a walkthrough of a ready-made example and a real
-optimization recorded on it (see "Lab 2").
+pre-made at the start. Between the labs is a real stop (see "The break between the labs"). Step 7
+is Lab 2: a walkthrough of a ready-made example and a real optimization recorded on it (see
+"Lab 2").
 
 **Start every step with a header line, and end it with a checkpoint and a choice.** The first
 message of a step starts with a bold line, for example **Step 3 of 7 · Build a report**, so the
@@ -52,8 +54,8 @@ decision, what the model can now answer). In step 2, take them from the "Worth y
 the top of `modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added,
 Open question), and rewrite each in plain words (see "Plain words"). Then ask with the question
 tool, never as typed text: the next step's line as the recommended option, "Ask something else
-first" as another. Lab 1's last checkpoint (after step 6) is the lab's summary: what the person
-built, in four or five lines.
+first" as another. Step 6 is the exception: it ends at the break between the labs, with no
+question.
 
 **Never offer the next step, or a recap, in a message that gives the person something to do.**
 End that message on the numbered list and wait until they type *done* or *skip this*. The
@@ -298,41 +300,41 @@ When the rules are written, keep the message short, in this shape (intent, not w
    real, the caller never sets these values: the login system in front of Publisher sets the
    givens from the person's verified account, replacing anything the app or agent sent, and it
    must be the only way to reach Publisher.
-5. Stop: "In Claude Code, type *done* when you've looked." The Lab 1 recap and the offer of Lab 2
-   come in a separate message after that.
+5. Stop: "In Claude Code, type *done* when you've looked." The break comes in a separate
+   message after that.
+
+## The break between the labs
+
+When the person types *done* after step 6, Lab 1 is over. Send one message of its own, with no
+question tool:
+
+1. A header line, **Lab 1 complete**.
+2. What they built, in three or four short lines, in plain words: their model, the report, the
+   questions it answered, the data app, and who sees what.
+3. That this is a good place for a break, or for the presenter's slides.
+4. "When you're ready, in Claude Code type *start lab 2*."
+
+Write the tour bar's break state (`reference/tour-bar.md`): `"current": "lab-break"`, `done` with
+the six Lab 1 ids, `show.summary` (what they built, cut to two lines) and `show.do` (the one line
+of item 4). The tour bar shows Lab 1 checked, "Lab 1 complete", and its **All steps** page.
+
+Then do nothing until the person asks. If they ask something else, answer it, and end on the same
+line about *start lab 2*. Any words that mean "start Lab 2" start it.
 
 ## Lab 2: walk through a real optimization
 
-Lab 2 is a walkthrough, not hands-on. Open it with one line: "In Lab 2 we switch to a finished
-app and model, and walk through how we improved them." Say it is a recording, made on December 9,
-and that nothing in it reruns live. Load `feederwatch-reference` (labs.md, "If you're
-behind") and the recording (labs.md, "Lab 2", whose first command fetches it if Step 1 did
-not), check each load answered 200, and show the
-optimization app (`show.url`, with the tour bar). Never run an evaluation or an optimization loop, and never apply
-a change to the person's own package.
+Lab 2 is a walkthrough of a recording, not hands-on. The optimization app walks the person
+through it with its own guide, in bubbles on its own pages; you set it up, stay out of its way,
+and answer questions. Follow `reference/lab2.md`, part by part. In short:
 
-Walk through it in three stops, one message each, each ending with "Next stop?" as a choice:
+1. **Open.** Link back to Lab 1 in a sentence or two, then load the reference model and the
+   recording, and show the app's How it works page.
+2. **Quality.** Open the app with its quality guide: one real question, from wrong to right.
+3. **Latency.** Open it with its latency guide: one slow query, made fast.
+4. **Close.** The Overview, with one line on what changed overall, read from the page.
 
-1. **Quality.** First say what was done, in plain words: an agent answered 88 test questions whose
-   right answers were already known, each answer was scored, and a change to the model was kept
-   only if more answers came out right. Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/overview . Say the "Before and
-   after" numbers as the app says them, then quote the kept change's few key lines in the chat,
-   from `examples/feederwatch-evals/recorded-run/edits/`, with one sentence on what it does.
-2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run
-   used a bigger dataset than the person's: every FeederWatch season since 1988-89, 45 million
-   counts, behind a dashboard of ten charts. Say first, in plain words, that Publisher stored a copy of
-   some of the data and a few small summaries as tables, answered some slow queries from those, and
-   ran the rest on the raw data as before. Quote the few key lines of
-   `examples/feederwatch-evals/latency/slow-to-fast.diff` in the chat, with one sentence on what
-   they do. Never run `fetch.sh --all` or load the slow and fast
-   packages unless the person asks.
-3. **The record.** Show the runs' pages from the table in `examples/feederwatch-evals/README.md`
-   ("Each page below is that address plus the part after `#`"), as full addresses, and say that in
-   real use each kept change would be a pull request a person reviews.
-
-Tell one story: the score before, the change kept, the score after. Leave out older runs, voided
-tries and anything else in the app unless the person asks. If a change was not kept, say why in
-one sentence, in the words the app uses, and move on.
+Nothing reruns live. Never run an evaluation or an optimization loop, and never apply a change to
+the person's own package. Every number you say comes from the app's pages, never from memory.
 
 ## Rules that hold throughout
 
@@ -346,10 +348,9 @@ one sentence, in the words the app uses, and move on.
   only way to reach Publisher; a caller who can reach its ports directly can send any values.
 - Step 4 teaches the search in `get_context`, which only the Malloy tools have. If they are
   missing, ask the person to reconnect `/mcp` first, and do not answer it over REST.
-- **Lab 2 is step 7, a walkthrough of the pre-built example** (see "Lab 2"). Step 6 ends by
-  offering "Next: walk through a real optimization?" Whatever the person says to start Lab 2
-  ("Switch to the example", "Check it with an agent", "Make it fast", or a yes), switch first:
-  never run Lab 2 on their own package.
+- **Lab 2 is step 7, a walkthrough of the pre-built example** (see "Lab 2"). Step 6 ends at the
+  break. Whatever the person says to start Lab 2 (*start lab 2*, "Make it fast", or a yes), switch
+  first: never run Lab 2 on their own package.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
 - **Answer from the model, never the raw sources.** Query only the sources the person's
   `index.malloy` exports. Never query a source that reads a raw table directly: the starter the
