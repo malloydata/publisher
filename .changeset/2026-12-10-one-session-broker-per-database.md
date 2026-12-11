@@ -33,7 +33,8 @@ What changes for an operator:
   `Retry-After` the cool-down left.
 - **New connection fields:** `sessionLimit`, and `pooler: "transaction"` for a connection behind a
   transaction-mode pooler such as PgBouncer, which turns session reuse off.
-- **Each lent session carries its lane's settings:** a `statement_timeout` (a connection's own
+- **Each lent session carries its lane's settings:** a `statement_timeout` (for queries 30 s less than the query's timeout, so the database cancels
+  first and the caller gets its classified error; a connection's own
   `statementTimeoutMilliseconds` wins when lower), `lock_timeout` and read-only for catalog reads,
   `idle_in_transaction_session_timeout`, and an `application_name` such as
   `malloy-publisher/metadata/collation`. A statement that times out or is abandoned is cancelled on

@@ -5,6 +5,7 @@ import {
    DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
    DEFAULT_SESSIONS_PER_DATABASE,
 } from "../../constants";
+import { statementTimeoutFor } from "../../service/sessions/timeouts";
 import { setting } from "../setting";
 import { boolean, integer, number } from "../types";
 
@@ -73,7 +74,7 @@ export const sessions = [
       type: number({ above: 0 }),
       default: 5,
       description: "New sessions a second per database.",
-      notes: "The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: \"transaction\"` logs in to its pooler once per statement and skips the bucket; the cap and the breaker still apply to it.",
+      notes: 'The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the bucket; the cap and the breaker still apply to it.',
    }),
    setting({
       key: "sessions.loginBurst",
@@ -99,11 +100,12 @@ export const sessions = [
    setting({
       key: "sessions.queryStatementTimeoutMs",
       type: integer({ min: 0 }),
-      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      default: (resolving) =>
+         statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
          "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a query. A connection's own `statementTimeoutMilliseconds` wins when it is lower. `0` sets none, leaving the connection's.",
-      defaultText: "{query.timeoutMs}",
+      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
+      defaultText: "{query.timeoutMs} less 30 s",
    }),
    setting({
       key: "sessions.metadataStatementTimeoutMs",

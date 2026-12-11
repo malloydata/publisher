@@ -1515,13 +1515,13 @@ export const CONTRACT: Record<string, Case[]> = {
    ],
    "sessions.queryStatementTimeoutMs": [
       {
-         name: "unset: query.timeoutMs",
+         name: "unset: query.timeoutMs less 30 s",
          expect: value(
-            "SET statement_timeout = 300000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+            "SET statement_timeout = 270000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
          ),
       },
       {
-         name: "follows query.timeoutMs",
+         name: "follows query.timeoutMs, at least 1 s",
          env: { PUBLISHER_QUERY_TIMEOUT_MS: "1000" },
          expect: value(
             "SET statement_timeout = 1000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
