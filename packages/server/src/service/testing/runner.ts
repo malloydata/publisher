@@ -1102,7 +1102,8 @@ export async function prepareFixtureLoad(
             location = path.join(root, ".fixture-views", group.name);
             fs.cpSync(group.plan.dir, location, {
                recursive: true,
-               filter: (src) => !/[\\/](node_modules|\.git)$/.test(src),
+               filter: (src) =>
+                  !["node_modules", ".git"].includes(path.basename(src)),
             });
             for (const [rel, text] of coverage.reduced)
                fs.writeFileSync(path.join(location, rel), text);

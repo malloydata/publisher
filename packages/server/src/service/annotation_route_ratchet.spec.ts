@@ -125,8 +125,15 @@ const KEPT: Record<string, number> = {
    // edits the text and decides no note's route.
    "service/testing/mutation.ts": 2,
    // A `#(test)` note above `primary_key:`, which Malloy drops: only the
-   // text shows it, and the registry still decides its route.
-   "service/testing/runner.ts": 1,
+   // text shows it (a line note, and a block note's opening), and the
+   // registry still decides its route.
+   "service/testing/runner.ts": 2,
+   // Fixture coverage reads each statement's `conn.table()` handles before
+   // anything compiles (interim, while fixtures swap connections): a note
+   // line, a block note's opening and a `#(test)` note mark where a
+   // statement starts and whether it is tested. It blanks text and decides
+   // no note's route.
+   "service/testing/fixture_coverage.ts": 3,
    // The registry itself.
    "service/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block

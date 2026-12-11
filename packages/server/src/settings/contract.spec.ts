@@ -746,7 +746,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "--check-tests-seed 0, which the REST run refuses too",
          argv: ["--check-tests-seed", "0"],
-         expect: fails("expected an integer of at least 1, got \"0\""),
+         expect: fails('expected an integer of at least 1, got "0"'),
       },
    ],
    checkTestsUpdate: [
