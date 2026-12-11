@@ -85,9 +85,9 @@ export function destinationThreadsOf(connection: unknown): number | undefined {
  *
  * Every Publisher-owned session gets this: DuckDB sizes `memory_limit` per
  * INSTANCE from the container, and Publisher runs several in one process, so
- * unbounded they overcommit in SUM and the kernel kills the process. Both
- * settings are opt-in; see {@link getDuckDBMemoryLimit} for why the limit is
- * absolute.
+ * unbounded they overcommit in SUM and the kernel kills the process. The
+ * limit is the operator's, or one derived from the memory ceiling (see
+ * {@link getDuckDBMemoryLimit}); the spill directory is opt-in.
  *
  * `tempDirectory` is a directory the session owns (a build's disposable
  * working directory), so its spill cannot outlive or collide with another
@@ -155,7 +155,9 @@ export async function applySessionResourceLimits(
    // memory_limit it bounds nothing DuckDB enforces, so a session that refuses
    // it still opens, as it did before the setting existed. A connection Malloy
    // locks as it opens (a package sandbox, or an environment connection with
-   // setupSQL and no attached database) returned above and keeps the default.
+   // setupSQL and no attached database) returned above: it took this value,
+   // and the memory limit, as instance options when it opened
+   // (duckdb_instance_sharing.ts, withInstanceMemoryBounds).
    try {
       await connection.runSQL(
          `SET allocator_bulk_deallocation_flush_threshold = '${escapeSQL(getDuckDBBulkDeallocationFlushThreshold())}'`,

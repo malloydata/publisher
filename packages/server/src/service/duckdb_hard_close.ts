@@ -306,10 +306,47 @@ const liveStreams = new WeakMap<object, Set<LiveStream>>();
 /** Who hears of each native call a wrapper starts (a session pool's picks). */
 const enterListeners = new WeakMap<object, Set<() => void>>();
 
-function enter(connection: object): void {
+/** Native calls running or queued per instance, over every wrapper on it. */
+const instanceInFlight = new WeakMap<object, number>();
+
+/** The instance a wrapper is on now, by its share key; undefined before it opens. */
+function instanceNow(connection: object): object | undefined {
+   if (!hasActiveDBs()) return undefined;
+   const shareKey = (connection as { shareKey?: unknown }).shareKey;
+   return typeof shareKey === "string"
+      ? (DuckDBConnection.activeDBs[shareKey]?.instance as object | undefined)
+      : undefined;
+}
+
+/** Count a call on `connection`; returns the instance it was counted on, which its {@link exit} takes. */
+function enter(connection: object): object | undefined {
    inFlight.set(connection, (inFlight.get(connection) ?? 0) + 1);
+   const instance = instanceNow(connection);
+   if (instance) {
+      instanceInFlight.set(instance, (instanceInFlight.get(instance) ?? 0) + 1);
+   }
    const listeners = enterListeners.get(connection);
    if (listeners) for (const listener of [...listeners]) listener();
+   return instance;
+}
+
+/**
+ * Native calls running or queued on any wrapper on the native `instance`
+ * (`DuckDBConnection.activeDBs[key].instance`); 0 when the count is off. A
+ * call counts from its start, before it waits on the statement gate, to its
+ * end, a stream to its last row.
+ */
+export function duckDBInstanceCallsInFlight(instance: object): number {
+   return instanceInFlight.get(instance) ?? 0;
+}
+
+/** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
+export function ownedDuckDBCallsInFlight(owner: object): number {
+   let calls = 0;
+   for (const connection of ownedBy.get(owner) ?? []) {
+      calls += inFlight.get(connection) ?? 0;
+   }
+   return calls;
 }
 
 /**
@@ -342,7 +379,13 @@ export function onDuckDBCallStart(
    };
 }
 
-function exit(connection: object): void {
+function exit(connection: object, instance: object | undefined): void {
+   if (instance) {
+      instanceInFlight.set(
+         instance,
+         Math.max(0, (instanceInFlight.get(instance) ?? 1) - 1),
+      );
+   }
    const count = (inFlight.get(connection) ?? 1) - 1;
    inFlight.set(connection, count);
    if (count > 0) return;
@@ -997,7 +1040,7 @@ async function* countedStream(
       connection.connection ??
       lastDetachedHandle.get(connection) ??
       null;
-   enter(connection);
+   const countedOn = enter(connection);
    // Registered once started: a stream never pulled has no call in flight and nothing to return.
    const live = liveStreams.get(connection) ?? new Set<LiveStream>();
    liveStreams.set(connection, live);
@@ -1011,7 +1054,7 @@ async function* countedStream(
       throw await statementFailed(connection, ranOn(), error);
    } finally {
       live.delete(stream);
-      exit(connection);
+      exit(connection, countedOn);
    }
 }
 
@@ -1067,13 +1110,13 @@ export function installDuckDBHardClose(): void {
       noteAttach(this, sql);
       // The handle this statement runs on: a retired wrapper's error says nothing of the instance that replaced it.
       const handle = this.connection;
-      enter(this);
+      const countedOn = enter(this);
       try {
          return await runDuckDBQuery.call(this, sql);
       } catch (error) {
          throw await statementFailed(this, handle, error);
       } finally {
-         exit(this);
+         exit(this, countedOn);
       }
    };
 

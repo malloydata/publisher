@@ -122,11 +122,12 @@ describe("applySessionResourceLimits", () => {
    /** What the funnel issues on every session (`duckdb.bulkDeallocationFlushThreshold`, 64MB by default). */
    const FLUSH = "SET allocator_bulk_deallocation_flush_threshold = '64MB'";
 
-   it("issues only the allocator flush threshold when neither limit is configured", async () => {
-      installEnv({});
+   it("derives a memory limit from the ceiling when none is configured", async () => {
+      // Half of 8 GiB split across the default 8 instances.
+      installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
-      expect(sql).toEqual([FLUSH]);
+      expect(sql).toEqual(["SET memory_limit = '512MiB'", FLUSH]);
    });
 
    it("sets a flat memory limit verbatim", async () => {
@@ -144,7 +145,10 @@ describe("applySessionResourceLimits", () => {
    });
 
    it("sets the configured temp directory", async () => {
-      installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill" });
+      installEnv({
+         PUBLISHER_DUCKDB_MEMORY_LIMIT: "off",
+         PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill",
+      });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
       expect(sql).toEqual(["SET temp_directory = '/var/spill'", FLUSH]);
@@ -152,7 +156,10 @@ describe("applySessionResourceLimits", () => {
 
    it("prefers a session-owned directory over the configured default", async () => {
       // A build session's disposable workDir: unique per build, removed with it.
-      installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill" });
+      installEnv({
+         PUBLISHER_DUCKDB_MEMORY_LIMIT: "off",
+         PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill",
+      });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn, { tempDirectory: "/tmp/build-1" });
       expect(sql).toEqual(["SET temp_directory = '/tmp/build-1'", FLUSH]);
@@ -197,7 +204,10 @@ describe("applySessionResourceLimits", () => {
    });
 
    it("does not re-issue when the session-owned directory is already in effect", async () => {
-      installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill" });
+      installEnv({
+         PUBLISHER_DUCKDB_MEMORY_LIMIT: "off",
+         PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/spill",
+      });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn, { tempDirectory: "/tmp/build-1" });
       await applySessionResourceLimits(conn, { tempDirectory: "/tmp/build-1" });
@@ -214,7 +224,10 @@ describe("applySessionResourceLimits", () => {
    });
 
    it("escapes a quote in a configured value rather than breaking the statement", async () => {
-      installEnv({ PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/it's" });
+      installEnv({
+         PUBLISHER_DUCKDB_MEMORY_LIMIT: "off",
+         PUBLISHER_DUCKDB_TEMP_DIRECTORY: "/var/it's",
+      });
       const { conn, sql } = recorder();
       await applySessionResourceLimits(conn);
       expect(sql).toEqual(["SET temp_directory = '/var/it''s'", FLUSH]);

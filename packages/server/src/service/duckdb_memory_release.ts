@@ -1,0 +1,399 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Give memory back under pressure, before the memory governor's refusals
+ * have to hold for long (package_memory_governor.ts calls this).
+ *
+ * DuckDB keeps what it has read and built up to each instance's
+ * `memory_limit`, and on Linux its bundled jemalloc keeps what DuckDB frees
+ * until something flushes it. An idle instance gives nothing back on its own.
+ * Three releases, cheapest first:
+ *
+ * 1. **Flush the allocator**, every pass. Changing `memory_limit` on any
+ *    DuckDB instance ends in DuckDB's `Allocator::FlushAll`, which purges
+ *    every jemalloc arena in the process, whichever instance freed the
+ *    memory. A private one-thread instance this module owns (the janitor)
+ *    sets its own limit to the value it already has, so the flush reaches the
+ *    memory every locked instance freed. Measured with the 0.23.0 image on
+ *    Linux, six instances idle after their work: 1570 MiB of anonymous memory
+ *    to 1083 MiB, and the same with the six locked. It touches no instance's
+ *    state, so it runs whatever is in flight.
+ * 2. **Squeeze idle unlocked instances**: lower an instance's `memory_limit`
+ *    to {@link SQUEEZE_MEMORY_LIMIT} and restore it, which evicts what DuckDB
+ *    holds (its caches, and its in-memory tables to its spill directory).
+ *    Measured on the same six, unlocked: 1083 MiB to 166 MiB. Only an
+ *    instance with no statement in flight or queued on any of its
+ *    connections, and through a native connection of its own, so no
+ *    caller's session runs it. DuckDB refuses `SET` on an instance whose
+ *    configuration is locked (`lock_configuration`), internal statement or
+ *    not, and every package sandbox and environment connection is locked: so
+ *    in practice this reaches the instances a build or an admin load opens
+ *    for itself, and the rest are released only by step 3.
+ * 3. **Unload least recently used versions**, under sustained pressure only:
+ *    one loaded package version per pass, never its package's `latest`, never
+ *    one served within {@link UNLOAD_IDLE_MS}, with a DuckDB call in flight on
+ *    its sandbox, or whose package has a build writing in this process. Its
+ *    connections close after the usual drain, freeing its sandbox, and the
+ *    next request for it loads it again, once the governor admits loads.
+ */
+
+import {
+   DuckDBInstance,
+   type DuckDBConnection as NativeConnection,
+} from "@duckdb/node-api";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { logger } from "../logger";
+import { lazyCounter } from "../telemetry";
+import {
+   duckDBInstanceCallsInFlight,
+   hasActiveDBs,
+   isDeadDuckDBInstance,
+} from "./duckdb_hard_close";
+import { duckDBInstanceId, isNativeInstanceLocked } from "./duckdb_lockdown";
+import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
+
+/** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
+export const SQUEEZE_MEMORY_LIMIT = "32MB";
+
+/** How long a version must go unserved before memory pressure may unload it. */
+export const UNLOAD_IDLE_MS = 5 * 60_000;
+
+/** The janitor's own `memory_limit`: it holds nothing. */
+const JANITOR_MEMORY_LIMIT = "32MB";
+
+/** Name pending sign-off. Label: action ('flush'|'squeeze'|'unload'). */
+const releases = lazyCounter(
+   "publisher_memory_releases_total",
+   "Memory releases the memory governor made under pressure. Label: action ('flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
+);
+
+/** One DuckDB instance a squeeze may reach. */
+export interface SqueezeTarget {
+   /** The instance's number in logs. */
+   id: number | undefined;
+   /** Its configuration is locked: no `SET` reaches it. */
+   locked(): boolean;
+   /** A statement is in flight or queued on one of its connections. */
+   busy(): boolean;
+   /** Lower and restore its limit; DuckDB's own accounting before and after. */
+   squeeze(): Promise<{ beforeBytes: number; afterBytes: number }>;
+}
+
+export interface SqueezeOutcome {
+   squeezed: number;
+   skippedBusy: number;
+   skippedLocked: number;
+   failed: number;
+   /** What DuckDB's own accounting (`duckdb_memory()`) dropped by, summed. */
+   freedBytes: number;
+}
+
+/** Whether `error` is DuckDB refusing a `SET` on a locked configuration. */
+export function isLockedConfigurationError(error: unknown): boolean {
+   return (
+      error instanceof Error &&
+      /the configuration has been locked/i.test(error.message)
+   );
+}
+
+/**
+ * Squeeze each target that is unlocked and idle, one at a time; skip the
+ * rest. Busy is read right before each squeeze, never cached. Never throws.
+ */
+export async function squeezeIdleInstances(
+   targets: Iterable<SqueezeTarget>,
+): Promise<SqueezeOutcome> {
+   const outcome: SqueezeOutcome = {
+      squeezed: 0,
+      skippedBusy: 0,
+      skippedLocked: 0,
+      failed: 0,
+      freedBytes: 0,
+   };
+   for (const target of targets) {
+      if (target.locked()) {
+         outcome.skippedLocked++;
+         continue;
+      }
+      if (target.busy()) {
+         outcome.skippedBusy++;
+         continue;
+      }
+      try {
+         const { beforeBytes, afterBytes } = await target.squeeze();
+         outcome.squeezed++;
+         outcome.freedBytes += Math.max(0, beforeBytes - afterBytes);
+      } catch (error) {
+         if (isLockedConfigurationError(error)) {
+            outcome.skippedLocked++;
+         } else if (error instanceof InstanceBecameBusyError) {
+            outcome.skippedBusy++;
+         } else {
+            outcome.failed++;
+            logger.warn("Could not squeeze an idle DuckDB instance's memory", {
+               instance: target.id,
+               error: error instanceof Error ? error.message : String(error),
+            });
+         }
+      }
+   }
+   return outcome;
+}
+
+/** A statement started on the instance while its squeeze was being set up. */
+class InstanceBecameBusyError extends Error {}
+
+async function usedBytes(connection: NativeConnection): Promise<number> {
+   const rows = runSQLRows(
+      (
+         await connection.runAndReadAll(
+            "SELECT coalesce(sum(memory_usage_bytes), 0)::BIGINT AS used FROM duckdb_memory()",
+         )
+      ).getRowObjects(),
+   );
+   return Number(rows[0]?.used ?? 0);
+}
+
+/** The limit text each instance's last squeeze restored, and how DuckDB read it back. */
+const restoredLimits = new WeakMap<
+   object,
+   { restored: string; readsAs: string }
+>();
+
+/**
+ * Lower `instance`'s `memory_limit` to {@link SQUEEZE_MEMORY_LIMIT} and put
+ * back the one it had, on a native connection of its own that is closed
+ * after. `busy` is read again once that connection is open, right before the
+ * `SET`. A limit DuckDB cannot reach (blocks pinned by a statement) still
+ * evicts what it can, and the old limit is restored either way.
+ *
+ * What it cannot prevent: a statement that starts in the milliseconds
+ * between the two `SET`s runs under the squeezed limit until the second, and
+ * may spill, or fail with an out-of-memory error a retry clears.
+ */
+export async function squeezeNativeInstance(
+   instance: DuckDBInstance,
+   busy: () => boolean,
+): Promise<{ beforeBytes: number; afterBytes: number }> {
+   const connection = await instance.connect();
+   try {
+      const [settings] = runSQLRows(
+         (
+            await connection.runAndReadAll(
+               "SELECT current_setting('memory_limit') AS memory_limit, current_setting('lock_configuration') AS locked",
+            )
+         ).getRowObjects(),
+      );
+      // A lock Publisher did not record (Malloy's, as a sandbox opens).
+      if (settings?.locked === true || settings?.locked === "true") {
+         throw new Error("Skipped: the configuration has been locked");
+      }
+      const read = String(settings?.memory_limit ?? "");
+      if (read === "") throw new Error("memory_limit could not be read");
+      // DuckDB renders a limit rounded (`953.6 MiB`) and reads that back a
+      // little lower, so restoring each pass's reading would shrink the limit
+      // pass by pass. The text this module restored last is reused while the
+      // instance still reads as it left it; a different reading is a limit
+      // something else set since, and is taken as the one to restore.
+      const last = restoredLimits.get(instance);
+      const limit = last && last.readsAs === read ? last.restored : read;
+      const beforeBytes = await usedBytes(connection);
+      if (busy()) throw new InstanceBecameBusyError();
+      try {
+         await connection.run(
+            `SET GLOBAL memory_limit = '${escapeSQL(SQUEEZE_MEMORY_LIMIT)}'`,
+         );
+      } catch (error) {
+         // A locked configuration refuses this and the restore alike.
+         if (isLockedConfigurationError(error)) throw error;
+         // Otherwise DuckDB could not evict down to the target: it evicted what
+         // it could and kept the old limit.
+      }
+      await connection.run(`SET GLOBAL memory_limit = '${escapeSQL(limit)}'`);
+      const [restoredAs] = runSQLRows(
+         (
+            await connection.runAndReadAll(
+               "SELECT current_setting('memory_limit') AS memory_limit",
+            )
+         ).getRowObjects(),
+      );
+      restoredLimits.set(instance, {
+         restored: limit,
+         readsAs: String(restoredAs?.memory_limit ?? ""),
+      });
+      return { beforeBytes, afterBytes: await usedBytes(connection) };
+   } finally {
+      connection.disconnectSync();
+   }
+}
+
+/** The open db-duckdb instances of this thread, each once, as squeeze targets. */
+export function openSqueezeTargets(): SqueezeTarget[] {
+   if (!hasActiveDBs()) return [];
+   let activeDBs: (typeof DuckDBConnection.activeDBs)[string][];
+   try {
+      activeDBs = [...new Set(Object.values(DuckDBConnection.activeDBs))];
+   } catch {
+      return [];
+   }
+   return activeDBs
+      .filter((activeDB) => !isDeadDuckDBInstance(activeDB))
+      .map((activeDB) => {
+         const instance = activeDB.instance as DuckDBInstance;
+         const busy = () => duckDBInstanceCallsInFlight(instance) > 0;
+         return {
+            id: duckDBInstanceId(undefined, instance),
+            locked: () => isNativeInstanceLocked(instance),
+            busy,
+            squeeze: () => squeezeNativeInstance(instance, busy),
+         };
+      });
+}
+
+let janitor:
+   | Promise<{ instance: DuckDBInstance; connection: NativeConnection }>
+   | undefined;
+
+/**
+ * Flush the process's allocator: the janitor instance sets its
+ * `memory_limit` to the value it has, which ends in DuckDB's
+ * `Allocator::FlushAll`, purging every jemalloc arena in the process. A
+ * no-op where DuckDB uses the system allocator (macOS, Windows).
+ */
+export async function flushDuckDBAllocator(): Promise<void> {
+   janitor ??= (async () => {
+      // Publisher's own constant statements only, and no data: no file or
+      // network access, no persistent secrets, one thread.
+      const instance = await DuckDBInstance.create(":memory:", {
+         threads: "1",
+         memory_limit: JANITOR_MEMORY_LIMIT,
+         enable_external_access: "false",
+         allow_persistent_secrets: "false",
+         autoinstall_known_extensions: "false",
+         autoload_known_extensions: "false",
+      });
+      return { instance, connection: await instance.connect() };
+   })();
+   let held: { instance: DuckDBInstance; connection: NativeConnection };
+   try {
+      held = await janitor;
+   } catch (error) {
+      janitor = undefined;
+      throw error;
+   }
+   await held.connection.run(
+      `SET memory_limit = '${escapeSQL(JANITOR_MEMORY_LIMIT)}'`,
+   );
+}
+
+/** A loaded version memory pressure might unload. */
+export interface UnloadCandidate {
+   environmentName: string;
+   packageName: string;
+   versionId: string;
+   lastUsedAt: number;
+   /** It may be its package's `latest` (or that is not known here). */
+   mayBeLatest: boolean;
+   /** In-flight work holds it: a DuckDB call on its sandbox, or a build of its package. */
+   pinned: boolean;
+}
+
+/**
+ * The version to unload, if any: the least recently used one that is not
+ * possibly `latest`, not pinned, and unserved for at least `idleMs`. Pure.
+ */
+export function pickVersionToUnload(
+   candidates: readonly UnloadCandidate[],
+   now: number,
+   idleMs: number = UNLOAD_IDLE_MS,
+): UnloadCandidate | undefined {
+   return [...candidates]
+      .filter(
+         (c) => !c.mayBeLatest && !c.pinned && now - c.lastUsedAt >= idleMs,
+      )
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+}
+
+/** What one release pass did. */
+export interface MemoryReleaseOutcome {
+   flushed: boolean;
+   squeeze: SqueezeOutcome;
+   unloaded?: Pick<
+      UnloadCandidate,
+      "environmentName" | "packageName" | "versionId"
+   >;
+}
+
+/** What a release pass reaches; injectable for tests. */
+export interface MemoryReleaseDeps {
+   flush(): Promise<void>;
+   squeezeTargets(): Iterable<SqueezeTarget>;
+   /** The loaded versions, with what pins them. */
+   unloadCandidates(): UnloadCandidate[];
+   unload(candidate: UnloadCandidate): void;
+   now(): number;
+}
+
+/**
+ * One release pass: flush, squeeze the idle unlocked instances, and with
+ * `unload` (sustained pressure) unload one least recently used version.
+ * Counts each release, logs what was released, and never throws.
+ */
+export async function releaseDuckDBMemory(
+   deps: MemoryReleaseDeps,
+   { unload }: { unload: boolean },
+): Promise<MemoryReleaseOutcome> {
+   let flushed = false;
+   try {
+      await deps.flush();
+      flushed = true;
+      releases().add(1, { action: "flush" });
+   } catch (error) {
+      logger.warn("Could not flush DuckDB's allocator", {
+         error: error instanceof Error ? error.message : String(error),
+      });
+   }
+   let targets: Iterable<SqueezeTarget> = [];
+   try {
+      targets = deps.squeezeTargets();
+   } catch {
+      // The instance cache was not where it is expected: nothing to squeeze.
+   }
+   const squeeze = await squeezeIdleInstances(targets);
+   if (squeeze.squeezed > 0) {
+      releases().add(squeeze.squeezed, { action: "squeeze" });
+   }
+   const outcome: MemoryReleaseOutcome = { flushed, squeeze };
+   if (unload) {
+      try {
+         const pick = pickVersionToUnload(deps.unloadCandidates(), deps.now());
+         if (pick) {
+            deps.unload(pick);
+            releases().add(1, { action: "unload" });
+            outcome.unloaded = {
+               environmentName: pick.environmentName,
+               packageName: pick.packageName,
+               versionId: pick.versionId,
+            };
+         }
+      } catch (error) {
+         logger.warn(
+            "Could not unload a package version under memory pressure",
+            {
+               error: error instanceof Error ? error.message : String(error),
+            },
+         );
+      }
+   }
+   logger.info("Released memory under pressure", {
+      flushed,
+      squeezedInstances: squeeze.squeezed,
+      skippedBusyInstances: squeeze.skippedBusy,
+      skippedLockedInstances: squeeze.skippedLocked,
+      failedInstances: squeeze.failed,
+      duckdbFreedBytes: squeeze.freedBytes,
+      ...(outcome.unloaded ? { unloadedVersion: outcome.unloaded } : {}),
+   });
+   return outcome;
+}

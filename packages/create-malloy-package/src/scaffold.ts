@@ -1894,6 +1894,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--package-load-schema-cache-bytes",
    "--duckdb-extension-fetch-policy",
    "--duckdb-memory-limit",
+   "--duckdb-memory-budget-instances",
    "--duckdb-temp-directory",
    "--ducklake-row-group-size-bytes",
    "--ducklake-target-file-size-bytes",

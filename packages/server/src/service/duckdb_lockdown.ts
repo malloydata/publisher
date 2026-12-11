@@ -571,6 +571,11 @@ export function markInstanceLocked(connection: unknown): void {
    if (instance) lockedInstances.add(instance);
 }
 
+/** Whether the native `instance` is known to be locked (a lock Publisher applied or recorded). */
+export function isNativeInstanceLocked(instance: object): boolean {
+   return lockedInstances.has(instance);
+}
+
 /** Whether `connection`'s instance is known to be locked. */
 export function isInstanceLocked(connection: unknown): boolean {
    const instance = duckDBInstanceOf(connection);

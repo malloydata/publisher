@@ -1544,6 +1544,22 @@ export class MaterializationService {
       }
    }
 
+   /**
+    * Whether a run of `packageName` in `environmentName` has started writing
+    * a table in this process and has not settled (see buildsInFlight).
+    */
+   hasBuildInFlight(environmentName: string, packageName: string): boolean {
+      for (const entry of this.buildsInFlight.values()) {
+         if (
+            entry.environmentName === environmentName &&
+            entry.packageName === packageName
+         ) {
+            return true;
+         }
+      }
+      return false;
+   }
+
    /** Record that `run` started writing `table` (see buildsInFlight). */
    private buildInFlight(run: RunScope, table: string): void {
       const { id, environmentName, packageName } = run;

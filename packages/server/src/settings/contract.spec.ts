@@ -1661,7 +1661,11 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "duckdb.memoryLimit": [
-      { name: "unset", expect: value(undefined) },
+      {
+         name: "unset: half the ceiling over memoryBudgetInstances",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("512MiB"),
+      },
       {
          name: "PUBLISHER_DUCKDB_MEMORY_LIMIT",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB" },
@@ -1673,14 +1677,53 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("off"),
       },
       {
-         name: "blank",
-         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "" },
-         expect: value(undefined),
+         name: "blank derives one",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "",
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+         },
+         expect: value("512MiB"),
       },
       {
          name: "not a size",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "lots" },
          expect: fails("PUBLISHER_DUCKDB_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.memoryBudgetInstances": [
+      {
+         name: "unset: 8",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("512MiB"),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "4",
+         },
+         expect: value("1024MiB"),
+      },
+      {
+         name: "never below 128MiB",
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "1000",
+         },
+         expect: value("128MiB"),
+      },
+      {
+         name: "ignored when the limit is set",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB",
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "4",
+         },
+         expect: value("1GB"),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "0" },
+         expect: fails("PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES"),
       },
    ],
    "duckdb.sessionsPerDestination": [
@@ -1720,7 +1763,16 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "duckdb.destinationMemoryLimit": [
-      { name: "unset, with no general limit", expect: value(undefined) },
+      {
+         name: "unset, with the general limit derived: half the ceiling",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("4096MiB"),
+      },
+      {
+         name: "unset, with the general limit off",
+         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "off" },
+         expect: value(undefined),
+      },
       {
          name: "unset: takes PUBLISHER_DUCKDB_MEMORY_LIMIT",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB" },

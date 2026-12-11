@@ -1,0 +1,342 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Releasing memory under pressure: the squeeze reaches only idle, unlocked
+// instances; the unload picks only an idle, unpinned, non-latest version,
+// least recently used first; and against a real DuckDB a squeeze lowers what
+// the instance holds while a locked instance refuses it untouched.
+import { DuckDBInstance } from "@duckdb/node-api";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import {
+   duckDBInstanceCallsInFlight,
+   installDuckDBHardClose,
+} from "./duckdb_hard_close";
+import {
+   isLockedConfigurationError,
+   type MemoryReleaseDeps,
+   pickVersionToUnload,
+   releaseDuckDBMemory,
+   type SqueezeTarget,
+   squeezeIdleInstances,
+   squeezeNativeInstance,
+   type UnloadCandidate,
+   UNLOAD_IDLE_MS,
+} from "./duckdb_memory_release";
+
+function target(
+   overrides: Partial<SqueezeTarget> & { freed?: number } = {},
+): SqueezeTarget & { squeezes: number } {
+   const t = {
+      id: 1,
+      squeezes: 0,
+      locked: () => false,
+      busy: () => false,
+      squeeze: async () => {
+         t.squeezes++;
+         return { beforeBytes: 100 + (overrides.freed ?? 0), afterBytes: 100 };
+      },
+      ...overrides,
+   };
+   return t;
+}
+
+describe("squeezeIdleInstances", () => {
+   it("squeezes an idle unlocked instance and sums what DuckDB freed", async () => {
+      const a = target({ freed: 30 });
+      const b = target({ freed: 12 });
+      expect(await squeezeIdleInstances([a, b])).toEqual({
+         squeezed: 2,
+         skippedBusy: 0,
+         skippedLocked: 0,
+         failed: 0,
+         freedBytes: 42,
+      });
+   });
+
+   it("never squeezes a locked instance or one with a statement in flight", async () => {
+      const locked = target({ locked: () => true });
+      const busy = target({ busy: () => true });
+      const outcome = await squeezeIdleInstances([locked, busy]);
+      expect(outcome).toMatchObject({
+         squeezed: 0,
+         skippedLocked: 1,
+         skippedBusy: 1,
+      });
+      expect(locked.squeezes + busy.squeezes).toBe(0);
+   });
+
+   it("reads busy right before each squeeze, not once for the pass", async () => {
+      let inFlight = false;
+      const first = target({
+         squeeze: async () => {
+            // A statement starts on the second instance meanwhile.
+            inFlight = true;
+            return { beforeBytes: 1, afterBytes: 1 };
+         },
+      });
+      const second = target({ busy: () => inFlight });
+      const outcome = await squeezeIdleInstances([first, second]);
+      expect(outcome).toMatchObject({ squeezed: 1, skippedBusy: 1 });
+      expect(second.squeezes).toBe(0);
+   });
+
+   it("counts DuckDB's lock refusal as locked, and any other failure as failed", async () => {
+      const outcome = await squeezeIdleInstances([
+         target({
+            squeeze: async () => {
+               throw new Error(
+                  'Invalid Input Error: Cannot change configuration option "memory_limit" - the configuration has been locked',
+               );
+            },
+         }),
+         target({
+            squeeze: async () => {
+               throw new Error("boom");
+            },
+         }),
+      ]);
+      expect(outcome).toMatchObject({ skippedLocked: 1, failed: 1 });
+   });
+});
+
+describe("pickVersionToUnload", () => {
+   const NOW = 10 * UNLOAD_IDLE_MS;
+   const candidate = (
+      versionId: string,
+      overrides: Partial<UnloadCandidate> = {},
+   ): UnloadCandidate => ({
+      environmentName: "env",
+      packageName: "pkg",
+      versionId,
+      lastUsedAt: 0,
+      mayBeLatest: false,
+      pinned: false,
+      ...overrides,
+   });
+
+   it("picks the least recently used idle version", () => {
+      expect(
+         pickVersionToUnload(
+            [
+               candidate("2.0.0", { lastUsedAt: 300 }),
+               candidate("1.0.0", { lastUsedAt: 100 }),
+               candidate("1.5.0", { lastUsedAt: 200 }),
+            ],
+            NOW,
+         )?.versionId,
+      ).toBe("1.0.0");
+   });
+
+   it("skips a version pinned by in-flight work, the latest, and one served recently", () => {
+      expect(
+         pickVersionToUnload(
+            [
+               candidate("1.0.0", { lastUsedAt: 0, pinned: true }),
+               candidate("1.1.0", { lastUsedAt: 1, mayBeLatest: true }),
+               candidate("1.2.0", { lastUsedAt: NOW - UNLOAD_IDLE_MS + 1 }),
+               candidate("1.3.0", { lastUsedAt: NOW - UNLOAD_IDLE_MS }),
+            ],
+            NOW,
+         )?.versionId,
+      ).toBe("1.3.0");
+   });
+
+   it("picks nothing when every version is held", () => {
+      expect(
+         pickVersionToUnload(
+            [
+               candidate("1.0.0", { pinned: true }),
+               candidate("2.0.0", { mayBeLatest: true }),
+            ],
+            NOW,
+         ),
+      ).toBeUndefined();
+   });
+});
+
+describe("releaseDuckDBMemory", () => {
+   function deps(overrides: Partial<MemoryReleaseDeps> = {}) {
+      const unloaded: string[] = [];
+      let flushes = 0;
+      const d: MemoryReleaseDeps = {
+         flush: async () => {
+            flushes++;
+         },
+         squeezeTargets: () => [target({ freed: 5 })],
+         unloadCandidates: () => [
+            {
+               environmentName: "env",
+               packageName: "pkg",
+               versionId: "1.0.0",
+               lastUsedAt: 0,
+               mayBeLatest: false,
+               pinned: false,
+            },
+         ],
+         unload: (c) => unloaded.push(`${c.packageName}@${c.versionId}`),
+         now: () => UNLOAD_IDLE_MS,
+         ...overrides,
+      };
+      return { d, unloaded, flushes: () => flushes };
+   }
+
+   it("flushes and squeezes, and unloads nothing until pressure is sustained", async () => {
+      const h = deps();
+      const outcome = await releaseDuckDBMemory(h.d, { unload: false });
+      expect(outcome.flushed).toBe(true);
+      expect(outcome.squeeze.squeezed).toBe(1);
+      expect(outcome.unloaded).toBeUndefined();
+      expect(h.unloaded).toEqual([]);
+      expect(h.flushes()).toBe(1);
+   });
+
+   it("unloads one version under sustained pressure", async () => {
+      const h = deps();
+      const outcome = await releaseDuckDBMemory(h.d, { unload: true });
+      expect(outcome.unloaded).toEqual({
+         environmentName: "env",
+         packageName: "pkg",
+         versionId: "1.0.0",
+      });
+      expect(h.unloaded).toEqual(["pkg@1.0.0"]);
+   });
+
+   it("goes on past a failed flush", async () => {
+      const h = deps({
+         flush: async () => {
+            throw new Error("no janitor");
+         },
+      });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: false });
+      expect(outcome.flushed).toBe(false);
+      expect(outcome.squeeze.squeezed).toBe(1);
+   });
+});
+
+/** An unlocked in-memory instance holding a table of about 170 MB. */
+async function loadedInstance(): Promise<{
+   instance: DuckDBInstance;
+   used: () => Promise<number>;
+   limit: () => Promise<string>;
+   dispose: () => void;
+}> {
+   const spill = fs.mkdtempSync(path.join(os.tmpdir(), "squeeze-"));
+   const instance = await DuckDBInstance.create(":memory:", {
+      memory_limit: "1GB",
+      threads: "2",
+      temp_directory: spill,
+   });
+   const connection = await instance.connect();
+   await connection.run(
+      "CREATE TABLE t AS SELECT range AS id, md5(range::VARCHAR) AS s FROM range(2000000)",
+   );
+   const scalar = async (sql: string) =>
+      (await connection.runAndReadAll(sql)).getRowObjects()[0]?.v;
+   return {
+      instance,
+      used: async () =>
+         Number(
+            await scalar(
+               "SELECT sum(memory_usage_bytes)::BIGINT AS v FROM duckdb_memory()",
+            ),
+         ),
+      limit: async () =>
+         String(await scalar("SELECT current_setting('memory_limit') AS v")),
+      dispose: () => {
+         connection.disconnectSync();
+         instance.closeSync();
+         fs.rmSync(spill, { recursive: true, force: true });
+      },
+   };
+}
+
+describe("squeezeNativeInstance, against a real DuckDB", () => {
+   it("lowers what an idle instance holds and restores its limit", async () => {
+      const db = await loadedInstance();
+      try {
+         const before = await db.used();
+         const limit = await db.limit();
+         const { beforeBytes, afterBytes } = await squeezeNativeInstance(
+            db.instance,
+            () => false,
+         );
+         expect(beforeBytes).toBeGreaterThan(50 * 2 ** 20);
+         expect(afterBytes).toBeLessThan(beforeBytes / 2);
+         expect(await db.used()).toBeLessThan(before / 2);
+         // Restored as DuckDB renders it (`953.6 MiB` for 1GB), which it reads
+         // back a rounding lower; and from then on it stays put, pass after pass.
+         const restored = await db.limit();
+         expect(
+            Math.abs(parseFloat(restored) - parseFloat(limit)),
+         ).toBeLessThan(0.2);
+         await squeezeNativeInstance(db.instance, () => false);
+         await squeezeNativeInstance(db.instance, () => false);
+         expect(await db.limit()).toBe(restored);
+      } finally {
+         db.dispose();
+      }
+   });
+
+   it("leaves a locked instance as it is", async () => {
+      const db = await loadedInstance();
+      try {
+         const lock = await db.instance.connect();
+         await lock.run("SET lock_configuration = true");
+         lock.disconnectSync();
+         const before = await db.used();
+         let refused: unknown;
+         try {
+            await squeezeNativeInstance(db.instance, () => false);
+         } catch (error) {
+            refused = error;
+         }
+         expect(isLockedConfigurationError(refused)).toBe(true);
+         expect(await db.used()).toBe(before);
+      } finally {
+         db.dispose();
+      }
+   });
+
+   it("does not squeeze once a statement has started on the instance", async () => {
+      const db = await loadedInstance();
+      try {
+         const before = await db.used();
+         await expect(
+            squeezeNativeInstance(db.instance, () => true),
+         ).rejects.toThrow();
+         expect(await db.used()).toBe(before);
+      } finally {
+         db.dispose();
+      }
+   });
+});
+
+describe("duckDBInstanceCallsInFlight", () => {
+   it("counts a statement on any connection of the instance until it ends", async () => {
+      installDuckDBHardClose();
+      const connection = new DuckDBConnection({
+         name: "inflight",
+         databasePath: ":memory:",
+      });
+      try {
+         await connection.runSQL("SELECT 1");
+         const shareKey = (connection as unknown as { shareKey: string })
+            .shareKey;
+         const instance = DuckDBConnection.activeDBs[shareKey].instance;
+         expect(duckDBInstanceCallsInFlight(instance)).toBe(0);
+         const rows = connection.runSQLStream(
+            "SELECT range AS i FROM range(100000)",
+         );
+         await rows.next();
+         expect(duckDBInstanceCallsInFlight(instance)).toBe(1);
+         await rows.return?.(undefined);
+         expect(duckDBInstanceCallsInFlight(instance)).toBe(0);
+      } finally {
+         await connection.close();
+      }
+   });
+});

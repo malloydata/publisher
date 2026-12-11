@@ -73,6 +73,14 @@ Nothing that loads on 0.23.x fails the load on 0.24.0.
 | An incremental (`refresh="incremental"`) table whose plain name has lower-case letters on Snowflake (`analytics.orders`), or upper-case letters on Postgres (`Analytics.Orders`) | Built case-exact (`"analytics"."orders"`), but probed folded (`ANALYTICS.ORDERS`), so not found: every run reseeded the whole table (`table_unreadable`) | Probed by the name the build wrote: the run applies its delta | Nothing. Expect the next run to apply a delta rather than rebuild | #2423 |
 | Any other read of a table Publisher built | Already case-exact | Unchanged, now by the same rule: a plain dotted name is case-exact, a name written as SQL folds its unquoted parts, a table an author or caller names folds as the warehouse does | Quote such a table's name (`"analytics"."orders"`) in your own SQL on Snowflake | #2423 |
 
+### Defaults that changed
+
+| Configured | 0.23.x | 0.24.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `duckdb.memoryLimit` unset | A warning at boot; each DuckDB instance sized its own `memory_limit` at about 80% of the container, so N instances could commit N times that | Derived: half the memory ceiling (`memory.maxBytes`, else the cgroup limit, else the host's memory) divided by `duckdb.memoryBudgetInstances` (default `8`), at least `128MiB`, on every instance; a storage destination may hold the whole half. A query that needs more fails with a DuckDB out-of-memory error instead of the pod being killed | Nothing, or set `duckdb.memoryLimit` (and `duckdb.destinationMemoryLimit`) to choose it; `off` restores DuckDB's per-instance default. Watch `/status` `duckdbMemoryOvercommit` and the boot warning | #PR |
+| Package sandboxes, and environment `duckdb` connections locked as they open | DuckDB's 512 MiB `allocator_bulk_deallocation_flush_threshold` | `duckdb.bulkDeallocationFlushThreshold` (64MB), as every other session | Nothing | #PR |
+| The memory governor (`memory.maxBytes`) under pressure | Refused loads and queries until RSS fell on its own | Also gives memory back: flushes DuckDB's allocator and squeezes idle unlocked instances when it activates and every 30 s after; after 60 s of pressure, unloads the least recently used idle version that is not its package's `latest` (it loads again on its next request) | Nothing. `publisher_memory_releases_total{action}` counts what it released | #PR |
+
 ## 4. Check before you upgrade
 
 1. **Find `managed: true` on a connection that is not DuckLake** in `publisher.config.json` and in

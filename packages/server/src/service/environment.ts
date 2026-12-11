@@ -128,6 +128,7 @@ import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
+import { ownedDuckDBCallsInFlight } from "./duckdb_hard_close";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
@@ -6479,6 +6480,54 @@ export class Environment {
     */
    public registerConfiguredPackage(packageName: string): void {
       this.transition(packageName, { type: "configure" });
+   }
+
+   /**
+    * Package copies held in memory, each with a DuckDB sandbox of its own once
+    * it runs a statement: the unversioned packages and every loaded version.
+    */
+   public loadedPackageCopyCount(): number {
+      return (
+         this.packages.size + (this.versionService?.cache.entries().length ?? 0)
+      );
+   }
+
+   /**
+    * The loaded versions memory pressure may unload, least recently used
+    * first: each with when it was last served, whether it may be its
+    * package's `latest`, and whether a DuckDB call is in flight on its own
+    * connections (its sandbox). Loads and reads nothing.
+    */
+   public versionUnloadCandidates(): {
+      packageName: string;
+      versionId: string;
+      lastUsedAt: number;
+      mayBeLatest: boolean;
+      callsInFlight: boolean;
+   }[] {
+      const versions = this.versionService;
+      if (!versions) return [];
+      return versions.cache
+         .leastRecentlyUsed()
+         .map(({ packageName, versionId, loaded, lastUsedAt }) => ({
+            packageName,
+            versionId,
+            lastUsedAt,
+            mayBeLatest: versions.mayBeLatest(packageName, versionId),
+            callsInFlight:
+               ownedDuckDBCallsInFlight(loaded.getMalloyConfig()) > 0,
+         }));
+   }
+
+   /**
+    * Unload one loaded version to free its memory: out of the cache, its
+    * connections released after the drain every retired generation gets
+    * (RETIRED_CONNECTION_DRAIN_MS), so a statement that already holds it
+    * finishes. It stays published: the next request for it loads it again,
+    * admitted as any load is.
+    */
+   public unloadVersionForMemory(packageName: string, versionId: string): void {
+      this.versionService?.cache.evict(packageName, versionId);
    }
 
    /**

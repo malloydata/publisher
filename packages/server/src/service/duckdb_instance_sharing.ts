@@ -46,7 +46,11 @@ import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { getDuckDBThreads } from "../config";
+import {
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBMemoryLimit,
+   getDuckDBThreads,
+} from "../config";
 import {
    ConnectionSetupCrashedError,
    DUCKDB_DRAIN_OVERDUE_MESSAGE,
@@ -512,7 +516,9 @@ export function installDuckDBInstanceSharing(): void {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
       return {
-         ...withThreadCap(buildInstanceOptions.call(this, opts)),
+         ...withInstanceMemoryBounds(
+            withThreadCap(buildInstanceOptions.call(this, opts)),
+         ),
          ...lockdown,
       };
    };
@@ -1283,6 +1289,29 @@ export function withThreadCap(
    const threads = getDuckDBThreads();
    if (options["threads"] === undefined && threads !== undefined) {
       options["threads"] = threads;
+   }
+   return options;
+}
+
+/**
+ * `options` with the memory bounds every instance opens with, each only when
+ * the connection set none: `memory_limit` ({@link getDuckDBMemoryLimit}, unset
+ * under `off`) and the allocator's bulk-deallocation flush threshold. Set at
+ * open because an instance Malloy locks as it opens (a package sandbox, an
+ * environment connection with setupSQL) takes no `SET` afterwards, so the
+ * session funnel cannot reach it.
+ */
+// MALLOY-GAP(unfiled): DuckDBConnectionOptions passthrough for DuckDB instance options (allocator_bulk_deallocation_flush_threshold); set through the patched private buildInstanceOptions until then
+export function withInstanceMemoryBounds(
+   options: Record<string, string>,
+): Record<string, string> {
+   const memoryLimit = getDuckDBMemoryLimit();
+   if (options["memory_limit"] === undefined && memoryLimit !== undefined) {
+      options["memory_limit"] = memoryLimit;
+   }
+   if (options["allocator_bulk_deallocation_flush_threshold"] === undefined) {
+      options["allocator_bulk_deallocation_flush_threshold"] =
+         getDuckDBBulkDeallocationFlushThreshold();
    }
    return options;
 }

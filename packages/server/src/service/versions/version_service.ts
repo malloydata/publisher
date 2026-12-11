@@ -324,6 +324,16 @@ export class VersionService<P = unknown> {
    }
 
    /**
+    * Whether `versionId` may be a package's `latest`, from what this server
+    * last read or set, without reading anything: true when it is, and when
+    * the package's `latest` is not known here.
+    */
+   mayBeLatest(packageName: string, versionId: string): boolean {
+      if (!this.latestSeen.has(packageName)) return true;
+      return this.latestSeen.get(packageName) === versionId;
+   }
+
+   /**
     * Forget everything held for a package being deleted: its loaded versions
     * (released) and what was remembered about it.
     */

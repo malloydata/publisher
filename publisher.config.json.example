@@ -63,6 +63,7 @@
   "duckdb": {
     "extensionFetchPolicy": "on-demand",
     "memoryLimit": null,
+    "memoryBudgetInstances": 8,
     "threads": null,
     "sessionsPerDestination": null,
     "destinationMemoryLimit": null,

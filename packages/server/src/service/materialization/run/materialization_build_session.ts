@@ -33,7 +33,10 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { components } from "../../../api";
-import { duckDBByteSize, getDuckDBMemoryLimit } from "../../../config";
+import {
+   duckDBByteSize,
+   getConfiguredDuckDBMemoryLimit,
+} from "../../../config";
 import { settings } from "../../../settings";
 import { BadRequestError } from "../../../errors";
 import { logger } from "../../../logger";
@@ -763,7 +766,8 @@ export async function applyLoadSessionSettings(
    session: DuckDBConnection,
 ): Promise<void> {
    const cap = settings.get("admin.memoryLimit");
-   const configured = getDuckDBMemoryLimit();
+   // The operator's own value only: a derived share is sized for a sandbox.
+   const configured = getConfiguredDuckDBMemoryLimit();
    const memoryLimit =
       configured !== undefined &&
       duckDBByteSize(configured) < duckDBByteSize(cap)

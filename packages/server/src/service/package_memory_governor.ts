@@ -21,6 +21,19 @@ export interface MemoryGovernorStatus {
 export type RssSampler = () => number;
 
 /**
+ * Gives memory back (duckdb_memory_release.ts). `unload` is set once pressure
+ * has lasted {@link SUSTAINED_PRESSURE_MS}: a pass may then unload a package
+ * version, not only flush and squeeze.
+ */
+export type MemoryReleaser = (options: { unload: boolean }) => Promise<unknown>;
+
+/** While back-pressure holds, a release pass runs at most this often. */
+export const RELEASE_INTERVAL_MS = 30_000;
+
+/** Back-pressure that has held this long lets a release pass unload a version. */
+export const SUSTAINED_PRESSURE_MS = 60_000;
+
+/**
  * RSS alone, read from the OS. Not `process.memoryUsage().rss`: Bun computes
  * the heap statistics in that object too, a cost that grows with live objects
  * and is paid on the main thread every tick (ms2data/service#7795).
@@ -37,8 +50,12 @@ const backpressureActivations = lazyCounter(
  * Polls process RSS and toggles `backpressured` with a hysteresis band: on at
  * highWater, off at lowWater, unchanged in between. Paths that would load a
  * NEW package (add, reload, install) check it and fail fast with a 503 rather
- * than push the pod into an OOM kill. It is admission control, not eviction:
- * loaded packages keep serving.
+ * than push the pod into an OOM kill. With a releaser attached
+ * ({@link setReleaser}), it also gives memory back while it refuses: it
+ * flushes DuckDB's allocator and squeezes idle DuckDB instances on activation
+ * and periodically after, and under sustained pressure unloads the least
+ * recently used idle package version that is not its package's `latest`
+ * (duckdb_memory_release.ts). Every other loaded package keeps serving.
  *
  * Only constructed when `PUBLISHER_MAX_MEMORY_BYTES` is set.
  */
@@ -51,6 +68,14 @@ export class PackageMemoryGovernor {
    private backpressured = false;
    private lastSampledRss = 0;
    private lastSampledAt: number | null = null;
+   private releaser: MemoryReleaser | null = null;
+   /** The clock release passes are timed by ({@link setReleaser}). */
+   private releaseNow: () => number = Date.now;
+   /** When back-pressure last activated, while it holds. */
+   private activatedAt: number | null = null;
+   private lastReleaseAt: number | null = null;
+   /** The release pass running, if any: passes never overlap. */
+   private releasing: Promise<void> | null = null;
    /** The governor the gauges read: the one constructed last. */
    private static observed: PackageMemoryGovernor | null = null;
    private static gauges = lazyInstrument(() => {
@@ -141,6 +166,56 @@ export class PackageMemoryGovernor {
       );
    }
 
+   /**
+    * What gives memory back under pressure: run when back-pressure activates,
+    * and again at most every {@link RELEASE_INTERVAL_MS} while it holds, each
+    * pass followed by a fresh sample, so memory it freed below the low-water
+    * mark clears the refusals at once. Null detaches it. `now` is the clock
+    * the passes are timed by; tests inject one.
+    */
+   public setReleaser(
+      releaser: MemoryReleaser | null,
+      now: () => number = Date.now,
+   ): void {
+      this.releaser = releaser;
+      this.releaseNow = now;
+   }
+
+   /** The release pass running now, if any; for tests and shutdown. */
+   public whenReleased(): Promise<void> {
+      return this.releasing ?? Promise.resolve();
+   }
+
+   /** Start a release pass when one is due and none is running. */
+   private maybeRelease(): void {
+      if (!this.releaser || !this.backpressured || this.releasing) return;
+      const at = this.releaseNow();
+      if (
+         this.lastReleaseAt !== null &&
+         at - this.lastReleaseAt < RELEASE_INTERVAL_MS
+      ) {
+         return;
+      }
+      this.lastReleaseAt = at;
+      const unload =
+         this.activatedAt !== null &&
+         at - this.activatedAt >= SUSTAINED_PRESSURE_MS;
+      const releaser = this.releaser;
+      this.releasing = (async () => {
+         try {
+            await releaser({ unload });
+         } catch (err) {
+            logger.warn("PackageMemoryGovernor: a memory release pass failed", {
+               error: err,
+            });
+         } finally {
+            this.releasing = null;
+         }
+         // What the pass freed counts now, not at the next interval.
+         if (this.timer !== null) this.tick();
+      })();
+   }
+
    /** Stop sampling (idempotent) and clear back-pressure for shutdown. */
    public stop(): void {
       if (this.timer !== null) {
@@ -148,6 +223,7 @@ export class PackageMemoryGovernor {
          this.timer = null;
       }
       this.backpressured = false;
+      this.activatedAt = null;
    }
 
    /**
@@ -176,16 +252,20 @@ export class PackageMemoryGovernor {
 
       if (rss >= this.highWaterBytes && !this.backpressured) {
          this.backpressured = true;
+         this.activatedAt = this.releaseNow();
+         this.lastReleaseAt = null;
          backpressureActivations().add(1);
          logger.warn(
             `PackageMemoryGovernor: activating back-pressure (rss=${rss}B >= high=${this.highWaterBytes}B). New package loads will be rejected with HTTP 503 until rss <= ${this.lowWaterBytes}B.`,
          );
       } else if (rss <= this.lowWaterBytes && this.backpressured) {
          this.backpressured = false;
+         this.activatedAt = null;
          logger.info(
             `PackageMemoryGovernor: clearing back-pressure (rss=${rss}B <= low=${this.lowWaterBytes}B).`,
          );
       }
+      this.maybeRelease();
    }
 
    /** True iff new package loads should be rejected with a 503. */

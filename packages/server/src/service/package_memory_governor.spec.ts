@@ -6,7 +6,11 @@ import { describe, expect, it, spyOn } from "bun:test";
 import type { MemoryGovernorConfig } from "../config";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
-import { PackageMemoryGovernor } from "./package_memory_governor";
+import {
+   PackageMemoryGovernor,
+   RELEASE_INTERVAL_MS,
+   SUSTAINED_PRESSURE_MS,
+} from "./package_memory_governor";
 
 const ONE_GB = 1024 * 1024 * 1024;
 
@@ -217,5 +221,118 @@ describe("PackageMemoryGovernor", () => {
       } finally {
          rssOnly.mockRestore();
       }
+   });
+});
+
+describe("PackageMemoryGovernor releases memory under pressure", () => {
+   /** A governor over fake RSS and a fake clock, with a recording releaser. */
+   function harness() {
+      const rss = new FakeRssSampler(0);
+      let now = 1_000_000;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const passes: { unload: boolean }[] = [];
+      let finish: () => void = () => {};
+      let hold = false;
+      gov.setReleaser(
+         async (options) => {
+            passes.push(options);
+            if (hold) await new Promise<void>((resolve) => (finish = resolve));
+         },
+         () => now,
+      );
+      return {
+         rss,
+         gov,
+         passes,
+         advance: (ms: number) => (now += ms),
+         holdPasses: () => (hold = true),
+         finishPass: () => {
+            hold = false;
+            finish();
+         },
+      };
+   }
+
+   it("runs a pass when back-pressure activates, and none below the mark", async () => {
+      const h = harness();
+      h.rss.set(0.5 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes).toEqual([]);
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes).toEqual([{ unload: false }]);
+   });
+
+   it("repeats at most every RELEASE_INTERVAL_MS while it holds", async () => {
+      const h = harness();
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.advance(RELEASE_INTERVAL_MS - 1);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes.length).toBe(1);
+      h.advance(1);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes.length).toBe(2);
+   });
+
+   it("lets a pass unload only once pressure has lasted SUSTAINED_PRESSURE_MS", async () => {
+      const h = harness();
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.advance(RELEASE_INTERVAL_MS);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.advance(SUSTAINED_PRESSURE_MS - RELEASE_INTERVAL_MS);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes.map((p) => p.unload)).toEqual([false, false, true]);
+   });
+
+   it("never overlaps passes", async () => {
+      const h = harness();
+      h.holdPasses();
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      h.advance(RELEASE_INTERVAL_MS * 3);
+      h.gov.tick();
+      expect(h.passes.length).toBe(1);
+      h.finishPass();
+      await h.gov.whenReleased();
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes.length).toBe(2);
+   });
+
+   it("starts over when pressure clears and comes back", async () => {
+      const h = harness();
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.advance(SUSTAINED_PRESSURE_MS);
+      h.rss.set(0.5 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      // A fresh activation: a pass at once, and not yet sustained.
+      expect(h.passes).toEqual([{ unload: false }, { unload: false }]);
+   });
+
+   it("survives a failing pass", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      gov.setReleaser(async () => {
+         throw new Error("boom");
+      });
+      gov.tick();
+      await gov.whenReleased();
+      expect(gov.isBackpressured()).toBe(true);
    });
 });
