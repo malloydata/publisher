@@ -14,6 +14,7 @@ import { codesOfLines } from "./annotation_reader";
 import {
    commitLoad,
    enterLoadPhase,
+   loadDispatchHandle,
    packageLoadSignal,
    waitUnlessAborted,
    withPackageLoadDeadline,
@@ -47,6 +48,18 @@ describe("packageLoad.timeoutMs", () => {
    });
 });
 
+/** A request load (a publish, a reload): its deadline runs from its arrival, now. */
+function requestLoad<T>(
+   packageName: string,
+   fn: () => Promise<T>,
+   options: Parameters<typeof withPackageLoadDeadline>[2] = {},
+): Promise<T> {
+   return withPackageLoadDeadline(packageName, fn, {
+      startedAt: performance.now(),
+      ...options,
+   });
+}
+
 describe("withPackageLoadDeadline", () => {
    let restore: () => void;
    beforeEach(() => {
@@ -57,7 +70,7 @@ describe("withPackageLoadDeadline", () => {
    afterEach(() => restore());
 
    it("cancels the load at the deadline with a 504 naming the phase it was in and the setting", async () => {
-      const failure = await withPackageLoadDeadline("sales", async () => {
+      const failure = await requestLoad("sales", async () => {
          enterLoadPhase("discovering reports");
          await sleep(300);
          enterLoadPhase("checking the load gates");
@@ -80,7 +93,7 @@ describe("withPackageLoadDeadline", () => {
    });
 
    it("answers why it stopped, not the error a cancelled step failed with", async () => {
-      const failure = await withPackageLoadDeadline("sales", async () => {
+      const failure = await requestLoad("sales", async () => {
          enterLoadPhase("compiling");
          const signal = packageLoadSignal()!;
          await new Promise((_, reject) =>
@@ -94,7 +107,7 @@ describe("withPackageLoadDeadline", () => {
    });
 
    it("runs the load's statements under its signal, the metadata lane's included", async () => {
-      await withPackageLoadDeadline("sales", async () => {
+      await requestLoad("sales", async () => {
          const signal = packageLoadSignal();
          expect(signal).toBeDefined();
          expect(currentSessionScope()?.signal).toBe(signal);
@@ -107,11 +120,11 @@ describe("withPackageLoadDeadline", () => {
 
    it("shares one deadline across nested entries, measured from the outermost's start", async () => {
       const startedAt = performance.now() - 80;
-      const failure = await withPackageLoadDeadline(
+      const failure = await requestLoad(
          "sales",
          async () => {
             const outer = packageLoadSignal();
-            await withPackageLoadDeadline("sales", async () => {
+            await requestLoad("sales", async () => {
                expect(packageLoadSignal()).toBe(outer);
                enterLoadPhase("waiting for the package lock");
                await sleep(200);
@@ -128,7 +141,7 @@ describe("withPackageLoadDeadline", () => {
 
    it("stops applying once the load commits, and refuses a commit after the deadline", async () => {
       await expect(
-         withPackageLoadDeadline("sales", async () => {
+         requestLoad("sales", async () => {
             commitLoad();
             await sleep(200);
             // A load begun after the commit (a bind's recompile) has its own.
@@ -138,7 +151,7 @@ describe("withPackageLoadDeadline", () => {
       ).resolves.toBe("committed");
 
       let committed = false;
-      const failure = await withPackageLoadDeadline("sales", async () => {
+      const failure = await requestLoad("sales", async () => {
          await sleep(200);
          commitLoad();
          committed = true;
@@ -150,7 +163,7 @@ describe("withPackageLoadDeadline", () => {
    it("cancels the load when its client disconnects, with the disconnect's reason", async () => {
       const disconnect = new AbortController();
       const gone = new Error("client disconnected");
-      const loading = withPackageLoadDeadline(
+      const loading = requestLoad(
          "sales",
          async () => {
             enterLoadPhase("fetching the package");
@@ -167,7 +180,7 @@ describe("withPackageLoadDeadline", () => {
       let grant!: (release: () => void) => void;
       const acquiring = new Promise<() => void>((r) => (grant = r));
       let released = false;
-      const failure = await withPackageLoadDeadline("sales", () =>
+      const failure = await requestLoad("sales", () =>
          waitUnlessAborted("waiting for the package lock", acquiring, (late) =>
             late(),
          ),
@@ -179,6 +192,29 @@ describe("withPackageLoadDeadline", () => {
       grant(() => (released = true));
       await sleep(0);
       expect(released).toBe(true);
+   });
+
+   it("starts a load nobody waits on only when a worker takes its job", async () => {
+      // Waits before the dispatch (the lock, the queue) do not count.
+      await expect(
+         withPackageLoadDeadline("sales", async () => {
+            enterLoadPhase("waiting for a package-load worker");
+            await sleep(250);
+            const dispatched = loadDispatchHandle()!;
+            const deadlineAt = dispatched();
+            expect(deadlineAt).toBeGreaterThan(performance.now() + 50);
+            enterLoadPhase("discovering reports");
+            return "loaded";
+         }),
+      ).resolves.toBe("loaded");
+      // From the dispatch on, it is bounded like any load.
+      const failure = await withPackageLoadDeadline("sales", async () => {
+         loadDispatchHandle()!();
+         await sleep(250);
+         enterLoadPhase("discovering reports");
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect((failure as PackageLoadTimeoutError).phase).toBe("compiling");
    });
 
    it("is passed through the pool's 503 rewrap, as the 504 it is", async () => {

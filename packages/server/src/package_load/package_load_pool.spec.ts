@@ -1923,6 +1923,83 @@ source: orders is duckdb.table('shared_t') extend {
       }
    });
 
+   it("loads every package of a boot queue deeper than the deadline: a load nobody waits on starts it at dispatch", async () => {
+      // Each load takes about 700 ms on the one worker; four queued at once
+      // take about 2.8 s, past a 1.5 s deadline counted from their start.
+      fs.writeFileSync(
+         path.join(tempDir, "slow.malloy"),
+         `source: slow is duckdb.table('slow_t')\n`,
+      );
+      const { duckdb, load, tearDown } = await setUp(
+         (tables) =>
+            tables.includes("slow_t") ? sleep(700) : Promise.resolve(),
+         { jobTimeoutMs: 600_000 },
+      );
+      const settings = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "1500" },
+      });
+      try {
+         await duckdb.runSQL("create or replace table slow_t as select 1 as a");
+         // Warm the worker, so its start does not count against any load.
+         await load(false);
+         const outcomes = await Promise.all(
+            [1, 2, 3, 4].map(() =>
+               withPackageLoadDeadline("pkg", () => load(false, true)),
+            ),
+         );
+         for (const outcome of outcomes) {
+            expect(outcome.models.map((m) => m.compilationError)).toEqual([
+               undefined,
+            ]);
+         }
+      } finally {
+         settings.restore();
+         await tearDown();
+      }
+   });
+
+   it("counts a request load's wait for a worker against its deadline", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('held_t')\n`,
+      );
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let asked!: () => void;
+      const reading = new Promise<void>((r) => (asked = r));
+      const { duckdb, load, tableFetches, tearDown } = await setUp((tables) => {
+         if (!tables.includes("held_t")) return Promise.resolve();
+         asked();
+         return held;
+      });
+      const settings = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "800" },
+      });
+      try {
+         await duckdb.runSQL("create or replace table held_t as select 1 as a");
+         // The one worker is busy with a job outside any load's deadline.
+         const running = load(false);
+         await reading;
+         // A publish or reload request queued behind it.
+         const failure = await withPackageLoadDeadline(
+            "pkg",
+            () => load(false),
+            { startedAt: performance.now() },
+         ).catch((error: unknown) => error);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         expect((failure as PackageLoadTimeoutError).phase).toBe(
+            "waiting for a package-load worker",
+         );
+         expect(tableFetches).toHaveLength(1);
+         release();
+         await expect(running).resolves.toBeDefined();
+      } finally {
+         settings.restore();
+         release();
+         await tearDown();
+      }
+   });
+
    it("sends a load retried after a timeout to a new worker, not to the one that timed out", async () => {
       fs.writeFileSync(
          path.join(tempDir, "good.malloy"),

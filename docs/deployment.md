@@ -128,10 +128,13 @@ where plain `/health/readiness` stays `200` once the server is ready
 ### A load that runs out of time
 
 One deadline bounds each package load, `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (by default twice
-`PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes): a boot load, a watch-mode recompile, a publish, a
-dry run, a reload, and a manifest bind's recompile. It runs from the request's arrival, or the load's
-start, until the package is committed, and covers the fetch of the package's location, the wait for the
-package's lock and for a package-load worker, the compile and its schema reads, and the work after it.
+`PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes), until the package is committed. A request load (a
+publish, a dry run, a reload, an MCP `reload_package`) counts from the request's arrival, so the fetch
+of the package's location and the waits for the package's lock and for a package-load worker count
+against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, the first
+load a query triggers, a manifest bind's recompile) counts from when a package-load worker takes its
+job, so a boot whose packages queue behind one worker loads every one of them however deep the queue.
+Either way it covers the compile and its schema reads, and the work after it.
 Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
 stopped.
 

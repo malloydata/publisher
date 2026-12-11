@@ -3,8 +3,9 @@
 
 /**
  * One deadline per package load (`packageLoad.timeoutMs`), carried through the
- * load's async call chain the way the session scope is: from the request's
- * arrival or the load's start until the package is committed. At the deadline,
+ * load's async call chain the way the session scope is, until the package is
+ * committed: from a request's arrival, or for a load nobody waits on from when
+ * a worker takes its job ({@link loadDispatchHandle}). At the deadline,
  * or when the client of a publish or reload goes away, the load's signal
  * aborts, and everything the load is doing stops:
  *
@@ -33,8 +34,13 @@ import { withSessionScope } from "./sessions/scope";
 interface LoadDeadline {
    readonly packageName: string;
    readonly signal: AbortSignal;
-   /** When it passes, on `performance.now()`. */
-   readonly deadlineAt: number;
+   /**
+    * When it passes, on `performance.now()`; undefined until it is armed (a
+    * load nobody waits on, until a worker takes its job).
+    */
+   deadlineAt: number | undefined;
+   /** Starts the deadline at `startedAt`, once; later calls do nothing. */
+   arm(startedAt: number): void;
    /** What the load is doing now, in words, for the timeout's message. */
    phase: string;
    /** Set by {@link commitLoad}: the deadline no longer applies. */
@@ -56,17 +62,35 @@ export function packageLoadSignal(): AbortSignal | undefined {
    return activeLoad()?.signal;
 }
 
-/** When the current load's deadline passes (on `performance.now()`), if any. */
-export function packageLoadDeadlineAt(): number | undefined {
-   return activeLoad()?.deadlineAt;
+/**
+ * What the pool calls when a worker takes the current load's job, from the
+ * dispatch's own async context: the load enters `compiling`, a load nobody
+ * waits on starts its deadline now, and it returns when the deadline passes
+ * (on `performance.now()`), for the job's kill timer. Undefined outside a
+ * load.
+ */
+export function loadDispatchHandle(): (() => number | undefined) | undefined {
+   const load = activeLoad();
+   if (!load) return undefined;
+   return () => {
+      if (load.committed || load.signal.aborted) return load.deadlineAt;
+      load.phase = "compiling";
+      load.arm(performance.now());
+      return load.deadlineAt;
+   };
 }
 
 /**
- * `fn` as one package load, bounded by `packageLoad.timeoutMs` from
- * `startedAt` (a request's arrival; now by default). Inside a load that has
- * not committed, `fn` runs under that load's deadline instead. `disconnect`
- * is a client's: its abort cancels the load as the deadline does, with its
- * own reason, which the caller recognizes to log the load as cancelled.
+ * `fn` as one package load, bounded by `packageLoad.timeoutMs`. A request
+ * load (a publish, a dry run, a reload, an MCP reload) passes `startedAt`, its
+ * arrival, and its deadline runs from then: its waits for the lock and for a
+ * worker count. A load nobody waits on (a boot load, a watch recompile, a
+ * background retry, a lazy first load, a bind's recompile) passes none, and
+ * its deadline starts when a worker takes its job, so a deep queue at boot
+ * does not time out the packages at its end. Inside a load that has not
+ * committed, `fn` runs under that load's deadline instead. `disconnect` is a
+ * client's: its abort cancels the load as the deadline does, with its own
+ * reason, which the caller recognizes to log the load as cancelled.
  */
 export async function withPackageLoadDeadline<T>(
    packageName: string,
@@ -77,38 +101,44 @@ export async function withPackageLoadDeadline<T>(
    if (outer) return fn();
 
    const timeoutMs = settings.get("packageLoad.timeoutMs");
-   const startedAt = options.startedAt ?? performance.now();
-   const deadlineAt = startedAt + timeoutMs;
    const controller = new AbortController();
    const { disconnect } = options;
    const onDisconnect = () => {
       if (!load.committed) controller.abort(disconnect?.reason);
    };
-   const timer = setTimeout(
-      () => {
-         if (load.committed) return;
-         controller.abort(
-            new PackageLoadTimeoutError(
-               packageName,
-               load.phase,
-               "packageLoad.timeoutMs",
-               timeoutMs,
-            ),
-         );
-      },
-      Math.max(0, deadlineAt - performance.now()),
-   );
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   let disarmed = false;
    const load: LoadDeadline = {
       packageName,
       signal: controller.signal,
-      deadlineAt,
+      deadlineAt: undefined,
+      arm: (startedAt) => {
+         if (load.deadlineAt !== undefined || disarmed) return;
+         load.deadlineAt = startedAt + timeoutMs;
+         timer = setTimeout(
+            () => {
+               if (load.committed) return;
+               controller.abort(
+                  new PackageLoadTimeoutError(
+                     packageName,
+                     load.phase,
+                     "packageLoad.timeoutMs",
+                     timeoutMs,
+                  ),
+               );
+            },
+            Math.max(0, load.deadlineAt - performance.now()),
+         );
+      },
       phase: "starting",
       committed: false,
       disarm: () => {
+         disarmed = true;
          clearTimeout(timer);
          disconnect?.removeEventListener("abort", onDisconnect);
       },
    };
+   if (options.startedAt !== undefined) load.arm(options.startedAt);
    if (disconnect?.aborted) onDisconnect();
    else disconnect?.addEventListener("abort", onDisconnect, { once: true });
    try {

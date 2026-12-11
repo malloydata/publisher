@@ -118,9 +118,12 @@ describe("a package load past its deadline", () => {
          "pkg",
          () => new Promise<void>((r) => (release = r)),
       );
-      const failure = await env
-         .getPackage(parsePackageName("pkg"), true)
-         .catch((error: unknown) => error);
+      // A reload request: its deadline runs from its arrival, lock wait included.
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         () => env.getPackage(parsePackageName("pkg"), true),
+         { startedAt: performance.now() },
+      ).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
       expect((failure as PackageLoadTimeoutError).phase).toBe(
          "waiting for the package lock",
@@ -231,17 +234,21 @@ describe("a package load past its deadline", () => {
       const sources = new PackageSources({ simpleGit: git }, (p) => p);
 
       deadline(300);
-      const failure = await env
-         .installPackage("pkg", (staging) =>
-            sources.fetchForPublish(
-               "testEnv",
-               "pkg",
-               "https://github.com/owner/repo",
-               staging,
-               packageLoadSignal(),
+      // A publish request: its deadline runs from its arrival, fetch included.
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         () =>
+            env.installPackage("pkg", (staging) =>
+               sources.fetchForPublish(
+                  "testEnv",
+                  "pkg",
+                  "https://github.com/owner/repo",
+                  staging,
+                  packageLoadSignal(),
+               ),
             ),
-         )
-         .catch((error: unknown) => error);
+         { startedAt: performance.now() },
+      ).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
       expect((failure as PackageLoadTimeoutError).phase).toBe(
          "fetching the package",

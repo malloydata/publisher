@@ -128,9 +128,9 @@ import {
    withSessionScopeSync,
 } from "../service/sessions/scope";
 import {
+   loadDispatchHandle,
    loadPhaseSetter,
    outsideAnyLoad,
-   packageLoadDeadlineAt,
    packageLoadSignal,
 } from "../service/package_load_deadline";
 
@@ -291,10 +291,12 @@ type QueuedJob =
         reject: (err: Error) => void;
         /** See {@link LoadPackageJob.signal}. */
         signal?: AbortSignal;
-        /** When its load's deadline passes, on `performance.now()`. */
-        deadlineAt?: number;
-        /** Told when a worker takes the job, so the load's phase moves on. */
-        onDispatched?: () => void;
+        /**
+         * Told when a worker takes the job: the load's phase moves on, a
+         * load nobody waits on starts its deadline, and it answers when the
+         * deadline passes (on `performance.now()`).
+         */
+        onDispatched?: () => number | undefined;
         /** Its job id once dispatched, so an abort finds the running job. */
         jobId?: string;
      }
@@ -583,7 +585,7 @@ export class PackageLoadPool {
          throw new Error("PackageLoadPool is shutting down");
       }
       const signal = request.signal ?? packageLoadSignal();
-      const deadlineAt = packageLoadDeadlineAt();
+      const dispatched = loadDispatchHandle();
       const setPhase = loadPhaseSetter();
       signal?.throwIfAborted();
       const compiled = await compileConnections(request);
@@ -607,10 +609,7 @@ export class PackageLoadPool {
                   ? { refreshRequestedAt: performance.now() }
                   : {}),
                ...(signal ? { signal } : {}),
-               ...(deadlineAt !== undefined ? { deadlineAt } : {}),
-               ...(setPhase
-                  ? { onDispatched: () => setPhase("compiling") }
-                  : {}),
+               ...(dispatched ? { onDispatched: dispatched } : {}),
             };
             if (signal) {
                onAbort = () => this.cancelLoad(queued, signal.reason);
@@ -775,16 +774,15 @@ export class PackageLoadPool {
          this.tryDispatch();
          return;
       }
-      if (qj.kind === "load") qj.onDispatched?.();
+      const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
 
       // A load's job runs for twice the compile budget, or until its load's
-      // deadline when that comes first; the load's own signal stops it then,
-      // and this timer is only the bound for a job with no deadline.
+      // deadline when that comes first.
       const limitMs =
-         qj.kind === "load" && qj.deadlineAt !== undefined
+         deadlineAt !== undefined
             ? Math.min(
                  this.jobLimitMs,
-                 Math.max(0, qj.deadlineAt - performance.now()),
+                 Math.max(0, deadlineAt - performance.now()),
               )
             : this.jobLimitMs;
       const timeout = setTimeout(() => {

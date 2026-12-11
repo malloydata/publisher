@@ -12329,8 +12329,9 @@ components:
 
             PACKAGE_LOAD_TIMEOUT, on a 504 with no `Retry-After`, means a
             package load (a publish, a dry run, a reload) did not finish
-            within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, from the request's
-            arrival to the commit, or its compile ran past twice
+            within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from the
+            request's arrival to the commit (from when a worker took its job,
+            for a load no request waits on), or its compile ran past twice
             PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS. Everything it was doing was
             cancelled (the fetch of its location, its package-load worker job,
             its Postgres statements, on the database) and nothing was

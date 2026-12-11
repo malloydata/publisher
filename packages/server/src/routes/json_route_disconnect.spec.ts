@@ -39,7 +39,10 @@ function loadingApp(seen: { reason?: unknown }) {
                   seen.reason = signal.reason;
                   enterLoadPhase("compiling");
                },
-               { ...(disconnect && { disconnect }) },
+               {
+                  ...(disconnect && { disconnect }),
+                  startedAt: performance.now(),
+               },
             ),
          { cancelOnDisconnect: true },
       ),
@@ -94,7 +97,8 @@ describe("a package load route", () => {
          expect(
             info.mock.calls.some(
                ([message]) =>
-                  message === "Request cancelled: the client disconnected",
+                  (message as unknown) ===
+                  "Request cancelled: the client disconnected",
             ),
          ).toBe(true);
       } finally {
