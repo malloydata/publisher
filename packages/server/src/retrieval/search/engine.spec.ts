@@ -3,6 +3,7 @@
 
 import {
    afterAll,
+   afterEach,
    beforeAll,
    beforeEach,
    describe,
@@ -912,6 +913,14 @@ describe("a package removed while its index builds", () => {
 describe("a bind that serves new data", () => {
    // Reads an earlier spec stored would be reused, not read.
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   // A spec that fails partway can leave a rebuild queued, which would read
+   // with the next spec's fetcher and store reads it then reuses. Drain the
+   // queue, including any rebuild a landing one queues behind itself.
+   afterEach(async () => {
+      while (harness.registry.embeddingSyncQueue.size > 0) {
+         await harness.registry.embeddingSyncQueue.idle();
+      }
+   });
    afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
    const ask = {
       search_targets: [
