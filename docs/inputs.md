@@ -2,7 +2,7 @@
 
 > **Status: proposed. A design; nothing in it ships.** Every tag, code, route and event below is a
 > sketch until it is built. It is the one rule that the [testing design](testing-design.md), the
-> [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
+> [dbt roadmap](dbt-roadmap.md), [ingest](ingest.md) and [extracts](extracts.md) use for supplying a
 > source's data, and for what happens when the data under a published version changes. Each of them
 > cites this page rather than restating it. Where Publisher runs behind a host that places and
 > reloads versions, this page says what Publisher does and what it asks of the host.
@@ -179,7 +179,7 @@ sits on the query that produces it.
 | Provider | Declared | Handle | Scope | Who may set it |
 | --- | --- | --- | --- | --- |
 | **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
-| **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
+| **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, the sync and stream it pulls | the package. An ingest's generations live at a per-package address, as an extract's do ([ingest](ingest.md#5-ingest-a-fourth-built-kind)) | whoever publishes the package |
 | **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide | the package | whoever publishes the package |
 | **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request |
@@ -232,8 +232,10 @@ today. Until it can, a package reads its own extracts as it does now, through th
 
 Each provider keeps its own ownership rule. This page adds none.
 
-- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
-  package's ingest of the same sync is refused alone at load.
+- **Ingest:** none across packages, because the address is per package, as an extract's is. A
+  second package's ingest of the same stream is allowed: each package pulls, and the load warns
+  `ingest-pulled-twice` ([ingest](ingest.md#appendix-c-declaration-and-binding-rules)). Within a
+  package, one declaration per handle.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
 - **dbt:** none: the handle is the table path, or in the literal `virtual()` form the `unique_id`,
@@ -498,8 +500,8 @@ This replaces two behaviours of Publisher on main: a source whose upstream chang
 no longer answers live while its table is within its bound, and a stale rollup is no longer skipped while it satisfies its contract.
 
 **Before a provider's first build,** a reader answers that provider's awaiting code
-(`EXTRACT_AWAITING_BUILD`, which exists, or a proposed `INGEST_AWAITING_BUILD`). Each answer's body
-carries `{handle, provider, …}` in one shape.
+(`EXTRACT_AWAITING_BUILD`, which exists; an ingest answers it too). Each answer's body carries
+`{handle, provider, …}` in one shape.
 
 **Expiry is a contract break.** Publisher tracks `dataAsOf + freshness.max` for each bound stored
 table and extract generation. A stored table that declares a freshness window and no
@@ -583,7 +585,7 @@ are pending the annotation pass on freshness and schedules ([freshness](freshnes
 binding record: the relation it resolved to, the provider's kind and scope, the reason and the step
 that resolved it, the contract and its origin, the verdict and its findings, `dataAsOf` and
 `dataVersion`. The `extracts[]` status rows are this row filtered by provider kind. Ingest proposes
-generations (the dlt syncs design), with a `kind` on the extract status row; that is a proposal, not
+generations ([ingest](ingest.md)), with a `kind` on the extract status row; that is a proposal, not
 today's behaviour. The Console, an agent and lineage read it to answer "where does this source's data
 come from?".
 

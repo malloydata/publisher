@@ -154,5 +154,8 @@ is a plan entry of its own package's run, as
 [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its instruction,
 manifest entry and status in the same shapes as the others.
 
+*Proposed ([ingest](ingest.md#11-open-questions-and-proposals)):* yes; an ingest is an extract entry
+with `origin: ingest` in its package's run, in the extract's shapes.
+
 **Decision 3 (open, for the maintainers): the serve verdict in v1.** Whether v1 status carries one
 verdict per built table of every kind, extracts included.
