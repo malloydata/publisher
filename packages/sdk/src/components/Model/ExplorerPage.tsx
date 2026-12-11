@@ -40,6 +40,7 @@ export function ExplorerPage({
    maxResultSize = 0,
    givens,
    onGivensChange,
+   sourceName,
 }: ModelProps) {
    const { modelPath } = parseResourceUri(resourceUri);
    const { data, isLoadingError, isLoading, error } = useModelData(resourceUri);
@@ -47,7 +48,11 @@ export function ExplorerPage({
    const [sharedQuery, setSharedQuery] = React.useState<
       QueryExplorerResult | undefined
    >();
-   const [sharedSourceIndex, setSharedSourceIndex] = React.useState(0);
+   // The source picked on the page; until one is, the host's `sourceName`
+   // (a link to `…/index.malloy?source=orders`), else the first.
+   const [pickedSourceIndex, setSharedSourceIndex] = React.useState<
+      number | undefined
+   >(undefined);
    const [copyMessage, setCopyMessage] = useState("");
    // Held here only when the host passes neither prop, so the embedded
    // explorer and the maximized dialog still agree on one set of values
@@ -75,6 +80,16 @@ export function ExplorerPage({
          return false;
       }
    }, [modelDefJson]);
+
+   const namedSourceIndex = (data?.sourceInfos ?? []).findIndex((info) => {
+      try {
+         return (JSON.parse(info) as { name?: unknown }).name === sourceName;
+      } catch {
+         return false;
+      }
+   });
+   const sharedSourceIndex =
+      pickedSourceIndex ?? (namedSourceIndex >= 0 ? namedSourceIndex : 0);
 
    if (isLoading) {
       return <Loading text="Fetching Model..." />;
