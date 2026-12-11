@@ -77,6 +77,10 @@ export function overStoredProven(
       ];
       const all = new Manifest();
       const each: { table: string; manifest: Manifest; ownSQL: string }[] = [];
+      // One marker per physical table: two bases with one address (the same
+      // build SQL) are one table, read once.
+      const tableOfAddress = new Map<string, string>();
+      const tableOfKey = new Map<string, string>();
       for (const [k, b] of bases.entries()) {
          if (!b.planned) return false;
          const buildSource = presentAs(b.buildSource, {
@@ -85,14 +89,20 @@ export function overStoredProven(
          });
          const baseAddress = address(b.planned);
          if (address(buildSource) !== baseAddress) return false;
-         const table = `${PROOF_TABLE}_${k}`;
+         const table = tableOfAddress.get(baseAddress) ?? `${PROOF_TABLE}_${k}`;
+         tableOfAddress.set(baseAddress, table);
+         const key = compilerBuildId(buildSource);
+         // A compiler key that would have to select two physical tables
+         // cannot be proven.
+         if ((tableOfKey.get(key) ?? table) !== table) return false;
+         tableOfKey.set(key, table);
          const manifest = new Manifest();
          for (const m of [all, manifest]) {
             m.update(baseAddress, { tableName: table });
             // Also under the compiler's own key for the base, which differs
             // from its address when the address folds in a `name=` or
             // projection.
-            m.update(compilerBuildId(buildSource), { tableName: table });
+            m.update(key, { tableName: table });
          }
          each.push({
             table,
