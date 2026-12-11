@@ -1361,3 +1361,20 @@ test('the annotation that built the table answering a query', () => {
   assert.equal(annotationFor(TABLE_DIFF, builds, 'rich').on, 'a measure on observations')
   assert.equal(annotationFor(TABLE_DIFF, builds, 'nobody'), null)
 })
+
+test('a field named only in a returned source’s description is found, and the page says it was not returned as a field', async () => {
+  const { neededRows, neededHeadline } = await import('./words.js')
+  // The recorded right answer to the cats question: site_count was delivered "in_docs" (score_retrieval.py).
+  const needs = [{ need: 'measure:observations:site_count', kind: 'measure', found: true, delivery: 'in_docs' },
+    { need: 'dimension:sites:has_cats', kind: 'dimension', found: true, delivery: 'exact' }]
+  const targets = [{ seq: 1, target_index: 1, target_type: 'dimension', search_text: 'cats present' }, { seq: 1, target_index: 3, target_type: 'measure', search_text: 'number of sites' }]
+  const hits = [{ seq: 1, target_index: 1, entity_id: 'dimension:sites:has_cats' }, { seq: 1, target_index: 0, entity_id: 'source:observations:observations' },
+    { seq: 1, target_index: 3, entity_id: 'measure:sites:described_site_count' }]
+  const rows = neededRows(needs, targets, hits)
+  assert.equal(rows[0].found, true)
+  assert.equal(rows[0].text, 'Not returned as a field. Its name is in the description of the observations source, which search returned, and that counts as found.')
+  assert.equal(neededHeadline(rows), 'Search returned 1 of the 2 things the answer needed. The other one, site_count, is named in the description of a source it returned, which counts as found.')
+  assert.equal(neededHeadline([rows[1]]), 'Search returned the one thing the answer needed.')
+  assert.equal(neededHeadline([{ found: false }, rows[1]]), 'Search missed 1 of the 2 things the answer needed.')
+  assert.equal(neededHeadline([]), null)
+})

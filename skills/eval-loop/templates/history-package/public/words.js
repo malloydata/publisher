@@ -1758,7 +1758,19 @@ export function neededRows(needs, targets = [], hits = []) {
     if (n.found) {
       const hit = hits.filter((h) => alts.includes(h.entity_id)).sort((x, y) => (target(y) ? 1 : 0) - (target(x) ? 1 : 0))[0]
       const t = hit && target(hit)
-      return { name, found: true, text: t ? `Found by ${searchName(t)}.` : 'Returned by search.' }
+      if (t) return { name, found: true, text: `Found by ${searchName(t)}.` }
+      // The scorer (score_retrieval.py `delivery`) also counts a field as found when search returned the same name on
+      // another source (alias), or when its name is in the description of a source search returned (in_docs).
+      if (n.delivery === 'in_docs') {
+        const srcs = [...new Set(hits.filter((h) => entityParts(h.entity_id).kind === 'source').map((h) => entityParts(h.entity_id).name))]
+        const own = what.map((p) => p.source).find((s) => srcs.includes(s))
+        return { name, found: true, docs: true, text: `Not returned as a field. Its name is in the description of ${own ? `the ${own} source` : 'a source'}, which search returned, and that counts as found.` }
+      }
+      if (n.delivery === 'alias') {
+        const twin = hits.find((h) => what.some((p) => { const q = entityParts(h.entity_id); return q.kind === p.kind && q.name === p.name }))
+        if (twin) return { name, found: true, text: `Returned on another source: ${twin && entityParts(twin.entity_id).name} (on ${entityParts(twin.entity_id).source}).` }
+      }
+      return { name, found: true, text: 'Returned by search.' }
     }
     const sent = targets.filter((t) => sameKind(kinds, t.target_type))
     if (!sent.length) return { name, found: false, text: `Not returned: the agent never searched for a ${kinds.join(' or ') || 'field'}.` }
@@ -1769,6 +1781,20 @@ export function neededRows(needs, targets = [], hits = []) {
     })
     return { name, found: false, text: `Not returned: ${andList(said)}.` }
   })
+}
+/**
+ * The headline over `neededRows`: "Search returned all 3 things the answer needed.", or, when one was only named in a
+ * source's description, "Search returned 2 of the 3 things the answer needed. The third, site_count, is named in a
+ * source's description it returned, which counts as found."
+ */
+export function neededHeadline(rows) {
+  if (!rows.length) return null
+  const miss = rows.filter((r) => r.found === false).length
+  if (miss) return `Search missed ${miss} of the ${plural(rows.length, 'thing')} the answer needed.`
+  const docs = rows.filter((r) => r.docs)
+  if (!docs.length) return rows.length === 1 ? 'Search returned the one thing the answer needed.' : `Search returned all ${plural(rows.length, 'thing')} the answer needed.`
+  const names = andList(docs.map((r) => r.name.split(' (')[0]))
+  return `Search returned ${rows.length - docs.length} of the ${plural(rows.length, 'thing')} the answer needed. ${docs.length === 1 ? 'The other one' : 'The others'}, ${names}, ${docs.length === 1 ? 'is' : 'are'} named in the description of a source it returned, which counts as found.`
 }
 /**
  * A right answer's value as a person reads it: 5819 -> "5,819", 0.0572 -> "5.7% (0.0572)", {first, last} -> "first:

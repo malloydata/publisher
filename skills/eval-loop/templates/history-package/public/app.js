@@ -47,7 +47,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, readableValue, workedOutLine, runLead, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, workedOutLine, runLead, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -2061,13 +2061,13 @@ function answerPage(s) {
       block({
         kicker: 'What the answer needed, and what search returned', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.needs(key), Q.searchTargets(key), Q.searchHits(key)],
         what: 'Each thing the right answer needs from the model (a field, a source or a view), and whether the search tool returned it to the agent. For one it missed, what the searches of its kind returned instead. A field missed this way usually has a description that does not use the words people ask with. “Or” means either one is enough.',
-        headline: ([needs]) => { if (!needs.length) return null; const miss = needs.filter((n) => n.found === false).length; return miss ? [b(`Search missed ${miss} of the ${plural(needs.length, 'thing')} the answer needed.`)] : `Search returned all ${plural(needs.length, 'thing')} the answer needed.` },
+        headline: ([needs, targets, hits]) => { const line = neededHeadline(neededRows(needs, targets, hits)); return line && needs.some((n) => n.found === false) ? [b(line)] : line },
         draw: ([needs, targets, hits], body) => {
           if (!needs.length) return put(body, missing('The right answer names nothing in the model, or this answer’s searches were not recorded, so what search returned was not checked.'))
           const rows = neededRows(needs, targets, hits)
           body.closest('.block').dataset.guide = 'answer-needs'
           const list = h('ul', { class: 'needs' }, rows.map((r, i) => h('li', { 'data-need': needs[i].need }, tone(r.found === true ? '✓ ' : r.found === false ? '✗ ' : '? ', r.found === true ? 'good' : r.found === false ? 'bad' : 'quiet'), h('strong', { text: r.name }), h('span', { class: 'needs__say', text: ` ${r.text}` }))))
-          put(body, rows.every((r) => r.found === true) ? more('Show them', list) : list)
+          put(body, rows.every((r) => r.found === true && !r.docs) ? more('Show them', list) : list)
         },
       }),
       block({
