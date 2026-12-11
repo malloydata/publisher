@@ -322,8 +322,8 @@ test('the glossary needs no invented word: no domain, option, selection or slice
   }
 })
 test('the Overview tells traffic, then quality, then latency, each in one sentence', () => {
-  assert.equal(trafficLine({ queries: 18, runs: 104, sources: 3, asks: 0 }), 'People ran 18 different queries 104 times, on 3 sources.')
-  assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once, on 1 source, and asked 12 questions.')
+  assert.equal(trafficLine({ queries: 18, runs: 104, sources: 3, asks: 0 }), 'People ran 18 different queries 104 times a day, on 3 sources.')
+  assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once a day, on 1 source, and asked 12 questions.')
   assert.equal(trafficLine({}), null)
   assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 50, entities_found: 42 }), '18 of 20 answers right (90%). Search found 84% of what they needed.')
   assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 answers right (90%).')
@@ -364,7 +364,7 @@ test('the Overview says what each loop is measured on, where it is now, and what
     '40 questions with answer keys (26 to improve on, 7 holdout, 7 test)')
   assert.equal(measuredOnQuality({ live: 41, scorable: 40, splits: [{ split: 'dev', n: 27, scorable: 26 }] }), '40 questions with answer keys (26 to improve on); 1 more has no usable key yet')
   assert.equal(measuredOnQuality({ live: 0 }), null)
-  assert.equal(measuredOnLatency({ queries: 18, runs: 104, sources: 3 }), 'the 18 queries people ran, 104 times in all, on 3 sources')
+  assert.equal(measuredOnLatency({ queries: 18, runs: 104, sources: 3 }), 'the 18 queries people ran, 104 times a day, on 3 sources')
   assert.equal(measuredOnLatency({ runs: 0 }), null)
   assert.equal(overviewQualityLine({ base_a: 33, base_b: 35, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, up from 33 to 35.')
   assert.equal(overviewQualityLine({ base_a: 37, base_b: 37, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, the same as before.')
@@ -1445,4 +1445,13 @@ test('where questions came from reads as a sentence', async () => {
   assert.equal(originWords(13, 'written 2026-12-10 to fill the pattern pairs'), '13 questions written on Dec 10, 2026 to fill the pattern pairs')
   assert.equal(originWords(40, 'as-received/questions.jsonl'), '40 questions from as-received/questions.jsonl')
   assert.equal(originWords(1, ''), '1 question, source not recorded')
+})
+
+test('a latency change refused as slower is said as slower first, its worst query named', async () => {
+  const { notKeptSentence } = await import('./words.js')
+  const pairs = [{ query_id: 'map', query_text: 'run: observations -> busiest_map_cells', base_ms: 19, candidate_ms: 5630, same_rows: true },
+    { query_id: 'sp', query_text: 'run: observations -> state_profile', base_ms: 16300, candidate_ms: 16200, same_rows: false },
+    { query_id: 'n', query_text: 'run: x -> y', base_ms: 25, candidate_ms: 30, same_rows: true }]
+  assert.equal(notKeptSentence(pairs, null, 'slower'), 'Not kept: with its tables one query was slower: ‘run: observations -> busiest_map_cells’, 19 ms → 5.63 s.')
+  assert.match(notKeptSentence(pairs, null, 'answers_changed'), /returned different rows/)
 })

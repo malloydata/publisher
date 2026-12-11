@@ -730,7 +730,7 @@ export const wasCut = (text) => / \[…\]$/.test(String(text || ''))
 /** "People ran 18 different queries 104 times, on 3 sources, and asked 12 questions." Null when nothing is recorded. */
 export function trafficLine({ queries = 0, runs = 0, sources = 0, asks = 0 } = {}) {
   const parts = []
-  if (runs) parts.push(`People ran ${plural(queries, 'different query', 'different queries')} ${runs === 1 ? 'once' : `${runs} times`}, on ${plural(sources, 'source')}`)
+  if (runs) parts.push(`People ran ${plural(queries, 'different query', 'different queries')} ${runs === 1 ? 'once a day' : `${runs} times a day`}, on ${plural(sources, 'source')}`)
   if (asks) parts.push(`${runs ? 'and asked' : 'People asked'} ${plural(asks, 'question')}`)
   return parts.length ? `${parts.join(', ')}.` : null
 }
@@ -858,10 +858,10 @@ export function measuredOnQuality(c) {
   const without = c.live - c.scorable
   return `${plural(c.scorable, 'question')} with answer keys${parts.length ? ` (${parts.join(', ')})` : ''}${without ? `; ${without} more ${without === 1 ? 'has' : 'have'} no usable key yet` : ''}`
 }
-/** What latency is measured on: "the 18 queries people ran, 104 times in all, on 3 sources". */
+/** What latency is measured on: "the 18 queries people ran, 104 times a day, on 3 sources" (a workload's runs are a day's). */
 export function measuredOnLatency({ queries = 0, runs = 0, sources = 0 } = {}) {
   if (!runs) return null
-  return `the ${plural(queries, 'query', 'queries')} people ran, ${runs === 1 ? 'once' : `${runs} times in all`}, on ${plural(sources, 'source')}`
+  return `the ${plural(queries, 'query', 'queries')} people ran, ${runs === 1 ? 'once a day' : `${runs} times a day`}, on ${plural(sources, 'source')}`
 }
 /** The "Why not all of them" block's title: "Why not 40 of 40". */
 export const whyNotTitle = () => 'Why not all right'
@@ -1170,7 +1170,7 @@ export function latencyPairs(cands, pairs = []) {
       : c.status === 'answers_changed' ? `not kept: ${refused ? 'a query was refused' : 'an answer changed'}`
       : c.status === 'slower' ? 'not kept: a query was slower'
       : c.status === 'rejected' ? 'tried, not kept' : 'tried, not decided yet'
-    return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, reason: kept ? null : lines[0] || null,
+    return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, status: c.status, reason: kept ? null : lines[0] || null,
       sameServer: c.baseline_basis === 'same_run' || c.baseline_basis === 'beside',
       before: { p50: num(c.baseline_p50_ms), p95: num(c.baseline_p95_ms) }, after: { p50: num(c.confirm_p50_ms), p95: num(c.confirm_p95_ms) } }
   })
@@ -1309,7 +1309,18 @@ export function refusalCause(error) {
  * One plain sentence for a latency candidate that was not kept: which query was refused or changed, and why. `pairs`
  * are its query_pairs rows; `later` the name of a later kept try of the same kind, if any.
  */
-export function notKeptSentence(pairs, later = null) {
+export function notKeptSentence(pairs, later = null, status = null) {
+  // The reason the keep rule recorded comes first (audit N-17): a change refused as slower is said as slower, its
+  // worst query named, even when another query's rows also differed.
+  if (status === 'slower') {
+    const slower = (pairs || []).filter((p) => !p.candidate_error && p.base_ms != null && p.candidate_ms != null && movedBy(Number(p.base_ms), Number(p.candidate_ms)) === 'slower')
+      .sort((x, y) => Number(y.candidate_ms) / Number(y.base_ms) - Number(x.candidate_ms) / Number(x.base_ms))
+    if (slower.length) {
+      const w = slower[0]
+      const s = `Not kept: with its tables ${slower.length === 1 ? 'one query was' : `${slower.length} queries were`} slower${slower.length > 1 ? ', the worst' : ':'} ‘${queryName(w.query_text) || w.query_id}’, ${secsChange(Number(w.base_ms), Number(w.candidate_ms))}.`
+      return later ? `${s} A later try, ${later}, was kept.` : s
+    }
+  }
   const refused = (pairs || []).filter((p) => p.candidate_error && !p.base_error)
   const changed = (pairs || []).filter((p) => p.base_ms != null && p.candidate_ms != null && (p.same_rows === false || p.same_rows === 'false'))
   const name = (p) => `‘${queryName(p.query_text) || p.query_id}’`
@@ -1381,7 +1392,7 @@ export function movedBy(beforeMs, afterMs) {
   return delta < 0 ? 'faster' : 'slower'
 }
 /** The keep rule for a latency change, as the loop applies it (record.py confirm_outcome). */
-export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower only when its time grows by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise.`
+export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower only when its time grows by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise. A query whose rows vary from one run to the next on their own is not compared.`
 export function latencySentence(p) {
   if (!p) return null
   const to = (b, a) => { const t = timesShown(b, a); return t ? `${t[0]} to ${t[1]}` : `${secs(b)} to ${secs(a)}` }
