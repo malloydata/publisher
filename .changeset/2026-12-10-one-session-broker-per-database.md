@@ -28,7 +28,9 @@ What changes for an operator:
   `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
   `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs` and
   `sessions.metadataStatementTimeoutMs`. A database that refuses a login for lack of connections
-  lowers its cap until logins succeed again (`sessions.breaker`).
+  opens a breaker (`sessions.breaker`): its cap drops, no login is tried for a 5 s cool-down, and a
+  statement that would need one fails at once with `503 CONNECTION_POOL_EXHAUSTED`, its
+  `Retry-After` the cool-down left.
 - **New connection fields:** `sessionLimit`, and `pooler: "transaction"` for a connection behind a
   transaction-mode pooler such as PgBouncer, which turns session reuse off.
 - **Each lent session carries its lane's settings:** a `statement_timeout` (a connection's own

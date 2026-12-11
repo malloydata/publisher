@@ -753,9 +753,12 @@ export class SessionBroker {
    private exhausted<S>(
       waiter: Waiter<S>,
       cause: ExhaustionCause,
+      options: { immediate?: boolean; retryAfterSeconds?: number } = {},
    ): ConnectionPoolExhaustedError {
       const db = waiter.db;
-      const waitedMs = Math.round(this.now() - waiter.enqueuedAt);
+      const waitedMs = options.immediate
+         ? 0
+         : Math.round(this.now() - waiter.enqueuedAt);
       recordSessionWait(db.label, waiter.lane, waitedMs);
       recordSessionExhausted(db.label, waiter.lane, cause);
       const detail = {
@@ -768,7 +771,10 @@ export class SessionBroker {
          cause,
       };
       logger.warn("Database sessions exhausted", detail);
-      return ConnectionPoolExhaustedError.forSessions(detail);
+      return ConnectionPoolExhaustedError.forSessions(
+         detail,
+         options.retryAfterSeconds,
+      );
    }
 
    private pumpAll(): void {
@@ -803,6 +809,13 @@ export class SessionBroker {
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
       } else if (!laneAdmits(lane, k, cap, db.inUse)) {
+         if (
+            !waiter.reservation &&
+            this.loginsHeld(db) &&
+            this.failFastDuringCooldown(waiter)
+         ) {
+            return "served";
+         }
          const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
          if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
             return cap < this.configuredCap(db) ? "breaker" : "cap";
@@ -853,6 +866,10 @@ export class SessionBroker {
          resetting.claimedBy = waiter;
          return "served";
       }
+      // A refused login holds the next one back for the cool-down.
+      if (this.loginsHeld(db)) {
+         return this.failFastDuringCooldown(waiter) ? "served" : "breaker";
+      }
       // Room for a login: under the caps, or by closing an idle session,
       // checked first and closed only once the login may run, so a login
       // the token bucket holds back closes nothing.
@@ -871,12 +888,6 @@ export class SessionBroker {
       ) {
          return "total";
       }
-      // A refused login holds the next one back for the cool-down: callers
-      // wait for a session to come free rather than ask the database again.
-      if (db.loginsHeldUntil !== undefined) {
-         if (this.now() < db.loginsHeldUntil) return "breaker";
-         db.loginsHeldUntil = undefined;
-      }
       // A connection behind a transaction-mode pooler logs in to the pooler,
       // once per statement: the login rate would cap its statements, so it
       // skips the bucket. The cap and the breaker still hold.
@@ -889,6 +900,35 @@ export class SessionBroker {
       this.served(waiter);
       void this.login(waiter);
       return "served";
+   }
+
+   /** Whether a refused login's cool-down holds logins back now. */
+   private loginsHeld<S>(db: Database<S>): boolean {
+      if (db.loginsHeldUntil === undefined) return false;
+      if (this.now() < db.loginsHeldUntil) return true;
+      db.loginsHeldUntil = undefined;
+      return false;
+   }
+
+   /**
+    * During the cool-down, a caller that only a new login could serve, its
+    * group holding no session that could come free, is told at once
+    * (CONNECTION_POOL_EXHAUSTED, cause breaker, Retry-After the cool-down
+    * left). One whose group holds sessions waits for one to come free.
+    * True when it was told.
+    */
+   private failFastDuringCooldown<S>(waiter: Waiter<S>): boolean {
+      const db = waiter.db;
+      if (waiter.group.open > 0) return false;
+      const left = (db.loginsHeldUntil ?? 0) - this.now();
+      this.served(waiter);
+      waiter.settle({
+         error: this.exhausted(waiter, "breaker", {
+            immediate: true,
+            retryAfterSeconds: Math.max(1, Math.ceil(left / 1000)),
+         }),
+      });
+      return true;
    }
 
    /** Count a statement waiter's slot as taken. */

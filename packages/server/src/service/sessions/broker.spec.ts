@@ -611,7 +611,7 @@ describe("SessionBroker", () => {
       );
       const m = member(broker, f.driver);
       const releaseAttach = await m.reserve("query", 1, "attach");
-      // Refused again and again until its deadline, under the login rate.
+      // Refused: during the cool-down the caller is told at once.
       const refused = await m.acquire("query", "q").catch((e) => e);
       expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
       // One attach open, no statement session: the breaker leaves room for one.
@@ -620,6 +620,7 @@ describe("SessionBroker", () => {
          capEffective: 2,
       });
       refuse = false;
+      await new Promise((r) => setTimeout(r, 30));
       const lease = await m.acquire("query", "q");
       lease.release();
       releaseAttach();
@@ -879,6 +880,54 @@ describe("SessionBroker", () => {
          reservations.delete("db1");
          release();
       });
+      await m.close();
+   });
+
+   it("fails a caller that needs a login during the cool-down at once", async () => {
+      const f = fakeDriver({ refuse: () => true });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 5_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const m = member(broker, f.driver);
+      const started = performance.now();
+      const first = (await m
+         .acquire("query", "q")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      const second = (await m
+         .acquire("query", "q")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      // Told at once, not after the 5 s wait, with the cool-down left.
+      expect(performance.now() - started).toBeLessThan(1_000);
+      for (const refused of [first, second]) {
+         expect(refused.pool?.cause).toBe("breaker");
+         expect(refused.retryAfterSeconds).toBe(3);
+      }
+      // And no login was tried for the second.
+      expect(f.opened).toHaveLength(0);
+      await m.close();
+   });
+
+   it("serves a caller from a session that comes free during the cool-down", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 5_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const m = member(broker, f.driver);
+      const held = await m.acquire("query", "q");
+      refuse = true;
+      const waiting = m.acquire("query", "q");
+      await tick();
+      held.release();
+      const lease = await waiting;
+      expect(lease.session.id).toBe(held.session.id);
+      lease.release();
       await m.close();
    });
 });
