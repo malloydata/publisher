@@ -252,9 +252,20 @@ for (const [label, keys, apart] of [
          expect(served.view.servedBy).toBe("view");
          expect(served.query.servedBy).toBe("query");
          expect(served.rollup.servedBy).toBe("rollup");
+         // The named query has the view's SQL, so it is the view's table, at
+         // the view's address: the view's provenance below is the query's.
+         const pkg = await env.getPackage(parsePackageName("pa"), false);
+         const planned = Object.values(pkg.getBuildPlan()?.sources ?? {});
+         const addressOf = (name: string) =>
+            planned.find((p) => p.name === name)?.sourceEntityId;
+         expect(addressOf("q__query")).toBeDefined();
+         expect(addressOf("q__query")).toBe(addressOf("j__by_k__view"));
+         expect(
+            entries.find((e) => e.sourceName === "j__by_k__view")
+               ?.sourceEntityId,
+         ).toBe(addressOf("q__query"));
          // Each was built from the one stored table, never from raw: its
-         // entry reads it, once. The named query has the view's SQL, so it
-         // is the view's table, at the view's address.
+         // entry reads it, once.
          for (const name of [/^j__by_k__view$/, /^r__rollup__/, /^jm$/]) {
             const entry = entries.find((e) => name.test(e.sourceName ?? ""));
             const from = (entry?.builtFrom ?? []).map(
