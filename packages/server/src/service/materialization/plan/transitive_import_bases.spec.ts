@@ -18,6 +18,8 @@ import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
 import { passThroughCopies } from "./stored_base_copy";
+import { fileURLToPath, pathToFileURL } from "url";
+import { testFilePath, testFileURL } from "../../../test_helpers/test_file_url";
 
 const packages = planPackages();
 
@@ -105,27 +107,30 @@ describe("the pass-through copies between a model and a #@ persist base's file",
    // Malloy refuses an import cycle, so the walk's guard is checked on the
    // text alone: `b` and `x` import each other.
    it("visits each file once when files import each other", async () => {
-      const texts: Record<string, string> = {
-         "/pkg/m.malloy": 'import "b.malloy"\n',
-         "/pkg/b.malloy": 'import "x.malloy"\nimport "a.malloy"\n',
-         "/pkg/x.malloy": 'import "b.malloy"\n',
-      };
+      const m = testFilePath("pkg", "m.malloy");
+      const a = testFilePath("pkg", "a.malloy");
+      const b = testFilePath("pkg", "b.malloy");
+      const x = testFilePath("pkg", "x.malloy");
+      const texts = new Map([
+         [m, 'import "b.malloy"\n'],
+         [b, 'import "x.malloy"\nimport "a.malloy"\n'],
+         [x, 'import "b.malloy"\n'],
+      ]);
       const reads: string[] = [];
       const out = await passThroughCopies(
-         new Map([["/pkg/a.malloy", "file:///pkg/a.malloy.copy.malloy"]]),
-         new Set(["/pkg/a.malloy"]),
-         "/pkg/m.malloy",
+         new Map([[a, testFileURL("pkg", "a.malloy.copy.malloy")]]),
+         new Set([a]),
+         m,
          "k",
          async (url) => {
-            reads.push(url.pathname);
-            return texts[url.pathname];
+            const file = fileURLToPath(url);
+            reads.push(file);
+            return texts.get(file);
          },
-         (file, key) => `file://${file}.${key}.copy.malloy`,
+         (file, key) => pathToFileURL(`${file}.${key}.copy.malloy`).href,
       );
-      expect([...out.keys()]).toEqual(["/pkg/b.malloy"]);
-      expect(out.get("/pkg/b.malloy")?.text).toContain(
-         "./a.malloy.copy.malloy",
-      );
-      expect(reads.filter((r) => r === "/pkg/b.malloy").length).toBeLessThan(3);
+      expect([...out.keys()]).toEqual([b]);
+      expect(out.get(b)?.text).toContain("./a.malloy.copy.malloy");
+      expect(reads.filter((r) => r === b).length).toBeLessThan(3);
    });
 });
