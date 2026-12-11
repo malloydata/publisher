@@ -1510,8 +1510,9 @@ export class QueryResourcesExhaustedError extends ConnectionError {
    }
 
    /**
-    * Why the query did not fit, the body's `cause`. Not `cause` here, which
-    * is the error it wraps.
+    * Why the query did not fit, the body's `cause`. The property is named
+    * `exhaustion` because `cause` on an Error is the standard `Error.cause`,
+    * the driver error this one wraps.
     */
    readonly exhaustion: QueryResourcesExhaustedCause;
 
@@ -1522,7 +1523,7 @@ export class QueryResourcesExhaustedError extends ConnectionError {
       super(message, { callerSafe: true });
       this.name = "QueryResourcesExhaustedError";
       this.exhaustion = options.exhaustion;
-      if (options?.cause !== undefined) {
+      if (options.cause !== undefined) {
          (this as { cause?: unknown }).cause = options.cause;
       }
    }

@@ -30,7 +30,7 @@ Nothing yet.
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it: on `spill_refused` a retry fails the same way until the query is narrowed or the operator raises `PUBLISHER_DUCKDB_MEMORY_LIMIT`; on `memory` a retry can succeed once other queries finish | #2485 |
+| `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory; otherwise narrow the query or ask the operator to raise the limit the message names. A `memory` from a spill that outgrew its temp space does not succeed on retry | #2485 |
 
 ## 3. Operators
 
@@ -38,4 +38,4 @@ Nothing yet.
 
 ## 4. Check before you upgrade
 
-1. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).
+1. **Nothing to check for 0.25.0 yet.** A client that wants the new `cause` field can read it as [section 2](#2-api-clients-and-hosts) describes; none has to.

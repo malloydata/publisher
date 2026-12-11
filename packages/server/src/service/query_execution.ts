@@ -478,6 +478,7 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
       logger.warn("A query exceeded the database engine's memory", {
          packageName: ctx.packageName,
          modelPath: ctx.modelPath,
+         cause: exhausted.exhaustion,
          spillRefused: exhausted.exhaustion === "spill_refused",
          ...(exhausted.exhaustion === "spill_refused"
             ? {}
