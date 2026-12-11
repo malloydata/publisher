@@ -110,7 +110,10 @@ has the detail.
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
   metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395).
 - **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
-  a bound table keeps serving, also when a source sharing its build is refused (#2395). A source
+  a bound table keeps serving, also when a source sharing its build is refused (#2395). The one
+  exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source
+  sharing a build with a refused one may move address and rebuild once, logged and counted as the
+  plan finding `fold_siblings_unplanned`. A source
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.

@@ -48,7 +48,10 @@ a view or a named query is unchanged.
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
 the source itself, so its table keeps its content address: a bound table keeps serving, and an
 incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
-since `#(materialize)` also stores the `extend` block's dimensions.
+since `#(materialize)` also stores the `extend` block's dimensions. One exception: when a model's
+`#@ persist` sources cannot be planned for the name fold, a source that shares a build with a
+refused one may move address and rebuild once. It is never silent: the plan logs and counts
+`fold_siblings_unplanned` ([configuration.md](configuration.md), plan findings).
 
 **Nothing is answered live that was served from its table.** A stored source whose trailing
 `extend` writes `rename:` is served from its table, as before.
