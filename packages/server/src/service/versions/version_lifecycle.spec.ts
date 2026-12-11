@@ -21,7 +21,10 @@ import {
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
 import { restoredSpies } from "../../test_helpers/restored_spies";
-import { withPackageLoadDeadline } from "../package_load_deadline";
+import {
+   runExclusiveUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
 
 const spied = restoredSpies();
 
@@ -1121,6 +1124,64 @@ describe("the registry records requests read", () => {
          "VERSION_ID_INVALID",
       );
       await expectReason(svc.getVersion(PKG, "latest"), "VERSION_ID_INVALID");
+   });
+});
+
+describe("deleting the last version while a publish that is then cancelled", () => {
+   it("deletes the package once the cancelled publish settles, though its lock wait would be cancelled with it", async () => {
+      const lock = new Mutex();
+      // The package lock as the environment takes it: a cancelled load's
+      // wait for it ends at once.
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            withPackageLock: (_pkg, fn) =>
+               runExclusiveUnlessAborted(
+                  lock,
+                  "waiting for the package lock",
+                  fn,
+               ),
+         },
+      );
+      await publish(svc, "1.0.0");
+      let release!: () => void;
+      heldLoads.set(
+         "2.0.0",
+         new Promise<void>((resolve) => (release = resolve)),
+      );
+      const started = loadStarts("2.0.0");
+      const disconnect = new AbortController();
+      const dir = path.join(root, "src", "2.0.0");
+      writePackageFiles(
+         dir,
+         { "model.malloy": "// 2.0.0" },
+         { manifest: { name: PKG, version: "2.0.0" } },
+      );
+      const publishing = withPackageLoadDeadline(
+         PKG,
+         () =>
+            svc.publish(
+               PKG,
+               async (staging) => {
+                  await fs.promises.cp(dir, staging, { recursive: true });
+               },
+               { sourceLocation: dir, promotion: "on-publish" },
+            ),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      await started;
+      expect((await svc.deleteVersion(PKG, "1.0.0")).packageRemoved).toBe(
+         false,
+      );
+      // The client goes; the publish fails at its commit check and settles.
+      disconnect.abort(new Error("client disconnected"));
+      release();
+      await expect(publishing).rejects.toThrow("client disconnected");
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      expect(log).toContain(`removed ${PKG}`);
    });
 });
 

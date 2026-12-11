@@ -635,8 +635,12 @@ export class VersionService<P = unknown> {
             this.publishesInFlight.delete(packageName);
             // A delete of its last version waited for this publish: delete
             // the package now if this publish left it with no versions.
+            // Not this publish's own work, so outside its load: a cancelled
+            // publish must not cancel the removal its delete left to it.
             if (this.packagesToRemove.has(packageName)) {
-               await this.removePackageIfEmpty(packageName).catch((error) =>
+               await outsideLoadSignal(() =>
+                  this.removePackageIfEmpty(packageName),
+               ).catch((error) =>
                   logger.warn(
                      "Could not delete a package left with no versions",
                      { packageName, error },
