@@ -149,7 +149,12 @@ Write the working state first: `label` "Building the report, under a minute", `s
 package page, `show.summary` what the report will show. Then write a grid report with
 malloy-reports: a `.malloy` file at the package root with an `## artifact` tag,
 `layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's views (a report
-with no `tiles=` loads with a warning and shows nothing). Once the file compiles, point
+with no `tiles=` loads with a warning and shows nothing). Give it a 12-column grid,
+`dashboard { columns=12 }` beside the tag, and a `colspan` on each tile entry so the first layout
+reads well, for instance
+`## artifact { layout="grid" title="..." tiles=["overview -> by_state" { colspan=6 }, ...] } dashboard { columns=12 }`.
+Without `columns`, the grid has two columns: a tile is half or full width, a smaller drag snaps
+back, and Done writes nothing. Once the file compiles, point
 `show.url` at the report, which updates as you save. When it is done, show it without
 `working`.
 
@@ -162,7 +167,9 @@ with no `tiles=` loads with a warning and shows nothing). Once the file compiles
   2. Drag a tile's edge to resize it, or click **+ Add** for a new tile.
   3. Click **Done**, then **View code** to see the file. Then, in Claude Code, type *done*.
 - When they are back, run `diff -u` on the copy and the file, show the changed lines in the
-  chat, and say in one sentence what each change does. Delete the copy.
+  chat, and say in one sentence what each change does, then delete the copy. If the diff is
+  empty, say so plainly (the file did not change) and offer to try again, keeping the copy for
+  the next diff. Never present an empty change as a result.
 
 ## Step 4: ask questions
 
