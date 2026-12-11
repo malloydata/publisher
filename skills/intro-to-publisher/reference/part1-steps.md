@@ -53,56 +53,67 @@ Before you start, write the working state (SKILL.md, "Update the tour bar"):
   data/species.parquet and data/sites.parquet to see the other two tables.", `since` now.
 
 Build with malloy-modeling and the skills it routes to (SKILL.md, "Show it first, explain
-after"), into the starter's own files: grow `feederwatch.malloy`, keep its `feederwatch` source
-as the base (`source: observations is feederwatch extend { ... }`), and add files it imports if
-it grows long. Change `index.malloy` to export the new sources. Save in an order where every save
-compiles. Never say you removed or replaced the starter. Tell the person in one line when the
-model is done. Whatever else the data suggests, include these, because 2d and step 4 point at
-them:
+after"). You choose the names and the code from the data. Tell the person in one line when the
+model is done.
 
-- **Joins:** `observations` to `species` on the species code, and to `sites` on the site and
-  season.
-- **A derived dimension,** computed from columns rather than read from one: `season` from the
-  project period (named by its start year), and
-  `housing_density` in words (Rural, Suburban, Urban) from the site's code, read through the
-  `sites` join.
-- **A species name on both sources.** On `species`, `common_name is american_english_name`
-  (the nested view below groups by it). On `observations` itself, `species_name is
-  species.common_name`. If the model already names the species' English name differently, use
-  that name in both places.
-- **A ratio measure:** `birds_per_checklist`, birds counted divided by checklists, beside the
-  plain totals `birds_counted` and `checklist_count`.
-- **`#(index)` on `species_name`, `state_province` and `housing_density`.** It tells Publisher
-  to keep a list of each field's values for search. Without it, step 4's search cannot find
-  "Dark-eyed Junco" or "Urban". A value is found only for an indexed dimension declared on the
-  source itself, not for a field reached through a join, which is why `species_name` and
-  `housing_density` are declared on `observations`.
-- **A `#(doc)` on every field,** in plain words, with an example value.
-- **A few views,** and one nested view as the showpiece, declared on `observations`:
-  ```malloy
-  #(doc) The ten states and provinces with the most birds counted, each with its three most-counted species.
-  view: top_species_by_state is {
-    group_by: state_province
-    aggregate: birds_counted
-    limit: 10
-    # bar_chart
-    nest: top_species is { group_by: species.common_name; aggregate: birds_counted; limit: 3 }
-  }
-  ```
-  On the model page it shows as a table of states with a small bar chart in each row. Its SQL
-  is about 50 lines; compile it once (`compile_model`, or the compile route with
-  `"includeSql": true`) and say the real count.
+**What the model needs,** whatever else the data suggests, because 2d and step 4 point at
+these kinds of things:
+
+- At least one **join**, for instance each count to its species, or to its site.
+- A **dimension computed from columns** rather than read from one, for instance the season from
+  the project period, or a site's housing density in words.
+- A **ratio measure** beside the plain totals, for instance birds per checklist beside birds
+  counted and checklists.
+- A **`#(doc)` on every field**, in plain words, with an example value.
+- A few **views**, and one **nested view** as the showpiece, with a chart tag, for instance the
+  top states, each with its top species.
+
+**Facts about Publisher to build around:**
+
+- **Value search.** `get_context` finds a value the person names (a species, a place type) only
+  for a dimension tagged `#(index)` and declared on the source itself, not one reached through a
+  join (checked on Publisher 0.23.1). So pick the few dimensions a person would ask about by
+  value, declare each on the published source (for instance `species_name is
+  species.common_name`), and tag it `#(index)`. A place named in words does not match a code:
+  "Ohio" finds nothing in a column of codes such as `US-OH`.
+- **Build into the starter.** Grow `feederwatch.malloy`, keep its `feederwatch` source as the
+  base (for instance `source: observations is feederwatch extend { ... }`), and add files it
+  imports if it grows long. Change `index.malloy` to export the sources people should use.
+  Never say you removed or replaced the starter.
+- **Every save compiles** (SKILL.md, "Save in an order where every save compiles").
+- **The Model view goes through `index.malloy`.** A file other than `index.malloy` is private:
+  show it only as code (SKILL.md, under "Say where to look").
+
+For instance, one nested view that compiles and runs on this data, as a table of states with a
+small bar chart in each row (about 7 lines of Malloy and about 50 of SQL):
+
+```malloy
+#(doc) The ten states and provinces with the most birds counted, each with its three most-counted species.
+view: top_species_by_state is {
+  group_by: state_province
+  aggregate: birds_counted
+  limit: 10
+  # bar_chart
+  nest: top_species is { group_by: species.common_name; aggregate: birds_counted; limit: 3 }
+}
+```
+
+Compile yours once (`compile_model`, or the compile route with `"includeSql": true`) and say its
+real line counts.
+
+**Write down what you chose.** At the top of `modeling-notes.md`, under "Names the tour uses",
+one line each: the join, the computed dimension, the ratio measure, the indexed dimensions, and
+the nested view. Use these names in 2d and step 4.
 
 When the model is done, say in plain words, one line each:
 
-- **Dimensions** are what you slice by: state, season, species.
-- **Measures** are totals and counts: birds counted, checklists.
-- **Joins** are how the tables connect: each count to its species and its site.
+- **Dimensions** are what you slice by, such as state, season or species.
+- **Measures** are totals and counts, such as birds counted.
+- **Joins** are how the tables connect, such as each count to its species.
 - **Views** are saved queries.
 
-Then point at one of each by name, with its one line of Malloy: the dimension
-`housing_density`, the measure `birds_per_checklist`, the join to `sites`, the view
-`top_species_by_state`.
+Then point at one of each by its name, with its one line of Malloy: "a dimension computed from
+columns, here `<the one you built>`", the ratio measure, the join, the nested view.
 
 Then say why the descriptions matter, in two lines: the `#(doc)` above each field is the
 description Publisher shows on the model page, and it is what an agent's search reads to find
@@ -111,25 +122,24 @@ step 4 shows that search.
 
 ### 2d. A tour of the finished model
 
-Write the next page without `working`, on the model page of the published `observations`
-source, not on `feederwatch.malloy` (a private file, whose **Model** button is an error page).
-Give the plain words, the four fields by name and the
-`#(doc)` lines above in the chat as you show this page.
+Write the next page without `working`, on the model page of the published source, not on
+`feederwatch.malloy` (a private file, whose **Model** button is an error page). Give the plain
+words, the four fields by name and the `#(doc)` lines above in the chat as you show this page.
+The names below are the ones you wrote in `modeling-notes.md`.
 
-- `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=observations
+- `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=<source>
 - `show.summary`, for example: "Dimensions slice, measures total, joins connect tables, views
   are saved queries." and "Each field's description is what a search reads to find it."
 - The list:
-  1. Under **Views**, click `top_species_by_state` to run it.
-  2. On the open view, click the **<>** (Malloy) button, then **SQL**: about 7 lines of Malloy,
-     about 50 of SQL.
+  1. Under **Views**, click `<the nested view>` to run it.
+  2. On the open view, click the **<>** (Malloy) button, then **SQL**.
   3. In Claude Code, type *show me the file*, and I open the whole model file.
 - If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
   in the chat instead.
 - On *show me the file*, show
   http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code , with the list: "1.
-  Find `housing_density`, `birds_per_checklist` and `join_one: sites`. 2. Read the `#(doc)` line
-  above each."
+  Find `<the computed dimension>`, `<the ratio measure>` and `<the join>`. 2. Read the `#(doc)`
+  line above each."
 
 ## Step 3: build a report
 
@@ -156,24 +166,25 @@ with no `tiles=` loads with a warning and shows nothing). Once the file compiles
 
 ### 4a. The question
 
-Suggest this question, and answer it with malloy-analysis: "How many Dark-eyed Juncos were
-counted at urban sites last winter?"
+Compose a suggested question from the person's own model (the names in `modeling-notes.md`): a
+measure, plus one or two values of the indexed dimensions, and a time if the model has one.
+Check each value exists with a quick query first. State the question in plain words, then answer
+it with malloy-analysis. For instance, the shape "How many Dark-eyed Juncos were counted at urban
+sites last winter?": a measure (birds counted), two values (a species, a place type), and a
+season. Do not name a place the column holds as a code (see 2c, "Value search").
 
 Send one `get_context` call, scoped to the person's package, with one target per thing the
-question needs:
+question needs, each value inside the dimension that holds it:
 
 ```json
-[{"target_type": "measure", "search_text": "birds counted"},
- {"target_type": "dimension", "search_text": "species", "example_values": ["Dark-eyed Junco"]},
- {"target_type": "dimension", "search_text": "housing density", "example_values": ["urban"]},
- {"target_type": "dimension", "search_text": "season"}]
+[{"target_type": "measure", "search_text": "<the measure, in the question's words>"},
+ {"target_type": "dimension", "search_text": "<what the first value is>", "example_values": ["<value>"]},
+ {"target_type": "dimension", "search_text": "<what the second value is>", "example_values": ["<value>"]},
+ {"target_type": "dimension", "search_text": "<the time, if the question has one>"}]
 ```
 
-With the fields step 2 builds, the reply puts `birds_counted`, `season`, `species_name` with the
-value `Dark-eyed Junco`, and `housing_density` with the value `Urban` in the `observations`
-source (checked on Publisher 0.23.1). A state the person names in words does not match a code:
-"Ohio" finds nothing in `state_province`, whose values are codes such as `US-OH`, so do not
-suggest a question that names a state.
+Each value should come back on the indexed dimension that holds it. If one does not, say so: it
+is what step 2 built the index for.
 
 If the reply says the package's search index is still being built, send the same call again in
 a few seconds. Run the query on the model's source with `execute_query`, and give the answer.

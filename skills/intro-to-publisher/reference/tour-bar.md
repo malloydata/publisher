@@ -30,6 +30,8 @@ each time. Every field is optional, and the tour bar ignores a field it does not
 }
 ```
 
+The names in it are examples: use the ones the person's model has.
+
 ## The fields
 
 - `current`, `done`: task ids, exactly `setup`, `model`, `report`, `ask`, `app`,

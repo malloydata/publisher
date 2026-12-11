@@ -184,24 +184,26 @@ builds it in several minutes, and tells you when it is done.
    page shows the file's code, which fills in as the agent saves, and the tour bar says it is
    working and for how long. The data raises choices, such as whether to keep counts
    FeederWatch's reviewers have not yet checked. For each, the agent takes the default its
-   skills recommend, and writes the choice into the description of the field it affects. Then it says what the model is made of:
-   - **Dimensions** are what you slice by: state, season, species. Some are computed, such as
-     the housing density around a site, in words.
+   skills recommend, and writes the choice into the description of the field it affects. The
+   agent chooses the names from the data. The model has at least one join, a dimension computed
+   from other columns, a measure that is a ratio, a few views and one nested view. When it is
+   done, the agent says what the model is made of:
+   - **Dimensions** are what you slice by, such as state, season or species. Some are computed
+     from other columns.
    - **Measures** are totals and counts, such as birds counted, or birds per checklist.
-   - **Joins** are how the tables connect: each count to its species and its site.
-   - **Views** are saved queries. One is nested: the top states, each with its top three
-     species.
+   - **Joins** are how the tables connect, such as each count to its species.
+   - **Views** are saved queries. A nested one puts a small table or chart inside each row, such
+     as the top species inside each state.
 
    Every field has a description. Publisher shows it on the model page, and it is what an
    agent's search reads to find the right field when you ask a question in plain words (step 4).
-4. **Look at it.** On the model page of `observations`,
-   http://localhost:4000/default/feederwatch/index.malloy?source=observations, you run the
-   nested view, and see its Malloy, about 7 lines, beside the SQL Publisher wrote for it, about
-   50: the **<>** (Malloy) and **SQL** buttons on the open view.
+4. **Look at it.** On the model page, you run the nested view and see its few lines of Malloy
+   beside the much longer SQL Publisher wrote for it: the **<>** (Malloy) and **SQL** buttons on
+   the open view.
 
 Skills: malloy-modeling and the skills it routes to, malloy-queries, malloy-charts. Look at: the
-package page, http://localhost:4000/default/feederwatch, and the model page,
-http://localhost:4000/default/feederwatch/index.malloy?source=observations.
+package page, http://localhost:4000/default/feederwatch, and the model page, whose address the
+agent gives you.
 
 If you're behind: load the reference package and open its model page,
 http://localhost:4000/default/feederwatch-reference/index.malloy?source=observations.
@@ -226,13 +228,12 @@ Skills: malloy-reports. Look at: your report in Publisher.
 
 **Goal:** a plain-language answer from your model, and how the agent found it.
 
-- The agent suggests a question, such as "How many Dark-eyed Juncos were counted at urban sites
-  last winter?", and answers it. For more ideas, see `examples/feederwatch/QUESTIONS.md`, or ask
+- The agent suggests a question built from your own model, of a shape such as "How many
+  Dark-eyed Juncos were counted at urban sites last winter?", and answers it. For more ideas, see `examples/feederwatch/QUESTIONS.md`, or ask
   your own.
 - Then it stops and shows how it searched your model: one search target for each thing the
-  question needs (birds counted, the species, the housing density, the season), with the values
-  you named, and what each one matched: a field and its description, or a value such as
-  "Urban".
+  question needs, with the values in it, and what each one matched: a field and its
+  description, or a value it found in your data.
 - It answers from your model, never from the raw tables under it, because the raw tables skip
   the model's rules, such as which counts are kept. It says which source and measures it used.
 - Then you open Publisher's logs, where every tool call the agent made is recorded, and find
