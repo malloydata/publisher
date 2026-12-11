@@ -10,7 +10,7 @@ import { markReady, registerSignalHandlers } from "./health";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import { logListening, longTimeouts } from "./listen";
-import { createAdminApp } from "./routes/admin";
+import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { settings } from "./settings";
@@ -18,6 +18,11 @@ import { settings } from "./settings";
 // assertServerApis has already required the port.
 const ADMIN_PORT = settings.get("admin.port")!;
 const ADMIN_HOST = settings.get("admin.host");
+// Before the catalog and build directories open, so a bad entry fails startup with nothing touched.
+const ALLOWED_HOSTS = resolveAdminAllowedHosts(
+   ADMIN_HOST,
+   settings.get("admin.allowedHosts"),
+);
 // Loads open DuckDB sessions with these limits, so a bad value fails startup, not every load.
 assertDuckDBResourceConfig();
 const CATALOG_CONFIG = catalogAdminConfig();
@@ -26,7 +31,10 @@ const catalogs = CATALOG_CONFIG ? new CatalogAdmin(CATALOG_CONFIG) : null;
 removeStaleBuildDirs();
 
 // The only listener, so the only place the process's metrics can be scraped.
-const adminApp = createAdminApp(catalogs, null, getPrometheusMetricsHandler());
+const adminApp = createAdminApp(catalogs, null, {
+   metrics: getPrometheusMetricsHandler(),
+   allowedHosts: ALLOWED_HOSTS,
+});
 
 const adminServer = adminApp.listen(
    ADMIN_PORT,
