@@ -3176,9 +3176,10 @@ export class ExtractBinder {
       identify: typeof packageFilesIdentity = packageFilesIdentity,
    ): Promise<string | undefined> {
       for (const pattern of patterns) {
-         const pinned = await this.packageFiles(pattern);
+         let pinned: Awaited<ReturnType<typeof packageFilesIdentity>>;
          let now: Awaited<ReturnType<typeof packageFilesIdentity>>;
          try {
+            pinned = await this.packageFiles(pattern);
             now = await identify(
                nodePath.resolve(this.pkg.packagePath),
                pattern,

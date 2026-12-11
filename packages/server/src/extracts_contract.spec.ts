@@ -995,7 +995,7 @@ describe("the extracts contract", () => {
          "A declaration the rewrite cannot convert for what its text says **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. Findings from the text alone always fail the load.",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding. Its next build fails while the finding holds: under a host's run, whose manifest keeps naming that generation, it fails without changing what serves; in a standalone run the run's manifest has no entry for the extract, so once the run commits it has no generation bound and is refused (409 `EXTRACT_REFUSED`) until a build succeeds. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",

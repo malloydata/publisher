@@ -20,9 +20,12 @@
  * - **Incremental**: a delta committed onto the base's table
  *   (extract_delta.ts).
  *
- * Every failure changes nothing that serves: a transaction that does not
- * commit leaves no table and no snapshot, and the previous generation keeps
- * serving.
+ * A failure writes nothing: a transaction that does not commit leaves no
+ * table and no snapshot. What serves then depends on who binds the run's
+ * manifest: under a host's run, whose manifest keeps naming the previous
+ * generation, it keeps serving; a standalone run's manifest has no entry
+ * for the failed extract, so once the run commits the extract awaits a
+ * build.
  *
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
@@ -225,7 +228,7 @@ export async function buildExtracts(
             const changed = await context.packageFilesChanged?.(planned);
             if (changed !== undefined) {
                throw new ExtractBuildRefusedError(
-                  `the package file ${changed} it reads changed since the package loaded (or can no longer be read), so this generation was not written: its table's address names the file as the load read it. Reload the package, then build again`,
+                  `the package file ${changed} it reads changed since the package loaded (or can no longer be read), so this generation was not written: its table's address names the file as the load read it. Reload the package, or retry if the files did not change`,
                );
             }
          };
