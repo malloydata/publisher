@@ -64,5 +64,7 @@ What changes for an operator:
   `publisher_db_session*` metrics report sessions open, in use and waiting, wait time, exhaustions,
   logins, closes and the effective cap, labelled by the first connection that reached the database.
 
+What to change on upgrade is in [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md).
+
 Size every database for its servers: cap × servers + build runners + headroom must stay under the
 database's `max_connections` and the role's `CONNECTION LIMIT`.

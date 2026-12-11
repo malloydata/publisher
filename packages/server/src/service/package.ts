@@ -135,6 +135,10 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import {
+   notePackageSandboxBuilt,
+   withPackageSandboxUse,
+} from "./package_sandbox_use";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 import {
    authorSqlRefusals,
@@ -1528,17 +1532,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
          // Read before the compile: what the served copy was loaded from.
          const inventory = await Package.treeInventory(packagePath);
-         const loaded = await Package.loadViaWorker(
-            environmentName,
-            packageName,
-            packagePath,
-            malloyConfig,
-            startTime,
-            manifestValidationTime,
-            dryRun,
-            versionId,
-            database,
-            refreshSchemas,
+         // Everything the load runs on the package's own sandbox (the data-file
+         // probe, an extract's DESCRIBE and collation reads) is its upkeep,
+         // never a query (package_sandbox_use.ts).
+         const config = malloyConfig;
+         const loaded = await withPackageSandboxUse({ upkeep: true }, () =>
+            Package.loadViaWorker(
+               environmentName,
+               packageName,
+               packagePath,
+               config,
+               startTime,
+               manifestValidationTime,
+               dryRun,
+               versionId,
+               database,
+               refreshSchemas,
+            ),
          );
          loaded.treeInventoryAtLoad = inventory;
          return loaded;
@@ -6407,7 +6417,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   // is rebuilt, as Malloy's managed lookup did after its close.
                   if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
                      // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
-                     sandbox = withDuckDBIsolationScope(
+                     const built = withDuckDBIsolationScope(
                         {
                            owner: "package",
                            root: packagePath,
@@ -6415,14 +6425,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                         },
                         () => buildPackageSandbox(packagePath),
                      );
+                     sandbox = built;
                      // The package's own sandbox: releasing the package frees it.
-                     ownDuckDBConnection(malloyConfig, sandbox);
+                     ownDuckDBConnection(malloyConfig, built);
+                     // Telemetry: what opened it, and whether it serves a query later.
+                     notePackageSandboxBuilt(built, name, packagePath);
                   }
                   const connection = sandbox;
                   // Pin the sandbox against implicit auto-install too, or
                   // EXTENSION_FETCH_POLICY local-only would have a network hole.
                   const step = watchDuckDBKillers(
-                     () => applyExtensionSessionSettings(connection),
+                     () =>
+                        withPackageSandboxUse({ upkeep: true }, () =>
+                           applyExtensionSessionSettings(connection),
+                        ),
                      // Latched the moment the killer is marked, ahead of any concurrent lookup.
                      (killer) => crashed(killer),
                   );
@@ -6539,7 +6555,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return [];
       }
       // One duckdb connection for every probe (each would otherwise do its
-      // own native init); Malloy caches it for later model compiles too.
+      // own native init); Malloy caches it for later model compiles too. The
+      // probe is the package's upkeep, not a query (package_sandbox_use.ts).
+      return withPackageSandboxUse(
+         { trigger: "read_databases", upkeep: true },
+         () => Package.probeDatabases(packagePath, databasePaths, malloyConfig),
+      );
+   }
+
+   private static async probeDatabases(
+      packagePath: string,
+      databasePaths: string[],
+      malloyConfig: MalloyConfig,
+   ): Promise<ApiDatabase[]> {
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
          databasePaths.map(async (databasePath): Promise<ApiDatabase> => {
