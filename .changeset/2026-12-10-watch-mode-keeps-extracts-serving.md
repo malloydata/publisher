@@ -11,11 +11,17 @@ For a package you serve in watch mode (`--watch-env`):
   `409 EXTRACT_AWAITING_BUILD` until the next build, and sent every stored source back to its
   warehouse. The reloaded package now keeps the extract generations and stored tables the copy it
   replaced served. A table whose definition the edit changed is still left unbound until a build.
+  A rebound table keeps the freshness window and fallback stamped at its build until its next
+  build, as a published version and a restore from the run store do.
 - **An edit to an in-package data file no longer takes extracts offline after every build.** An
   extract that reads a file in the package, such as `duckdb.table('data/orders.csv')`, names its
   table by the file's content. Before, editing the file in a package that also stores a source
   left the extract answering `409 EXTRACT_AWAITING_BUILD` after every build, until a manual reload.
-  The file is now read once per package load, so builds and serving always agree on the table. In
-  the environment watch mode reloads, saving the file reloads the package: its extracts wait for
+  The file is now read once per package load, so builds and serving always agree on the address.
+  In the environment watch mode reloads, saving the file reloads the package: its extracts wait for
   the next build, which reads the new content. In the other environments `--watch-env` mounts in
   place, the edit takes effect at the next package reload.
+- **A build after an in-load file edit asks for a reload.** A build that reads a package file
+  edited since the package loaded is not committed. The extract fails in that run with a message
+  naming the file and asking you to reload the package, because the table's address names the file
+  as the load read it. Reload the package, then build again.
