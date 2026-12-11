@@ -5,7 +5,10 @@ import {
    DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
    DEFAULT_SESSIONS_PER_DATABASE,
 } from "../../constants";
-import { statementTimeoutFor } from "../../service/sessions/timeouts";
+import {
+   MAX_STATEMENT_TIMEOUT_MS,
+   statementTimeoutFor,
+} from "../../service/sessions/timeouts";
 import { setting } from "../setting";
 import { boolean, integer, number } from "../types";
 
@@ -42,7 +45,7 @@ export const sessions = [
       default: 10_000,
       description:
          "How long a caller waits for a database session before a 503, in ms.",
-      notes: "How long a statement waits in the queue for a session of its database before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A package load's schema read that waits it out stops the load with `503 DATABASE_BUSY`.",
+      notes: "How long a statement waits in the queue for a session of its database before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A package load's schema read that waits it out stops the load with the same `503 CONNECTION_POOL_EXHAUSTED`.",
       defaultText: "`10000` (10 s)",
    }),
    setting({
@@ -99,7 +102,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.queryStatementTimeoutMs",
-      type: integer({ min: 0 }),
+      // Postgres refuses a longer statement_timeout.
+      type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: (resolving) =>
          statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
@@ -109,7 +113,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.buildStatementTimeoutMs",
-      type: integer({ min: 0 }),
+      // Postgres refuses a longer statement_timeout.
+      type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: 3_600_000,
       description:
          "statement_timeout of a database session lent to a build, in ms; 0 sets none.",
@@ -118,7 +123,8 @@ export const sessions = [
    }),
    setting({
       key: "sessions.metadataStatementTimeoutMs",
-      type: integer({ min: 0 }),
+      // Postgres refuses a longer statement_timeout.
+      type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
          "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",

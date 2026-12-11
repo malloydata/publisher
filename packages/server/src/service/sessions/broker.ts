@@ -277,6 +277,8 @@ interface Database<S> {
    refusedAttaches: Map<string, number>;
    /** After a refused login, no other is tried before this (the cool-down). */
    loginsHeldUntil?: number;
+   /** Wakes the waiters the cool-down held, as it ends, whatever the breaker does meanwhile. */
+   loginsHeldTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface Member<S> extends BrokerMember<S> {
@@ -916,6 +918,21 @@ export class SessionBroker {
       return "served";
    }
 
+   /**
+    * Hold logins back for the cool-down, and wake the waiters it held as it
+    * ends: a login that succeeds meanwhile can close the breaker and its
+    * timer, and a waiter held only by the cool-down must still try again.
+    */
+   private holdLogins<S>(db: Database<S>): void {
+      db.loginsHeldUntil = this.now() + this.timings.breakerCooldownMs;
+      clearTimeout(db.loginsHeldTimer);
+      db.loginsHeldTimer = setTimeout(() => {
+         db.loginsHeldTimer = undefined;
+         this.pump(db);
+      }, this.timings.breakerCooldownMs);
+      (db.loginsHeldTimer as { unref?: () => void }).unref?.();
+   }
+
    /** Whether a refused login's cool-down holds logins back now. */
    private loginsHeld<S>(db: Database<S>): boolean {
       if (db.loginsHeldUntil === undefined) return false;
@@ -1022,7 +1039,7 @@ export class SessionBroker {
          if (refused) {
             if (this.limits().breaker) {
                this.openBreaker(db);
-               db.loginsHeldUntil = this.now() + this.timings.breakerCooldownMs;
+               this.holdLogins(db);
                this.armBreakerTimer(db);
             }
             // The database has no room now: the caller waits, until its
@@ -1382,6 +1399,7 @@ export class SessionBroker {
       ) {
          clearTimeout(db.tokenTimer);
          clearTimeout(db.breakerTimer);
+         clearTimeout(db.loginsHeldTimer);
          if (this.databases.get(db.key) === db) this.databases.delete(db.key);
       }
    }

@@ -213,3 +213,45 @@ git history: their records, diffs, rows and write-ups.
   what the app reads, so keeping both would double the folder. Each run's `run.json`, model
   snapshot, flips and diagnosis are kept, with the workflow's state, key audit and candidate
   notes.
+
+## Corrections made by hand
+
+The recording was trimmed from a longer history (commit 0ae95462a), and the trim deleted rows the
+kept runs still point at. `../scripts/recording-corrections.py` puts them back. It rebuilds each
+row from the set in `../quality/` with the harness's own code and writes it only when its hash
+equals the one the runs stored, so every restored row is the row the harness wrote. Run it on the
+downloaded app, then rebuild the app from `feederwatch-optimization/`:
+
+```bash
+python3 examples/feederwatch-evals/scripts/recording-corrections.py \
+  examples/feederwatch-evals/recorded-run/feederwatch-optimization
+cd examples/feederwatch-evals/recorded-run/feederwatch-optimization
+python3 ../../../../skills/eval-loop/scripts/history_model.py --local rows --package . \
+  --recording --run 261210155008_1f735c --target feederwatch
+```
+
+What it changes, each in `rows/<table>/1797000000000001__hand_corrections.csv`:
+
+- **35 questions had no text.** The questions written on 2026-12-09 had no `case` row, so the app
+  showed their id and said "This question is not in the set". 35 case rows are added.
+- **11 holdout questions showed as working.** Their newest case row was a hand-made resplit of
+  2026-12-09 that put all 40 first questions in the working group. The content the runs measured
+  is added as revision 3 of each (12 rows, one of them `top-species-birds-2023`).
+- **38 questions had no answer key, or the wrong one.** The 35 new questions had no `golden` row,
+  and three keys repaired in an earlier run (`top-species-birds-2023`,
+  `top-species-checklists-2023`, `widespread-species-2023`) showed at revision 1, not the
+  revision 2 their answers were scored against. 38 golden rows are added.
+- **Three base reruns showed twice.** Steps 10 to 12 of run `261210152943_6f55a8` are the reruns
+  voided for answering against the edit (step 4 above). They still named the measurements the
+  redone reruns took over. They now name none and end stopped, so they read as tried again.
+
+Not corrected, because no file here says what the right value is:
+
+- `mallard-2022`'s first key (revision 1) is gone; only the repaired revision 2 is shown. It is in
+  git history (commit 40456dad1).
+- Six keep-rule rows name `261209191328_67b9e8_c2`, a candidate of an earlier run the trim
+  dropped, as an earlier mover of a question.
+- `../quality/cases.jsonl` still holds the old keys of `states-count-2023` (65) and
+  `woodpecker-share-2023` ("cannot be answered"); the recording holds the repairs (63, about 5.7%).
+- `states-count-2023` still names `state_count` as the field its answer needs, and the repaired
+  `woodpecker-share-2023` names none, so search is not scored for it.

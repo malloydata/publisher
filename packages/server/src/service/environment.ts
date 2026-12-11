@@ -2674,9 +2674,14 @@ export class Environment {
     * {@link bindManifestIfConfigured}) would overwrite it with a possibly
     * staler local generation. Skipped too for a version a host owns with no
     * manifest bound ({@link isHostOwned}): the host cleared it to serve live.
+    *
+    * An unversioned package that does not restore from the store, reloaded
+    * over `replaces`, binds what `replaces` bound instead
+    * ({@link rebindFromReplaced}).
     */
    private async rebindServeBindingsFromLocalStore(
       pkg: Package,
+      replaces?: Package,
    ): Promise<void> {
       if (this.keptTablesResolver) {
          await this.keptTablesResolver(
@@ -2703,6 +2708,7 @@ export class Environment {
          pkg.getVersionId() === undefined &&
          !this.restoreUnversionedFromLocalStore
       ) {
+         if (replaces) await this.rebindFromReplaced(pkg, replaces);
          return;
       }
       if (this.isHostOwned(pkg)) return;
@@ -2739,6 +2745,52 @@ export class Environment {
                error: err instanceof Error ? err.message : String(err),
             },
          );
+      }
+   }
+
+   /**
+    * Bind a reloaded unversioned package to what the copy it replaces bound:
+    * its stored tables and its extracts' generations. Without it a reload
+    * (watch mode's, or `?reload=true`) takes every extract offline and sends
+    * every stored source live until the next build. Each entry is judged
+    * again against the new load: a stored table against its plan, an
+    * extract generation against the address it computes now, so an edit
+    * that moved either leaves that one unbound. Skipped for a package bound
+    * to a host manifest (bindManifestIfConfigured bound it). Best-effort: a
+    * failure leaves the package serving as its load left it.
+    */
+   private async rebindFromReplaced(
+      pkg: Package,
+      replaces: Package,
+   ): Promise<void> {
+      if (pkg.getManifestLocation()) return;
+      const bound = replaces.materialization().boundTables();
+      const database = bound.boundDatabaseEntries();
+      const extracts = bound.boundExtractEntries();
+      try {
+         if (database && Object.keys(database).length > 0) {
+            await pkg.materialization().bindCompiled({
+               database,
+               observed: await pkg
+                  .materialization()
+                  .readDatabaseColumns(database),
+            });
+         }
+         if (extracts.length > 0) {
+            await pkg.materialization().bindCompiled({
+               extracts: Object.fromEntries(
+                  extracts.map((e) => [
+                     e.sourceEntityId ?? e.physicalTableName,
+                     e,
+                  ]),
+               ),
+            });
+         }
+      } catch (err) {
+         logger.warn("Failed to rebind a reloaded package's serve bindings", {
+            packageName: pkg.getPackageName(),
+            error: errMessage(err),
+         });
       }
    }
 
@@ -4598,7 +4650,7 @@ export class Environment {
       const { replaces } = options;
       if (options.bindServeState) {
          await this.bindManifestIfConfigured(pkg);
-         await this.rebindServeBindingsFromLocalStore(pkg);
+         await this.rebindServeBindingsFromLocalStore(pkg, replaces);
       }
       if (replaces) {
          this.retireConnectionGeneration(`package ${packageName}`, () =>

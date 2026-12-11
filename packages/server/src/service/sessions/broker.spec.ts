@@ -627,6 +627,53 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("tries a held caller's login again as the cool-down ends, though a login meanwhile closed the breaker", async () => {
+      const f = fakeDriver();
+      // The first login hangs until let go, the second is refused, the rest succeed.
+      let letGo: () => void = () => undefined;
+      let logins = 0;
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: async () => {
+            logins += 1;
+            if (logins === 1) {
+               await new Promise<void>((r) => (letGo = r));
+            } else if (logins === 2) {
+               throw Object.assign(new Error("sorry, too many clients"), {
+                  code: "53300",
+               });
+            }
+            return f.driver.open();
+         },
+      };
+      const broker = new SessionBroker(
+         limits({ perDatabase: 2, waitMs: 2_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 50 },
+      );
+      const m = member(broker, driver);
+      const first = m.acquire("query", "q");
+      await tick();
+      // Refused while the first is still logging in: its group has a session
+      // coming, so it waits rather than failing at once.
+      const second = m.acquire("query", "q");
+      await tick();
+      expect(broker.status()[0]).toMatchObject({ breaker: "open" });
+      // The first login succeeds and closes the breaker; its lease stays out.
+      letGo();
+      const held = await first;
+      expect(broker.status()[0]).toMatchObject({ breaker: "closed" });
+      // The cool-down's end wakes the second, which logs in.
+      const started = Date.now();
+      const lease = await second;
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(logins).toBe(3);
+      lease.release();
+      held.release();
+      await m.close();
+   });
+
    it("raises a lowered cap after each cool-down, with no login to raise it", async () => {
       let refuse = false;
       const f = fakeDriver({ refuse: () => refuse });
@@ -660,9 +707,14 @@ describe("SessionBroker", () => {
       it("gives a hung login's slot back, and closes the session if it answers late", async () => {
          const f = fakeDriver();
          let late: (s: FakeSession) => void = () => undefined;
+         let hang = true;
          const driver: SessionDriver<FakeSession> = {
             ...f.driver,
-            open: () => new Promise((resolve) => (late = resolve)),
+            open: () => {
+               if (!hang) return f.driver.open();
+               hang = false;
+               return new Promise((resolve) => (late = resolve));
+            },
          };
          const broker = new SessionBroker(
             limits({ perDatabase: 1 }),
@@ -674,6 +726,10 @@ describe("SessionBroker", () => {
          const err = await m.acquire("query", "q").catch((e) => e);
          expect(err).toBeInstanceOf(SessionRoundTripTimeout);
          expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
+         // The slot is really back: at a cap of 1 the next login gets it
+         // while the hung one has still not answered.
+         const next = await m.acquire("query", "q");
+         next.release();
          const answered: FakeSession = {
             id: 99,
             broken: false,

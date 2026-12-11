@@ -2121,6 +2121,12 @@ export class MaterializationService {
                      ].map((s) => s.toLowerCase()),
                   ),
                originConnection: (name) => target.pkg.getMalloyConnection(name),
+               ...(target.pkg.extractPackageFilesChanged
+                  ? {
+                       packageFilesChanged: (planned) =>
+                          target.pkg.extractPackageFilesChanged!(planned),
+                    }
+                  : {}),
                ...(target.pkg.describeExtractOrigin
                   ? { describeOrigin: target.pkg.describeExtractOrigin }
                   : {}),

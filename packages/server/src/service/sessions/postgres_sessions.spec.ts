@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import net from "node:net";
 import { Client } from "pg";
 import {
@@ -18,6 +18,22 @@ import { laneSettingsSQL } from "./postgres_sessions";
 import { EnvironmentPooledPostgresConnection } from "../connection";
 
 describe("the database a Postgres connection reaches", () => {
+   // The driver fills an omitted port or database from libpq's variables.
+   const LIBPQ_DEFAULTS = ["PGDATABASE", "PGPORT"] as const;
+   const saved: Partial<Record<string, string>> = {};
+   beforeEach(() => {
+      for (const name of LIBPQ_DEFAULTS) {
+         saved[name] = process.env[name];
+         delete process.env[name];
+      }
+   });
+   afterEach(() => {
+      for (const name of LIBPQ_DEFAULTS) {
+         if (saved[name] === undefined) delete process.env[name];
+         else process.env[name] = saved[name];
+      }
+   });
+
    it("reads a libpq keyword string as its URI and its fields", () => {
       const expected = { host: "localhost", port: 5433, database: "test" };
       expect(
