@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { ConnectionPoolExhaustedError } from "../../errors";
+import {
+   ConnectionPoolExhaustedError,
+   internalErrorToHttpError,
+} from "../../errors";
 import {
    type BrokerLimits,
    NestedSessionLeaseError,
@@ -1143,6 +1146,10 @@ describe("SessionBroker", () => {
       for (const refused of [first, second]) {
          expect(refused.pool?.cause).toBe("breaker");
          expect(refused.retryAfterSeconds).toBe(3);
+         // And the HTTP answer says so, not the default 5 s.
+         const answer = internalErrorToHttpError(refused, { log: false });
+         expect(answer.status).toBe(503);
+         expect(answer.headers?.["Retry-After"]).toBe("3");
       }
       // And no login was tried for the second.
       expect(f.opened).toHaveLength(0);
