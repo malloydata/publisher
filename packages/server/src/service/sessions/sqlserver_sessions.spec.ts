@@ -488,7 +488,14 @@ describe("Malloy's SQL Server connection over the broker", () => {
             abortSignal: controller.signal,
          });
          const next = stream.next().catch((e: Error) => e);
-         await tick();
+         // Aborted once the statement is on the wire, not while it waits.
+         for (
+            let i = 0;
+            i < 200 && !fake.batches.some((b) => b.includes("SELECT 2"));
+            i++
+         ) {
+            await tick(1);
+         }
          controller.abort();
          await next;
          await tick();

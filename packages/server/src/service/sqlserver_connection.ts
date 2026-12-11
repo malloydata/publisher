@@ -47,6 +47,8 @@ export class EnvironmentSQLServerConnection extends SQLServerConnection {
       private readonly sessions: SqlServerSessionOptions = {},
    ) {
       super(name, sqlserverConfig);
+      // MALLOY-GAP(unfiled): SQLServerConnection takes no pool or pool
+      // factory, so the broker's is set on its private `pool` field.
       // The connector reads its pool from this field (`getPool()` returns it
       // when set, and builds an mssql pool of its own only when it is not).
       // A getter builds the broker's pool on first use, so a config the

@@ -48,6 +48,9 @@
 
 import mssql from "mssql";
 import { Request as TdsRequest } from "tedious";
+// MALLOY-GAP(unfiled): db-sqlserver's index exports no driverConfig, the one
+// translation of its configuration into mssql's; read from its module so the
+// broker's logins are configured exactly as the connector's own pool was.
 import {
    driverConfig,
    type SQLServerConfiguration,

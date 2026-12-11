@@ -141,6 +141,7 @@ import {
 } from "./connection_type";
 import { POSTGRES } from "./dialects/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
+import { SQLSERVER } from "./dialects/sqlserver";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -2866,7 +2867,7 @@ export function buildEnvironmentMalloyConfig(
 
             // SQL Server, which would otherwise fall through to the registry's
             // connection and its own mssql pool, outside the broker.
-            if (metadata?.apiConnection.type === "sqlserver") {
+            if (metadata?.apiConnection.type === SQLSERVER.type) {
                let connectionPromise = sqlserverConnectionCache.get(name!);
                if (!connectionPromise) {
                   connectionPromise = (async () =>
