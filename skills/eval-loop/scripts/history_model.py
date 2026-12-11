@@ -889,8 +889,11 @@ QUESTION_STABILITY = """with m as (
 ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
       m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
-      case a.outcome when 'pass' then 'right' when 'fail' then 'wrong'
-           when 'near' then 'near match' else 'no verdict' end as outcome
+      -- `needs_human` is scored as not right (record.answer_outcome reads it as near), but it is no near
+      -- match: the judges disagreed, or were not sure enough, and left it to a person
+      case when a.outcome = 'near' and a.verdict = 'needs_human' then 'judges disagreed'
+           when a.outcome = 'pass' then 'right' when a.outcome = 'fail' then 'wrong'
+           when a.outcome = 'near' then 'near match' else 'no verdict' end as outcome
     from ({answer_retrieval}) a
     left join ({case}) c on c.target = a.target and c.qid = a.qid
     left join ({measurement_labelled}) m on m.run_id = a.run_id
@@ -2194,14 +2197,15 @@ source: search_targets is {db}.sql(\"\"\"{search_target}\"\"\") extend {{
 }}
 
 // Each entity a call returned, under the target it came back for (target
-// 0: it matched no target). Sources in the order they arrived; within one,
+// 0: it matched no target; `matched` says so directly, null on a row stored
+// before it was). Sources in the order they arrived; within one,
 // the target's entities best first.
 source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
   primary_key: `key`
   // The answer's own key (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   view: of_answer is {{
-    select: seq, target_index, source_rank, `source`, entity_rank_in_target, entity_id, entity_kind,
+    select: seq, target_index, matched, source_rank, `source`, entity_rank_in_target, entity_id, entity_kind,
       is_required, `position`
     order_by: seq, target_index, source_rank, entity_rank_in_target
     limit: 5000
@@ -2633,7 +2637,7 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   // that failed on it, filtered by candidate_id.
   view: by_question is {{
     where: is_target or regression or lost or candidate_failed > 0
-    select: qid, question, split, role, is_target, regression, moved, flip, base_failed, base_attempts,
+    select: qid, question, split, role, is_target, regression, moved, flip, flip_title, base_failed, base_attempts,
       candidate_failed, candidate_attempts, failed_answer_key, failed_judge_reason, decision_statistic
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
@@ -2651,7 +2655,7 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   // the candidates list writes its "why" from.
   view: story is {{
     where: is_target or regression or lost
-    select: candidate_id, qid, question, is_target, regression, lost, flip, base_failed, base_attempts,
+    select: candidate_id, qid, question, is_target, regression, lost, flip, flip_title, base_failed, base_attempts,
       candidate_failed, candidate_attempts, decision_statistic, decision_result, decision_gained, decision_lost,
       decision_net, decision_triggers, decision_explanation
     order_by: candidate_id, qid

@@ -223,6 +223,19 @@ class Voided(unittest.TestCase):
                          "voided,\"voided, not counted\",redone under a new label")
 
 
+class AnswerWords(unittest.TestCase):
+    def test_an_answer_the_judges_disagreed_on_is_no_near_match(self):
+        """plan C5: needs_human was folded into "near match"."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": "near"}
+                            for q, v in (("q1", "needs_human"), ("q2", "near_match"))])
+        self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
+                         ["judges disagreed", "near match"])
+
+
 class OptionChosen(unittest.TestCase):
     def test_an_option_two_candidates_chose_is_one_row_named_by_the_kept_one(self):
         """audit N-9: two candidates on one option doubled the option and every forecast row under it."""

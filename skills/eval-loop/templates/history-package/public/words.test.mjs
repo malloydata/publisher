@@ -470,6 +470,13 @@ test('a latency candidate is read with the noise allowance its replay recorded, 
   assert.equal(movedBy(100, 125, { latency_band: null, min_delta_ms: '' }), 'slower') // an old row: the defaults
   assert.match(latencyRules(null, [], { latency_band: 0.3, min_delta_ms: 50 })[2], /slower by more than 30% and 50 ms/)
 })
+test('a search hit matched no target by its stored flag, else by target 0', async () => {
+  const { hitUnmatched } = await import('./words.js')
+  assert.equal(hitUnmatched({ target_index: 2, matched: 'false' }), true)
+  assert.equal(hitUnmatched({ target_index: 0, matched: true }), false)
+  assert.equal(hitUnmatched({ target_index: 0, matched: null }), true)
+  assert.equal(hitUnmatched({ target_index: 1 }), false)
+})
 test('a voided measurement says why it does not count, and who set it aside', async () => {
   const { voidedWords } = await import('./words.js')
   assert.equal(voidedWords({ voided: 'true', void_why: 'ran on the wrong model', voided_by: 'james' }),
@@ -1135,7 +1142,7 @@ test('each answer group has its own colour, readable in light and dark', async (
 })
 
 test('a measurement is titled from its label, and its answers add up', async () => {
-  const { measurementTitle, verdictParts, addsUpLine, notRightReason, verdictText } = await import('./words.js')
+  const { measurementTitle, verdictParts, addsUpLine, notRightReason, verdictText, verdictKey } = await import('./words.js')
   assert.equal(measurementTitle('before any change · try 1 of 2'), 'Before any change · try 1 of 2')
   assert.equal(measurementTitle(''), null)
   const rows = [...Array(81).fill({ outcome: 'right' }), { outcome: 'near match' }, ...Array(6).fill({ outcome: 'wrong' })]
@@ -1146,8 +1153,10 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(addsUpLine(verdictParts([{ outcome: 'wrong' }, { outcome: 'no verdict' }])), '0 right + 1 wrong + 1 with no verdict = 2')
   assert.equal(addsUpLine(verdictParts([{ outcome: 'near match' }, { outcome: 'near match' }])), '0 right + 2 near matches = 2')
   const h = verdictParts([{ outcome: 'right' }, { outcome: 'near match', verdict: 'needs_human' }, { outcome: 'near match', verdict: 'near_match' }])
-  assert.equal(addsUpLine(h), '1 right + 1 near match + 1 left for a person to decide = 3')
-  assert.equal(verdictText({ outcome: 'near match', verdict: 'needs_human' }), '? Left for a person to decide (not counted as right)')
+  assert.equal(addsUpLine(h), '1 right + 1 near match + 1 where the judges disagreed = 3')
+  assert.equal(verdictText({ outcome: 'judges disagreed', verdict: 'needs_human' }), '? The judges disagreed: left for a person to decide (not counted as right)')
+  // A person's override wins over the judges' verdict.
+  assert.equal(verdictKey({ outcome: 'right', verdict: 'needs_human' }), 'right')
   assert.equal(verdictText({ outcome: 'wrong', no_golden: true }), '– Not scored: no right answer to compare with')
   assert.equal(notRightReason({ retrieval_group: 'missed_wrong' }), 'Search missed something it needed')
   assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Search found everything it needed')

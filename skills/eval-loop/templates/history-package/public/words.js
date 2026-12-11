@@ -6,7 +6,7 @@ export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
   { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
-  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or left for a person to decide. Only right counts as right.' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed, left for a person to decide. Only right counts as right.' },
   { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It counts as not right.' },
   { term: 'Right answer', match: ['key', 'keys', 'answer key', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
   { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
@@ -285,6 +285,12 @@ export const effectWithTokens = (c) => [effectText(c), tokenChangeText(c)].filte
 export const METRIC_WORDS = { p95_ms: 'slowest 5% of queries ', p50_ms: 'typical query ', total_ms: 'every query’s time added up ' }
 /** A stored boolean, which a query may return as text. */
 export const isTrue = (v) => v === true || v === 'true'
+/**
+ * Whether a search hit came back for none of the search's targets: its stored `matched`, else, on a row stored before
+ * that column, the old convention that target 0 means no target.
+ */
+export const hitUnmatched = (h) => (h?.matched === null || h?.matched === undefined || h?.matched === ''
+  ? Number(h?.target_index) === 0 : !isTrue(h.matched))
 
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words.
 export const GATE_WORDS = { no_judge_check: 'no judge check of this set version', judge_mixed: 'more than 10% of answers got mixed verdicts in the judge check', max_tries: 'more than 3 candidates in one run', doubted_target: 'a target whose key the judge doubted', mixed_target: 'a target the judge check gave mixed verdicts' }
@@ -1774,25 +1780,26 @@ export function verdictParts(rows) {
   const parts = [
     { key: 'right', n: n('right'), word: () => 'right' },
     { key: 'near', n: n('near'), word: (k) => (k === 1 ? 'near match' : 'near matches') },
-    { key: 'human', n: n('human'), word: () => 'left for a person to decide' },
+    { key: 'human', n: n('human'), word: () => 'where the judges disagreed' },
     { key: 'wrong', n: n('wrong'), word: () => 'wrong' },
     { key: 'none', n: n('none'), word: () => 'with no verdict' },
   ].filter((p) => p.n || p.key === 'right').map((p) => ({ key: p.key, n: p.n, text: `${p.n} ${p.word(p.n)}` }))
   return { parts, total: list.length }
 }
 /**
- * Which part of the whole one answer is in: right, near (a near match), human (the judge left it to a person:
- * verdict `needs_human`, scored as not right), wrong or none.
+ * Which part of the whole one answer is in: right, near (a near match), human (the judges disagreed, or were not sure
+ * enough, and left it to a person: verdict `needs_human`, scored as not right), wrong or none. A person's override
+ * (outcome right or wrong) wins over the judges' verdict.
  */
 export function verdictKey(a) {
-  if (a?.verdict === 'needs_human') return 'human'
+  if (a?.verdict === 'needs_human' && !['right', 'wrong'].includes(a?.outcome)) return 'human'
   return { right: 'right', wrong: 'wrong', 'near match': 'near' }[a?.outcome] || 'none'
 }
 /** One answer's verdict in words, with a mark a reader can scan for. */
 export const verdictText = (a) => (a?.no_golden ? '– Not scored: no right answer to compare with'
-  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: '? Left for a person to decide (not counted as right)', none: '– No verdict' }[verdictKey(a)])
+  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: '? The judges disagreed: left for a person to decide (not counted as right)', none: '– No verdict' }[verdictKey(a)])
 /** What a verdict left to a person means, said wherever one is counted. */
-export const NEEDS_HUMAN = 'The judge could not decide and left the answer for a person to check. Until one does, it counts as not right.'
+export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it counts as not right.'
 /** "81 right + 1 near match + 6 wrong = 88". */
 export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
 /** What a near match is, said wherever one is counted. */
