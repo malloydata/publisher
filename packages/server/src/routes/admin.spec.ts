@@ -940,6 +940,12 @@ describe("the admin listener's Host and Origin guard", () => {
          "/health/liveness",
          "/health/readiness?strict=true",
          "/metrics",
+         // Express routes these to the same endpoints.
+         "/HEALTH",
+         "/Health/liveness",
+         "/HEALTH/readiness?strict=true",
+         "/METRICS",
+         "/health/",
       ]) {
          for (const headers of [
             { Origin: "http://evil.example:4050" },
@@ -969,6 +975,27 @@ describe("the admin listener's Host and Origin guard", () => {
             403,
             "CROSS_ORIGIN_REFUSED",
          ]);
+      }
+   });
+
+   it("sends a path that only starts like a probe's through the whole chain, so its refusal is access-logged", async () => {
+      const info = spyOn(logger, "info").mockImplementation(
+         (() => {}) as never,
+      );
+      try {
+         const res = await request(guardedApp())
+            .get("/healthz")
+            .set("Host", "evil.example:4050")
+            .set("Sec-Fetch-Site", "same-origin");
+         expect([res.status, res.body.reason]).toEqual([
+            403,
+            "HOST_NOT_ALLOWED",
+         ]);
+         expect(
+            info.mock.calls.map((call) => (call as unknown[])[0]),
+         ).toContain("GET /healthz");
+      } finally {
+         info.mockRestore();
       }
    });
 

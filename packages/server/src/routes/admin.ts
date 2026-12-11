@@ -328,6 +328,8 @@ export function registerWatchModeRoutes(
 
 const ALLOWED_HOSTS_SETTING = "admin.allowedHosts";
 
+const PROBE_PATH = /^\/(health|metrics)(\/|$)/i;
+
 /** The allowed hosts, normalized: a bad entry fails startup here, before anything opens, and a listener off loopback with none listed warns once. */
 export function resolveAdminAllowedHosts(
    bindHost: string,
@@ -380,9 +382,9 @@ export function createAdminApp(
       ALLOWED_HOSTS_SETTING,
    );
    // Probes and scrapes send no browser header and answer any Host; a page reading them does send one.
-   // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it.
+   // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it. Matched as Express routes: any case, whole segments.
    adminApp.use((req, res, next) =>
-      (req.path.startsWith("/health") || req.path.startsWith("/metrics")) &&
+      PROBE_PATH.test(req.path) &&
       (req.headers.origin !== undefined ||
          req.headers["sec-fetch-site"] !== undefined)
          ? guard(req, res, next)
