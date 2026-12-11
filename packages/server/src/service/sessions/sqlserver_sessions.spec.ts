@@ -172,14 +172,14 @@ afterEach(() => {
 });
 
 describe("the database a SQL Server connection reaches", () => {
-   it("is its server, port and database, or its instance in place of the port", () => {
+   it("is its server, port and database, or its instance in place of the port, folded to lower case", () => {
       expect(
          sqlserverDatabaseKey({
             server: "DB.Example.com",
             port: 1433,
             database: "Sales",
          }),
-      ).toBe("sqlserver:db.example.com:1433/Sales");
+      ).toBe("sqlserver:db.example.com:1433/sales");
       expect(
          sqlserverDatabaseKey({
             server: "db.example.com",
@@ -187,7 +187,7 @@ describe("the database a SQL Server connection reaches", () => {
             database: "Sales",
             options: { instanceName: "REPORTING" },
          }),
-      ).toBe("sqlserver:db.example.com\\reporting/Sales");
+      ).toBe("sqlserver:db.example.com\\reporting/sales");
    });
 
    it("is read from the connector's config, `host,port` and `host\\instance` included", () => {
@@ -208,17 +208,11 @@ describe("the database a SQL Server connection reaches", () => {
 describe("a SQL Server session group's key", () => {
    it("is one login's, and forgotten once its group retires", () => {
       const before = sqlserverGroupKeyCount();
-      const a = sqlserverGroupKey(
-         { server: "h", user: "u", password: "p1" },
-         "none",
-      );
+      const a = sqlserverGroupKey({ server: "h", user: "u", password: "p1" });
       expect(
-         sqlserverGroupKey({ server: "h", user: "u", password: "p1" }, "none"),
+         sqlserverGroupKey({ server: "h", user: "u", password: "p1" }),
       ).toBe(a);
-      const b = sqlserverGroupKey(
-         { server: "h", user: "u", password: "p2" },
-         "none",
-      );
+      const b = sqlserverGroupKey({ server: "h", user: "u", password: "p2" });
       expect(b).not.toBe(a);
       expect(sqlserverGroupKeyCount()).toBe(before + 2);
       retireSqlServerGroupKey(a);
@@ -576,6 +570,63 @@ describe("a SQL Server login that Azure SQL could not serve", () => {
    });
 });
 
+describe("pooler on a SQL Server connection", () => {
+   it("is ignored: sessions are still reused and lent with their lane settings", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const connection = new EnvironmentSQLServerConnection(
+         "mssql_pooler",
+         { server: "pooler.example.com", database: "d" },
+         { pooler: "transaction" },
+      );
+      try {
+         await connection.runRawSQL("SELECT 1");
+         await tick();
+         await connection.runRawSQL("SELECT 1");
+         await tick();
+         expect(FakeTds.made.length).toBe(1);
+         expect(FakeTds.made[0].batches[0]).toBe(
+            laneSettingsBatch("query", "query"),
+         );
+      } finally {
+         await connection.close();
+         original._poolCreate = saved;
+      }
+   });
+});
+
+describe("a SQL Server connection with setupSQL", () => {
+   it("sends its lane's settings again after the setup, ahead of every batch", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const connection = new EnvironmentSQLServerConnection("mssql_setup", {
+         server: "setup.example.com",
+         database: "d",
+         setupSQL: "SET LOCK_TIMEOUT 1",
+      });
+      try {
+         await withSessionScope({ lane: "metadata", path: "spec" }, () =>
+            connection.runRawSQL("SELECT 1"),
+         );
+         const batch = FakeTds.made[0].batches.find((b) =>
+            b.includes("SELECT 1"),
+         )!;
+         expect(batch.indexOf("SET LOCK_TIMEOUT 1;")).toBeLessThan(
+            batch.indexOf(`SET LOCK_TIMEOUT ${METADATA_LOCK_TIMEOUT_MS}`),
+         );
+      } finally {
+         await connection.close();
+         original._poolCreate = saved;
+      }
+   });
+});
+
 describe("Malloy's SQL Server connection over the broker", () => {
    // The connector reaches the pool through a private field; this fails if
    // it stops reading it, which would leave SQL Server outside the broker.
@@ -676,8 +727,10 @@ describe("Malloy's SQL Server connection over the broker", () => {
 
 /**
  * A real SQL Server: `sqlserver://user:password@host:port`, a login that may
- * read `sys.dm_exec_sessions` (VIEW SERVER STATE). Opt-in; CI has no SQL
- * Server service, so it runs where the variable is set:
+ * read `sys.dm_exec_sessions` (VIEW SERVER STATE). Opt-in: the
+ * `SQL Server sessions` job of connection-integration-tests.yml runs it
+ * against a SQL Server 2022 service, and locally it runs where the variable
+ * is set:
  *
  *   docker run -d --platform linux/amd64 -e ACCEPT_EULA=Y \
  *     -e 'MSSQL_SA_PASSWORD=Publisher_Sessions1!' -p 127.0.0.1:55833:1433 \
@@ -894,6 +947,48 @@ describe.skipIf(!sqlserverUrl)(
                },
             );
             expect(rest).toBeInstanceOf(Error);
+         } finally {
+            await connection.close();
+         }
+      });
+
+      it("closes a session whose reset fails (EXECUTE AS), and the next caller gets a clean one", async () => {
+         const connection = realConnection("mssql_real_execute_as");
+         try {
+            const pool = connection.brokeredPool();
+            const lent = await (
+               pool as unknown as {
+                  acquire: (r: unknown) => Promise<TdsConnection>;
+               }
+            ).acquire(undefined);
+            const { Request } = createRequire(import.meta.url)("tedious") as {
+               Request: new (
+                  sql: string,
+                  cb: (err?: Error) => void,
+               ) => TdsRequest;
+            };
+            let connectionId = "";
+            await new Promise<void>((resolve, reject) => {
+               const request = new Request(
+                  "SELECT CAST(connection_id AS varchar(36)) AS id FROM sys.dm_exec_connections WHERE session_id = @@SPID; EXECUTE AS USER = 'guest'",
+                  (err) => (err ? reject(err) : resolve()),
+               );
+               request.on("row", (columns: { value: unknown }[]) => {
+                  connectionId = String(columns[0].value);
+               });
+               lent.execSqlBatch(request);
+            });
+            pool.release(lent);
+            await tick(500);
+            expect(lent.closed).toBe(true);
+            const [next] = (
+               await connection.runRawSQL(
+                  "SELECT (SELECT CAST(connection_id AS varchar(36)) FROM sys.dm_exec_connections WHERE session_id = @@SPID) AS id, USER_NAME() AS db_user",
+               )
+            ).rows as { id: string; db_user: string }[];
+            expect(connectionId).not.toBe("");
+            expect(next.id).not.toBe(connectionId);
+            expect(next.db_user).toBe("dbo");
          } finally {
             await connection.close();
          }

@@ -14,7 +14,10 @@ import {
    type SQLServerConfiguration,
 } from "@malloydata/db-sqlserver";
 import type { components } from "../api";
-import { BrokeredSqlServerPool } from "./sessions/sqlserver_sessions";
+import {
+   BrokeredSqlServerPool,
+   laneSettingsBatch,
+} from "./sessions/sqlserver_sessions";
 import {
    currentSessionScope,
    type SessionScope,
@@ -62,6 +65,23 @@ export class EnvironmentSQLServerConnection extends SQLServerConnection {
          get: () => this.brokeredPool(),
          set: () => undefined,
       });
+      // The connector sends its SET options and the connection's setupSQL
+      // ahead of every batch, after the lane's settings were applied at lend,
+      // so a setupSQL that sets LOCK_TIMEOUT (say) would replace the lane's.
+      // The lane's settings go after it again, as Postgres applies its lane
+      // settings after the connection's setup.
+      // MALLOY-GAP(unfiled): the batch prefix is a private method.
+      const self = this as unknown as { batchPrefix: () => string };
+      const prefix = self.batchPrefix.bind(this);
+      if (sqlserverConfig.setupSQL) {
+         self.batchPrefix = () => {
+            const scope = currentSessionScope();
+            return `${prefix()}${laneSettingsBatch(
+               scope?.lane ?? "query",
+               scope?.path ?? "query",
+            )}\n`;
+         };
+      }
    }
 
    /** This connection's pool over the broker, made on first use. */

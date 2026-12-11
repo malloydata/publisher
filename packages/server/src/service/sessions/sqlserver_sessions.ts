@@ -23,7 +23,10 @@
  *   session's temporary tables, and resets `SET` options (`LOCK_TIMEOUT`,
  *   `XACT_ABORT`, `DATEFIRST`), the isolation level, `CONTEXT_INFO` and
  *   `SESSION_CONTEXT`. It does not log in again, so the login, its database
- *   and its security context stay. mssql's pool never resets a connection it
+ *   and its security context stay; a reset the server refuses (a session
+ *   left inside `EXECUTE AS` or an application role fails it, 596) closes
+ *   the session, and the next caller logs in afresh. mssql's pool never
+ *   resets a connection it
  *   hands on; Malloy's connector instead sends its `SET` options and the
  *   connection's `setupSQL` ahead of every batch, which it still does.
  * - **The statement timeout** is the client's: SQL Server has no server-side
@@ -53,6 +56,7 @@
 
 import mssql from "mssql";
 import { Request as TdsRequest, RequestError } from "tedious";
+import { logger } from "../../logger";
 // MALLOY-GAP(unfiled): db-sqlserver's index exports no driverConfig, the one
 // translation of its configuration into mssql's; read from its module so the
 // broker's logins are configured exactly as the connector's own pool was.
@@ -139,6 +143,11 @@ export const SQLSERVER_APPLICATION_NAME = "malloy-publisher";
  * Not 40501 (the service is busy) or 40613 (the database is unavailable),
  * which are not about this server's sessions, nor a login failed for its
  * credentials (18456).
+ *
+ * A known consequence of reading a hang-up as 17809 ({@link
+ * isRefusedSqlServerLogin}): any `Connection lost` during a later login opens
+ * the breaker, a failover's included. It then holds logins back for its
+ * cool-down, which is no harm to a database that is failing over.
  */
 export const REFUSAL_ERROR_NUMBERS: ReadonlySet<number> = new Set([
    17809, 10928, 10929, 10936,
@@ -470,7 +479,15 @@ type MssqlConfig = mssql.config & {
    };
 };
 
-/** What tells one SQL Server database from another: server, port or instance, and database. */
+/**
+ * What tells one SQL Server database from another: the server, then the
+ * instance name when one is set (it is found through SQL Browser and the
+ * port is not used) or else the port, then the database. Folded to lower
+ * case: SQL Server's names are case-insensitive under the usual collations,
+ * and where a case-sensitive one makes two names two databases, they only
+ * share a cap, the safe direction. A named instance and the port it listens
+ * on are two keys for one database; name it one way in every connection.
+ */
 export function sqlserverDatabaseKey(config: {
    server?: string;
    port?: number;
@@ -482,7 +499,7 @@ export function sqlserverDatabaseKey(config: {
    const at = instance
       ? `\\${instance.toLowerCase()}`
       : `:${config.port ?? 1433}`;
-   return `sqlserver:${host}${at}/${config.database ?? ""}`;
+   return `sqlserver:${host}${at}/${(config.database ?? "").toLowerCase()}`;
 }
 
 /** Each distinct login seen, by its parts, to its group key, while its group lives. */
@@ -491,14 +508,14 @@ const groupParts = new Map<string, string>();
 let groupKeyCount = 0;
 
 /** What makes two connections' sessions interchangeable: an opaque key, never logged. */
-export function sqlserverGroupKey(config: MssqlConfig, pooler: string): string {
+export function sqlserverGroupKey(config: MssqlConfig): string {
    // Everything the login is made of (server, credentials, encryption,
    // database, timeouts); not the pool, which the broker replaces, nor
    // setupSQL, which Malloy sends ahead of every batch.
    const { pool: _pool, beforeConnect: _hook, ...login } = config;
    void _pool;
    void _hook;
-   const parts = JSON.stringify([login, pooler]);
+   const parts = JSON.stringify(login);
    // Numbered, never hashed, as for Postgres: no digest of a password is made.
    let key = groupKeys.get(parts);
    if (key === undefined) {
@@ -539,10 +556,14 @@ export interface BrokeredSqlServerPoolArgs {
    /** The connector's configuration (Malloy's `SQLServerConfiguration`). */
    config: SQLServerConfiguration;
    sessionLimit?: number;
+   /** Ignored, with a warning: there is no transaction-mode pooler for SQL Server. */
    pooler?: "none" | "transaction";
    /** Replaces the login (a spec's fake driver). */
    connect?: SqlServerSessionSpec["connect"];
 }
+
+/** Connections already warned that `pooler` means nothing for SQL Server. */
+const warnedPooler = new Set<string>();
 
 /**
  * An mssql `ConnectionPool` whose connections are the broker's sessions.
@@ -574,7 +595,17 @@ export class BrokeredSqlServerPool extends MssqlPool {
       // session already marks itself broken.
       this.on("error", () => undefined);
       this.databaseKey = sqlserverDatabaseKey(this.config);
-      this.groupKey = sqlserverGroupKey(this.config, args.pooler ?? "none");
+      this.groupKey = sqlserverGroupKey(this.config);
+      if (
+         args.pooler === "transaction" &&
+         !warnedPooler.has(args.connectionName)
+      ) {
+         warnedPooler.add(args.connectionName);
+         logger.warn(
+            'pooler: "transaction" has no meaning for a SQL Server connection and is ignored; its sessions are reused and reset',
+            { connection: args.connectionName },
+         );
+      }
    }
 
    /** The connection's name, for messages. */
@@ -603,7 +634,7 @@ export class BrokeredSqlServerPool extends MssqlPool {
          ...(this.args.sessionLimit !== undefined
             ? { sessionLimit: this.args.sessionLimit }
             : {}),
-         reuse: (this.args.pooler ?? "none") === "none",
+         reuse: true,
          driver: sqlserverSessionDriver({
             requestTimeoutMs: requestTimeout,
             connect: this.args.connect ?? ((observe) => this.login(observe)),
