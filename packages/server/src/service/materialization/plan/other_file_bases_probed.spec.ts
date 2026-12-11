@@ -141,3 +141,33 @@ describe("otherFileBases, when one file's build targets cannot be walked", () =>
       ]);
    });
 });
+
+describe("otherFileBases, when another file's companion cannot be compiled", () => {
+   it("records why, naming the file", async () => {
+      const diagnostics: PlanDiagnostic[] = [];
+      const out = await collectPlanDiagnostics(diagnostics, () =>
+         otherFileBases(
+            {
+               packagePath: "/pkg",
+               modelPath: "m.malloy",
+               getRuntime: (async () => {
+                  throw Object.assign(new Error("no runtime"), {
+                     code: "runtime_unavailable",
+                  });
+               }) as never,
+               crossFileCompanions: newCrossFileCompanions(),
+            },
+            ["/pkg/a.malloy"],
+         ),
+      );
+      expect([...out.keys()]).toEqual([]);
+      expect(
+         diagnostics.map((d) => ({
+            code: d.code,
+            parentFile: d.fields.parentFile,
+         })),
+      ).toEqual([
+         { code: "cross_file_parent_unplanned", parentFile: "a.malloy" },
+      ]);
+   });
+});

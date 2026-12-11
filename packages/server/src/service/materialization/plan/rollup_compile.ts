@@ -116,13 +116,15 @@ interface GeneratedRollups {
    runtime: Runtime;
    text: string;
    /**
-    * The rollups that may be built over their base's stored table, by sourceID,
-    * each as the companion compiled over the author's files with its base's
-    * own `#@ persist` kept ({@link overStoredBaseNotes}), so Malloy's planner
-    * reads the base's table through a run's build manifest. Compiled at plan
-    * time, so the plan records the decision (build_plan.ts proves each
-    * against its planned table). Empty when no rollup qualifies or the
-    * compile fails (each rollup then builds from the warehouse, as planned).
+    * The rollups that may be built over their bases' stored tables, by
+    * sourceID, each as the companion compiled a second time over each
+    * base's stored copy ({@link overStoredBaseNotes}), so the build reads the
+    * base's table. Compiled at plan time, so the plan records the decision
+    * (build_plan.ts proves each against its planned table). Empty when no
+    * rollup qualifies or no stored variant compiles: a rollup then left with
+    * no variant over a persisted upstream is refused by the plan
+    * (`upstream_table_unusable`); one with no persisted upstream builds from
+    * the warehouse.
     */
    overStoredBases: ReadonlyMap<string, OverStoredBase>;
    /** The sourceIDs {@link overStoredBases} may hold: the reuse candidates. */

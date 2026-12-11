@@ -161,9 +161,12 @@ no future in v2:
    `malloy-pub materialize --environment <env> --package <pkg> --wait`, or
    `POST …/packages/{pkg}/materializations`. Both build the package's `latest`. Under
    `versionPromotion: "explicit"` a publish does not move `latest`, so they would build the old
-   version: build the new one by id (`POST …/packages/{pkg}/materializations` with
-   `{"versionId": "<new version>"}`; the CLI takes no version), or promote it first
-   (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`) and then build as above.
+   version. Promote it first (`PUT …/packages/{pkg}/latest` with `{"version": "<new version>"}`)
+   and then build as above. Building the new version by id (`POST …/packages/{pkg}/materializations`
+   with `{"versionId": "<new version>"}`; the CLI takes no version) works only when its tables are
+   its own (`"materialization": { "scope": "version" }`) or a host names them (`buildInstructions`):
+   under the default `scope: "package"` a version that is not `latest` is refused
+   (`409 VERSION_NOT_LATEST`), since its versions share the package's tables.
    Expect every migrated source to build once, even with
    `name=` unchanged ([addresses](#addresses-what-moves-once)). An incremental source starts again
    from a full build. A source whose build cannot be generated or compiled is refused on its own
@@ -202,7 +205,7 @@ no future in v2:
 
 | Code | What it means | What to do |
 | --- | --- | --- |
-| `materialize-not-built` | Publisher cannot build this valid `#(materialize)` source; the message names why, and its record in the build plan's `refusedSources` carries the reason (a database BigQuery source with no dataset-qualified `name=`, a refused `inline=`, an incremental source on a dialect without a bounded range, and so on). Severity `warn`; it serves live. | Fix what it names, or keep the v1 form. |
+| `materialize-not-built` | Publisher cannot build this valid `#(materialize)` source; the message names why, and its record in the build plan's `refusedSources` carries the reason (a database BigQuery source with no dataset-qualified `name=`, a refused `inline=`, an incremental source on a dialect without a bounded range, and so on). Severity `warn`; it serves live. | Fix what it names. A `#@ persist` source is refused the same way, so keeping the v1 form does not build it; it still serves live. |
 | `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
 | `materialize-unknown-key`, `materialize-unparseable` | The line cannot be read as written. The publish and the load fail. | Fix the key or the quoting. |
 | `materialize-retired-key` | The line carries a key that is no longer read, `partition=`. The publish and the load fail. | Remove the key. |

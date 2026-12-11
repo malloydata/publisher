@@ -2044,9 +2044,23 @@ export async function otherFileBases(
             file,
             stack,
             companions,
-         ).catch((error: unknown) => ({
-            unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
-         }));
+         ).catch((error: unknown) => {
+            // Said once, where the failure is cached, as the extension
+            // chain's own lookup says it (crossFileParents).
+            reportPlanDiagnostic(
+               "warn",
+               "cross_file_parent_unplanned",
+               "A stored base's model in another file could not be compiled here; its stored sources are unavailable to downstream planning, and each downstream reports its own outcome",
+               {
+                  modelPath: args.modelPath,
+                  parentFile: path.relative(args.packagePath, file),
+                  code: errorCodeOf(error),
+               },
+            );
+            return {
+               unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
+            };
+         });
          companions.set(file, found);
       }
       const companion = await found;

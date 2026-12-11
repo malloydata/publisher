@@ -8360,7 +8360,9 @@ components:
           description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
             `#@ persist` is read as `#(materialize)` since 0.24.0); `view` or `query`, a persisted view or named query;
             `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
-            or `persist`, a query-shaped-source extract (see `StoredKind`); all build alike."
+            or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+            builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
+            instructions."
         tableName:
           type: string
           description: The table name the annotation's `name=` declares, as written (it may carry a dialect container path such as
@@ -8382,8 +8384,9 @@ components:
           default: false
           description: "True when the source's stored relation reads the current time (`now`, or a relative time filter
             string such as `f'last 7 days'`), so its table holds the rows as of its build and its answers are as of that
-            build (a `#(materialize)` or `#@ persist` source, whose version carries a `materialize-reads-current-time`
-            warning for it; or a persisted view or named query, which carries `persist-reads-current-time`). Unchanged SQL does not mean unchanged rows, so such a table is
+            build (a `#(materialize)` or `#@ persist` source, or a view or named query declared with `#(materialize)`,
+            whose version carries a `materialize-reads-current-time` warning for it; or a view or named query declared
+            with a bare `#@ persist`, which carries `persist-reads-current-time`). Unchanged SQL does not mean unchanged rows, so such a table is
             rebuilt on every run: a host that reuses a ready table by `sourceEntityId` must not reuse this one, and a
             run never carries it forward. As v0's field of the same name."
       description: One persisted source's build plan, the value of `BuildPlan.sources` under its `sourceEntityId`.
@@ -8579,8 +8582,8 @@ components:
         code:
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
-            `report-layout-unknown`, `persist-reads-current-time` on a stored source served as of its build (see
-            `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
+            `report-layout-unknown`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
+            build, by the spelling that declared it (see `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
             `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:

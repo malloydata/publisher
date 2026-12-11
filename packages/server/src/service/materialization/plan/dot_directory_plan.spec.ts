@@ -201,6 +201,14 @@ describe("a stored source declared under a dot-directory", () => {
             planned: ["a", "c"],
             edges: ["c<-a"],
          });
+         // One set of parts: the second importer adds no second build of
+         // a (per-model parts plan each model on its own, so may repeat it).
+         if (mode === "shared parts") {
+            const builtA = parts.builds.flatMap((b) =>
+               b.order.filter((id) => id.split("@")[0] === "a"),
+            );
+            expect(builtA).toHaveLength(1);
+         }
       });
 
       it(`plans one under a directory whose name starts with two dots (${mode})`, async () => {
@@ -518,6 +526,98 @@ describe("a dot-directory file whose own compile fails", () => {
          } finally {
             spy.mockRestore();
          }
+      });
+   }
+});
+
+describe("a dot-directory reader's freshness vote, whichever model plans its table", () => {
+   const FILES = {
+      ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dv_a" freshness.window="24h"
+source: a is raw -> { select: a }
+#@ freshness.window="1h"
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+      "ma.malloy": importing(".shared", "a"),
+      "me.malloy": `##! experimental { persistence }
+import { e } from ".shared/base.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+   };
+   for (const mode of MODES) {
+      for (const models of [
+         ["ma.malloy", "me.malloy"],
+         ["me.malloy", "ma.malloy"],
+      ]) {
+         it(`folds e's window into a's (${models.join(", ")}; ${mode})`, async () => {
+            const parts = await planPackage(FILES, models, mode);
+            const plan = derivePackagePlan(
+               finishBuildPlan(parts, {
+                  connectionDigests: { duckdb: "digest" },
+                  connections: new Map(),
+                  versionScoped: false,
+                  keepIncrementalUnbuildable: true,
+               }),
+               null,
+            ).plan;
+            expect(
+               Object.values(plan?.sources ?? {}).map((s) => [
+                  s.name,
+                  s.freshness,
+               ]),
+            ).toEqual([["a", { window: "1h" }]]);
+         });
+      }
+   }
+});
+
+describe("a reached dot-directory reader's malformed #@ line", () => {
+   for (const mode of MODES) {
+      it(`is reported though the reader owns no table (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dr_a"
+source: a is raw -> { select: a }
+#@ refresh="incremental
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": `##! experimental { persistence }
+import { a, e } from ".shared/base.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(parts.annotationFindings.map((f) => [f.code, f.model])).toEqual(
+            [["persist-unparseable", ".shared/base.malloy"]],
+         );
+      });
+   }
+});
+
+describe("a reached dot-directory source that writes both #(materialize) and #@ persist", () => {
+   for (const mode of MODES) {
+      it(`is refused materialize-invalid, as in a model's own file (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dm_both"
+#@ persist
+source: both is raw -> { select: a }
+`,
+               "m.malloy": importing(".shared", "both"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings.map((f) => [f.code, f.subject]),
+         ).toEqual([["materialize-invalid", "both"]]);
       });
    }
 });

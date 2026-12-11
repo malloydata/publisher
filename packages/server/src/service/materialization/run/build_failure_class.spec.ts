@@ -618,6 +618,8 @@ describe("strictMissReason", () => {
          "sub/m.malloy.1.materialize-build.malloy",
          "sub/m.malloy.preaggregate.malloy",
          "sub/m.malloy.persist-view.malloy",
+         // A level copy of a build copy beside another generated file.
+         "sub/m.malloy.down.malloy.1.materialize-level.malloy",
       ]) {
          const reason = strictMissReason(
             "down",

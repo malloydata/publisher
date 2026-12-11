@@ -15,6 +15,7 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";
 import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
+import { declaredNotes } from "../../governance/ir/declared_notes";
 import { SourceMap } from "../text/source_map";
 import { reachedSourceIDsOf } from "./downstream_upstreams";
 import { overlayKey } from "../../overlay_key";
@@ -226,12 +227,19 @@ export async function storedBaseCopies(
       // The copies an import of the model itself was pointed at, by URL:
       // read from the callback, never back out of the generated literal.
       const rewritten = new Set<string>();
-      const rewrites = importRewrites(text, (written) => {
-         const to = copies.get(path.resolve(path.dirname(own), written));
-         if (to === undefined) return undefined;
-         rewritten.add(to);
-         return relativeImport(own, fileURLToPath(to));
-      });
+      // No other file's copy to point an import at: the model's imports
+      // stay as written, whatever they spell.
+      const rewrites =
+         copies.size === 0
+            ? []
+            : importRewrites(text, (written) => {
+                 const to = copies.get(
+                    path.resolve(path.dirname(own), written),
+                 );
+                 if (to === undefined) return undefined;
+                 rewritten.add(to);
+                 return relativeImport(own, fileURLToPath(to));
+              });
       // Every other file is imported by the model itself, or its copy is
       // not reached.
       if (
@@ -304,11 +312,18 @@ export function storedMaterializeUpstreams(
    };
    const ids = [...reachedSourceIDsOf(root, modelDef, map)].filter((id) => {
       if (planned.has(id)) return true;
-      if (companionPlanned(id)) return false;
       const def = map.node(id)?.def as
          | Parameters<typeof tableOwnerOf>[0]
          | undefined;
-      return def !== undefined && tableOwnerOf(def, contents) === "materialize";
+      if (def === undefined) return false;
+      // A file whose companion planned names its tables: a source it did
+      // not plan is reached only when its own statement declares one (the
+      // companion refused it), never for the notes an extension carries
+      // from its base.
+      if (companionPlanned(id)) {
+         return materializeNotes(def, declaredNotes(def, contents)).length > 0;
+      }
+      return tableOwnerOf(def, contents) === "materialize";
    });
    if (ids.length === 0) return undefined;
    // The root's own table when it has one (an extension table chains on
