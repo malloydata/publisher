@@ -218,7 +218,6 @@ class Timeline(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         wf = "t_2612100000"
-        write(d, "workflow", [{"workflow_run_id": wf, "task": "improve_latency"}])
         write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                                 "title": f"edit {n}"} for n in (1, 2)])
         write(d, "candidate_event", [
