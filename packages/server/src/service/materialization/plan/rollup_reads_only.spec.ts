@@ -109,7 +109,7 @@ source: both is orders extend {
       expect(got.edges).toEqual(["orders", "regions"]);
    });
 
-   it("records only the base its SQL reads when the base it extends is the unread one", async () => {
+   it("records only the base it extends when the base it joins is unread (roles swapped)", async () => {
       const got = await planOf(`${HEAD}
 source: both is regions extend {
   join_one: o is orders on o.region = region

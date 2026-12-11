@@ -102,8 +102,8 @@ interface EdgedTable {
  *   upstream its build reads over (`overStoredBase`). A rollup built over
  *   stored tables reads only those (rollup_compile.ts records the ones its
  *   build SQL reads), so a stored source it only joins is no edge. Their
- *   companions are compiled over the author's files with the source-level `#@` lines
- *   blanked, so Malloy's own targets name no upstream for them. An extension
+ *   companions are compiled over the author's files with the source-level
+ *   `#@` lines blanked, so Malloy's own targets name no upstream for them. An extension
  *   that only inherits `#@ persist` has no table, so its definition reaches
  *   no planned source for it, and the upstream is the one it is a chain over.
  * - **A `#(materialize)` table's.** It reads every planned table its
