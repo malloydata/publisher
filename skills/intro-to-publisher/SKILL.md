@@ -390,3 +390,8 @@ the person's own package. Every number you say comes from the app's pages, never
   the page to open for each, and leave the server running so the links work. Above the list, say
   how to stop it (stop the background task, or `Ctrl-C` in its terminal) and how to start it
   again later (`npm start` in `examples/intro-to-publisher/work/`).
+- Before saying the package stays, check the clone's path (`git rev-parse --show-toplevel`). If
+  it is under a temporary or scratch location (a path containing `/tmp/`, `scratch`, or an app's
+  `scratch-workspaces` folder), say plainly that this folder goes away with the session, and
+  offer to copy the package somewhere the person names. Never promise it is saved without
+  checking.

@@ -356,7 +356,8 @@ Type in Claude Code: "Review it and wrap up." The agent reviews your model, then
 steps** page, where you can click back through every step. The agent and lists what you built, with the page to open for
 each. It leaves the server running so the links work, and tells you how to stop
 it and how to start it again (`npm start` in `examples/intro-to-publisher/work/`). Your package
-stays in `work/` for next time. If you want a copy that can no longer change, ask "Publish
+stays in `work/` as long as the clone does. If the clone is in a temporary folder, the agent says
+so and offers to copy the package somewhere you name. If you want a copy that can no longer change, ask "Publish
 version 1.0" first (malloy-publish).
 
 ## Credit
