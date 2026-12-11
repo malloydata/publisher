@@ -1046,6 +1046,55 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("serves another build while one build's statements fill its own reservation", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 10, waitMs: 200 }),
+      );
+      const m = member(broker, f.driver);
+      const grant = { k: 1, active: 0 };
+      const reservations = new Map([["db1", grant]]);
+      const releaseAttach = await m.reserve("build", 1, "attach");
+      const { own, queued } = await withSessionScope(
+         { lane: "build", reservations },
+         async () => {
+            const own = await m.acquire("build", "b");
+            // Its reservation is full: this one waits for its own statement.
+            const queued = m.acquire("build", "b");
+            await tick();
+            return { own, queued };
+         },
+      );
+      // Another build, with no reservation here, fits the lane's ceiling.
+      const other = await withSessionScope({ lane: "build" }, () =>
+         m.acquire("build", "b"),
+      );
+      other.release();
+      own.release();
+      (await queued).release();
+      releaseAttach();
+      await m.close();
+   });
+
+   it("tries the waiters behind one that leaves at its deadline", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      const held = await Promise.all(
+         [1, 2, 3].map(() => m.acquire("query", "q")),
+      );
+      // Two more than the query ceiling of 4 leaves: it waits, at the head.
+      const big = m.reserve("query", 2, "attach").catch((e) => e);
+      await new Promise((r) => setTimeout(r, 25));
+      // One fits, but waits behind it until it leaves.
+      const small = m.acquire("query", "q");
+      expect(await big).toBeInstanceOf(ConnectionPoolExhaustedError);
+      const lease = await small;
+      lease.release();
+      for (const l of held) l.release();
+      await m.close();
+   });
+
    it("runs a build's own statements under its attach's reservation at cap 5", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));

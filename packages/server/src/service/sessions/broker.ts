@@ -754,10 +754,13 @@ export class SessionBroker {
          // The caller is answered at its deadline even while a login or a
          // reset is under way for it: the session that comes of it then goes
          // back to the pool, and its slot stays taken until it does.
+         // A waiter that leaves the queue may have been what held the ones
+         // behind it, so they are tried again.
          wait.timer = setTimeout(() => {
             waiter.settle({
                error: this.exhausted(waiter, waiter.blockedOn),
             });
+            this.pump(db);
          }, limits.waitMs);
          (wait.timer as { unref?: () => void }).unref?.();
          if (signal) {
@@ -765,6 +768,7 @@ export class SessionBroker {
                waiter.settle({
                   error: abortError(signal),
                });
+               this.pump(db);
             };
             signal.addEventListener("abort", onAbort, { once: true });
          }
@@ -830,7 +834,18 @@ export class SessionBroker {
             if (outcome === "served") continue; // it left the queue
             waiter.blockedOn = outcome;
             // The lane is full for every waiter in it: the rest wait too.
-            if (outcome !== "total" && outcome !== "login_rate") break;
+            // Not when the waiter is held by its own build's reservation,
+            // full with that build's statements: the waiters behind it are
+            // other builds, or other statements of this one.
+            const ownGrantFull =
+               waiter.grant !== undefined && outcome === "lane";
+            if (
+               outcome !== "total" &&
+               outcome !== "login_rate" &&
+               !ownGrantFull
+            ) {
+               break;
+            }
             i++;
          }
       }
