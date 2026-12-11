@@ -245,7 +245,7 @@ bind the manifest the host distributes ([build runner §1](build-runner.md#1-wha
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, inside the `-dlt` image variant
   (Python, `uv` and built-in sources), or `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting (environment
   variable or flag only): no path separators, realpath-checked. A path is refused when the sync is written; unset,
-  only `builtin:` runs. So a sync, sent by REST or push, only names a file the operator installed, and no `sync.*`
+  only `builtin:` runs. Each run copies the whole directory, 50 MiB at most. So a sync, by REST or push, only names a file the operator installed, and no `sync.*`
   setting is writable over either. A host may accept only built-in sources.
 - **Who starts a pull:** now, whoever runs the skill with the admin API's address; from M1, the publisher of a
   package with `#(ingest)` over a sync.
@@ -560,7 +560,7 @@ means exit, which is also how a cancel reaches the child.
 | Child, mid-run | it exits without `done` or `failed` | `ingest-child-lost`; the checked prefix commits. Behind a host, the host's maximum run duration ends a hung child ([build runner](build-runner.md#9-open-decisions), Decision 5); standalone, as a hung extract query, only a cancel ends it |
 | Child, a hung run | it neither finishes nor exits | no deadline: it holds the one-child gate until its run is cancelled, so a hung source stalls every ingest in that process. The run's start is on its record, so an operator alerts on run age |
 | Child to source | a refused credential, an API error, an unknown stream, a stream too large to stage | `ingest-credential-rejected` (parks), `ingest-source-error`, `ingest-stream-unknown` or `ingest-stream-too-large` (parks); other streams go on |
-| Host, before a run | the copy of the source's directory passes 50 MiB | `ingest-sources-too-large`; nothing is pulled |
+| Host, before a run | the copy of `sync.sourcesDir` passes 50 MiB | `ingest-sources-too-large`; nothing is pulled |
 | Child, mid-run | staging passes `sync.stagingMaxBytes` (`STAGING_FULL`) | `ingest-staging-full`. When the run committed a checked prefix, an ordinary failure that backs off, and the next run resumes from the advanced boundary. When nothing committed (the first range alone is too large), it parks like `ingest-stream-too-large`, its fixed message saying to raise `sync.stagingMaxBytes` |
 | Host, at commit | the child reports another `sourceAccount` than the chain's tag | `ingest-source-account-changed`, refused before it commits, and the ingest parks; a reseed accepts the new account |
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `extract-merge-key-null` or `ingest-path-outside-staging`; the checked prefix commits; never a reseed |
