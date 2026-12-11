@@ -73,6 +73,38 @@ describe("the Malloy highlighter", () => {
       expect(colorOf(lines[3]!, "source")).toBe(await keywordColor());
    });
 
+   it("does not end a `#|` block at `|##`", async () => {
+      const code = ["#|(doc)", "|##", "by year", "|#", "source: a is b"].join(
+         "\n",
+      );
+      const lines = await highlightTokens(code, "malloy");
+      const description = colors(lines[0]!);
+      for (const i of [1, 2, 3])
+         expect({ line: i, colors: colors(lines[i]!) }).toEqual({
+            line: i,
+            colors: description,
+         });
+      expect(colorOf(lines[4]!, "source")).toBe(await keywordColor());
+   });
+
+   it("does not end a block at an inline or deeper-indented `|#`", async () => {
+      const code = [
+         "  #|(doc)",
+         "  text |# by year",
+         "    |# is",
+         "  |#",
+         "  dimension: x is 1",
+      ].join("\n");
+      const lines = await highlightTokens(code, "malloy");
+      const description = colors(lines[0]!);
+      for (const i of [1, 2, 3])
+         expect({ line: i, colors: colors(lines[i]!) }).toEqual({
+            line: i,
+            colors: description,
+         });
+      expect(colorOf(lines[4]!, "is")).toBe(await keywordColor());
+   });
+
    it("colors a render tag's name apart from its value", async () => {
       const [line] = await highlightTokens('# number="0"', "malloy");
       const name = colorOf(line!, "number");
