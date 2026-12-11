@@ -22,6 +22,7 @@ import path from "path";
 import type { ModelDef } from "@malloydata/malloy";
 import { BuildTestsFailedError } from "../../errors";
 import { logger } from "../../logger";
+import { BuildCancelledError } from "../materialization/domain/build_cancelled";
 import { authoredNotes } from "../annotation_near_miss";
 import { duckdbStringExpression, quoteIdentifier, sqlString } from "../quoting";
 import { parseSourceID } from "../source_identity";
@@ -72,6 +73,12 @@ export interface GateTarget {
    columns?: readonly string[];
    /** Run one statement and answer its rows (a gate reads at most one). */
    read(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
+   /**
+    * The build's cancel. Checked before each read, so a cancelled build
+    * starts no further check; `read` gives it to a driver that can stop the
+    * read in flight.
+    */
+   signal?: AbortSignal;
 }
 
 /**
@@ -164,6 +171,12 @@ function gateTestOf(
    if (test.setup.skip !== undefined || test.setup.xfail !== undefined)
       return undefined;
    if (test.where !== undefined) return undefined;
+   // The table holds what the source's build wrote, read by no one: a test
+   // that reads as the caller or with givens of its own reads a scope the
+   // table does not keep (a given-reading filter is lifted from the build
+   // copy), so a data run judges it.
+   if (test.runAs === "caller" || Object.keys(test.setup.givens).length > 0)
+      return undefined;
    if (test.placement === "measure" || test.placement === "query")
       return undefined;
    const column =
@@ -324,6 +337,7 @@ export async function runBuildGate(
          skipped.push(test.name);
          continue;
       }
+      if (target.signal?.aborted) throw new BuildCancelledError();
       const { rows } = await target.read(
          gateSQL(test, target.table, target.dialect),
       );
@@ -337,6 +351,7 @@ export async function runBuildGate(
 async function tableColumns(
    target: GateTarget,
 ): Promise<Set<string> | "empty"> {
+   if (target.signal?.aborted) throw new BuildCancelledError();
    const { rows } = await target.read(`SELECT * FROM ${target.table} LIMIT 1`);
    if (rows.length === 0) return "empty";
    return new Set(Object.keys(rows[0]).map((k) => k.toLowerCase()));
@@ -355,10 +370,13 @@ function judge(test: GateTest, raw: unknown, now: number): GateVerdict {
       ]
          .filter((b) => b !== "")
          .join(" and ");
+      // One failure when the count is out of bounds, judged against
+      // `max_failures` as a data run judges it.
+      const failures = low || high ? 1 : 0;
       return {
          ...base,
-         passed: !low && !high,
-         failures: low || high ? 1 : 0,
+         passed: failures <= test.maxFailures,
+         failures,
          message: `the table has ${n} row${n === 1 ? "" : "s"}; expected ${bounds}`,
       };
    }
@@ -383,10 +401,11 @@ function judge(test: GateTest, raw: unknown, now: number): GateVerdict {
                       (/[zZ]|[+-]\d\d:?\d\d$/.test(String(raw)) ? "" : "Z"),
                 );
       const stale = Number.isNaN(newest) || now - newest > check.maxAgeMs;
+      const failures = stale ? 1 : 0;
       return {
          ...base,
-         passed: !stale,
-         failures: stale ? 1 : 0,
+         passed: failures <= test.maxFailures,
+         failures,
          message: Number.isNaN(newest)
             ? `the table has no ${check.field}`
             : stale

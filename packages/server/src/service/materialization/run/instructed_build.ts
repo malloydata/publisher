@@ -14,7 +14,7 @@
  * committer does.
  */
 
-import { gateTestsFor } from "../../testing/build_gate";
+import { type GateTest, gateTestsFor } from "../../testing/build_gate";
 import { parseSourceID } from "../../source_identity";
 import { rollupLabel } from "../domain/rollup_measures";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
@@ -1063,7 +1063,7 @@ export class InstructedBuild {
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
             ...((testGate) => (testGate ? { testGate } : {}))(
-               gateTestsFor(run.testGates, persistSource.sourceID),
+               addressGateTests(run, persistSource.sourceID, sourceEntityId),
             ),
          });
          // A manifest travels without its build plan, so this is the only
@@ -1605,19 +1605,11 @@ function recordPendingRefusal(
    });
 }
 
-/**
- * Another planned source on `address` that the database gate refuses, or
- * undefined. Only the sources on that address are gated, once per address per
- * run, so an unrelated source can never fail this build. Any error from the
- * gate refuses, as the bind's collectDatabaseSourceEligibility treats it, so
- * build and serve agree on the address. The first refused source in sourceID
- * order is named, so the reason never depends on run order.
- */
-function databaseRefusalOn(
+/** The planned sources on `address`, by sourceID; computed once per run. */
+function sourceIDsOnAddress(
    run: InstructedRun,
    address: string,
-   sourceID: string,
-): DatabaseRefusal | undefined {
+): readonly string[] {
    const { compiled } = run;
    if (!run.sourceIDsByAddress) {
       const byAddress = new Map<string, string[]>();
@@ -1635,11 +1627,62 @@ function databaseRefusalOn(
       }
       run.sourceIDsByAddress = byAddress;
    }
+   return run.sourceIDsByAddress.get(address) ?? [];
+}
+
+/**
+ * The build gate of the table `address` names: the gated tests of every
+ * source on it, the building one first. Sources that compile to one address
+ * share one table, written once by whichever builds first, and the others
+ * skip their build; so the first build runs every sibling's tests, and a
+ * table serves only once each source's tests pass on it, whatever the order.
+ * A source whose build lifts a filter to read time is left to a data run.
+ */
+function addressGateTests(
+   run: InstructedRun,
+   sourceID: string,
+   address: string,
+): readonly GateTest[] | undefined {
+   const ids = [
+      sourceID,
+      ...[...sourceIDsOnAddress(run, address)]
+         .filter((id) => id !== sourceID)
+         .sort(),
+   ];
+   const tests: GateTest[] = [];
+   for (const id of ids) {
+      // A filter the build lifts to read time (a given, a rolling window)
+      // leaves the table holding rows the source never serves, so the
+      // table cannot answer that source's tests; a data run does.
+      if (run.compiled.tables[id]?.materialize?.readTimeTerms?.length) {
+         continue;
+      }
+      for (const test of gateTestsFor(run.testGates, id) ?? []) {
+         if (!tests.some((t) => t.name === test.name)) tests.push(test);
+      }
+   }
+   return tests.length > 0 ? tests : undefined;
+}
+
+/**
+ * Another planned source on `address` that the database gate refuses, or
+ * undefined. Only the sources on that address are gated, once per address per
+ * run, so an unrelated source can never fail this build. Any error from the
+ * gate refuses, as the bind's collectDatabaseSourceEligibility treats it, so
+ * build and serve agree on the address. The first refused source in sourceID
+ * order is named, so the reason never depends on run order.
+ */
+function databaseRefusalOn(
+   run: InstructedRun,
+   address: string,
+   sourceID: string,
+): DatabaseRefusal | undefined {
+   const { compiled } = run;
    run.databaseRefusalsByAddress ??= new Map();
    let refusals = run.databaseRefusalsByAddress.get(address);
    if (!refusals) {
       refusals = [];
-      const ids = [...(run.sourceIDsByAddress.get(address) ?? [])].sort();
+      const ids = [...sourceIDsOnAddress(run, address)].sort();
       for (const id of ids) {
          const source = compiled.tables[id]?.source;
          if (!source) continue;

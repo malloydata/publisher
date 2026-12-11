@@ -58,12 +58,16 @@ export async function buildDatabaseDelta(
                     read: async (sql) => {
                        const result = await connection.runSQL(sql, {
                           ...runOptions,
+                          ...(request.signal
+                             ? { abortSignal: request.signal }
+                             : {}),
                           rowLimit: 1,
                        });
                        return {
                           rows: result.rows as Record<string, unknown>[],
                        };
                     },
+                    ...(request.signal ? { signal: request.signal } : {}),
                  }),
            }
          : {};

@@ -90,7 +90,7 @@ async function gateStaging(
    stagingTableName: string,
    contract: ColumnContract,
 ): Promise<void> {
-   const { persistSource, connection, runOptions, testGate } = request;
+   const { persistSource, connection, runOptions, testGate, signal } = request;
    if (!testGate || testGate.length === 0) return;
    const dialect = persistSource.dialectName;
    try {
@@ -101,11 +101,16 @@ async function gateStaging(
          read: async (sql) => {
             const result = await connection.runSQL(sql, {
                ...runOptions,
+               ...(signal ? { abortSignal: signal } : {}),
                rowLimit: 1,
             });
             return { rows: result.rows as Record<string, unknown>[] };
          },
+         ...(signal ? { signal } : {}),
       });
+      // Cancelled while a check read (a driver that ignores the signal):
+      // the staging table is dropped, never swapped into place.
+      if (signal?.aborted) throw new BuildCancelledError();
    } catch (err) {
       await dropStagingAfterFailure({
          connection,

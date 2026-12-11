@@ -2923,10 +2923,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-   /**
-    * Each source's gated data tests, by source name: what a build of its
-    * table runs before the table serves (the build gate, D8). Memoized per
-    * models map.
+    * Each source's gated data tests, by source and model file (gateKey):
+    * what a build of its table runs before the table serves (the build gate,
+    * D8). Memoized per models map.
     */
    public buildTestGates(): ReadonlyMap<string, readonly GateTest[]> {
       const memo = this.testGateMemo;

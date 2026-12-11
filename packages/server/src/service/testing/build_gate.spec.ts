@@ -8,6 +8,7 @@ import {
    runBuildGate,
    type GateTest,
 } from "./build_gate";
+import { BuildCancelledError } from "../materialization/domain/build_cancelled";
 import { readTestNote } from "./test_note";
 import type { TestPlacement } from "./test_keys";
 
@@ -79,6 +80,16 @@ describe("which tests the build gate runs", () => {
       expect(
          gated("#(test) not_null", "dimension", "o.customer.name"),
       ).toBeUndefined();
+   });
+
+   it("leaves out a test that reads as the caller or with givens of its own", () => {
+      expect(
+         gated('#(test) rows.min=1 run_as="caller"', "source", "orders"),
+      ).toBeUndefined();
+      expect(
+         gated('#(test) rows.min=1 givens.REGION="emea"', "source", "orders"),
+      ).toBeUndefined();
+      expect(gated("#(test) rows.min=1", "source", "orders")).toBeDefined();
    });
 
    it("follows a publisher.json override: lowered to warn, it holds no build", () => {
@@ -241,6 +252,48 @@ describe("runBuildGate on what a warehouse answers", () => {
       expect(verdicts.map((v) => [v.name, v.passed])).toEqual([
          ["o.recency", false],
          ["o.rows", false],
+      ]);
+   });
+
+   it("starts no further check once the build is cancelled", async () => {
+      const controller = new AbortController();
+      const sql: string[] = [];
+      const run = runBuildGate(
+         [
+            { name: "o.rows", check: { kind: "rows", min: 1 }, maxFailures: 0 },
+            {
+               name: "o.rows2",
+               check: { kind: "rows", max: 9 },
+               maxFailures: 0,
+            },
+         ],
+         {
+            table: '"t"',
+            dialect: "duckdb",
+            columns: ["id"],
+            signal: controller.signal,
+            read: async (s) => {
+               sql.push(s);
+               controller.abort();
+               return { rows: [{ n: 1 }] };
+            },
+         },
+      );
+      await expect(run).rejects.toBeInstanceOf(BuildCancelledError);
+      expect(sql).toHaveLength(1);
+   });
+
+   it("holds a row count and recency to max_failures, as a data run does", async () => {
+      const { verdicts } = await runBuildGate(
+         [
+            { ...recency, maxFailures: 1 },
+            { name: "o.rows", check: { kind: "rows", min: 1 }, maxFailures: 1 },
+         ],
+         { table: '"t"', dialect: "duckdb", read: async () => ({ rows: [] }) },
+      );
+      expect(verdicts.map((v) => [v.name, v.passed, v.failures])).toEqual([
+         ["o.recency", true, 1],
+         ["o.rows", true, 1],
       ]);
    });
 });
