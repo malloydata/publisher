@@ -232,3 +232,26 @@ describe("a chain through unplanned extensions under a dot-directory", () => {
       }
    }
 });
+
+describe("an extension over a stored parent under a directory whose name starts with two dots", () => {
+   for (const mode of MODES) {
+      it(`builds over the parent's table (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               "..shared/base.malloy": SHARED,
+               "m.malloy": `##! experimental { persistence }
+import { a } from "..shared/base.malloy"
+#(materialize) name="dd_x"
+source: x is a extend { where: b > 0 }
+`,
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(outcome(parts)).toEqual({
+            planned: ["a", "x"],
+            edges: ["x<-a"],
+         });
+      });
+   }
+});

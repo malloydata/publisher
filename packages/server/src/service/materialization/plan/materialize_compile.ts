@@ -81,6 +81,7 @@ import {
    exportListsBlanked,
    persistBlankedText,
 } from "../text/persist_blanking";
+import { stepsOutside } from "../../../path_safety";
 import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
@@ -1888,11 +1889,8 @@ async function compileCrossFileCompanion(
             "the chain re-enters a file already on it (an import cycle)",
       };
    }
-   if (
-      relative === "" ||
-      relative.startsWith("..") ||
-      path.isAbsolute(relative)
-   ) {
+   // `..shared/` is a dot-directory inside the package; `../` is outside.
+   if (relative === "" || stepsOutside(relative)) {
       return { unplanned: "the file is outside the package" };
    }
    const url = pathToFileURL(file);
