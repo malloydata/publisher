@@ -86,11 +86,14 @@ SPDX-License-Identifier: MIT
   [S6](dbt-roadmap.md#the-open-source-primitives)
   applies to a failed dbt model, whose dependents keep their last good tables, extended to a failed
   test. Activating a code version is not gated ([open question 17](#7-open-questions-for-reviewers)).
-  The same rule holds a dbt run's batch (relayed, to confirm): when Publisher runs dbt in its
-  [dbt child](dbt.md#5-tests), `dbt test` runs inside `dbt build`, and an error-severity failure
-  holds the run's results from binding, so the previous tables or generation keep serving; a
-  warning-severity failure reports `test-failed` with `upstream { tool: "dbt" }` (name pending:
-  Kyle) and binds.
+  The same rule holds a dbt run's batch (relayed, to confirm with Kyle): when Publisher runs dbt
+  in its [dbt child](dbt.md#5-tests), `dbt test` runs inside `dbt build`, and an error-severity
+  failure holds the run's results from binding. In generations mode the previous generation keeps
+  serving. In place, dbt has already written the tested relation, so live readers see the new
+  data; the stored tables over the node keep serving and the node goes in `failed[]`, and an
+  in-place run is outside this guarantee for live readers. dbt unit tests run before the write, so
+  they hold in both modes. A warning-severity failure reports `test-failed` with
+  `upstream { tool: "dbt", id: "test.…" }` (names pending: Kyle) and binds.
 - **D9. Importing dbt's test results (the dbt roadmap's S9) comes after native data runs (T2).**
   It is deprioritized, not dropped. Wiring test results to the agent once, through the native path,
   saves a deployment that writes its tests in dbt today from building to a bridge and then again to

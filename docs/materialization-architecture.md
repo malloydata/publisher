@@ -158,11 +158,11 @@ a pipeline run, an ingest or a dbt run of the [dbt child](dbt.md), is a plan ent
 package's run, as [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its
 instruction, manifest entry and status in the same shapes as the others. For dbt the plan entry is
 per `#(dbt)` injection point, and its run status and manifest entries come from `run_results.json`
-per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm); what stays open is
+per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm with Kyle); what stays open is
 whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
 proposes.
 
-**Decided (relayed, to confirm): stored tables over dbt outputs.** A `#(materialize)` table, a
+**Relayed, to confirm with Kyle: stored tables over dbt outputs.** A `#(materialize)` table, a
 rollup or a persisted query may read a dbt output. In place, it is an ordinary stored table over a
 table input, rebuilt on "new data arrived". In the dbt child's opt-in generations mode, it is built
 in the same run as the generation it reads and bound with it in one manifest. A stored table over

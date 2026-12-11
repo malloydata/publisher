@@ -19,7 +19,7 @@ Every annotation that carries a freshness or a schedule:
 | `#(index)` | `freshness.window`, `freshness.fallback` in its index policy | [API overview](api-overview.md#key-endpoints) (`indexPolicy`) |
 | `publisher.json` `materialization` | `freshness.*` as the package layer; `schedule` (a cron) and `scope` | [materialization](materialization.md#the-persistence-policy-the-publish-gate) |
 | `#(ingest)` (proposed) | `freshness.window`, as the ingest design sketches it | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape) |
-| `#(dbt)` (proposed) | `freshness.*`, under the same cadence rule as `#(ingest)` (Decision 2); dependents refresh on dbt runs through S6, whether Publisher's [dbt child](dbt.md) ran it or it ran elsewhere | [dbt](dbt.md#8-freshness-and-scheduling), [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) |
+| `#(dbt)` (proposed) | the cadence key Decision 3 picks for `#(ingest)` (Decision 2); dependents refresh on dbt runs through S6, whether Publisher's [dbt child](dbt.md) ran it or it ran elsewhere | [dbt](dbt.md#8-freshness-and-scheduling), [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) |
 
 For each, this pass settles the key names, what each key means to a reader (tolerance), what makes a
 rebuild happen (trigger) and how a rebuild is done (mode).
@@ -130,7 +130,7 @@ already Publisher's [one grammar](materialization.md#freshness-a-window-and-a-fa
 ## 5. Open decisions
 
 Each is open, for the maintainers, except Decisions 2, 6, 10 and 12, which are decided (2 and 10
-relayed, to confirm). Options are listed without a recommendation.
+relayed, to confirm with Kyle). Options are listed without a recommendation.
 
 **Decision 1 (open, for the maintainers): one name for the window and the bound across annotations.**
 Today a stored table has a window and a fallback, and an extract has a window and a max; inputs
@@ -140,18 +140,20 @@ is possible (Decision 6);
 (b) keep each annotation's keys as today, and define "bound" per annotation in this page;
 (c) other names, chosen once and applied to every annotation in §1.
 
-**Decision 2 (decided, relayed, to confirm): a dbt schedule key, or the host's refresh stream.**
+**Decision 2 (decided, relayed, to confirm with Kyle): a dbt schedule key, or the host's refresh stream.**
 A `#(dbt)` provider's tables are rebuilt by dbt, wherever it runs. Options:
 (a) no Publisher key: dependents rebuild on S6's "new data arrived", and any cadence belongs to
 whoever runs dbt;
 (b) a Publisher key (`refresh.cron`, say) on the `#(dbt)` injection point that Publisher or the host
 reads;
 (c) leave it to each host's refresh stream, with nothing in the package.
-Decided: (b), as one cadence rule for dbt and ingest. A `#(dbt)` injection point carries
-`freshness.*`, read the way Decision 3 settles it for `#(ingest)`, by Publisher's standalone
+Decided: (b), as one cadence rule for dbt and ingest: the cadence key is whatever Decision 3 picks
+for `#(ingest)`, written on the `#(dbt)` injection point. It is read by Publisher's standalone
 scheduler when Publisher runs dbt in its [dbt child](dbt.md#8-freshness-and-scheduling), and by the
-host under a control plane. There is no `dbt.schedule` key. On an external run, the cadence is the
-external scheduler's, and the keys still set the dependents' tolerance.
+host under a control plane. There is no `dbt.schedule` key. If Decision 3 picks a cron trigger,
+Decision 5 (schedule beside freshness) applies to `#(dbt)` as it does to `#(ingest)`. On an
+external run, the cadence is the external scheduler's, and the `freshness.*` keys still set the
+dependents' tolerance.
 
 **Decision 3 (open, for the maintainers): ingest cadence.** The ingest (dlt) design proposes
 `#(ingest) freshness.window` as the author's cadence
@@ -216,7 +218,7 @@ the occurrence"), and recovers exactly one occurrence missed across a restart. O
 (b) fold every binder's cron into a union and drop that rule;
 (c) allow one cron per table and refuse a second binder's.
 
-**Decision 10 (decided, relayed, to confirm): is S6's `asOf` normative for hosts?**
+**Decision 10 (decided, relayed, to confirm with Kyle): is S6's `asOf` normative for hosts?**
 [S6](dbt-roadmap.md#the-open-source-primitives) took `asOf` from `run_results.json`'s
 `generated_at`. One host keeps `dataAsOf` at the run's start, because a host that rounds data age
 down takes the earlier time. Options:
@@ -224,8 +226,9 @@ down takes the earlier time. Options:
 (b) `generated_at`;
 (c) host-defined, with Publisher accepting either.
 Decided: (a), `dataAsOf` is the run's start. A run of the [dbt child](dbt.md#4-plan-run-and-manifest)
-knows its start; on the external route, `dbt refresh` derives it from the `run_results.json` it
-reads (its `generated_at` less its `elapsed_time`), and S6 is updated to match.
+and the external route alike read it from `run_results.json`
+([schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)): `metadata.invocation_started_at`
+where present, otherwise `metadata.generated_at` less `elapsed_time`. S6 is updated to match.
 
 **Decision 11 (open, for the maintainers): adopt the refresh keys.** Whether §4's `refresh.*` keys,
 `freshness.max` on stored tables, and rules 1 to 3, 6 to 8, 10 and 11 are adopted, in whole or in
@@ -236,14 +239,25 @@ declares a `freshness.window` and no `freshness.max` gets a default bound of twi
 unless the author sets one. Past that default bound it is treated exactly as past an explicit
 bound, by Decision 6's rule: a warehouse-backed source under `live` answers live with a healthy
 upstream, and otherwise it is refused. (Options considered: a default derived from the window,
-chosen; no end; a package-level default.) The same default bound covers a never-live dbt entry
-(relayed, to confirm): a dependent of a dbt relation in the [dbt child](dbt.md#3-where-the-data-lands)'s
-opt-in generations mode reads only a bound generation, so past its bound it has no live answer and
-is refused, as an extract or ingest source is.
+chosen; no end; a package-level default.) The default bound applies to dbt-provided sources too;
+what such a source answers past it is Decision 13.
+
+**Decision 13 (open, for the maintainers): a dbt-provided source past its bound.** Raised with
+dbt as a pipeline origin ([dbt](dbt.md#3-where-the-data-lands); relayed, to confirm with Kyle).
+In place, a dbt relation is a warehouse table, and a source over it reads it live; a stored table
+over it follows Decision 6. In the opt-in generations mode, a source over a dbt relation reads
+only a bound generation, so the question is what "live" means there. Decision 6 stands either
+way: a warehouse-backed stored table over a bound generation can still answer live, on that
+generation, under `live`. Options for a plain source over a generation, past its bound:
+(a) it keeps answering from the bound generation, marked stale, since the generation is the data
+itself, not a copy of it;
+(b) it is refused, as an extract or ingest source is;
+(c) it answers from the bound generation under `live` and is refused under `refuse`, as
+Decision 6 reads for a stored table.
 
 ## 6. Pending names
 
-`freshness.*` on `#(dbt)` (Decision 2) is pending with the [dbt](dbt.md#10-the-names) names. Every
+The cadence key on `#(dbt)` (Decision 2) is pending with the [dbt](dbt.md#12-the-names) names. Every
 name in §4 is pending: `refresh.cron`, `refresh.on`, `refresh.check`, `refresh.paused`,
 `refresh.mode`, `freshness.max` on stored tables, and the skip reasons `no_new_data`, `paused`,
 `upstream_late`, `inside_window` and `test_failed`. So is the code of the 0.24.0 load warning for a
