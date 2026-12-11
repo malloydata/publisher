@@ -279,9 +279,11 @@ export async function tryCompileMaterializeCompanion(args: {
          foreign,
       );
       // Shared with every later model that imports this one: its companion
-      // is not compiled again as a cross-file parent's.
+      // is not compiled again as a cross-file parent's. Not one kept to the
+      // sources a model reaches (`only`): it is not the whole file's.
       if (
          round.generated &&
+         !args.only &&
          args.crossFileCompanions &&
          !args.crossFileCompanions.has(modelFile)
       ) {

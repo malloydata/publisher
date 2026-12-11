@@ -292,3 +292,29 @@ source: ext is orders extend { dimension: big is amount > 6 }
       });
    }
 });
+
+describe("a scoped dot-directory companion is not shared as the whole file's", () => {
+   // m.malloy reaches only `a`, so its companion of .shared/base.malloy is
+   // kept to `a`; q.malloy's query over `unrelated` must still find
+   // `unrelated`'s table, in either model order.
+   const FILES = {
+      ".shared/base.malloy": SHARED,
+      "m.malloy": importing(".shared", "a"),
+      "q.malloy": `##! experimental { persistence }
+import { unrelated } from ".shared/base.malloy"
+#@ persist name="dd_q"
+source: q is unrelated -> { aggregate: n is count() }
+`,
+   };
+   for (const mode of MODES) {
+      for (const models of [
+         ["m.malloy", "q.malloy"],
+         ["q.malloy", "m.malloy"],
+      ]) {
+         it(`the query over unrelated reads its table (${models.join(", ")}; ${mode})`, async () => {
+            const parts = await planPackage(FILES, models, mode);
+            expect(outcome(parts).edges).toContain("q<-unrelated");
+         });
+      }
+   }
+});
