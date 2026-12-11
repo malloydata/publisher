@@ -2041,7 +2041,9 @@ paths:
             already holds with a new `manifestLocation` records the location
             before the version loads, and a load that then runs out of time
             leaves it recorded; the message says so. A client that disconnects
-            cancels the publish the same way, and is answered nothing.
+            cancels the publish the same way, and is answered nothing, until it
+            commits: once such a publish has recorded its `manifestLocation`,
+            its bind runs to the end despite a disconnect.
           content:
             application/json:
               schema:

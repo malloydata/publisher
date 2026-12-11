@@ -23,7 +23,10 @@ made it: #2473.
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails the load on 0.25.0, and no model reports differently.
+No model is validated or reported differently on 0.25.0. A load that took longer than four minutes on
+0.24.x, counting its fetch and its waits for the package's lock and for a worker, now fails with 504
+`PACKAGE_LOAD_TIMEOUT` at the default `packageLoad.timeoutMs`: raise the setting for such a package
+([section 3](#3-operators)).
 
 ## 2. API clients and hosts
 
