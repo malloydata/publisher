@@ -26,8 +26,11 @@ made it: #2395 and #2423.
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.23.x fails the load on 0.24.0, except two `#@ persist` sources that write one
-`name=` on a connection, which 0.23.x already refused at publish (see the `#@ persist` table below).
+Nothing that loads on 0.23.x fails the load on 0.24.0, except two cases (see the `#@ persist` table
+below): two `#@ persist` sources that write one `name=` on a connection, which 0.23.x already refused
+at publish; and a source under a dot-directory (`.shared/…`) that a model reaches, written with both
+`#@ persist` and `#(materialize)`, which now fails the load (`materialize-invalid`) as the same
+declaration in a model's own file always did. Remove one of the two annotations before upgrading.
 
 ### Reported differently
 
