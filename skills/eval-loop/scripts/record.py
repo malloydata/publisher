@@ -483,7 +483,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # files run_baseline.py pinned. Not `content_hash`, which is a
         # version's hash of every file when one was served, else packageSha.
         # Empty on a latency replay, whose run.json carries no modelSha.
-        ("model_sha", "varchar", V)]),
+        ("model_sha", "varchar", V),
+        # The thresholds a latency replay compared with: a change under
+        # `latency_band` (a fraction) or under `min_delta_ms` is noise. From
+        # its summary.json `compare`; empty when it compared nothing.
+        ("latency_band", "double", V), ("min_delta_ms", "double", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -3050,10 +3054,13 @@ def full_measurement(status: str | None, rerun: int | None, selection: str) -> b
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
-                       params: dict | None = None, link_role: str | None = None) -> dict:
+                       params: dict | None = None, link_role: str | None = None,
+                       compared: dict | None = None) -> dict:
     """The measurement's rows. `link_role` is the role its candidate_run row
     takes when it differs from the measurement's: `confirm` for the confirm
-    check of the kept edits, a draft measured as the newest kept candidate."""
+    check of the kept edits, a draft measured as the newest kept candidate.
+    `compared` is a latency replay's comparison with its baseline
+    (replay_compare), which carries the thresholds it used."""
     import export_run as ex
     meta = json.loads((run / "run.json").read_text())
     pv = meta.get("packageVersion") or {}
@@ -3078,7 +3085,8 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "environment": meta.get("environment"),
         "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
         "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else ""),
-        "model_sha": meta.get("modelSha")}])
+        "model_sha": meta.get("modelSha"),
+        "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid
@@ -3880,7 +3888,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if not (run / "run.json").is_file():
         st.save()
         return rc or 1
-    record_measurement(a, st, run, seq, "latency", role, cand, cid)
+    cmp_, _ = replay_compare(run)
+    record_measurement(a, st, run, seq, "latency", role, cand, cid, compared=cmp_)
     if role == "baseline":
         st["baseline_replay"] = label
     if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") == "aborted":
@@ -3930,10 +3939,6 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # query's rows, or broke one, refuses the candidate however fast it
         # is. Rows that differ only because the source's data moved since
         # the baseline are not that (query_replay.compare, `data_moved`).
-        try:
-            cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
-        except (OSError, ValueError):
-            cmp_ = {}
         ev = confirm_outcome(cmp_)
         if ev == "undecided":
             undecided(a, st, cand, cid, "data_moved")
@@ -4072,6 +4077,16 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     if len(parts) == 1:
         parts.append("# the comparison was blocked for a reason not listed here: read summary.json's compare.")
     return "\n".join(parts)
+
+
+def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
+    """A replay's comparison with its baseline (summary.json `compare`), and
+    the error when summary.json could not be read. A replay with no baseline
+    has a summary and no comparison: ({}, None)."""
+    try:
+        return json.loads((run / "summary.json").read_text()).get("compare") or {}, None
+    except (OSError, ValueError) as exc:
+        return {}, f"{run / 'summary.json'}: {exc}"
 
 
 def confirm_outcome(cmp_: dict) -> str:

@@ -5952,6 +5952,13 @@ class MeasurementRecordTest(Base):
         m = self.measurements()[f"q-{wf}-1a"]
         self.assertEqual((m["model_sha"], m["content_hash"]), ("m1", "p1"))
 
+    def test_a_replay_stores_the_thresholds_it_compared_with(self):
+        self.fake.replay_summary = {"compare": {"band": 0.3, "min_delta_ms": 25.0, "compared": 3}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.R("measure")
+        (m,) = self.measurements().values()
+        self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("0.3", "25.0"))
+
 
 if __name__ == "__main__":
     unittest.main()
