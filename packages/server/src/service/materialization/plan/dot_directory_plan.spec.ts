@@ -590,3 +590,26 @@ query: qe is e -> { aggregate: n is count() }
       });
    }
 });
+
+describe("a reached dot-directory source that writes both #(materialize) and #@ persist", () => {
+   for (const mode of MODES) {
+      it(`is refused materialize-invalid, as in a model's own file (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dm_both"
+#@ persist
+source: both is raw -> { select: a }
+`,
+               "m.malloy": importing(".shared", "both"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings.map((f) => [f.code, f.subject]),
+         ).toEqual([["materialize-invalid", "both"]]);
+      });
+   }
+});

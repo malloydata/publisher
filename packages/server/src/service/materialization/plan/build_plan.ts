@@ -2068,7 +2068,10 @@ function dotDirectoryFiles(
       // votes its freshness into it whether or not this model plans it.
       if (owner === "none") file.servedThrough = true;
       if (parts.tables[node.sourceID] !== undefined) continue;
-      if (owner !== "materialize") continue;
+      // A source that writes both `#(materialize)` and `#@ persist` is
+      // selected too, so its companion refuses it (`materialize-invalid`)
+      // as a model's own file does; it is never a build target.
+      if (owner !== "materialize" && owner !== "both") continue;
       file.sourceIDs.add(node.sourceID);
    }
    return [...files]
