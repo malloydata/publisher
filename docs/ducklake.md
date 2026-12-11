@@ -224,9 +224,10 @@ says otherwise (`PUBLISHER_HOST` does not move it), and it is unauthenticated: i
 it on loopback or behind an authenticating proxy.
 
 It also refuses what a browser on another page could send. It answers only a `Host` of `localhost`,
-an address in `127.0.0.0/8`, `[::1]` or a name in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (comma-separated, compared by name
-alone, in any case and with or without one trailing dot; an entry is a hostname, IPv4 address or bracketed IPv6 address, with no scheme,
-port or path), and answers any other `Host` `403 HOST_NOT_ALLOWED`. A request with an `Origin` other
+an address in `127.0.0.0/8`, `[::1]` or a name in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (comma-separated,
+compared by name alone, in any case and with or without one trailing dot; an entry is a hostname, IPv4
+address or bracketed IPv6 address, with no scheme, port or path), and answers any other `Host`
+`403 HOST_NOT_ALLOWED`. A request with an `Origin` other
 than its own, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is `403 CROSS_ORIGIN_REFUSED`;
 a request with neither header, as `curl`, a script or the control plane sends, passes. So a deployment
 that widens `PUBLISHER_ADMIN_HOST` lists the names its callers use (a Kubernetes service name, or
