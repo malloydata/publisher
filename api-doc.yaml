@@ -16013,11 +16013,13 @@ components:
               prediction's (the build plan marks it refused), and fails when
               its origin still cannot be reached or described. Under a host's
               run, whose manifest keeps naming that generation, neither
-              changes what serves; a standalone run of every source writes
-              no entry for it, so once that run commits it is `refused`,
-              while a standalone run of named sources carries its entry
-              forward unless the run builds it. Such an extract is not a
-              `refusedSources` entry.
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that run commits it is `refused`, while
+              a standalone run of named sources carries its entry forward
+              unless the run builds it. Such an extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
