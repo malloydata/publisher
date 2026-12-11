@@ -86,14 +86,21 @@ export function plannedSources(targets: {
    for (const connection of targets.connections) {
       for (const target of connection.targets) {
          for (const source of target.sources) {
+            // Each registration replaces the last, either way.
             const forced = forcedUnkeyable?.(source);
-            if (forced !== undefined) unkeyable.set(source, forced);
-            else buildTargets.set(source, target);
+            if (forced !== undefined) {
+               unkeyable.set(source, forced);
+               buildTargets.delete(source);
+            } else {
+               buildTargets.set(source, target);
+               unkeyable.delete(source);
+            }
          }
       }
    }
    for (const { source, problem } of targets.unbuildable) {
       unkeyable.set(source, problem.message);
+      buildTargets.delete(source);
    }
    return [
       ...targets.connections.flatMap((c) =>
