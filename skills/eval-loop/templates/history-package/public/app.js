@@ -1684,7 +1684,7 @@ function candidateStory(id, evidence) {
   const targets = t.length ? { n: t.length, bf: sum('base_failed'), ba: sum('base_attempts'), cf: sum('candidate_failed'), ca: sum('candidate_attempts') } : null
   const d = mine[0]
   const score = d && d.decision_net != null ? { gained: d.decision_gained, lost: d.decision_lost, net: d.decision_net, triggers: d.decision_triggers, explanation: d.decision_explanation } : null
-  return { targets, regressions: mine.filter((e) => e.regression), lost: mine.filter((e) => isTrue(e.lost)), score }
+  return { targets, regressions: mine.filter((e) => e.regression), lost: mine.filter((e) => isTrue(e.lost) || e.moved === 'lost'), score }
 }
 const targetsLine = (t) => (t && t.ca ? `its ${plural(t.n, 'target')} failed ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : '')
 // "Helped: +5 and +5 of 80": how many more questions each try got right over the whole set.
@@ -1767,6 +1767,11 @@ function candidatePage(s) {
           if (!c) return 'This candidate is not in the history.'
           const st = candidateStory(id, rs[3])
           // A rejection's reason already carries the targets' numbers: they are said once.
+          // One count, in answers, averaged over the tries (audit N-13); why it was kept is the lead block's.
+          if (c.kind === 'quality' && c.base_a != null && c.cand_a != null) {
+            const before = averageOfTries(c.base_a, c.base_b), after = averageOfTries(c.cand_a, c.cand_b)
+            return [b(`${after} of ${c.out_of ?? '?'} right with it, ${Number(after) >= Number(before) ? 'up' : 'down'} from ${before}`), ` (two tries each: ${c.cand_a} and ${c.cand_b ?? '?'} with it, ${c.base_a} and ${c.base_b ?? '?'} before).`]
+          }
           return [helped(c) ? [b(helped(c)), c.status !== 'rejected' && targetsLine(st.targets) ? `; ${targetsLine(st.targets)}` : '', '. '] : effectText(c) ? [b(cap(effectText(c))), '. '] : '', candidateWhy(c, st)].flat()
         },
         draw: (rs, body) => {
