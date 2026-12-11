@@ -146,14 +146,17 @@ checkpoint and the choice of the next step come in a message of their own after 
   | The package page: data files, models, reports, app | http://localhost:4000/default/feederwatch |
   | The model page for one source | http://localhost:4000/default/feederwatch/index.malloy?source=<source> |
   | One model file's code | http://localhost:4000/default/feederwatch/<file>.malloy?view=code |
-
-  A model file other than `index.malloy` is private: Publisher shows its code, but its **Model**
-  button leads to an error page. Use such a file only for its code. For fields, views, running a
-  view and the Malloy and SQL buttons, send the person to the model page of a published source
-  (`index.malloy?source=<source>`), and never tell them to click **Model** on a private file.
   | A report | http://localhost:4000/default/feederwatch/<path without .malloy> |
   | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
   | The logs | see step 4 in `reference/part1-steps.md` |
+
+  Once `index.malloy` exports the sources (from step 2c on), every other model file is private.
+  Its code view (`?view=code`) works, but its **Model** page only says "This file is private:
+  people query its sources through index.malloy", with a link to the published source. And the
+  package page no longer lists it under **Models**. So from step 2c on, every `show.url` and
+  every link you give for fields, views, running a view, or the Malloy and SQL buttons is the
+  model page of a published source (`index.malloy?source=<source>`). Never send the person to a
+  private file's **Model** page, or to the package page to click a model file.
 
   Use a source name `list_packages` or `get_context` returned. Never send the person to the
   server's log or to an `/api/` address. When a log line or an API answer matters, such as who
@@ -414,7 +417,8 @@ the person's own package. Every number you say comes from the app's pages, never
   model's source and say why in one line.
 - At the end, write `done` with every task the person finished: the tour bar then opens on its
   **All steps** page, so they can click back through every step. Then list what was built with
-  the page to open for each, and leave the server running so the links work. Above the list, say
+  the page to open for each (for the model, the model page of a published source, never a model
+  file's own page), and leave the server running so the links work. Above the list, say
   how to stop it (stop the background task, or `Ctrl-C` in its terminal) and how to start it
   again later (`npm start` in `examples/intro-to-publisher/work/`).
 - Before saying the package stays, check the clone's path (`git rev-parse --show-toplevel`). If

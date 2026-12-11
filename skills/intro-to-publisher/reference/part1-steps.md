@@ -142,9 +142,9 @@ step 4 shows that search.
 ### 2d. A tour of the finished model
 
 Write the next page without `working`, on the model page of the published source, not on
-`feederwatch.malloy` (a private file, whose **Model** button is an error page). Give the plain
-words, the four fields by name and the `#(doc)` lines above in the chat as you show this page.
-The names below are the ones you wrote in `modeling-notes.md`.
+`feederwatch.malloy` (a private file, whose **Model** page only links to the published one).
+Give the plain words, the four fields by name and the `#(doc)` lines above in the chat as you
+show this page. The names below are the ones you wrote in `modeling-notes.md`.
 
 - `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=<source>
 - `show.summary`, for example: "Dimensions slice, measures total, joins connect tables, views
@@ -317,8 +317,15 @@ As in SKILL.md, "Step 6: who sees what", and `labs.md`. Curate first: `index.mal
 only the sources people should use. Then the access rules (`#(authorize)`, `#(access_filter)`,
 with givens). Then fix every report's import and check each report, as SKILL.md says
 under "Step 6: who sees what": a report that imports only the source is denied on every query
-once the source has an access rule. Then show the exact location refused (SKILL.md, item 2 of
-the message), and show the app, with this list:
+once the source has an access rule.
+
+Show the rules in the app, not on the model page. Today the model page cannot run a view on a
+source whose rule reads a list-typed given, such as `STATES` (a fix is in progress), so in this
+step never ask the person to run a view there. The app's **Viewing as** menu is the way to see
+the rules.
+
+Then show the exact location refused (SKILL.md, item 2 of the message), and show the app, with
+this list:
 
 1. In the app's **Viewing as** menu, pick an analyst role.
 2. Watch the rows change: only that state's.

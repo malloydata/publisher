@@ -323,7 +323,9 @@ verified account and replaces anything the app or agent sent, so the person cann
 That holds only while it is the only way to reach Publisher.
 
 Skills: malloy-model, its access-control section; malloy-html-data-apps for the app's "Viewing
-as" menu. Look at: the package page, your app.
+as" menu. Look at: your app. Not the model page, for now: it cannot yet run a view on a source
+whose rule reads a list of values, such as the states an analyst works on (a fix is in
+progress).
 
 ## Step 7 (Lab 2): "Start lab 2."
 
