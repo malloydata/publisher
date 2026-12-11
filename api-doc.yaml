@@ -6230,8 +6230,11 @@ components:
         origin:
           type: string
           description: >-
-            The mechanism that declared the stored source: `persist` for
-            `#@ persist` on a source, `materialize` for `#(materialize)`,
+            The mechanism that declared the stored source: `materialize` for
+            `#(materialize)` or `#@ persist` on a source (read as
+            `#(materialize)` since 0.24.0; earlier releases reported `persist`),
+            `persist` for a source whose `#@ persist` cannot be attributed to
+            its own statement or a source it is built on,
             `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
             `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
             synthesized (`#(rollup)`). A string,
