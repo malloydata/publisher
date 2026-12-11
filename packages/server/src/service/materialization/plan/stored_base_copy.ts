@@ -223,22 +223,20 @@ export async function storedBaseCopies(
          copies.set(file, url);
       }
       if (copies.size !== byFile.size) continue;
+      // The copies an import of the model itself was pointed at, by URL:
+      // read from the callback, never back out of the generated literal.
+      const rewritten = new Set<string>();
       const rewrites = importRewrites(text, (written) => {
          const to = copies.get(path.resolve(path.dirname(own), written));
-         return to === undefined
-            ? undefined
-            : relativeImport(own, fileURLToPath(to));
+         if (to === undefined) return undefined;
+         rewritten.add(to);
+         return relativeImport(own, fileURLToPath(to));
       });
-      const rewritten = new Set(
-         (rewrites ?? []).map((e) => e.insert.slice(1, -1)),
-      );
       // Every other file is imported by the model itself, or its copy is
       // not reached.
       if (
          rewrites === undefined ||
-         [...copies.values()].some(
-            (u) => !rewritten.has(relativeImport(own, fileURLToPath(u))),
-         )
+         [...copies.values()].some((u) => !rewritten.has(u))
       ) {
          continue;
       }

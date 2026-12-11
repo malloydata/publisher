@@ -204,3 +204,29 @@ source: viewed is a extend {
       );
    });
 });
+
+describe("a downstream over a stored base in a file whose name needs escaping", () => {
+   it("builds over that base's table", async () => {
+      const { c } = await packages.plan({
+         "o'brien.malloy": `${RAW}
+#(materialize)
+source: a is raw extend { dimension: cat2 is cat }
+`,
+         "m.malloy": `##! experimental { persistence }
+import "o'brien.malloy"
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      });
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
+   });
+});
