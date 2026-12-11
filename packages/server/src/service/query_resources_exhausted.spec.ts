@@ -10,6 +10,7 @@ import {
 import {
    localLockedDuckDBOptions,
    sandboxedDuckDBOptions,
+   supportsSandboxedPolicy,
 } from "./duckdb_lockdown";
 import { mapRunError } from "./query_execution";
 // Installs every DuckDB patch, in the server's order, the spill marking last.
@@ -81,7 +82,8 @@ describe("a query the database engine could not fit in memory", () => {
          threads: 1,
       });
 
-   it.each([
+   // Only Malloy's `sandboxed` policy (POSIX) encrypts temp files; on Windows the sandbox is confined by options, so the spill succeeds.
+   it.skipIf(!supportsSandboxedPolicy()).each([
       ["runSQL", (c: DuckDBConnection) => c.runSQL(SPILLING_SQL)],
       [
          "runSQLStream",
