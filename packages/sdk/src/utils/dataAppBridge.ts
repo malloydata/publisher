@@ -14,8 +14,10 @@
 // nothing on a port until that checks out, so a document that navigated into the frame gets nothing.
 // The one reply to the proof is the bind { kind: "bind", token?, givens }, whose givens are what the host holds: what a page
 // that takes givens.set last reported (what a page reported before it did becomes held then), with the host's own
-// givens.set sends the page has not answered yet over it; until such a report, its sends merged. The page posts its
-// report before its reply, so a report that arrives while a send is unanswered includes it or predates it. A page with no
+// givens.set sends the page has not answered yet over it; until the page reports, the bind's givens stand for its report,
+// and until it takes givens.set, held is the sends merged. A givens.set that fails or times out stays held until the next
+// rebuild: the page's next report, or its successful answer to another givens.set. The page posts its report before its
+// reply, so a report that arrives while a send is unanswered includes it or predates it. A page with no
 // givens listener keeps the bind's givens, and each givens.set, in a seed it applies at its first listener; the host never
 // pushes them.
 // A later hello the page sees from this host is answered with the event `hello.seen` { n }, which releases the host's sends.
@@ -408,7 +410,7 @@ export function createDataAppBridge(
    // The host's end of each hello's channel, by hello number, until its proof arrives.
    const candidates = new Map<number, MessagePort>();
    // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether it takes
-   // givens (its handles have ever listed givens.set), and the last givens it reported.
+   // givens (its handles have ever listed givens.set), and the last givens it reported, or the bind's until it does.
    type Link = {
       port: MessagePort;
       seen: number;
@@ -494,11 +496,11 @@ export function createDataAppBridge(
    }
 
    // Held is the link's last report with the patches of the sends it has not answered over it, in send order: those posted
-   // to this link or not posted yet, since an earlier document's bind carried the rest. The bind's givens stand in for the
-   // report until the page reports, as the page reports only what differs from them. The page posts its report before its
-   // reply, so a report that arrives while a send is unanswered includes it or predates it: the patch over it keeps the
-   // send's keys, and holds its value over a key the page's listener reset until the reply. Until the link takes givens,
-   // held is only what send merged.
+   // to this link or not posted yet, since an earlier document's bind carried the rest. Until the page reports, the bind's
+   // givens stand in for the report (the page reports only what differs from them), and sends merged before the bind are part
+   // of them. The page posts its report before its reply, so a report that arrives while a send is unanswered includes it or
+   // predates it: the patch over it keeps the send's keys, and holds its value over a key the page's listener reset until the
+   // reply. Until the link takes givens, held is only what send merged.
    function rebuildHeld() {
       if (!link!.takes || !link!.report) return;
       heldGivens = link!.report;

@@ -3764,6 +3764,37 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             host.destroy();
          });
 
+         it("holds what a listener that resets a sent given leaves: the next document's bind carries the bind's value, not the send's", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
+            const host = mountHost(hostPage, link, { getToken: () => "tok" });
+            const heard: unknown[] = []; // what each document's listener was handed, before it resets
+            const document = async () => {
+               const page = pageIn(link, host.src);
+               page.Publisher.onGivensChange((g: Json) => {
+                  heard.push(g.region);
+                  if (g.region === "mars")
+                     page.Publisher.setGivens({ region: "west" });
+               });
+               await settleTasks();
+               host.load();
+               await settleTasks();
+               return page;
+            };
+            await document();
+            await host.send("givens.set", { givens: { region: "west" } });
+            await settleTasks();
+            const second = await document();
+            await host.send("givens.set", { givens: { region: "mars" } });
+            await settleTasks();
+            expect(plain(second.Publisher.givens)).toEqual({ region: "west" });
+            heard.length = 0;
+            const third = await document();
+            expect(heard).toEqual(["west"]);
+            expect(plain(third.Publisher.givens)).toEqual({ region: "west" });
+            host.destroy();
+         });
+
          it("a page that sets a startup default and registers onGivensChange late reports its store with the host's sends in it: the next bind carries both", async () => {
             const hostPage = bootHost();
             const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
