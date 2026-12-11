@@ -727,6 +727,21 @@ def complete(col: str) -> str:
     return f"coalesce(nullif({col}, ''), 'complete') = 'complete'"
 
 
+# A candidate's statuses that mean it was kept: its change is in the model
+# people use. The app's KEPT_STATUSES (words.js) is the same list.
+KEPT = ("kept", "pr_opened", "merged", "published", "confirmed")
+
+
+def in_use(alias: str) -> str:
+    """A check or measurement (`alias`) of the model people use: not a
+    candidate's, or a candidate's that was kept. After a kept change, the
+    candidate's own check is the first measurement of the model in use, so
+    "the latest" includes it. Reads the part `candidate_status`."""
+    kept = ", ".join(f"'{k}'" for k in KEPT)
+    return (f"(coalesce({alias}.role, '') <> 'candidate' or {alias}.candidate_id in "
+            f"(select candidate_id from {CTE.format('candidate_status')} where status in ({kept})))")
+
+
 # The measured noise of each set: every VALID check of the model as it is
 # (`unedited`: the model against itself, an A/A check), with the set and
 # model its runs measured.
@@ -829,9 +844,9 @@ ANSWER_RETRIEVAL = """select x.*,
 # answers, and the pass rate over the same answers the history scores.
 # `entity_share` is the headline: entities search found out of the entities
 # the checked answers needed, pooled (`entities_found` / `entities_needed`).
-# `in_use`: a try of a model people use, over the whole set (never a
-# candidate's draft, a rerun of chosen questions, focus questions, or a run
-# that did not complete); only
+# `in_use`: a try of a model people use, over the whole set (never the draft
+# of a candidate that was not kept, a rerun of chosen questions, focus
+# questions, or a run that did not complete); only
 # those make the trend. `is_latest`: a target's newest such try. `run_id` is its
 # first part, the page a link opens; `run_ids` is every part's, comma-joined,
 # for what was stored per part (its misses, its issues).
@@ -846,7 +861,7 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
             string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
             min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
-            bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
+            bool_and({in_use_m} and m.rerun is null and m.selection = 'all' and {complete})
               as in_use,
             bool_and(m.role = 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
               as full_candidate,
@@ -883,16 +898,19 @@ MEASUREMENT_SPLITS = """select run_id, target, split, run_id || '|' || split as 
           from ({answer}) group by run_id)"""
 
 # The quality number over time: one row per VALID check of a model people
-# use (a baseline, a plain measure or a confirm; never a candidate's draft)
-# and split. The two runs of a check are pooled: `passed` of `scored` over
-# both, with the 95% Wilson range of that pooled rate.
+# use, and split: a baseline, a plain measure, a confirm, or the check of a
+# candidate that was kept (`in_use`: after a kept change, its check measured
+# the model people use). A candidate that was not kept is never a point.
+# The two runs of a check are pooled: `passed` of `scored` over both, with
+# the 95% Wilson range of that pooled rate.
 QUALITY_POINTS = """select workflow_run_id, target, check_n, split, workflow_run_id || '|' || check_n || '|' || split as point_key,
-      "at", role, passed, scored, questions, passed * 1.0 / nullif(scored, 0) as rate, {low} as low, {high} as high
+      "at", role, candidate_id, passed, scored, questions, passed * 1.0 / nullif(scored, 0) as rate, {low} as low, {high} as high
     from (select s.workflow_run_id, max(k.target) as target, s.check_n, s.split, max(k."at") as "at", max(k.role) as role,
+                 max(k.candidate_id) as candidate_id,
                  sum(s.passed) as passed, sum(s.scored) as scored, max(s.scored) as questions
           from ({check_split}) s
           join ({check}) k on k.workflow_run_id = s.workflow_run_id and k.check_n = s.check_n
-          where k.verdict = 'VALID' and coalesce(k.role, '') <> 'candidate'
+          where k.verdict = 'VALID' and {in_use_k}
           group by all)"""
 # `questions`: how many questions one try scored on the split. A rate over
 # fewer than MIN_HEADLINE of them is never the app's headline.
@@ -2129,12 +2147,12 @@ source: check_splits is {db}.sql(\"\"\"{check_split}\"\"\") extend {{
 }}
 
 // The quality number over time: one row per VALID check of a model people
-// use (never a candidate's draft) and split, its two runs pooled, with the
-// 95% Wilson range of the pooled rate.
+// use (a kept candidate's check included; never one that was not kept) and
+// split, its two runs pooled, with the 95% Wilson range of the pooled rate.
 source: quality_points is {db}.sql(\"\"\"{quality_points}\"\"\") extend {{
   primary_key: point_key
   view: trend is {{
-    select: workflow_run_id, check_n, split, `at`, role, passed, scored, questions, rate, low, high
+    select: workflow_run_id, check_n, split, `at`, role, candidate_id, passed, scored, questions, rate, low, high
     order_by: `at`
     limit: 5000
   }}
@@ -2870,13 +2888,15 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          not_checkable=NOT_CHECKABLE)
     part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
          cause_label=label("f.cause", FLIP_LABEL))
-    part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval", not_scored=NOT_SCORED,
-         not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT), complete=complete("m.status"))
+    part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval candidate_status",
+         not_scored=NOT_SCORED, not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT),
+         complete=complete("m.status"), in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
     part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL))
     part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
-    part("quality_points", QUALITY_POINTS, "check_split check", low=low, high=high)
+    part("quality_points", QUALITY_POINTS, "check_split check candidate_status", low=low, high=high,
+         in_use_k=in_use("k"))
     all_low, all_high = wilson_sql("all_passed", "all_n")
     test_low, test_high = wilson_sql("test_passed", "test_n")
     part("recently_asked", RECENTLY_ASKED, "check check_run answer case_ask log_sample",

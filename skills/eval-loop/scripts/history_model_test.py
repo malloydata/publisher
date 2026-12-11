@@ -18,6 +18,57 @@ import history_model  # noqa: E402
 import record  # noqa: E402
 
 
+def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
+    """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header."""
+    parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+             for t in record.SCHEMA}
+    body = history_model.sources(parts, target)[part]
+    r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", select.replace("{x}", f"({body})")],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(r.stderr)
+    return r.stdout.strip()
+
+
+def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
+    with contextlib.redirect_stdout(io.StringIO()):
+        for i, row in enumerate(rows):
+            record.write(d, table, f"{table}_{i}", [{"target": "t", **row}])
+
+
+def three_checks(d: pathlib.Path) -> None:
+    """A run with a baseline check, a kept candidate's check and a rejected
+    candidate's check, each of two tries over four questions (three working,
+    one holdout), and the answers of each try."""
+    wf = "t_2612100000"
+    write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "quality",
+                            "n": n, "title": f"edit {n}"} for n in (1, 2)])
+    write(d, "candidate_event", [
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "rejected"}])
+    # right answers per try: baseline 2 and 1, kept 4 and 3, rejected 1 and 1
+    right = {1: (2, 1), 2: (4, 3), 3: (1, 1)}
+    checks, splits, ms, answers = [], [], [], []
+    for n, role, cid in ((1, "baseline", ""), (2, "candidate", f"{wf}_c1"), (3, "candidate", f"{wf}_c2")):
+        a, b = right[n]
+        checks.append({"workflow_run_id": wf, "check_n": n, "role": role, "candidate_id": cid, "verdict": "VALID",
+                       "cases": 4, "passed_a": a, "passed_b": b, "at": f"2026-12-10T0{n}:30:00+00:00"})
+        for side, k in (("a", a), ("b", b)):
+            run = f"q-{wf}-{n}{side}"
+            ms.append({"run_id": run, "workflow_run_id": wf, "kind": "quality", "role": role, "candidate_id": cid,
+                       "check_n": n, "side": side, "selection": "all", "status": "complete",
+                       "started_at": f"2026-12-10T0{n}:{'00' if side == 'a' else '10'}:00+00:00"})
+            splits.append({"workflow_run_id": wf, "check_n": n, "side": side, "split": "all", "passed": k, "scored": 4})
+            for i, q in enumerate(("q1", "q2", "q3", "q4")):
+                outcome = "pass" if i < k else ("near" if i == k else "fail")
+                answers.append({"run_id": run, "workflow_run_id": wf, "qid": q, "attempt": 0,
+                                "split": "holdout" if q == "q4" else "dev", "outcome": outcome})
+    write(d, "check", checks)
+    write(d, "check_split", splits)
+    write(d, "measurement", ms)
+    write(d, "answer", answers)
+
+
 class CandidateStatus(unittest.TestCase):
     def test_a_reopened_candidates_last_activity_is_its_reopening(self):
         if not shutil.which("duckdb"):
@@ -71,6 +122,27 @@ class RetrievalPoints(unittest.TestCase):
         self.assertEqual(sorted(v for v, _ in selects), ["by_target", "in_run", "trend"])
         for view, cols in selects:
             self.assertIn("run_ids", [c.strip() for c in cols.split(",")], view)
+
+
+class ModelInUse(unittest.TestCase):
+    """audit N-6 and N-8: after a kept change, the latest measurement of the
+    model people use is the kept candidate's own check, not the baseline
+    before it; a candidate that was not kept is never a point."""
+
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        three_checks(self.d)
+
+    def test_quality_points_count_a_kept_candidates_check(self):
+        out = run_sql(self.d, "quality_points", "select check_n, passed from {x} where split = 'all' order by check_n")
+        self.assertEqual(out.splitlines(), ["1,3", "2,7"])
+
+    def test_the_latest_retrieval_point_is_the_kept_candidates_try(self):
+        out = run_sql(self.d, "retrieval_points", "select run_id from {x} where is_latest")
+        self.assertEqual(out, "q-t_2612100000-2b")
 
 
 if __name__ == "__main__":
