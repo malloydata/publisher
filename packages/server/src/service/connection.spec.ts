@@ -87,8 +87,13 @@ async function createTrackedConnections(
    return created;
 }
 afterEach(async () => {
+   // Every set is released, then a release that failed is reported.
+   const failures: unknown[] = [];
    for (const release of unreleased.splice(0)) {
-      await release().catch(() => undefined);
+      await release().catch((error: unknown) => failures.push(error));
+   }
+   if (failures.length > 0) {
+      throw new AggregateError(failures, "connections were not released");
    }
 });
 
@@ -5446,12 +5451,18 @@ describe("a connection test", () => {
             postgresConnection: pg,
             sessionLimit: 1,
          });
-         await new Promise((r) => setTimeout(r, 300));
+         // Wait until the probe's login reached the database.
+         const until = Date.now() + 5_000;
+         while (sockets.length === 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(sockets.length).toBeGreaterThan(0);
          // The probe is on the database, and the cap is what it was.
          expect(capNow()).toBe(before);
          for (const socket of sockets) socket.destroy();
          expect((await testing).status).toBe("failed");
       } finally {
+         for (const socket of sockets) socket.destroy();
          silent.close();
          await live.releaseConnections();
       }

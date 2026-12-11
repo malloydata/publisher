@@ -611,8 +611,8 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          setupSQL: "SET search_path = public",
       });
       const { sessions, restore } = countedPool(pooled);
+      const io = sharedCatalogIO(pooled as unknown as Connection);
       try {
-         const io = sharedCatalogIO(pooled as unknown as Connection);
          for (let i = 0; i < 5; i++) {
             await io.rows(
                `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x) t`,
@@ -620,10 +620,15 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          }
          expect(sessions.count).toBe(1);
          expect(openOn("pg_idle")).toBe(1);
-         await new Promise((r) => setTimeout(r, 600));
+         // Closed once idle: polled, since the idle timer starts only after
+         // the session's reset, however long that takes.
+         const until = Date.now() + 5_000;
+         while (openOn("pg_idle") !== 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 50));
+         }
          expect(openOn("pg_idle")).toBe(0);
-         io.release();
       } finally {
+         io.release();
          restore();
          await pooled.close();
          restoreSettings();
