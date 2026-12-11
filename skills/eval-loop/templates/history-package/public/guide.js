@@ -79,7 +79,14 @@ export function usedAddition(diff, laterQuery, earlierQuery = '') {
     for (let i = 0; i < f.lines.length; i += 1) {
       const l = f.lines[i]
       const m = l.kind === 'add' && /^\+\s*(?:(?:dimension|measure):\s*)?(\w+)\s+is\b/.exec(l.text)
-      if (m && usesName(laterQuery, m[1]) && !usesName(earlierQuery, m[1])) return { name: m[1], file: f.path, ...addedRun(f.lines, i) }
+      if (m && usesName(laterQuery, m[1]) && !usesName(earlierQuery, m[1])) {
+        const run = addedRun(f.lines, i)
+        // Whether it came with a description (#(doc)), and whether it is a measure (the nearest field kind above it).
+        const doc = f.lines.slice(run.from, i + 1).some((x) => /#\(doc\)/.test(x.text))
+        const kind = /measure:/.test(l.text) ? 'measure' : /dimension:/.test(l.text) ? 'dimension'
+          : (f.lines.slice(0, i).reverse().map((x) => /^\S?\s*(measure|dimension):/.exec(x.text)?.[1]).find(Boolean) || null)
+        return { name: m[1], file: f.path, doc, kind, ...run }
+      }
     }
   }
   return null
@@ -177,9 +184,7 @@ export function qualitySteps(p) {
       say: `${p.change} aimed to fix this question, and the loop kept it. Click it to see what it changed in the model.` },
     p.addition
       ? { at: ['candidate', p.candidateId], find: { diff: p.addition },
-        say: p.missed && p.missed.name !== p.addition.name
-          ? `It did not make search return \`${p.missed.name}\`. It added a new field, \`${p.addition.name}\`, and the later answer used it.`
-          : `It added a new field, \`${p.addition.name}\`, and the later answer used it.` }
+        say: `This change added a new field, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used it.` }
       : { at: ['candidate', p.candidateId], find: { guide: 'change-lead', title: true },
         say: `This is what ${p.change} did. What it changed in the model’s files is below.` },
     { at: ['answer', p.latestKey], find: { guide: 'answer-verdict', title: true },
@@ -223,8 +228,8 @@ function setAddress(name) {
 }
 const saved = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || 'null') } catch { return null } }
 const save = (v) => (v ? sessionStorage.setItem(KEY, JSON.stringify(v)) : sessionStorage.removeItem(KEY))
-/** A bubble's text as nodes: a name between backticks is code, kept on one line. */
-const sayParts = (text) => String(text).split('`').map((t, i) => (i % 2 ? Object.assign(document.createElement('code'), { textContent: t }) : document.createTextNode(t)))
+/** A bubble's text as nodes: a name between backticks reads as a name (bold, on one line), never as code marks. */
+const sayParts = (text) => String(text).split('`').map((t, i) => (i % 2 ? Object.assign(document.createElement('strong'), { className: 'guide__name', textContent: t }) : document.createTextNode(t)))
 const reduced = () => (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) || /[?&]motion=0\b/.test(location.search)
 
 /**
@@ -240,6 +245,8 @@ export function createGuide(env, plans) {
   let shown = null // the elements ringed now
   let looking = 0 // which step the page is being searched for: a newer one stops an older search
   let opener = null
+  let jump = false // the step's page was just opened: scroll to its thing at once
+  let placedOn = null // the page the last ring was placed on
   const ring = el('div', 'guide-ring')
   const bubble = el('div', 'guide')
   bubble.setAttribute('role', 'dialog')
@@ -282,6 +289,8 @@ export function createGuide(env, plans) {
     plan = null
     name = null
     shown = null
+    placedOn = null
+    bubble.style.visibility = ''
     save(null)
     setAddress(null)
     delete document.body.dataset.guide
@@ -307,7 +316,14 @@ export function createGuide(env, plans) {
     const mine = ++looking
     shown = null
     ring.remove()
-    if (!onPage(s)) env.open(...s.at)
+    // A step on another page: open it, keep the bubble out of sight while it draws, then go straight to the thing
+    // (no smooth scroll from the top of the new page).
+    const moved = !onPage(s)
+    if (moved) { env.open(...s.at); bubble.style.visibility = 'hidden' }
+    // A page that changed since the last ring (opened here, or by a click on the ringed thing) is gone to at once too.
+    const hereKey = env.here().join('|')
+    jump = moved || placedOn !== hereKey
+    if (jump) bubble.style.visibility = 'hidden'
     const began = Date.now()
     const look = () => {
       if (mine !== looking || !plan) return
@@ -378,8 +394,12 @@ export function createGuide(env, plans) {
       const bh = bubble.offsetHeight
       const need = r.height + bh + 28
       const y = need <= vh - 16 ? r.top - (vh - need) / 2 : r.top - bh - 28
-      scrollBy({ top: y, behavior: reduced() ? 'auto' : 'smooth' })
-      setTimeout(() => plan && shown === els && position(), reduced() ? 0 : 450)
+      const instant = reduced() || jump
+      jump = false
+      placedOn = env.here().join('|')
+      scrollBy({ top: y, behavior: instant ? 'auto' : 'smooth' })
+      bubble.style.visibility = ''
+      setTimeout(() => plan && shown === els && position(), instant ? 0 : 450)
       bubble.focus({ preventScroll: true })
     }
     position()
@@ -417,6 +437,7 @@ export function createGuide(env, plans) {
     const s = plan.steps[at]
     shown = null
     ring.remove()
+    bubble.style.visibility = ''
     count.textContent = `Step ${at + 1} of ${plan.steps.length} · ${plan.title}`
     say.textContent = `This step is on another page: ${env.pageName(s.at)}.`
     there.hidden = false

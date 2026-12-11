@@ -230,6 +230,8 @@ const more = (summary, ...kids) => h('details', { class: 'more' }, h('summary', 
 const NO_TOKENS = 'Not recorded: an older run did not store tokens'
 const sum = (rows, key) => { const have = rows.map((r) => r[key]).filter((v) => v !== null && v !== undefined); return have.length ? have.reduce((n, v) => n + Number(v), 0) : null }
 // Text an agent or a person wrote, in full: it wraps, and the block grows with it.
+// A diff line with a space after its + or - mark, so "+#(materialize)" reads as "+ #(materialize)".
+const diffText = (l) => (l.kind === 'hunk' || !l.text ? l.text || ' ' : `${l.text[0]} ${l.text.slice(1)}`)
 const fullText = (text) => h('p', { class: 'text text--prose text--full', text })
 // Markdown an agent wrote, drawn with DOM nodes from words.js's parse (text is only ever set as text, never as HTML).
 const mdRuns = (v) => mdInline(v).map((r) => (r.t === 'text' ? r.v : h(r.t === 'b' ? 'strong' : r.t === 'i' ? 'em' : 'code', { text: r.v })))
@@ -269,7 +271,7 @@ const runCaveat = (caveat) => (String(caveat ?? '').trim() ? h('p', { class: 'as
 // A file is a toggle: the first opens, the rest wait closed; a change longer than DIFF_OPEN_LINES opens with every file closed.
 const DIFF_OPEN_LINES = 80
 const fileDiff = (f, open) => h('details', { class: 'diff', open }, h('summary', {}, h('code', { class: 'diff__path', text: f.path }), h('span', { class: 'diff__n', text: ` · ${plural(f.added, 'line')} added, ${f.removed} removed` })),
-  h('pre', { class: 'diff__body' }, f.lines.map((l) => h('span', { class: `diff__line diff__line--${l.kind}`, text: l.text || ' ' }))))
+  h('pre', { class: 'diff__body' }, f.lines.map((l) => h('span', { class: `diff__line diff__line--${l.kind}`, text: diffText(l) }))))
 function editView(e, c = {}) {
   const files = diffFiles(e.diff)
   const lines = files.reduce((n, f) => n + f.lines.length, 0)
@@ -664,8 +666,8 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
   const tag = () => {
     for (const r of el.querySelectorAll('.fx-keys [data-key]')) {
       const k = r.getAttribute('data-key')
-      if (k === latest) r.dataset.guide = `${kind}-latest-point`
-      else if (k === first) r.dataset.guide = `${kind}-first-point`
+      const name = k === latest ? `${kind}-latest-point` : k === first ? `${kind}-first-point` : null
+      if (name) ringPoint(r, name)
       const x = all[labels.indexOf(k)]
       if (x) r.dataset.measurement = measurementTries(x.p)[0]
     }
@@ -674,6 +676,27 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
   new MutationObserver(tag).observe(el, { childList: true })
   tag()
   return [key, el]
+}
+// A guide rings a chart's point, not the tall keyboard column over it: a small transparent circle on the first
+// series' dot under that column takes the guide's name. It lets every click through to the chart below it.
+function ringPoint(col, name) {
+  const svg = col.ownerSVGElement
+  if (!svg) return
+  const cx = Number(col.getAttribute('x')) + Number(col.getAttribute('width')) / 2
+  const dot = [...svg.querySelectorAll('circle')].find((c) => !c.closest('.fx-keys') && !c.classList.contains('guide-pt') && Math.abs(Number(c.getAttribute('cx')) - cx) < 1)
+  let pt = svg.querySelector(`.guide-pt[data-guide="${name}"]`)
+  if (!dot) { pt?.remove(); col.dataset.guide = name; return }
+  if (!pt) {
+    pt = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+    pt.setAttribute('class', 'guide-pt')
+    pt.setAttribute('r', '8')
+    pt.style.fill = 'transparent'
+    pt.style.pointerEvents = 'none'
+    pt.dataset.guide = name
+    svg.append(pt)
+  }
+  pt.setAttribute('cx', dot.getAttribute('cx'))
+  pt.setAttribute('cy', dot.getAttribute('cy'))
 }
 /**
  * One section: "Answers right" or "Query time". The headline (first → latest, each number opening its measurement),
@@ -1326,7 +1349,7 @@ function mountGuide() {
 function diffExcerpt(edit, at) {
   const f = at && diffFiles(edit?.diff).find((x) => x.path === at.file)
   if (!f) return null
-  return h('pre', { class: 'diff__body life2__diff' }, f.lines.slice(at.from, at.to + 1).map((l) => h('span', { class: `diff__line diff__line--${l.kind}`, text: l.text || ' ' })))
+  return h('pre', { class: 'diff__body life2__diff' }, f.lines.slice(at.from, at.to + 1).map((l) => h('span', { class: `diff__line diff__line--${l.kind}`, text: diffText(l) })))
 }
 // An answer's first paragraph, its markdown bold marks taken out: the page shows it as text.
 // Text with names between backticks shown as code (and so never taken for a glossary word).

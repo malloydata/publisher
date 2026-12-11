@@ -1283,7 +1283,7 @@ const CATS_DIFF = `diff --git a/m/feederwatch.malloy b/m/feederwatch.malloy
 test('the part of a change the later answer used: a field it added that the later query names', () => {
   const later = "run: observations -> { where: season_label = '2023-24'; aggregate: sites_with_cats, site_count }"
   const earlier = 'run: sites -> { aggregate: described_site_count }'
-  assert.deepEqual(usedAddition(CATS_DIFF, later, earlier), { name: 'sites_with_cats', file: 'm/feederwatch.malloy', from: 4, to: 5 })
+  assert.deepEqual(usedAddition(CATS_DIFF, later, earlier), { name: 'sites_with_cats', file: 'm/feederwatch.malloy', doc: true, kind: 'measure', from: 4, to: 5 })
   // The later query uses nothing the change added: null, and the guide points at the change's summary instead.
   assert.equal(usedAddition(CATS_DIFF, 'run: observations -> { aggregate: site_count }', earlier), null)
   // A name the earlier query already used is not what the change gave it; a longer name is not a match.
@@ -1298,13 +1298,13 @@ test('the field search missed', () => {
 })
 test('the quality guide\'s steps say what really happened', () => {
   const pick = { qid: 'cats', firstKey: 'k1', latestKey: 'k9', candidateId: 'c3', change: 'Quality change 2', firstVerdict: 'wrong', first: FIRST, latest: LATEST,
-    missed: { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' }, addition: { name: 'sites_with_cats', file: 'm/f.malloy', from: 3, to: 4 } }
+    missed: { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' }, addition: { name: 'sites_with_cats', file: 'm/f.malloy', doc: true, kind: 'measure', from: 3, to: 4 } }
   const steps = qualitySteps(pick)
   assert.equal(steps.length, 8)
   assert.equal(steps[0].say, 'This is the first measurement: 77.5 of 88 answers right, the average of two tries. Click the point to open it.')
   assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
   assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
-  assert.equal(steps[5].say, 'It did not make search return `site_count`. It added a new field, `sites_with_cats`, and the later answer used it.')
+  assert.equal(steps[5].say, 'This change added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used it.')
   assert.deepEqual(steps[5].find, { diff: pick.addition })
   assert.equal(steps.at(-1).say, 'The loop does this for every question, and keeps a change only when more answers come out right: 77.5 → 86.5 of 88 here.')
   // No missed field and no addition the later answer used: the steps say so, and point at the change's summary.

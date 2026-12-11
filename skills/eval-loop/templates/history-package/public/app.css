@@ -158,7 +158,7 @@
 .diff__path { font: 13px var(--mono); }
 .diff__n { color: var(--muted); }
 .diff__body { margin: 0; padding: 6px 0; font: 12.5px/1.5 var(--mono); overflow-x: auto; max-height: 560px; overflow-y: auto; }
-.diff__line { display: block; padding: 0 12px; white-space: pre; color: var(--muted); }
+.diff__line { display: block; padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
 .diff__line--add { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
 .diff__line--del { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
 .diff__line--hunk { color: var(--faint); font-style: italic; }
@@ -419,7 +419,7 @@ code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
 .guide:focus, .guide:focus-visible { outline: none; }
 .guide__count { margin: 0 0 6px; font-size: 12px; letter-spacing: .02em; color: #c9c6bd; }
 .guide__say { margin: 0 0 12px; }
-.guide__say code { white-space: nowrap; font-family: var(--mono, monospace); font-size: .92em; padding: 0 3px; border-radius: 3px; background: rgba(255, 255, 255, .12); }
+.guide__say code, .guide__name { white-space: nowrap; font-weight: 600; }
 .guide__btns { display: flex; gap: 8px; align-items: center; }
 .guide__btn { font: inherit; font-size: 14px; padding: 5px 12px; border-radius: 6px; border: 1px solid #6a6860; background: transparent; color: inherit; cursor: pointer; }
 .guide__btn:nth-child(2), .guide__btn:nth-child(3) { background: #f2b705; border-color: #f2b705; color: #21201c; font-weight: 600; }
