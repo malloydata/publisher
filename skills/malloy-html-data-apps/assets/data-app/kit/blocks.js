@@ -6,7 +6,7 @@
 // loading, empty and error to itself, and draws again in place when the state changes. Every chart in one does
 // something when clicked: it filters the app, opens an entity's page, or zooms the period.
 
-import { h, prose, asText, query, reason, answeredFor, modelDocs, servedTables, builtTables, host, sameControl } from './core.js'
+import { h, prose, asText, query, sqlFor, reason, answeredFor, modelDocs, servedTables, builtTables, host, sameControl } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as F from './format.js'
@@ -56,7 +56,9 @@ export function markReady() {
  * block({ kicker, of, headline, queries, draw, what, metrics, ignore, span, reserve, key, period, compare, cls })
  *   kicker: what is measured ("Net revenue by category"). of(results, s): what follows it ("· top 10 of 26").
  *   headline(results, s): a sentence from the rows, as a string or prose() parts; null leaves only the kicker.
- *   queries(s): the Malloy queries; draw(results, body, s): fills the body. what: one sentence for its back.
+ *   queries(s): the Malloy queries, each a string or { label, q } (the label names it on the back when a block runs
+ *   several); draw(results, body, s): fills the body. what: one sentence for its back. The back shows every query's
+ *   Malloy and the SQL it ran: a card that queries is a block, so none skips them.
  *   metrics: the metric names it shows, for its back. ignore: filter keys its queries leave out.
  *   span: 12 (default) or 6 for half the page. reserve: the body's height in px while it loads.
  *   period: false when its queries ignore the period; compare: true when it shows the comparison period.
@@ -95,10 +97,10 @@ export function block(spec) {
   how.onclick = () => open(true)
   back.addEventListener('keydown', (e) => e.key === 'Escape' && open(false))
   const fillBack = () => {
-    const { spec: sp, st, qs, results } = shown || { spec: current, st: store.state, qs: current.queries(store.state), results: [] }
+    const { spec: sp, st, qs, labels, results } = shown || { spec: current, st: store.state, ...split(current.queries(store.state)), results: [] }
     back.replaceChildren(
       h('div', { class: 'back__head' }, h('h3', { text: `How “${blockName(sp)}” is made` }), h('button', { type: 'button', class: 'back__close', 'aria-label': 'Close', title: 'Close', onclick: () => open(false) }, icon('close'))),
-      ...howMade(sp, qs, results, title.textContent, st))
+      ...howMade(sp, qs, results, title.textContent, st, labels))
   }
   el.__spec = spec
   const run = (updating) => {
@@ -107,9 +109,9 @@ export function block(spec) {
     const st = store.state
     el.__loaded = true
     if (updating) el.classList.add('is-updating')
-    let qs
+    let qs, labels
     try {
-      qs = s.queries(st)
+      ;({ qs, labels } = split(s.queries(st)))
     } catch (err) {
       return Promise.resolve(fail(err, []))
     }
@@ -117,7 +119,7 @@ export function block(spec) {
       .then((rs) => {
         if (mine !== epoch) return
         const results = rs
-        shown = { spec: s, st, qs, results }
+        shown = { spec: s, st, qs, labels, results }
         const was = body.offsetHeight
         if (updating) {
           if (body.contains(document.activeElement)) document.activeElement.blur()
@@ -155,7 +157,7 @@ export function block(spec) {
       setTitle(null)
       kick.textContent = ''
       // The drawer then shows the queries that failed, with no rows, not the rows of an earlier load.
-      shown = { spec: s, st, qs: failed, results: [] }
+      shown = { spec: s, st, qs: failed, labels, results: [] }
       if (el.classList.contains('is-open')) fillBack()
       // A refusal by the model's access rules is not a failure: the viewer may not see this block (a 403 from a gate,
       // or a field the source keeps private). Said calmly, in Publisher's words, and kept apart from a block that broke.
@@ -183,6 +185,14 @@ export function block(spec) {
   return el
 }
 
+/** A block's queries as their texts and their labels: each is a string, or { label, q }. */
+function split(xs) {
+  const parts = xs.map((x) => (x && typeof x === 'object' ? x : { q: x }))
+  return { qs: parts.map((p) => p.q), labels: parts.map((p) => p.label || null) }
+}
+/** A query with the label it shows on the back: null when there is no query, so `.filter(Boolean)` drops both. */
+const L = (label, q) => (q ? { label, q } : null)
+
 // ---- How it's made ----
 
 /** The info and close marks: drawn in the text colour, 18px in a 28px target. */
@@ -207,7 +217,7 @@ function icon(kind) {
 const part = (title, ...kids) => h('section', { class: 'back__part' }, h('h4', { text: title }), ...kids)
 const withCode = (t) => String(t).split(/`([^`]+)`/).map((p, i) => (i % 2 ? h('code', { text: p }) : p))
 
-function howMade(spec, qs, results, said = '', s = store.state) {
+function howMade(spec, qs, results, said = '', s = store.state, labels = []) {
   const ignore = spec.ignore || []
   const ignored = S.config.filters.filter((f) => ignore.includes(f.key) && (s.filters[f.key] || []).length).map((f) => f.label)
   const covers = [
@@ -262,23 +272,11 @@ function howMade(spec, qs, results, said = '', s = store.state) {
       } else if (used.length) say([`Read from a copy of the ${S.config.recordNoun || 'data'} stored ahead of time${built}, so it does not reach back to the raw data each time it opens.`])
     })
   }
-  const deep = h('details', { class: 'back__deep' }, h('summary', { text: 'The queries and their rows' }))
+  const deep = h('details', { class: 'back__deep' }, h('summary', { text: qs.length > 1 ? `Its ${qs.length} queries: the Malloy, the SQL and the rows` : 'Its query: the Malloy, the SQL and the rows' }))
   deep.addEventListener('toggle', () => {
     if (!deep.open || deep.__filled) return
     deep.__filled = true
-    deep.append(...qs.map((q, i) => {
-      const rows = flatRows(results[i] || [])
-      const cols = rows.length ? Object.keys(rows[0]) : []
-      const a = answeredFor(q)
-      const sb = a?.path?.servedBy
-      const skipped = (a?.path?.considered || []).filter((c) => c.outcome !== 'used').map((c) => `${c.kind} skipped: ${c.reason}${c.detail ? ` (${c.detail})` : ''}`)
-      return h('div', { class: 'back__query' },
-        a && h('p', { class: 'back__path', text: `Answered from ${sb?.kind || (a.servedFrom ? 'a stored table' : 'live')}${sb?.tableId ? ` ${sb.tableId.slice(0, 12)}` : ''}${a.ms !== null ? ` in ${a.ms} ms` : ''}${skipped.length ? `; ${skipped.join('; ')}` : ''}.` }),
-        h('pre', { text: q }),
-        h('div', { class: 'back__meta' }, h('span', { text: `${rows.length} row${rows.length === 1 ? '' : 's'}` }), cols.length > 0 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Download CSV', onclick: () => downloadCsv(rows, cols, `query-${i + 1}`) })),
-        cols.length > 0 && h('div', { class: 'back__rows' }, h('table', {}, h('thead', {}, h('tr', {}, ...cols.map((c) => h('th', { text: c })))),
-          h('tbody', {}, ...rows.slice(0, 30).map((r) => h('tr', {}, ...cols.map((c) => h('td', { text: r[c] === null || r[c] === undefined ? '∅' : typeof r[c] === 'number' ? String(Number(r[c].toPrecision(6))) : String(r[c]) }))))))))
-    }))
+    deep.append(...queryList(qs, results, labels))
   })
   // Where the data comes from (config.sources, or the block's own `sources`) and the words a newcomer may not know
   // (config.glossary: the terms that appear in what this block says).
@@ -295,6 +293,58 @@ function howMade(spec, qs, results, said = '', s = store.state) {
     deep,
     host() && askButton(spec, qs, said, covers, s),
   ].filter(Boolean)
+}
+
+/**
+ * Each query, labelled when there are several: where it was answered from, its Malloy or the SQL it ran (a switch,
+ * Malloy first; the SQL is fetched when first shown), and its rows. `results` may be empty (a query that failed, or
+ * rows the caller does not keep): then no rows are shown.
+ */
+export function queryList(qs, results = [], labels = []) {
+  return qs.map((q, i) => {
+    const rows = flatRows(results[i] || [])
+    const cols = rows.length ? Object.keys(rows[0]) : []
+    const a = answeredFor(q)
+    const sb = a?.path?.servedBy
+    const skipped = (a?.path?.considered || []).filter((c) => c.outcome !== 'used').map((c) => `${c.kind} skipped: ${c.reason}${c.detail ? ` (${c.detail})` : ''}`)
+    const label = labels[i] || (qs.length > 1 ? `Query ${i + 1} of ${qs.length}` : null)
+    return h('div', { class: 'back__query' },
+      label && h('h5', { class: 'back__label', text: label }),
+      a && h('p', { class: 'back__path', text: `Answered from ${sb?.kind || (a.servedFrom ? 'a stored table' : 'live')}${sb?.tableId ? ` ${sb.tableId.slice(0, 12)}` : ''}${a.ms !== null ? ` in ${a.ms} ms` : ''}${skipped.length ? `; ${skipped.join('; ')}` : ''}.` }),
+      codeSwitch(q, label),
+      results[i] && h('div', { class: 'back__meta' }, h('span', { text: `${rows.length} row${rows.length === 1 ? '' : 's'}` }), cols.length > 0 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Download CSV', onclick: () => downloadCsv(rows, cols, `query-${i + 1}`) })),
+      cols.length > 0 && h('div', { class: 'back__rows' }, h('table', {}, h('thead', {}, h('tr', {}, ...cols.map((c) => h('th', { text: c })))),
+        h('tbody', {}, ...rows.slice(0, 30).map((r) => h('tr', {}, ...cols.map((c) => h('td', { text: r[c] === null || r[c] === undefined ? '∅' : typeof r[c] === 'number' ? String(Number(r[c].toPrecision(6))) : String(r[c]) }))))))))
+  })
+}
+
+/** One query as its Malloy or the SQL Publisher ran for it: two pressed-or-not buttons over one scrolling block of code. */
+function codeSwitch(q, label) {
+  const code = h('pre', { class: 'back__code', tabindex: '0', 'data-lang': 'malloy', 'aria-label': `${label ? `${label}: ` : ''}Malloy`, text: q })
+  let sql = null
+  let on = 'malloy'
+  const tab = (lang, text) => h('button', { type: 'button', class: 'back__tab', 'data-lang': lang, 'aria-pressed': String(lang === on), text, onclick: () => show(lang) })
+  const tabs = [tab('malloy', 'Malloy'), tab('sql', 'SQL')]
+  const put = (lang, text) => {
+    code.dataset.lang = lang
+    code.setAttribute('aria-label', `${label ? `${label}: ` : ''}${lang === 'sql' ? 'SQL' : 'Malloy'}`)
+    code.textContent = text
+  }
+  function show(lang) {
+    on = lang
+    for (const t of tabs) t.setAttribute('aria-pressed', String(t.dataset.lang === lang))
+    if (lang === 'malloy') return put('malloy', q)
+    if (sql !== null) return put('sql', sql)
+    put('sql', 'Loading the SQL…')
+    sqlFor(q).then(
+      (text) => {
+        sql = text || 'Publisher sent no SQL for this query.'
+        if (on === 'sql') put('sql', sql)
+      },
+      (err) => on === 'sql' && put('sql', `Could not load the SQL: ${reason(err)}`),
+    )
+  }
+  return h('div', { class: 'back__code-wrap' }, h('div', { class: 'back__tabs', role: 'group', 'aria-label': 'Show this query as' }, ...tabs), code)
 }
 
 /** What to call a block: its kicker, else its first metric (a subject has no kicker of its own). */
@@ -404,14 +454,14 @@ export function subject({ metrics, by, kicker, layout = 'split' } = {}) {
     what: 'The figure the page is about, with its change on the comparison period and, beside it, the same figure over the period with the comparison in grey. Under it, the other figures; click one to make it the subject. Click a point on the line to zoom to it, or drag across several.',
     queries: (s) => {
       const n = metrics.includes(s.metric) ? s.metric : metrics[0]
-      const qs = S.kpiQueries(metrics, s)
+      const qs = S.kpiQueries(metrics, s).map((q, i) => L(i ? 'The figures, comparison period' : 'The figures, this period', q))
       if (S.dated()) {
-        qs.push(S.seriesQuery(metrics, s, 'current'))
-        if (S.compareRange(s)) qs.push(S.seriesQuery(metrics, s, 'compare'))
+        qs.push(L('Over time, this period', S.seriesQuery(metrics, s, 'current')))
+        if (S.compareRange(s)) qs.push(L('Over time, comparison period', S.seriesQuery(metrics, s, 'compare')))
       } else if (by) {
         // The list and its whole over the same rows: both leave out the filter on `by` itself, as the list does.
         const own = S.config.filters.filter((f) => f.field === by).map((f) => f.key)
-        qs.push(S.breakdownQuery(by, [n], s, { top: 8 }), S.partsQuery(by, n, s, { ignore: own }))
+        qs.push(L('The list', S.breakdownQuery(by, [n], s, { top: 8 })), L('The whole, for the shares', S.partsQuery(by, n, s, { ignore: own })))
       }
       return qs
     },
@@ -571,7 +621,7 @@ export function rank({ field, entity, metric: n, top = 10, kicker, headline, ext
     compare: true, key: `rank|${fieldName}|${n}|${top}|${order || ''}|${kicker || ''}|${where || ''}|${extra.join(',')}`, kicker: kicker || `${F.metric(n).label} by ${(e?.label || filter?.label || col.replace(/_/g, ' ')).toLowerCase()}`, span, reserve: 30 + 35 * top + 30,
     metrics: [n, ...extra], ignore: filter ? [filter.key] : [],
     what: what || `The ${top} ${plural} with the most ${lower(F.metric(n).label)}${S.dated() ? ' in the period. The pale bar behind each is its figure in the comparison period, so a bar that reaches past its pale one grew.' : '.'}`,
-    queries: (s) => [S.breakdownQuery(fieldName, [n], s, { top, order, extra, where }), S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where }), S.breakdownCompareQuery(fieldName, [n], s, { where })].filter(Boolean),
+    queries: (s) => [L('The list', S.breakdownQuery(fieldName, [n], s, { top, order, extra, where })), L('How many there are, and the whole', S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where })), L('The comparison period', S.breakdownCompareQuery(fieldName, [n], s, { where }))].filter(Boolean),
     of: ([rows, [c]]) => (c?.n > rows.length ? ` · top ${rows.length} of ${c.n.toLocaleString()}` : ''),
     draw: ([rows, , cmp], body) => rankList(body, S.withCompare(rows, cmp, fieldName), { col, n, field: fieldName, entity, name, extra }),
     headline: headline ? (rs, s) => headline(S.withCompare(rs[0], rs[2], fieldName), s) : ([cur, [c], cmp]) => {
@@ -618,7 +668,7 @@ export function share({ field, entity, metric: n, top = 6, kicker, headline, spa
     what: what || `How ${lower(F.metric(n).label)} splits across ${(e?.label || filter?.label || col).toLowerCase()}, as shares of the whole${S.dated() ? ", with each part's change on the comparison period" : ''}. Parts past the first ${top} are grouped as Other.`,
     // The parts query sits before the optional comparison, so each result keeps its place when there is none. The
     // whole counts only records with a value, as the parts do: a record with none is in no part, so it is no share.
-    queries: (s) => [S.breakdownQuery(fieldName, [n], s, { top: 50, where }), S.kpiQuery([n], s, { ignore: filter ? [filter.key] : [], where: [where, `${fieldName} is not null`] }), S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where }), S.breakdownCompareQuery(fieldName, [n], s, { where })].filter(Boolean),
+    queries: (s) => [L('The parts', S.breakdownQuery(fieldName, [n], s, { top: 50, where })), L('The whole', S.kpiQuery([n], s, { ignore: filter ? [filter.key] : [], where: [where, `${fieldName} is not null`] })), L('Whether the parts add up to the whole', S.partsQuery(fieldName, n, s, { ignore: filter ? [filter.key] : [], where })), L('The comparison period', S.breakdownCompareQuery(fieldName, [n], s, { where }))].filter(Boolean),
     draw: ([cur, [k], [c], cmp], body) => {
       const rows = S.withCompare(cur, cmp, fieldName)
       const total = k[`${n}__cur`]
@@ -712,7 +762,7 @@ export function trend({ metric: n, by, top = 5, kicker, headline, span = 12, hei
     compare: true, key: `trend|${n}|${by || ''}|${top}|${where || ''}`, kicker: kicker || `${F.metric(n).label} over time${by ? ` by ${lower(S.config.filters.find((f) => f.field === by)?.label || col)}` : ''}`, span, reserve: height + 30, metrics: [n],
     what: by ? `${F.metric(n).label} for the ${top} largest values over the period, one line each. Click a line to go to it.` : `${F.metric(n).label} over the period, against the comparison. Click a point to zoom to it.`,
     queries: (s) => {
-      if (!by) return [S.seriesQuery([n], s, 'current', { where }), ...(S.compareRange(s) ? [S.seriesQuery([n], s, 'compare', { where })] : [])]
+      if (!by) return [L('This period', S.seriesQuery([n], s, 'current', { where })), ...(S.compareRange(s) ? [L('The comparison period', S.seriesQuery([n], s, 'compare', { where }))] : [])]
       const g = S.grain(s)
       const bucket = S.rollingKey(S.config.date.field, S.range(s), g) || `bucket is ${S.config.date.field}.${g}::date`
       // One query: the top values, each with its own series nested in it, so a row limit can never leave holes in a
@@ -911,7 +961,7 @@ export function watch({ field, entity, metric: n, volume, min = 0, extra = [], l
   return block({
     compare: true, key: `watch|${fieldName}|${n}|${volume || ''}|${min}|${limit}|${extra.join(',')}|${where || ''}`, kicker: kicker || `${m.label} by ${col.replace(/_/g, ' ')}`, span, reserve: 70 + 35 * limit, metrics: [n, volume, ...extra],
     what: `Each value against the thresholds for ${lower(m.label)}, the furthest past them first.${min ? ` Those with fewer than ${F.fmtMetric(volume, min)} ${lower(F.metric(volume).label)} in the period are left out, so a handful of records cannot top the list.` : ''}`,
-    queries: (s) => [S.breakdownQuery(fieldName, [n], s, { top: 1000, order: `${volume} desc`, extra: [volume, ...extra], where }), S.breakdownCompareQuery(fieldName, [n], s, { where })].filter(Boolean),
+    queries: (s) => [L('The list', S.breakdownQuery(fieldName, [n], s, { top: 1000, order: `${volume} desc`, extra: [volume, ...extra], where })), L('The comparison period', S.breakdownCompareQuery(fieldName, [n], s, { where }))].filter(Boolean),
     draw: ([cur, cmp], body) => {
       const all = S.withCompare(cur, cmp, fieldName)
       const rows = all.filter((r) => (r[volume] ?? 0) >= min && Number.isFinite(r[n]))
@@ -950,7 +1000,17 @@ export function entityHead({ metric: n } = {}) {
   const ign = { entity: false, which: 'both' }
   const q = S.run(`{ where: ${e.field} is not null; group_by: e is ${e.field}; aggregate: m is ${S.within(n, s)}${S.within(n, s, 'compare') ? `, mc is ${S.within(n, s, 'compare')}` : ''}, tot is all(${S.within(n, s)}); calculate: r is rank(); order_by: m desc }`, s, ign).replace(/ }$/, ` } -> { where: e = ${S.lit(id)}; select: * }`)
   const qn = S.partsQuery(e.field, n, s, { entity: false })
-  Promise.all([query(q), query(qn)]).then(([[r], [c]]) => {
+  const qname = e.nameField ? S.run(`{ group_by: nm is ${e.nameField}; limit: 1; order_by: nm }`, s, { which: 'none' }) : null
+  // Its queries, like a block's: each one's Malloy and the SQL it ran, and its rows once they are in.
+  const ran = []
+  const how = h('details', { class: 'back__deep entity__how' }, h('summary', { text: 'How this is worked out: the Malloy, the SQL and the rows' }))
+  how.addEventListener('toggle', () => {
+    if (how.open) how.replaceChildren(how.firstChild, ...queryList([q, qn, qname].filter(Boolean), ran, ['Its place among its peers', 'How many peers there are', 'Its name']))
+  })
+  Promise.all([query(q), query(qn)]).then(([rq, rn]) => {
+    ran.push(rq, rn)
+    const [r] = rq
+    const [c] = rn
     if (!r) return facts.replaceChildren(`No ${lower(F.metric(n).label)} for this ${lower(e.label)} ${S.dated() ? 'in the period' : 'in this data'}.`)
     const ord = (k) => `${k}${['th', 'st', 'nd', 'rd'][(k % 100 > 10 && k % 100 < 14) || k % 10 > 3 ? 0 : k % 10]}`
     const parts = [{ b: `${ord(r.r)} of ${c.n.toLocaleString()}` }, ` ${e.plural || `${lower(e.label)}s`} by ${lower(F.metric(n).label)}, with `, { b: F.fmtMetric(n, r.m, { compact: true }) }]
@@ -966,11 +1026,12 @@ export function entityHead({ metric: n } = {}) {
   const back = S.config.pages.find((p) => p.id === store.cameFrom && !p.entity) || S.config.pages.find((p) => !p.entity && !p.hidden && p.lists === e.key) || S.config.pages[0]
   const title = h('h1', { class: 'entity__name', text: nm })
   // An entity addressed by an id (a customer number) can name a field holding what to call it.
-  if (e.nameField) query(S.run(`{ group_by: nm is ${e.nameField}; limit: 1; order_by: nm }`, s, { which: 'none' })).then(([r]) => r?.nm && (title.textContent = r.nm, document.title = `${r.nm} · ${S.config.title}`), () => {})
+  if (qname) query(qname).then(([r]) => r?.nm && (title.textContent = r.nm, document.title = `${r.nm} · ${S.config.title}`), () => {})
   return h('header', { class: 'entity', 'data-redraw': `entity|${e.key}|${id}` },
     h('p', { class: 'crumbs' }, h('a', { href: store.linkTo(back.id), text: back.title }), h('span', { 'aria-hidden': 'true', text: ' / ' }), e.label),
     title,
-    facts)
+    facts,
+    how)
 }
 
 /** Each source: its name linked, who publishes it, what it is, its licence. */
