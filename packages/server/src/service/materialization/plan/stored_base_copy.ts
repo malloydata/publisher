@@ -17,7 +17,7 @@ import type { PersistSource } from "@malloydata/malloy";
 import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import { SourceMap } from "../text/source_map";
-import { reachedSourceIDsOf } from "./downstream_upstreams";
+import { optedOutBeyond, reachedSourceIDsOf } from "./downstream_upstreams";
 import { overlayKey } from "../../overlay_key";
 import {
    type MaterializePlan,
@@ -310,7 +310,12 @@ export function storedMaterializeUpstreams(
          return false;
       }
    };
-   const ids = [...reachedSourceIDsOf(root, modelDef, map)].filter((id) => {
+   const reached = reachedSourceIDsOf(root, modelDef, map);
+   // Beyond a source that opts out with its own `#@ -persist`, none is a
+   // stored base: it is read from the warehouse.
+   const blocked = optedOutBeyond(root, reached, map);
+   const ids = [...reached].filter((id) => {
+      if (blocked.has(id)) return false;
       if (planned.has(id)) return true;
       const def = map.node(id)?.def as
          | Parameters<typeof tableOwnerOf>[0]

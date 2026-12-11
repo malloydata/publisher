@@ -1093,3 +1093,58 @@ source: leaf is mid extend { dimension: a3 is a + 2 }
       });
    }
 });
+
+/**
+ * A persisted view, a persisted named query and a rollup over a source that
+ * opts out with `#@ -persist` read no stored base beyond it, as the
+ * materialize leg's walk stops there: each builds from the warehouse.
+ */
+describe("a persisted result over a source that opts out with #@ -persist", () => {
+   const packages = planPackages();
+   const model = (optOut: string) => `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist name="oq_a"
+source: a is raw -> { select: cat, amt }
+${optOut}source: fresh is a extend {
+  dimension: c2 is cat
+  #(materialize) name="oq_v"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+#(materialize) name="oq_q"
+query: q is fresh -> { group_by: cat; aggregate: n is count() }
+`;
+   const stored = (c: Parameters<typeof derivePackagePlan>[0]) =>
+      Object.fromEntries(
+         Object.values(c.tables)
+            .filter((t) => t.kind === "view" || t.kind === "rollup")
+            .map((t) => [
+               t.kind === "rollup" ? "rollup" : t.source.name,
+               (
+                  t as { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               ).overStoredBase?.upstreamSourceIDs?.map(
+                  (id) => id.split("@")[0],
+               ) ?? null,
+            ]),
+      );
+   it("builds each from the warehouse with the opt-out", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("#@ -persist\n") });
+      expect(stored(c)).toEqual({
+         fresh__v__view: null,
+         q__query: null,
+         rollup: null,
+      });
+      expect(
+         Object.values(derivePackagePlan(c, null).plan?.refusedSources ?? {}),
+      ).toEqual([]);
+   });
+   it("builds each over a's table without it", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("") });
+      expect(stored(c)).toEqual({
+         fresh__v__view: ["a"],
+         q__query: ["a"],
+         rollup: ["a"],
+      });
+   });
+});
