@@ -319,6 +319,43 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 
+   it("destroys a .sql() schema-read session whose statement was cancelled", async () => {
+      class Exposed extends EnvironmentPooledPostgresConnection {
+         schemaReadClient() {
+            return this.getClient();
+         }
+      }
+      const connection = new Exposed({
+         name: "pg_schema_cancel",
+         connectionString: url!,
+      });
+      try {
+         const pidOf = async (client: Client) =>
+            Number(
+               (await client.query("SELECT pg_backend_pid() AS pid")).rows[0]
+                  .pid,
+            );
+         const first = await connection.schemaReadClient();
+         await first.connect();
+         const before = await pidOf(first);
+         await first.query("SET statement_timeout = 50");
+         const err = await first
+            .query("SELECT pg_sleep(2)")
+            .catch((e: { code?: string }) => e);
+         expect((err as { code?: string }).code).toBe("57014");
+         await first.end();
+         const second = await connection.schemaReadClient();
+         await second.connect();
+         try {
+            expect(await pidOf(second)).not.toBe(before);
+         } finally {
+            await second.end();
+         }
+      } finally {
+         await connection.close();
+      }
+   });
+
    it("resets everything a caller left on a session, on the same backend", async () => {
       const driver = postgresSessionDriver({
          clientConfig: { connectionString: url },

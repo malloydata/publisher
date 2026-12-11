@@ -113,6 +113,7 @@ import { releaseAttachReservations } from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
+   errorBreaksSession,
    type BrokeredPgPool,
    postgresDatabaseKey,
    reapplyLaneSettings,
@@ -1484,13 +1485,30 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    protected async getClient(): Promise<Client> {
       const pool = await this.brokeredPool();
       let held: (Client & { release(err?: unknown): void }) | undefined;
+      // A statement that cancelled or lost the session (a statement timeout
+      // included) has it destroyed on end, not reset and lent again.
+      let broke: unknown;
       const own: Record<PropertyKey, unknown> = {
          connect: async () => {
             held = await pool.connect("metadata", "schema");
          },
+         query: async (...args: unknown[]) => {
+            if (held === undefined) {
+               throw new Error("query before connect on a schema-read client");
+            }
+            try {
+               return await (
+                  held.query as (...a: unknown[]) => Promise<unknown>
+               )(...args);
+            } catch (error) {
+               if (errorBreaksSession(error)) broke = error;
+               throw error;
+            }
+         },
          end: async () => {
-            held?.release();
+            held?.release(broke);
             held = undefined;
+            broke = undefined;
          },
       };
       return new Proxy(own, {

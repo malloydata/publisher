@@ -436,7 +436,14 @@ function laneOf(defaultLane: Lane, defaultPath: string): [Lane, string] {
 
 /** Whether an error a statement failed with left the session unusable. */
 function brokeSession(session: PgSession, error: unknown): boolean {
-   if (session.broken) return true;
+   return session.broken || errorBreaksSession(error);
+}
+
+/**
+ * Whether a statement that failed with `error` leaves its session unfit to
+ * lend again: a connection-level failure, or a cancel.
+ */
+export function errorBreaksSession(error: unknown): boolean {
    const code = (error as { code?: unknown } | undefined)?.code;
    // A database error carries a SQLSTATE; a connection-level one does not,
    // or is in class 08 (connection exception) or 57P (operator intervention).
