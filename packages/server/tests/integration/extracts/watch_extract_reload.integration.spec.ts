@@ -12,6 +12,10 @@
  *   after a build. A package reload hashes it again, so the plan and serving
  *   move to the new address together; in the environment watch mode
  *   reloads, an edit to the file is that reload.
+ * - A reload with no change keeps a watched (unversioned) package's extract
+ *   generations and stored tables bound: it rebinds what the copy it
+ *   replaces bound.
+ * - A Postgres origin's extract keeps its address across a data change.
  *
  * A real server process over a DuckLake catalog in Postgres (the managed
  * database, a `managed` connection and a storage destination named
@@ -140,6 +144,8 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
    }
    const extractCount = (env: string, pkg: string) =>
       answer(env, pkg, "run: a -> { aggregate: c is count() }");
+   const storedTotal = (env: string, pkg: string) =>
+      answer(env, pkg, "run: stored -> { aggregate: total }");
 
    async function reload(env: string, pkg: string) {
       const res = await fetch(`${api(env, pkg)}?reload=true`);
@@ -261,6 +267,44 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
       for (const c of cleanups) c();
    });
 
+   it("a reload with no change keeps the extract's generation and the stored table serving", async () => {
+      const first = await build(WATCHED, "pg");
+      expect(first.extract).toBeDefined();
+      expect(await extractCount(WATCHED, "pg")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
+      });
+      expect(await storedTotal(WATCHED, "pg")).toEqual({
+         status: 200,
+         rows: [{ total: 3.3 }],
+      });
+      // Rows the built tables do not hold: live, either would answer them.
+      await origin.runSQL("INSERT INTO public.orders VALUES (3, 3.30)");
+      await origin.runSQL("INSERT INTO public.amounts VALUES (3, 3.30)");
+
+      await reload(WATCHED, "pg");
+
+      // From the generation, never 409 EXTRACT_AWAITING_BUILD.
+      expect(await extractCount(WATCHED, "pg")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
+      });
+      // From the stored table, never live.
+      expect(await storedTotal(WATCHED, "pg")).toEqual({
+         status: 200,
+         rows: [{ total: 3.3 }],
+      });
+
+      // A Postgres origin's address is its query's and connection's, never
+      // its data's: a build after the change writes the same address.
+      const second = await build(WATCHED, "pg");
+      expect(second.extract).toBe(first.extract);
+      expect(await extractCount(WATCHED, "pg")).toEqual({
+         status: 200,
+         rows: [{ c: 3 }],
+      });
+   });
+
    it("an edited package file moves the build plan and serving together, at a reload", async () => {
       const first = await build(MOUNTED, "csv");
       expect(first.stored).toBeDefined();
@@ -332,6 +376,12 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
 
       const moved = await build(WATCHED, "csv");
       expect(moved.extract).not.toBe(first.extract);
+      expect(await extractCount(WATCHED, "csv")).toEqual({
+         status: 200,
+         rows: [{ c: 3 }],
+      });
+      // A reload with nothing changed keeps it.
+      await reload(WATCHED, "csv");
       expect(await extractCount(WATCHED, "csv")).toEqual({
          status: 200,
          rows: [{ c: 3 }],
