@@ -32,7 +32,7 @@ A facilitator says the same lines in the room, so use these words when you offer
 |---|---|---|---|
 | 1 | "Run the intro to Publisher." | malloy-getting-started | `setup` |
 | 2 | "Build me a data app on the FeederWatch bird data." | malloy-modeling (and what it routes to), malloy-queries, malloy-html-data-apps, malloy-reports | `build-app` |
-| 3 | "How was this built?" | malloy-modeling | `how-built` |
+| 3 | "How was this built?" | malloy-modeling, malloy-queries; malloy-reports for its last stop | `how-built` |
 | 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
 | 6 | "Walk through a real optimization." (Lab 2) | eval-report, malloy-materialization | `optimization` |
@@ -50,7 +50,9 @@ decision, what the model can now answer). Take them from the "Worth your eyes" l
 question), and rewrite each in plain words (see "Plain words"). Then ask with the question tool, never as typed text: the next step's line as the
 recommended option, "Ask something else first" as another. Lab 1's last checkpoint (after step
 5) is the lab's summary: what the person built, in four or five lines, ending on the app opened as
-two different people side by side. The chat carries the story; the board stays visual.
+two different people side by side. The chat carries the story. The board's header carries a
+short copy of it (`show.summary` and `show.do`, see "Update the board"), because people look at
+the browser, not the chat, when a page opens.
 
 ## How to conduct
 
@@ -135,20 +137,30 @@ two different people side by side. The chat carries the story; the board stays v
   `examples/feederwatch/public/` show what is possible. Do not copy them into the person's
   package.
 - **Update the board.** The board is a presenter you drive: a thin bar of the steps across the
-  top, and below it a Publisher page in a frame under a one-line caption. Drive it by writing
+  top, a header with a short summary and what to do now, and below it a page. Drive it by writing
   `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`; the board re-reads it
-  within a second of each save. Write the whole file each time:
+  within a second of each save. Write the whole file each time. Its full shape, with an example
+  of every field, is in `reference/board.md`; the parts you write on every page:
   ```json
   {"current": "<task>", "done": ["<task>", ...],
-   "show": {"url": "<full address>", "why": "<one line>", "rev": 1}}
+   "show": {"url": "<full address>", "why": "<one line>",
+            "summary": ["<up to 3 short lines>"], "do": "<one line>", "rev": 1},
+   "page": "frame"}
   ```
   - `current`, `done`: the task ids in the table above, exactly as written there (`setup`,
     `build-app`, `how-built`, `ask`, `who-sees-what`, `optimization`); any other id is not a step.
     While you offer the next step and wait for a yes, `current` is that next step's id.
   - `show`: the Publisher page to show (a full address from the table under "Say where to look"),
     and in `why` one line on why it matters now. Never show the board itself. Bump `rev` after a
-    save that changes the page shown, so the frame reloads. The checkpoint goes in the chat, not
-    on the board.
+    save that changes the page shown, so the frame reloads.
+  - **Every time you show a page, write `show.summary` and `show.do` with it.** `summary` is up
+    to three short lines: the points you just made in the chat about this page, cut down. `do` is
+    one line: what the person should do now ("Click a state row, then come back to Claude Code.").
+    Both follow "Plain words". The checkpoint and the step's full story stay in the chat.
+  - `page`: which board page is in front. `"frame"` (the default) shows `show.url`;
+    `"how-it-works"`, `"query"` (fill `query`), `"trace"` (fill `trace`) and `"overview"` are the
+    board's own pages, used in steps 3 and 4 and at the end. Keep `show.url` on the Publisher page
+    the step is about while another page is in front, so the person can switch back to it.
 
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
@@ -195,18 +207,31 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 
 ## Step 3: how it was built
 
-The Console shows it, so keep the message to two or three lines, with no tables:
+Four stops, one message each, each on the board and each ending with "Next stop?" as a choice
+with the question tool. Keep each message short, with no tables. The detail of each stop, and
+what to put in the progress file, is in `reference/how-it-was-built.md`: read it as the step
+starts.
 
-- Show the Console's model page on the board, which shows each published
-  source, what it joins and each field's description, and at the ⓘ on any chart or table of the
-  app, which shows how it is made.
-- Say in one sentence where your assumptions are recorded: each field's description, which the
-  Console shows, and "Open decisions" in `modeling-notes.md`. Say that each definition is a
-  choice, and they can ask you to change any they disagree with.
-- The Console shows no Malloy code, so show the few lines that define one published source and
-  one of its measures, from the person's files, with the file's full path, and say in a sentence
-  what each part does.
-- Then answer what they ask, from the model.
+1. **How it works.** Show `page: "how-it-works"`. Walk the layers on the person's own files,
+   one line each: the raw tables in `data/`, the model that describes them, a query on the
+   model, and the app and reports that run those queries. Start from the data and go up, unless
+   the person picks the other direction: ask with the question tool, from the data up as the
+   recommended option, from the app down as the other.
+2. **Malloy beside SQL.** Pick one tile of the person's app, put its query in `query`, and
+   show `page: "query"`: the Malloy, the SQL Publisher compiled it to, and the answer. Point out
+   which SQL lines the model supplied rather than the query (the joins, the filters, the derived
+   fields). Say they can edit the Malloy on that page and press Run.
+3. **One definition, used everywhere.** Show the measure or dimension behind that tile (in the
+   Console's code view only on Publisher 0.23.1 or later; otherwise its lines in the chat), and say
+   where the assumptions are recorded: each field's description, and "Open decisions" in
+   `modeling-notes.md`. Then offer, with the question tool, to change one definition live (for
+   example, let unchecked counts back in) so the person watches the number move on every page.
+   Only on a yes; change it back after, and say so.
+4. **Built on top.** Optional, and brief. Add a few views and a small report over them (the
+   malloy-reports skill) and show it in the Console. Then offer the report builder: the person
+   drags or resizes a tile and saves, and you show what changed in the file.
+
+Then answer what they ask, from the model.
 
 ## Step 2: name what you built
 
@@ -215,6 +240,15 @@ full address, so the person can tell it from the board.
 
 ## Step 4: answers that grow the model
 
+- **Show how the first answer was found.** For the first question, as you go, say in plain words
+  what you did: what you asked the model for, what it matched (with that field's description, or
+  the value it found), the query you ran, and the answer. Then fill `trace` in the progress file
+  and show `page: "trace"`:
+  - `question`: the person's words; `targets`: the search targets you sent to `get_context`
+    (`type`, `text`, and `values` for any `example_values`); `matches`: what came back and you
+    used (`kind`, `name`, `source`, and its `doc` or the `value` it matched); `malloy`: the query
+    you ran; `answer`: one line. Bump `trace.rev`. The board compiles the SQL itself.
+  Later questions answer in the chat only, unless the person asks to see one traced.
 - With each answer, say in one sentence which source and measures the query used, and whether
   Publisher ran it on the raw data or read a table it saved earlier (`execute_query`'s
   `servedFrom`: `null` or `live_fallback` is the raw data).
@@ -283,6 +317,12 @@ one sentence, in the words the app uses, and move on.
   ("Switch to the example", "Check it with an agent", "Make it fast", or a yes), switch first:
   never run Lab 2 on their own package.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
-- At the end, list what was built with the page to open for each, and leave the server running so
-  the links work. Above the list, say how to stop it (stop the background task, or `Ctrl-C` in its
+- **Answer from the model, never the raw sources.** Query only the sources the person's
+  `index.malloy` exports. Never query a source that reads a raw table directly: the starter the
+  package generator wrote, a `*_raw` source or file, or a base source the model builds on. Those
+  skip the model's rules, such as which rows count. If a query touched one, run it again on the
+  model's source and say why in one line.
+- At the end, show `page: "overview"` on the board, with `done` holding every task the person
+  finished, so they can click back through every step. Then list what was built with the page
+  to open for each, and leave the server running so the links work. Above the list, say how to stop it (stop the background task, or `Ctrl-C` in its
   terminal) and how to start it again later (`npm start` in `examples/intro-to-publisher/work/`).
