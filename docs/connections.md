@@ -750,8 +750,9 @@ The design is [database-sessions.md](database-sessions.md).
 
 Not counted against the cap yet, so budget them beside it: a build's or an extract's DuckDB attach
 of a Postgres source (capped at 2 sessions each, at most the build lane's ceiling), a DuckLake
-catalog kept in Postgres (DuckDB's own pool for it), and the admin API's DuckLake table lock (one
-session per write on the admin catalog's database).
+catalog kept in Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
+reads its catalog again waits on itself), and the admin API's DuckLake table lock (one session per
+write on the admin catalog's database).
 
 - **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
   sessions one Publisher process opens on one database; `sessions.total` (default 64) the most
