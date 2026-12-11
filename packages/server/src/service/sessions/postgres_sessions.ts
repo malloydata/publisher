@@ -58,7 +58,16 @@ export interface PostgresSessionSpec {
    setup: (client: Client) => Promise<void>;
    /** The connection's own `statementTimeoutMilliseconds`, which wins when lower. */
    statementTimeoutMs?: number;
+   /** Overrides {@link CONNECT_TIMEOUT_MS} (a spec's). */
+   connectTimeoutMs?: number;
 }
+
+/**
+ * How long a login may take, from the socket's connect to the server's ready
+ * (the pool's 30 s before the broker), so an address that never answers
+ * gives its slot back. Fixed, not a setting.
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
 
 /** The `statement_timeout` a lane gets from settings; 0 sets none. */
 function laneStatementTimeoutMs(lane: Lane): number {
@@ -195,7 +204,13 @@ export function postgresSessionDriver(
 ): SessionDriver<PgSession> {
    return {
       async open() {
-         const client = new Client(spec.clientConfig);
+         const client = new Client({
+            connectionTimeoutMillis:
+               spec.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
+            // A session the network drops while it sits idle is noticed.
+            keepAlive: true,
+            ...spec.clientConfig,
+         });
          const session: PgSession = { client, broken: false, closed: false };
          // The database ending the session between statements emits `error`
          // with no statement to fail: unheard, it would end the process.

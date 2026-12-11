@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import net from "node:net";
 import { BrokeredPgPool, postgresTarget } from "./postgres_sessions";
 import { SessionBroker } from "./broker";
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
@@ -37,6 +38,28 @@ describe("the database a Postgres connection reaches", () => {
          port: 5432,
          database: "alice",
       });
+   });
+});
+
+describe("a Postgres login", () => {
+   it("gives up on an address that accepts and never answers", async () => {
+      // Accepts the socket, never speaks: a blackholed database.
+      const silent = net.createServer(() => undefined);
+      await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+      const port = (silent.address() as net.AddressInfo).port;
+      try {
+         const driver = postgresSessionDriver({
+            clientConfig: { host: "127.0.0.1", port, user: "u", database: "d" },
+            setup: async () => undefined,
+            connectTimeoutMs: 200,
+         });
+         const started = Date.now();
+         const err = await driver.open().catch((e: Error) => e);
+         expect(err).toBeInstanceOf(Error);
+         expect(Date.now() - started).toBeLessThan(5_000);
+      } finally {
+         silent.close();
+      }
    });
 });
 
