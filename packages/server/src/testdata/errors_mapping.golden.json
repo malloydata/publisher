@@ -876,8 +876,7 @@
     "mcp": {
       "message": "Error during executeQuery for resource 'env/pkg/m.malloy': Invalid query request. Query OR queryName must be defined",
       "suggestions": [
-        "Suggestion: This error can occur when specifying a view using 'sourceName' and 'queryName'. Try providing the full query string directly in the 'query' parameter instead (e.g., 'query': 'run: your_source_name->your_view_name').",
-        "Suggestion: Also verify you are providing either the 'query' parameter OR the correct combination of 'queryName' (and optionally 'sourceName' for views).",
+        "Suggestion: Send either 'query' alone (e.g., 'query': 'run: your_source_name -> your_view_name'), or 'queryName' with 'sourceName' for a view (or alone for a model-level named query), and no 'query'.",
         "Verify the structure and syntax within the Malloy file: env/pkg/m.malloy. Check for typos in source, query, or view names (e.g., 'source: my_source is ...', 'query: my_query is ...', 'view: my_view is { ... }'). See Model Structure: https://docs.malloydata.dev/documentation/language/statement",
         "Ensure all referenced sources, queries, or views are correctly defined within the model or imported files using expected keywords (e.g., 'source:', 'query:', 'view:'). See Sources: https://docs.malloydata.dev/documentation/language/source",
         "Check the database connection configuration used by the model, if applicable.",
@@ -3132,6 +3131,40 @@
         "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
       ],
       "reason": "EXTRACT_CATALOG_UNREADABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractDeclarationsUnreadableError": {
+    "class": "ExtractDeclarationsUnreadableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+        "reason": "EXTRACT_DECLARATIONS_UNREADABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
+      "suggestions": [
+        "Do not retry: this fails the same way until the package reloads. The package's #(extract) declarations could not be read; fix the models that failed to load and reload the package."
+      ],
+      "reason": "EXTRACT_DECLARATIONS_UNREADABLE",
       "logs": [
         [
           "warn",

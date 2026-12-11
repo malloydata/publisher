@@ -116,6 +116,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import domains  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
 import slices  # noqa: E402
@@ -151,6 +152,13 @@ def source_of(query: str | None) -> str | None:
     return name
 
 
+def line_qid(r: dict[str, Any], default_model: str | None) -> str:
+    """A workload line's query id: its `qid`, else a hash of its query,
+    givens and model (workload)."""
+    key = json.dumps([r["query"], r.get("givens"), r.get("modelPath") or default_model], sort_keys=True)
+    return r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
 def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, Any]]:
     """The queries of a workload file: what people actually ran, from a host's logs.
 
@@ -178,8 +186,7 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
             raise SystemExit(f"Invalid {path}:{n}: expected an object with a `query` string. "
                              f'Fix: {{"query": "run: orders -> by_month"}}')
         model = r.get("modelPath") or default_model
-        key = json.dumps([r["query"], r.get("givens"), model], sort_keys=True)
-        qid = r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+        qid = line_qid(r, default_model)
         count = r.get("count", 1)
         # A count is runs a day when workload_from_logs.py or build_set.py
         # wrote the file, so a fraction (0.4286, three runs over a week) is valid.
@@ -1125,7 +1132,9 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             # Only the first rows came back, on one side or both: the same
             # hash over them says nothing about the rest.
             by_table = any((x.get("served_by") or {}).get("kind") not in (None, "live") for x in (a, b))
-            if touched is None or (b.get("source") or a.get("source")) in touched or by_table:
+            # Both sides' sources: a rewritten query can read a new source
+            # where the old text read one the edit touched.
+            if touched is None or touched & {a.get("source"), b.get("source")} or by_table:
                 out["compared"] += 1
                 out["rows_unverifiable"].append(qid)
                 out.setdefault("rows_capped", []).append(qid)
@@ -1601,7 +1610,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"  source {src:30s} {v['queries']:3d} queries  {v['total_ms']:>10.1f} ms"
               + (f"  {v['slow']} slow" if v["slow"] else ""))
     for name, v in (s.get("by_surface") or {}).items():
-        print(f"  surface {name:29s} {v['queries']:3d} queries  {v['runs']:6d} runs  "
+        print(f"  surface {name:29s} {v['queries']:3d} queries  {domains.runs_text(v['runs'], 6)} runs  "
               f"{v['weighted_ms']:>12.1f} ms weighted")
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")

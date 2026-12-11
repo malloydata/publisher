@@ -257,6 +257,8 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         return None, obj.get("not_priced") or "no warehouse price set"
     if b == "fixed":
         return 0.0, "fixed-cost database: a query costs nothing extra"
+    if b == "bytes" and per_byte(obj) is None:
+        return None, "warehouse_billing is bytes but no per-byte price (usd_per_tib_scanned) is set"
     if b == "bytes":
         unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned")
                 else f"${obj['usd_per_tb_scanned']:g}/TB")
@@ -267,7 +269,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
             # never 0: a bill by bytes missing some of them is not known.
             return None, (f"billed by bytes at {unit}, and {unpriced[0]} queries and {unpriced[1]} "
                           f"builds report no bytes, so the cost is not known")
-        # Every byte count is known here, and billing() says a per-byte price is set.
+        # Every byte count is known here, and a per-byte price is set.
         usd = sum(scan_usd(q["bytes"], obj) * q["count"] * (1 - q["cache"]) for q in live)
         usd += sum(scan_usd(t["bytes"], obj) * every(t) for t in builds)
         floor = obj.get("min_bytes_per_query") or MIN_BYTES

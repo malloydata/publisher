@@ -445,15 +445,9 @@ function gateColumnsForRoot(
 }
 
 /**
- * Mirrors {@link inferType} but specialized to the DIMENSION branch
- * so we don't pull a full ``EntityTypeEnum`` switch into the
- * candidate-walk. A DIMENSION is an atomic, non-aggregate, non-
- * query, Malloy-defined field; we can't easily replicate the full
- * ``isMalloyDefined`` check here without reading the source string,
- * so we accept a slight over-inclusion (raw COLUMNs that happen to
- * carry an ``#(index)`` tag will also be derived) — that's a
- * defensible behavior for anyone who deliberately tags a column for
- * indexing.
+ * The atomic, non-aggregate fields an ``#(index)`` tag can apply to: a
+ * computed dimension, and also a raw column that carries the tag, since
+ * whoever tags a column means it to be indexed.
  */
 function isDimensionField(field: MalloyField): boolean {
    return field.isAtomicField() && !field.isCalculation();

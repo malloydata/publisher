@@ -475,6 +475,19 @@ class CountRows(unittest.TestCase):
         self.assertEqual((len(sent), again["rows"], again["rows_method"]), (2, 42, "counted (cached)"))
 
 
+    def test_an_answer_with_no_count_is_a_failed_count_and_not_cached(self):
+        cfg = unittest.mock.MagicMock()
+        cfg.get.side_effect = lambda s, k: {"environment": "e", "package": "p"}[k]
+        cache = pathlib.Path(tempfile.mkdtemp()) / "row-counts.json"
+        self.addCleanup(shutil.rmtree, cache.parent, True)
+        t = {"kind": "materialized", "source": "order_items", "grain": []}
+        with unittest.mock.patch("publisher_rest.query", lambda *a, **kw: []):
+            failed = sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [t], cache)
+        self.assertEqual((t["rows"], t.get("rows_count_failed")), (None, True))
+        self.assertIn("no row count", failed[0])
+        self.assertEqual(json.loads(cache.read_text()), {})
+
+
 class HandTables(unittest.TestCase):
     def test_a_table_a_model_change_adds_answers_the_queries_it_names(self):
         t = {"kind": "materialized", "source": "summary", "grain": [], "measures": [],
@@ -666,10 +679,21 @@ class Simulation(unittest.TestCase):
         opt, _ = sim.score(ROWS, ts, OBJ, "candidate")
         self.assertEqual(opt["coverage_basis"], "predicted")
 
-    def test_a_persisted_view_answers_as_a_stored_table(self):
-        t = {"name": "v", "kind": "materialized", "source": "order_items", "grain": [], "measures": []}
-        sim.served_coverage([t], [self.served("by_category", "view")])
-        self.assertEqual(t["answers"], ["by_category"])
+    def test_a_persisted_view_answers_as_a_stored_result_not_a_copy(self):
+        copy = {"name": "c", "kind": "materialized", "source": "order_items", "grain": [], "measures": []}
+        view = {"name": "v", "kind": "answer", "form": "view", "source": "order_items",
+                "answers": ["by_category", "returned"]}
+        sim.served_coverage([copy, view], [self.served("by_category", "view"),
+                                           self.served("returned", "live")])
+        self.assertEqual(copy["answers"], [])
+        self.assertEqual((view["answers"], view["coverage_basis"]), (["by_category"], "exact"))
+
+    def test_a_query_refused_under_simulation_is_not_covered(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "served_refusals": ["by_category"]}
+        ok, why = sim.covers(t, ROWS[0])
+        self.assertFalse(ok)
+        self.assertTrue(why.startswith("REFUSED"), why)
 
     def test_every_number_says_how_it_is_known(self):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
@@ -1015,6 +1039,43 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         bare = [{**other[0], "served_by": {"kind": "rollup"}}]
         self.assertEqual(sim.check(s, bare, option="A")["grain_unchecked"], ["rollup of obs by season"])
 
+    def test_a_stored_view_or_query_the_replay_reports_by_its_own_kind_is_checked(self):
+        # The path report says `view` or `query`; the plan says `answer`. A
+        # dry-run named query is planned under its own name, not its source.
+        s = {"objective": {"table_read_ms": 50},
+             "options": [{"option": "A", "tables": [
+                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.top",
+                  "answers": ["q1"]},
+                 {"kind": "answer", "form": "query", "source": "busy_days", "name": "stored query busy_days",
+                  "answers": ["q2"]}]}],
+             "predictions": [{"option": "A", "qid": q, "source": "obs", "covered": True,
+                              "answered_by": "answer", "predicted_ms": 50} for q in ("q1", "q2")]}
+        rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "view"}},
+                {"qid": "q2", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "query"}}]
+        got = sim.check(s, rows, option="A")
+        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (2, [], []))
+        self.assertEqual(got["tables_not_in_replay"], [])
+
+    def test_a_replay_of_one_stored_view_says_nothing_of_another_on_its_source(self):
+        # v2 was built and answered q2; v1 never appears in the replay, so q1,
+        # run live, is left out, not counted as a wrong forecast.
+        s = {"objective": {"table_read_ms": 50},
+             "options": [{"option": "A", "tables": [
+                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.v1",
+                  "answers": ["q1"]},
+                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.v2",
+                  "answers": ["q2"]}]}],
+             "predictions": [{"option": "A", "qid": q, "source": "obs", "covered": True,
+                              "answered_by": "answer", "predicted_ms": 50} for q in ("q1", "q2")]}
+        rows = [{"qid": "q1", "source": "obs", "median_ms": 400, "min_ms": 400, "served_by": {"kind": "live"}},
+                {"qid": "q2", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "view"}}]
+        got = sim.check(s, rows, option="A")
+        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (1, [], ["q1"]))
+        # The router passing v1 over is v1 in the replay: then q1 counts.
+        rows[0]["skipped"] = [{"kind": "view", "reason": "stale"}]
+        got = sim.check(s, rows, option="A")
+        self.assertEqual((got["queries"], got["skipped"]), (2, []))
+
     def test_an_option_that_plans_no_table_is_refused(self):
         s = self.sim()
         s["options"][0]["tables"] = []
@@ -1317,6 +1378,10 @@ class PredictedRefusals(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(why.startswith("DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID, "
                                        "species.is_raptor in the grain"), why)
+        # The grain the lattice proposes for it holds both, so it answers:
+        # the filter field is no stored measure.
+        full = {**t, "grain": ["SUB_ID", "country", "season", "species.is_raptor"]}
+        self.assertEqual(sim.covers(full, q), (True, None))
 
 
 class UnsizedSources(unittest.TestCase):
@@ -2406,6 +2471,15 @@ class Surfaces(unittest.TestCase):
         said = "\n".join(sim.surface_lines({**opt, "option": "fastest"}))
         self.assertIn("serial: the package's own DuckDB", said)
 
+    def test_a_surface_run_less_than_once_a_day_keeps_its_runs(self):
+        # workload_from_logs writes runs a day: 0.4286 is three runs a week.
+        rows = [{**row("d1", ["x"], ["total"], 5000, 0.4286), "surface": "dashboard"},
+                {**row("d2", ["y"], ["total"], 6000, 0.5), "surface": "dashboard"}]
+        opt, _ = sim.score(rows, [], SLOWOBJ, "x")
+        [dash] = opt["surfaces"]
+        self.assertEqual((dash["runs"], dash["p95_before_ms"], dash["slow_share_before"]), (0.9286, 6000, 1.0))
+        self.assertIn(" 0.93 runs/day", "\n".join(sim.surface_lines({**opt, "option": "x"})))
+
     def test_a_duckdb_model_serializes_and_a_warehouse_does_not(self):
         self.assertTrue(sim.serial_dialects({"duckdb"}))
         self.assertFalse(sim.serial_dialects({"duckdb", "bigquery"}))
@@ -2468,6 +2542,23 @@ class Pareto(unittest.TestCase):
                                                                   p["p50_after_ms"], p["mean_after_ms"]))
         said = "\n".join(sim.pareto_lines(front, True))
         self.assertIn("Pareto front of the fastest search", said)
+
+    def test_the_front_is_kept_when_the_fastest_set_is_also_the_cheapest(self):
+        # Under targets the cheapest is listed first, and a fastest search
+        # that picks the same tables becomes one of its other names.
+        rows = [row("a", ["x"], ["total"], 3000, 10)]
+        ta = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5}
+
+        def choose(rows_, tables, o, goal, archive=None):
+            if archive is not None:
+                archive.update(pareto=[{"tables": ["rollup of order_items by x"]}], sets_scored=4)
+            return [ta], "picked"
+        obj = {**SLOWOBJ, "objective": "targets", "targets": sim.domains.settings(lambda k: None)}
+        with unittest.mock.patch.object(sim, "choose", choose):
+            opts, _ = sim.options(rows, [ta], obj, candidate=False)
+        [lead] = [o for o in opts if o["option"] == "cheapest"]
+        self.assertIn("fastest", lead["also"])
+        self.assertEqual((lead["pareto"], lead["sets_scored"]), ([{"tables": ["rollup of order_items by x"]}], 4))
 
     def test_pareto_front_drops_a_point_another_beats_on_all_three(self):
         pts = [{"key": (1,), "tables": 1, "build": 10}, {"key": (2,), "tables": 1, "build": 20},

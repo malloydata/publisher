@@ -255,9 +255,10 @@ describe.skipIf(!url)("Postgres conformance", () => {
    });
 
    it("decodedTablePath: a bare and a quoted path find the table's columns through the target probe", async () => {
-      // A bare segment folds to lower case, a quoted one is kept.
+      // A plain name Publisher wrote is case-exact, as the build created it
+      // quoted; a name written as SQL keeps its quoted parts.
       await run(`CREATE TABLE ${t("MiXed")} AS SELECT 1 AS a, 2 AS "B"`);
-      await run(`CREATE TABLE ${t("plain")} AS SELECT 1 AS v`);
+      await run(`CREATE TABLE ${t("PLAIN")} AS SELECT 1 AS v`);
       const runner = async (sql: string) => ({
          rows: (await pg.runSQL(sql)).rows,
       });

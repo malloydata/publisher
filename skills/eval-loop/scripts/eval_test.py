@@ -60,6 +60,13 @@ class Label(unittest.TestCase):
         self.assertEqual(got, ["--set", str(d), "--run", str(work / "runs" / "q-1a"),
                                "--compare-run", str(work / "runs" / "q-1b"), "--both-arms"])
 
+    def test_a_run_name_after_an_equals_sign_becomes_its_folder_too(self):
+        d, work = a_set()
+        (work / "runs" / "q-1a").mkdir(parents=True)
+        got = entry.run_dir_from_label(["--set", str(d), "--run=q-1a", "--compare-run=q-1a"])
+        self.assertEqual(got, ["--set", str(d), f"--run={work / 'runs' / 'q-1a'}",
+                               f"--compare-run={work / 'runs' / 'q-1a'}"])
+
     def test_a_name_with_no_run_is_left_as_given(self):
         d, _ = a_set()
         got = entry.run_dir_from_label(["--set", str(d), "--run", "nothing-here"])

@@ -353,6 +353,18 @@ class ConductorScopeTest(unittest.TestCase):
         self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
         self.write(self.main, [*begin(), self.key_read()])
         self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        # A run resumed in a second session: the read after the first session's
+        # decision came before the second session's, so it counts.
+        first, second = self.tmp / "first.jsonl", self.tmp / "second.jsonl"
+        self.write(first, [tool_use(1, "Bash", {"command": "R decide"}, ts="2026-12-06T10:00:00Z"),
+                           tool_use(2, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")},
+                                    ts="2026-12-06T10:01:00Z")])
+        self.write(second, [tool_use(3, "Bash", {"command": "R decide"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(len(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True)), 1)
+        # A second session that only ended decided nothing: it does not move
+        # the cutoff past the first session's decision.
+        self.write(second, [tool_use(3, "Bash", {"command": "R end"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True), [])
         self.assertEqual(key_audit.harness_verb("eval.py optimize --set s"), "optimize")
         self.assertEqual(key_audit.harness_verb("R_SET=x R decide --explain y"), "decide")
         self.assertIsNone(key_audit.harness_verb("cat decide"))

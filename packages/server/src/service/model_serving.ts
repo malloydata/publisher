@@ -73,7 +73,6 @@ import {
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
    IndexSourceUnbuiltError,
-   InvalidQueryRequestError,
    ModelCompilationError,
    PayloadTooLargeError,
 } from "../errors";
@@ -172,6 +171,11 @@ import { quotedIdentifier } from "./malloy_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
+import {
+   isAdHocRequest,
+   type QueryTarget,
+   queryTargetOf,
+} from "./query_target";
 import {
    readExtractSoFar,
    recordingExtractReads,
@@ -488,6 +492,15 @@ export type ViewCall =
 interface QueryContext {
    readonly audit: QueryAudit;
    readonly request: QueryRequest;
+   /**
+    * What the request runs, by the one rule (query_target.ts). Read only
+    * once the surface check and `#(authorize)` admit the request: a
+    * malformed request to a file off the surface, or to a source whose
+    * `#(authorize)` denies the caller, answers that refusal, never the
+    * shape's 400. A row-level gate (`#(access_filter)`) is decided later, in
+    * `govern`, after the shape.
+    */
+   readonly target: QueryTarget;
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
    /**
@@ -504,6 +517,9 @@ interface QueryContext {
     */
    mode?: Snapshot["mode"];
 }
+
+/** A query's context before admission: its shape is not read yet. */
+type AdmissionContext = Omit<QueryContext, "target">;
 
 /**
  * `servedBy`, unless the query read extracts: then it was answered by them,
@@ -536,6 +552,63 @@ export function servedByExtracts(
       ...table,
       ...(mode ? { mode } : {}),
    };
+}
+
+/** What labels a query's sample on the query histogram. */
+interface QueryMetricArgs {
+   environment?: string;
+   /** `rejected`: a request malformed before anything compiled, kept out of `error` so the error rate means failed queries. */
+   status: "success" | "error" | "rejected";
+   connection?: string;
+   servedFrom?: ServedFrom;
+   /** How the package's tables came to be, once pinned. */
+   mode?: Snapshot["mode"];
+}
+
+function queryMetricAttributes(
+   model: { modelPath: string; packageName: string },
+   args: QueryMetricArgs,
+): Record<string, string | number | undefined> {
+   return {
+      "malloy.model.path": model.modelPath,
+      "malloy.package": model.packageName,
+      "malloy.model.query.status": args.status,
+      ...(args.environment ? { "malloy.environment": args.environment } : {}),
+      ...(args.connection
+         ? { "malloy.model.query.connection": args.connection }
+         : {}),
+      // No `measured_on`: on this histogram it follows from `served_from`
+      // and `mode` (live exactly when live_fallback or simulated), and
+      // would double its series. The query's span carries it.
+      ...servedFromAttributes(args),
+   };
+}
+
+/**
+ * What `request` runs ({@link queryTargetOf}), or its 400, counted once on
+ * the query histogram as `rejected` under the model's labels. Called by the
+ * pipeline once the surface check and `#(authorize)` admit the request, so
+ * a malformed request to a file off the surface, or to a source whose
+ * `#(authorize)` denies the caller, answers that refusal and is not counted.
+ * A row-level gate (`#(access_filter)`) is decided after it, in `govern`.
+ */
+function countedQueryTarget(
+   request: Pick<QueryRequest, "query" | "sourceName" | "queryName">,
+   model: { modelPath: string; packageName: string; environment?: string },
+   startTime: number = performance.now(),
+): QueryTarget {
+   try {
+      return queryTargetOf(request);
+   } catch (error) {
+      queryExecutionHistogram().record(
+         performance.now() - startTime,
+         queryMetricAttributes(model, {
+            environment: model.environment,
+            status: "rejected",
+         }),
+      );
+      throw error;
+   }
 }
 
 export class ModelServing {
@@ -573,7 +646,7 @@ export class ModelServing {
       // report: the served copy, the rollup leg or the view leg. The live
       // compile reads none (see the run stage's manifests).
       const servedCopy = this.host.servedCopy();
-      const ctx: QueryContext = {
+      const admission: AdmissionContext = {
          audit,
          request,
          privileges,
@@ -599,12 +672,19 @@ export class ModelServing {
          // Under simulation nothing real is bound anywhere on the server, so a
          // table any query routes to is a simulated one, whatever its snapshot
          // says: its routed SQL must never run.
-         ctx.mode = simulationActive() ? "simulated" : pinned.snapshot.mode;
+         admission.mode = simulationActive()
+            ? "simulated"
+            : pinned.snapshot.mode;
          // Without rollup entries, for the persisted-view leg's variant.
          const viewManifest = this.host.withoutPreaggregateEntries(
             pinnedManifest(pinned),
          );
-         const admitted = await this.admit(ctx);
+         const admitted = await this.admit(admission);
+         // The request's shape, checked (and counted) only once it is
+         // admitted, as the query route always has.
+         const ctx: QueryContext = Object.assign(admission, {
+            target: this.targetOf(request, admission.startTime),
+         });
          let prepared: Prepared;
          let answer: Answer;
          // Query parsing errors from the compile and the route map to a 400.
@@ -702,7 +782,7 @@ export class ModelServing {
     * boundary's 404 before any compile error could describe the source. Never
     * the authority; `govern` is.
     */
-   private async admit(ctx: QueryContext): Promise<Admitted> {
+   private async admit(ctx: AdmissionContext): Promise<Admitted> {
       const { sourceName, queryName, query, givens } = ctx.request;
       const { bypassAuthorize, includeHiddenFilesAndSources } = ctx.privileges;
       const boundary = includeHiddenFilesAndSources
@@ -710,7 +790,7 @@ export class ModelServing {
          : this.host.assertQueryBoundaryEarly(sourceName, queryName, query);
       // Text carrying an annotation is left to the forgery rejecter below.
       const callerRegion: CallerRegion | undefined =
-         !sourceName && !queryName && query
+         query && isAdHocRequest(ctx.request)
             ? { kind: "query", text: query }
             : undefined;
       const { earlySource } =
@@ -790,32 +870,35 @@ export class ModelServing {
       assertTimezoneReads(compiled._query, compiled._modelDef, targets);
    }
 
-   /** The text a request runs, or the refusal of a malformed request. */
+   /**
+    * What `request` runs, or the 400 naming its stray or missing field,
+    * counted as a rejected query.
+    */
+   private targetOf(request: QueryRequest, startTime: number): QueryTarget {
+      return countedQueryTarget(
+         request,
+         {
+            modelPath: this.host.modelPath,
+            packageName: this.host.packageName,
+            environment: request.queryMetadataInput?.environment,
+         },
+         startTime,
+      );
+   }
+
+   /** The text a request runs. */
    private queryStringOf(ctx: QueryContext): string {
-      const { sourceName, queryName, query, queryMetadataInput } = ctx.request;
-      if (!sourceName && !queryName && query) {
-         return "\n" + query;
-      } else if (queryName && !query) {
-         // NAMES, not Malloy text: quoted so each lexes as one identifier.
-         // Unquoted, a newline would open a second statement (Malloy runs
-         // the LAST `run:`), and getFilters() would miss the raw name and
-         // inject no filter.
-         return `\nrun: ${
-            sourceName ? `${quotedIdentifier(sourceName)} -> ` : ""
-         }${quotedIdentifier(queryName)}`;
-      }
-      const endTime = performance.now();
-      const executionTime = endTime - ctx.startTime;
-      queryExecutionHistogram().record(
-         executionTime,
-         this.queryMetricAttributes({
-            environment: queryMetadataInput?.environment,
-            status: "rejected",
-         }),
-      );
-      throw new InvalidQueryRequestError(
-         "Invalid query request. (Query AND !sourceName) OR (queryName AND sourceName) must be defined.",
-      );
+      const { target } = ctx;
+      if (target.kind === "adhoc") return "\n" + target.query;
+      // NAMES, not Malloy text: quoted so each lexes as one identifier.
+      // Unquoted, a newline would open a second statement (Malloy runs
+      // the LAST `run:`), and getFilters() would miss the raw name and
+      // inject no filter.
+      return `\nrun: ${
+         target.kind === "view"
+            ? `${quotedIdentifier(target.sourceName)} -> `
+            : ""
+      }${quotedIdentifier(target.queryName)}`;
    }
 
    /**
@@ -831,10 +914,10 @@ export class ModelServing {
       filters: FilterDefinition[] | undefined;
       sourceName: string | undefined;
    } {
-      const { sourceName, queryName, query, filterParams } = ctx.request;
+      const { sourceName, filterParams } = ctx.request;
       // Only controls how the protected source is resolved for filter
       // injection; both forms are untrusted and compile restricted.
-      const isAdHocQuery = !sourceName && !queryName && !!query;
+      const { target } = ctx;
       let injectedFilters: FilterDefinition[] | undefined;
       let injectedFilterSourceName: string | undefined;
       if (!ctx.privileges.bypassFilters) {
@@ -842,8 +925,8 @@ export class ModelServing {
             (ctx.viewCall && "source" in ctx.viewCall
                ? ctx.viewCall.source
                : undefined) ??
-            (isAdHocQuery
-               ? this.host.governor.resolveFilterSource(query)
+            (target.kind === "adhoc"
+               ? this.host.governor.resolveFilterSource(target.query)
                : sourceName);
          if (effectiveSource) {
             const filters = this.host.getFilters(effectiveSource);
@@ -1061,7 +1144,7 @@ export class ModelServing {
       prepared: Prepared,
       answer: Answer,
    ): Promise<Governed> {
-      const { sourceName, queryName, query, givens } = ctx.request;
+      const { sourceName, query, givens } = ctx.request;
       const { bypassAuthorize } = ctx.privileges;
       const { liveRunnable, queryString } = prepared;
       const runnable =
@@ -1071,7 +1154,7 @@ export class ModelServing {
       // Counted off the compile in hand, but refused only after every gate, so
       // the count cannot reveal whether a hidden or locked source exists.
       const runCount =
-         !sourceName && !queryName && query
+         ctx.target.kind === "adhoc"
             ? await runStatementCount(runnable)
             : undefined;
 
@@ -1195,11 +1278,11 @@ export class ModelServing {
       prepared: Prepared,
       answer: Answer,
    ): Promise<void> {
-      const { sourceName, queryName, query } = ctx.request;
-      if (!sourceName && !queryName && query && answer.leg === "live") {
+      const { target } = ctx;
+      if (target.kind === "adhoc" && answer.leg === "live") {
          const settled = await settledCompileError(
             prepared.liveRunnable,
-            query,
+            target.query,
             admitted.boundary,
             (text, compileError) =>
                this.host.unqueryableTextRefusal(text, compileError),
@@ -1670,8 +1753,10 @@ export class ModelServing {
          servedCopy: ServedCopyServe;
       },
    ): Promise<ModelQueryResults> {
-      const { audit, request, privileges } = ctx;
-      const { sourceName, queryName, givens, queryMetadataInput } = request;
+      const { audit, request, privileges, target } = ctx;
+      const { sourceName, givens, queryMetadataInput } = request;
+      // A named view on a source; a model-level named query has no source.
+      const view = target.kind === "view" ? target.queryName : undefined;
       // A view target's call re-rooted on its copy is recorded and counted
       // as the caller made it, `source` and `view`, never as the copy.
       const called =
@@ -1768,12 +1853,7 @@ export class ModelServing {
             bypassAuthorize: privileges.bypassAuthorize,
             grafts: decision.grafts,
             rowCount: queryResults.totalRows,
-            // A named view on a source; a model-level named query has no source.
-            ...(called
-               ? { view: called.view }
-               : sourceName && queryName
-                 ? { view: queryName }
-                 : {}),
+            ...(called ? { view: called.view } : view ? { view } : {}),
          });
       } catch (err) {
          logger.debug("Access summary unavailable", {
@@ -1797,7 +1877,7 @@ export class ModelServing {
             // The author's own compile: its names, and no grafted gate filter.
             runnable: prepared.liveRunnable,
             sourceName: governed.compiledSource ?? sourceName,
-            viewName: sourceName && queryName ? queryName : undefined,
+            viewName: view,
             pinned: args.pinned,
             includeHidden: !!privileges.includeHiddenFilesAndSources,
             ...(this.host.persistedViewsEnabled()
@@ -1877,30 +1957,10 @@ export class ModelServing {
     * they are author-chosen, so they would carry tenant names into shared
     * metrics and grow a series per name; the query's span carries them.
     */
-   private queryMetricAttributes(args: {
-      environment?: string;
-      /** `rejected`: a request malformed before anything compiled, kept out of `error` so the error rate means failed queries. */
-      status: "success" | "error" | "rejected";
-      connection?: string;
-      servedFrom?: ServedFrom;
-      /** How the package's tables came to be, once pinned. */
-      mode?: Snapshot["mode"];
-   }): Record<string, string | number | undefined> {
-      return {
-         "malloy.model.path": this.host.modelPath,
-         "malloy.package": this.host.packageName,
-         "malloy.model.query.status": args.status,
-         ...(args.environment
-            ? { "malloy.environment": args.environment }
-            : {}),
-         ...(args.connection
-            ? { "malloy.model.query.connection": args.connection }
-            : {}),
-         // No `measured_on`: on this histogram it follows from `served_from`
-         // and `mode` (live exactly when live_fallback or simulated), and
-         // would double its series. The query's span carries it.
-         ...servedFromAttributes(args),
-      };
+   private queryMetricAttributes(
+      args: QueryMetricArgs,
+   ): Record<string, string | number | undefined> {
+      return queryMetricAttributes(this.host, args);
    }
 
    /**

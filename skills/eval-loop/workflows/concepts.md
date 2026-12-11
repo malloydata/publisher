@@ -416,9 +416,10 @@ Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 decides. Then `pr_opened` → `merged` → `published`, or straight to
 `published` where a person publishes the draft; then `confirmed` (a confirm
 replay over the built tables returned the same rows) or
-`answers_changed` (it did not, on the same data: refused), or `undecided`
+`answers_changed` (it did not, on the same data: refused), `slower` (the same
+rows, but a query slower beyond the band: refused too), or `undecided`
 (the replay failed, no stored table answered it, or its data moved). Each
-confirm replay records one of these three, and the latest is the
+confirm replay records one of these four, and the latest is the
 candidate's status. On a direct connection a local server builds the
 candidate's tables, so its confirm replay can run before anyone publishes
 it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only

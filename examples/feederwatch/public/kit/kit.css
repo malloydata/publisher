@@ -48,9 +48,9 @@ code, pre { font-family: var(--mono); }
 
 /* ---- Masthead ---- */
 .mast { background: var(--mast-bg, transparent); border-top: 4px solid var(--mast-top, transparent); border-bottom: var(--mast-line-w, 1px) solid var(--mast-line, var(--rule)); --ink: var(--mast-ink); --muted: var(--mast-muted); --faint: var(--mast-muted); --rule: var(--mast-rule); }
-.mast__row { display: flex; align-items: center; gap: 40px; height: 56px; }
-.mast__name { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; text-decoration: none; min-width: 0; flex: 0 1 auto; }
-.mast__nav { flex: none; }
+.mast__row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 40px; min-height: 56px; }
+.mast__name { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; text-decoration: none; min-width: 0; flex: 0 1 auto; padding: 18px 0; }
+.mast__nav { flex: none; min-height: 44px; max-width: 100%; }
 .mast__sub { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mast__title { font-weight: 600; font-size: 15px; color: var(--ink); letter-spacing: -0.01em; }
 .mast__sub { color: var(--muted); font-size: 13px; }
@@ -77,6 +77,14 @@ code, pre { font-family: var(--mono); }
 .news-block { margin-top: 40px; }
 .back__ask { margin-top: 16px; }
 .mast__fresh { margin-left: auto; color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 8px; white-space: nowrap; min-width: 8em; justify-content: flex-end; }
+/* "Viewing as": the persona every query asks as (config.personas). */
+.mast__as { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.mast__as-pick { height: 28px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; padding: 0 6px; }
+.mast__search + .mast__as, .mast__as + .mast__fresh { margin-left: 0; }
+/* Its date keeps its width beside the picker; the subtitle gives way instead. */
+.mast__as + .mast__fresh { flex-shrink: 0; }
+.as-note { margin-top: 10px; margin-bottom: 0; font-size: 13px; color: var(--muted); }
+.as-note strong { color: var(--ink); font-weight: 500; }
 .mast__fresh:not(:empty)::before { content: ""; width: 6px; height: 6px; border-radius: 3px; background: var(--faint); }
 
 /* ---- Controls ---- */
@@ -110,7 +118,9 @@ code, pre { font-family: var(--mono); }
 .menu__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu__row[aria-checked="true"] .menu__check::before { content: ""; display: block; width: 9px; height: 5px; border-left: 2px solid var(--accent); border-bottom: 2px solid var(--accent); transform: rotate(-45deg) translate(1px, -1px); }
 .menu__chev::before { content: ""; display: block; width: 5px; height: 5px; border-right: 1.5px solid var(--faint); border-top: 1.5px solid var(--faint); transform: rotate(45deg); }
-.menu__row .menu__chev { order: 3; justify-self: end; }
+/* A row that opens another menu: label, hint, then the arrow. */
+.menu__row--next { grid-template-columns: minmax(0, 1fr) auto 18px; }
+.menu__row--next .menu__chev { justify-self: end; }
 .menu__hint { font: 11px var(--mono); color: var(--faint); white-space: nowrap; }
 .menu__sep { height: 1px; background: var(--rule); margin: 6px 4px; }
 .menu__foot { margin: 0; padding: 6px 10px 4px; font-size: 12px; color: var(--faint); }
@@ -165,6 +175,10 @@ code, pre { font-family: var(--mono); }
 .state--loading { border-radius: 6px; background: linear-gradient(90deg, var(--hover) 0%, color-mix(in srgb, var(--hover) 35%, var(--paper)) 50%, var(--hover) 100%); background-size: 200% 100%; animation: shimmer 1.4s ease-in-out infinite; opacity: 0.6; }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .state--error { color: var(--bad); }
+/* A block the viewer's access rules refuse: not an error, so no alarm colour. */
+.state--locked { align-content: center; gap: 4px; color: var(--muted); border: 1px dashed var(--rule); border-radius: 6px; }
+.state--locked strong { color: var(--ink); font-weight: 500; }
+.state--locked span { max-width: 48ch; font-size: 12px; color: var(--faint); }
 
 /* ---- The back: How it's made ---- */
 .back { position: absolute; inset: 16px -20px -8px; z-index: 10; background: var(--surface); border-radius: 12px; box-shadow: var(--shadow); padding: 20px 24px; overflow-y: auto; scrollbar-width: thin; visibility: hidden; font-size: 14px; }
@@ -374,7 +388,7 @@ body[data-check="fail"] .self-check { background: color-mix(in srgb, var(--bad) 
 @media (max-width: 640px) {
   :root { --pad: 20px; }
   .mast__row { flex-wrap: wrap; height: auto; gap: 2px 16px; padding-top: 12px; }
-  .mast__name { flex-wrap: wrap; white-space: normal; row-gap: 0; }
+  .mast__name { flex-wrap: wrap; white-space: normal; row-gap: 0; padding: 0; }
   .mast__nav { order: 3; width: 100%; height: 40px; gap: 22px; }
   .mast__fresh { margin-left: 0; justify-content: flex-start; }
   .mast__search { order: 4; flex-basis: 100%; margin: 6px 0 4px; }

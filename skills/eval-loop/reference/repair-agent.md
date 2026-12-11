@@ -161,8 +161,8 @@ something to check, not a fact.
    the model finding, and leave it held until the model settles it. `--decide` is
    refused for a question that is not held, and records that the agent chose.
 
-**When R starts the repair agent itself.** With an agent set (`$R_AGENT`,
-or `[optimize] agent` in `eval.toml`; `eval.py optimize` always sets one),
+**When R starts the repair agent itself.** With an agent set (`$R_AGENT`, a command
+in the environment; `eval.py optimize` always sets one),
 `R decide` starts the repair agent for each question the keep rule held for
 repair or halted on, as soon as the candidate is decided. Nobody waits for
 it. The agent replies with the new golden and three derivations: its own on
