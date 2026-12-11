@@ -1,10 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import {
-   readContractLocation,
-   requestContractLocation,
-} from "../service/inputs/contract_location";
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -299,7 +296,7 @@ export class PackageController {
       if (inputs.contractLocation) {
          await environment.recordVersionContractLocation(
             packageName,
-            version.versionId,
+            version,
             inputs.contractLocation,
          );
       }
@@ -649,7 +646,12 @@ export class PackageController {
       // §2): one that holds no contract fails the dry run as it fails the
       // publish.
       const contract = contractLocation
-         ? await readContractLocation(contractLocation)
+         ? await environment.readContractLocationFor(
+              contractLocation,
+              versionManifestLocation(
+                 (body as Record<string, unknown>).manifestLocation,
+              ),
+           )
          : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";

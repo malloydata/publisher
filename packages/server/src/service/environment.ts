@@ -5,8 +5,12 @@ import {
    contractsMalloyText,
    decodeContract,
    type PackageLoadInputs,
+   type VersionContract,
 } from "./inputs/contract";
-import { readContractLocation } from "./inputs/contract_location";
+import {
+   assertContractLocationAllowed,
+   readContractLocation,
+} from "./inputs/contract_location";
 import type { LoadFinding } from "./inputs/binding_check";
 import type {
    StoredVersionContract,
@@ -3572,10 +3576,10 @@ export class Environment {
                ? (packageName, tx) =>
                     hooks.purgeWithPackageRow!(packageName, tx)
                : undefined,
-            recordContractLocation: (packageName, versionId, location) =>
+            recordContractLocation: (packageName, version, location) =>
                this.recordVersionContractLocation(
                   packageName,
-                  versionId,
+                  version,
                   location,
                ),
             packageRemoved: (packageName, purgeAttempted) => {
@@ -3658,22 +3662,45 @@ export class Environment {
     */
    public async recordVersionContractLocation(
       packageName: string,
-      versionId: string,
+      version: {
+         versionId: string;
+         contentHash: string;
+         manifestPath: string | null;
+      },
       location: string,
-      /** Already read by the caller, which need not be read again. */
+      /** Already checked and read by the caller, which need not be again. */
       validated = false,
    ): Promise<void> {
-      if (!validated) await readContractLocation(location);
+      if (!validated) {
+         await this.readContractLocationFor(location, version.manifestPath);
+      }
       const store = this.contractStore;
       const environmentId = this.boundEnvironmentId;
       if (!store || environmentId === null) return;
       await store.setVersionContractLocation(
          environmentId,
          packageName,
-         versionId,
+         version.versionId,
          location,
-         null,
+         version.contentHash,
       );
+   }
+
+   /**
+    * The contract at `location`, which must be where this version's host or
+    * this server keeps a version's files: beside its build manifest (the
+    * same bucket, or the manifest's own directory), or under this
+    * environment's package storage. Anything else is a 400.
+    */
+   public async readContractLocationFor(
+      location: string,
+      manifestLocation: string | null | undefined,
+   ): Promise<VersionContract> {
+      await assertContractLocationAllowed(location, {
+         manifestLocation: manifestLocation ?? undefined,
+         storageRoot: this.environmentPath,
+      });
+      return readContractLocation(location);
    }
 
    /**
@@ -3686,7 +3713,7 @@ export class Environment {
     */
    public async captureVersionContract(
       packageName: string,
-      version: { versionId: string; contentHash: string },
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
       served: Package,
    ): Promise<ReturnType<Package["inputsAnswer"]>> {
       // Under the package's lock, so two capture loads of one version
@@ -3698,7 +3725,7 @@ export class Environment {
 
    private async captureVersionContractLocked(
       packageName: string,
-      version: { versionId: string; contentHash: string },
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
       served: Package,
    ): Promise<ReturnType<Package["inputsAnswer"]>> {
       const { versionId } = version;
@@ -3708,11 +3735,15 @@ export class Environment {
             `Could not read whether version ${versionId} of package ${packageName} has a contract; retry.`,
          );
       }
-      if (
-         stored?.contractLocation ||
-         stored?.contract ||
-         served.getInputContract()
-      ) {
+      // A host's version has a contract once its host names where it keeps
+      // it; until then a capture load may run again (its answer may have
+      // been lost). Standalone, once one is stored.
+      const hasContract =
+         Boolean(stored?.contractLocation) ||
+         (!version.hostOwned &&
+            (Boolean(stored?.contract) ||
+               served.getInputContract() !== undefined));
+      if (hasContract) {
          throw new BadRequestError(
             `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
          );
@@ -3738,12 +3769,16 @@ export class Environment {
                `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,
             );
          }
-         await this.keepVersionContract(
-            packageName,
-            version,
-            capture,
-            undefined,
-         );
+         // The host keeps a host's version's contract; this server keeps a
+         // standalone one.
+         if (!version.hostOwned) {
+            await this.keepVersionContract(
+               packageName,
+               version,
+               capture,
+               undefined,
+            );
+         }
          return answer;
       } finally {
          await Environment.releasePackageConnections(
@@ -3763,7 +3798,12 @@ export class Environment {
     */
    private async versionContractFor(
       packageName: string,
-      version: { versionId: string; hostOwned: boolean; contentHash?: string },
+      version: {
+         versionId: string;
+         hostOwned: boolean;
+         contentHash?: string;
+         manifestPath: string | null;
+      },
       contractLocation: string | undefined,
    ): Promise<{ load: PackageLoadInputs; location?: string }> {
       const read = await this.storedContractOf(packageName, version.versionId);
@@ -3775,17 +3815,48 @@ export class Environment {
       // for (a publish refused after its load leaves one behind).
       const recorded =
          stored?.contractLocation &&
-         (stored.contentHash === null ||
-            version.contentHash === undefined ||
-            stored.contentHash === version.contentHash)
+         stored.contentHash !== null &&
+         version.contentHash !== undefined &&
+         stored.contentHash === version.contentHash
             ? stored.contractLocation
             : undefined;
-      const location = contractLocation ?? recorded;
-      if (location !== undefined) {
+      // One the request names is the caller's: refused (400) when it is not
+      // allowed or holds no contract.
+      if (contractLocation !== undefined) {
          return {
-            load: { contract: await readContractLocation(location) },
-            location,
+            load: {
+               contract: await this.readContractLocationFor(
+                  contractLocation,
+                  version.manifestPath,
+               ),
+            },
+            location: contractLocation,
          };
+      }
+      // One recorded earlier that cannot be read now compiles live, as
+      // before contracts, and says so (observe mode).
+      if (recorded !== undefined) {
+         try {
+            return {
+               load: {
+                  contract: await this.readContractLocationFor(
+                     recorded,
+                     version.manifestPath,
+                  ),
+               },
+               location: recorded,
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's recorded contract location could not be read; it compiles live",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  code: errorCodeOf(error),
+               },
+            );
+            return { load: { capture: false } };
+         }
       }
       if (
          stored?.contract &&

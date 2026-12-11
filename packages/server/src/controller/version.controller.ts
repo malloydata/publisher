@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { requestedVersionId } from "../service/versions/version_service";
-import {
-   readContractLocation,
-   requestContractLocation,
-} from "../service/inputs/contract_location";
+import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
@@ -147,12 +144,15 @@ export class VersionController {
       // A concrete version only: `latest` is refused by the bind below, and
       // must not record anything first.
       if (contractLocation && requestedVersionId(version) !== undefined) {
-         await readContractLocation(contractLocation);
          const resolved = await versions.resolve(packageName, version);
          if (resolved) {
+            await environment.readContractLocationFor(
+               contractLocation,
+               (location as string | null) ?? resolved.manifestPath,
+            );
             await environment.recordVersionContractLocation(
                packageName,
-               resolved.versionId,
+               resolved,
                contractLocation,
                true,
             );

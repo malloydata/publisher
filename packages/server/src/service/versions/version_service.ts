@@ -160,7 +160,7 @@ export interface VersionHost<P> {
    /** Record where a host keeps a version's contract, named on a placement of a version already published. */
    recordContractLocation?(
       packageName: string,
-      versionId: string,
+      version: Version,
       location: string,
    ): Promise<void>;
    /**
@@ -857,6 +857,17 @@ export class VersionService<P = unknown> {
             `Version ${versionId} of package ${packageName} is archived. Unarchive it instead of publishing it again.`,
          );
       }
+      // A placement of a version already published may name where its host
+      // keeps its contract, read at its next load (docs/inputs.md, §2):
+      // checked and recorded before anything else, so a location that is
+      // refused changes nothing.
+      if (options.contractLocation) {
+         await host.recordContractLocation?.(
+            packageName,
+            existing,
+            options.contractLocation,
+         );
+      }
       await this.withFilesLock(packageName, existing.dirName, async () => {
          if (!(await store.isPlaced(packageName, existing.dirName))) {
             await store.place(staged);
@@ -899,15 +910,6 @@ export class VersionService<P = unknown> {
          }
          return loaded;
       });
-      // A placement of a version already published may name where its host
-      // keeps its contract: read at its next load (docs/inputs.md, §2).
-      if (options.contractLocation) {
-         await host.recordContractLocation?.(
-            packageName,
-            versionId,
-            options.contractLocation,
-         );
-      }
       if (options.description !== undefined) {
          // Never creates the row, as after a commit.
          await this.registry.setPackageDescription(

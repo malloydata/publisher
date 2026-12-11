@@ -177,6 +177,8 @@ interface JobContext {
     * `upstreamTableKey`: a later ask for the same table answers from them.
     */
    upstreamReadings?: Map<string, UpstreamSchemaReading>;
+   /** The binding check's own fresh readings (`UpstreamSchemasRequest.fresh`). */
+   checkReadings?: Map<string, UpstreamSchemaReading>;
    jobId: string;
    pw: PoolWorker;
    connections: LookupConnection<InfoConnection>;
@@ -1457,7 +1459,11 @@ export class PackageLoadPool {
          // A table this job already read answers from that reading: the
          // contract's capture and the plan share one read per table, fresh
          // under a refreshing load (docs/inputs.md, §2).
-         const known = (ctx.upstreamReadings ??= new Map());
+         // The binding check's reads are its own, fresh, and never stand in
+         // a last reading for a failed one.
+         const known = msg.fresh
+            ? (ctx.checkReadings ??= new Map())
+            : (ctx.upstreamReadings ??= new Map());
          const unread = msg.tables.filter(
             (t) => !known.has(upstreamTableKey(t)),
          );
@@ -1473,7 +1479,10 @@ export class PackageLoadPool {
                        (await ctx.connections.lookupConnection(
                           name,
                        )) as unknown as Connection,
-                    refresh: ctx.refreshRequestedAt !== undefined,
+                    refresh:
+                       msg.fresh === true ||
+                       ctx.refreshRequestedAt !== undefined,
+                    ...(msg.fresh ? { keepLastOnFailure: false } : {}),
                  });
          for (const [key, reading] of Object.entries(fresh)) {
             known.set(key, reading);

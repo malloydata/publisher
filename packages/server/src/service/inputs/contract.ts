@@ -382,7 +382,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** `raw` as a {@link VersionContract}, or {@link ContractUnreadableError}. */
+/** The longest handle a contract may name. */
+const MAX_HANDLE_LENGTH = 4096;
+
+/** A control character, which no handle holds. */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Whether a schema field carries an expression, where a column has none.
+ * An array's own members (`value`, `each`) are Malloy's, and pass.
+ */
+function fieldHasExpression(field: unknown): boolean {
+   if (!isRecord(field)) return true;
+   if (field.e !== undefined) return true;
+   if (field.type === "array") return false;
+   return Array.isArray(field.fields) && field.fields.some(fieldHasExpression);
+}
+
+/**
+ * `raw` as a {@link VersionContract}, or {@link ContractUnreadableError}.
+ * A contract is the host's to keep, so everything it carries is checked
+ * before use: each input's handle, and that its schema is the relation its
+ * kind, handle, connection and SQL name, with no field expression. A load
+ * still answers only the read the compile asks for (`contract_schemas.ts`).
+ */
 export function decodeContract(raw: unknown): VersionContract {
    const fail = (why: string): never => {
       throw new ContractUnreadableError(`The contract is unreadable: ${why}`);
@@ -439,6 +463,45 @@ export function decodeContract(raw: unknown): VersionContract {
          )
       ) {
          fail(`inputs[${i}].schema is not a schema with named fields`);
+      }
+      const handle = x.handle as string;
+      // A handle is one line of text; a table's is its path.
+      if (
+         handle.length === 0 ||
+         handle.length > MAX_HANDLE_LENGTH ||
+         CONTROL_CHARACTER.test(handle)
+      ) {
+         fail(`inputs[${i}].handle is not a handle`);
+      }
+      const schema = x.schema as Record<string, unknown> | undefined;
+      if (schema && (schema.fields as unknown[]).some(fieldHasExpression)) {
+         fail(`inputs[${i}].schema has a field that is not a column`);
+      }
+      if (x.kind === "table") {
+         if (
+            schema?.type !== "table" ||
+            schema.tablePath !== handle ||
+            schema.connection !== x.connectionName
+         ) {
+            fail(
+               `inputs[${i}].schema is not the table its handle and connection name`,
+            );
+         }
+      } else if (x.kind === "sql") {
+         if (
+            !handle.startsWith("sql:") ||
+            typeof x.selectStr !== "string" ||
+            x.selectStr.length === 0 ||
+            schema?.type !== "sql_select" ||
+            schema.selectStr !== x.selectStr ||
+            schema.connection !== x.connectionName
+         ) {
+            fail(
+               `inputs[${i}].schema is not the .sql() output its SQL and connection name`,
+            );
+         }
+      } else if (x.selectStr !== undefined) {
+         fail(`inputs[${i}] is a virtual() handle with SQL`);
       }
    }
    return raw as VersionContract;

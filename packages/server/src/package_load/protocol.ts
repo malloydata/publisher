@@ -790,6 +790,11 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
+   /**
+    * The binding check's read: each table's catalog read again, and a read
+    * that fails is unknown, never the last reading (docs/inputs.md, §4).
+    */
+   fresh?: true;
 }
 
 export interface UpstreamSchemasResponse {

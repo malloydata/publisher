@@ -10,6 +10,7 @@
  */
 
 import { BadRequestError } from "../../errors";
+import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { readManifestBytes } from "../materialization";
@@ -46,6 +47,76 @@ export function requestContractLocation(value: unknown): string | undefined {
    throw new BadRequestError(
       `\`contractLocation\` must be ${CONTRACT_LOCATION_FORMS}.`,
    );
+}
+
+/** The bucket a gs:// or s3:// location names, with its scheme. */
+function bucketOf(location: string): string | undefined {
+   const m = /^(gs|s3):\/\/([^/]+)\//.exec(location);
+   return m ? `${m[1]}://${m[2]}` : undefined;
+}
+
+/** A local location as an absolute path, or undefined for an object store. */
+function localPath(location: string): string | undefined {
+   if (location.startsWith("file://")) return fileURLToPath(location);
+   return location.includes("://") ? undefined : location;
+}
+
+/** `p` with every symlink resolved, through its nearest existing ancestor. */
+async function realPath(p: string): Promise<string> {
+   const resolved = path.resolve(p);
+   try {
+      return await fs.promises.realpath(resolved);
+   } catch {
+      const parent = path.dirname(resolved);
+      if (parent === resolved) return resolved;
+      return path.join(await realPath(parent), path.basename(resolved));
+   }
+}
+
+/** Whether `child` is `root` or inside it. */
+function within(root: string, child: string): boolean {
+   const rel = path.relative(root, child);
+   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Refuse (400) a `contractLocation` outside where a version's files are
+ * kept: it must be in the bucket of the version's build manifest, in that
+ * manifest's own directory, or under this environment's package storage.
+ * A `..` segment, and a symlink that leads out, are refused too.
+ */
+export async function assertContractLocationAllowed(
+   location: string,
+   allowed: { manifestLocation?: string; storageRoot: string },
+): Promise<void> {
+   const refuse = (why: string): never => {
+      throw new BadRequestError(
+         `\`contractLocation\` ${why}: it must be beside the version's build manifest (its bucket, or its directory) or under this server's package storage.`,
+      );
+   };
+   if (location.split(/[\\/]/).includes("..")) refuse("may not contain ..");
+   const bucket = bucketOf(location);
+   if (bucket !== undefined) {
+      if (
+         allowed.manifestLocation === undefined ||
+         bucketOf(allowed.manifestLocation) !== bucket
+      ) {
+         refuse("is in another bucket than the version's build manifest");
+      }
+      return;
+   }
+   const local = localPath(location);
+   if (local === undefined) refuse("is not a location this server reads");
+   const target = await realPath(local!);
+   const roots = [allowed.storageRoot];
+   const manifest = allowed.manifestLocation
+      ? localPath(allowed.manifestLocation)
+      : undefined;
+   if (manifest !== undefined) roots.push(path.dirname(manifest));
+   for (const root of roots) {
+      if (within(await realPath(root), target)) return;
+   }
+   refuse("is outside where this version's files are kept");
 }
 
 /** The machine form of the contract at `location`; throws when it cannot be read or is not one. */

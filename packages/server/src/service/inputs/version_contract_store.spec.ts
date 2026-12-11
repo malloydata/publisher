@@ -158,7 +158,7 @@ describe("a version's input contract, behind a host", () => {
       // What a first publish returned, kept by the host with a marker.
       const first = await publish(await newEnvironment(), source("1.0.0"));
       const forms = first.inputsAnswer().contract!;
-      const hosted = path.join(root, "hosted-contract.json");
+      const hosted = path.join(envPath, "hosted-contract.json");
       fs.writeFileSync(
          hosted,
          JSON.stringify({
@@ -193,12 +193,12 @@ describe("a version's input contract, behind a host", () => {
    it("refuses, as the caller's, a contractLocation with nothing at it", async () => {
       const env = await newEnvironment();
       await expect(
-         publish(env, source("1.0.0"), path.join(root, "absent.json")),
+         publish(env, source("1.0.0"), path.join(envPath, "absent.json")),
       ).rejects.toBeInstanceOf(BadRequestError);
    });
 
    it("refuses a contractLocation that holds no contract", async () => {
-      const bad = path.join(root, "not-a-contract.json");
+      const bad = path.join(envPath, "not-a-contract.json");
       fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
       const env = await newEnvironment();
       await expect(publish(env, source("1.0.0"), bad)).rejects.toBeInstanceOf(
@@ -206,7 +206,7 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
-   it("loads a host's version with no contract live, and captures it once on the capture load", async () => {
+   it("loads a host's version with no contract live; its capture load returns the contract, stores none, and may run again until a location is named", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       // A version a host owns, with no contract: as one published before
       // contracts existed.
@@ -218,15 +218,85 @@ describe("a version's input contract, behind a host", () => {
       expect(served.getInputContract()).toBeUndefined();
 
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      expect(row.hostOwned).toBe(true);
       const answer = await env.captureVersionContract(PKG, row, served);
       expect(answer.contract?.contractsMalloy).toContain("answer :: number");
       expect(answer.inferredContracts?.length).toBe(1);
+      // The host keeps it, not this server.
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+      // A lost answer is recoverable: it runs again.
       expect(
-         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contentHash,
-      ).toBe(row.contentHash);
-      // Once only.
+         (await env.captureVersionContract(PKG, row, served)).contract,
+      ).toBeDefined();
+      // Two at once: the package's lock runs them one after the other.
+      const both = await Promise.all([
+         env.captureVersionContract(PKG, row, served),
+         env.captureVersionContract(PKG, row, served),
+      ]);
+      expect(both.every((a) => a.contract !== undefined)).toBe(true);
+      // Once the host names where it keeps it, a capture load is refused.
+      const hosted = path.join(envPath, "kept.json");
+      fs.writeFileSync(hosted, JSON.stringify(answer.contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
       await expect(
          env.captureVersionContract(PKG, row, served),
       ).rejects.toBeInstanceOf(BadRequestError);
+   });
+
+   it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const env = await newEnvironment();
+      // Loaded with no stored contract, it captures one at its load.
+      const served = await version(env, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const outcomes = await Promise.allSettled([
+         env.captureVersionContract(PKG, row, served),
+         env.captureVersionContract(PKG, row, served),
+      ]);
+      // The served version captured at its load, so both are refused here;
+      // what matters is that no two captures both store one.
+      expect(
+         outcomes.filter((o) => o.status === "fulfilled").length,
+      ).toBeLessThanOrEqual(1);
+   });
+});
+
+describe("where a contractLocation may point", () => {
+   it("refuses one outside the version's storage, an escape through .., and a symlink out", async () => {
+      const outside = path.join(root, "outside.json");
+      fs.writeFileSync(outside, "{}");
+      const env = await newEnvironment();
+      await expect(env.readContractLocationFor(outside, null)).rejects.toThrow(
+         /outside where this version's files are kept/,
+      );
+      await expect(
+         env.readContractLocationFor(`${envPath}/../outside.json`, null),
+      ).rejects.toThrow(/may not contain \.\./);
+      const link = path.join(envPath, "link.json");
+      fs.symlinkSync(outside, link);
+      await expect(env.readContractLocationFor(link, null)).rejects.toThrow(
+         /outside where this version's files are kept/,
+      );
+   });
+
+   it("takes one beside the build manifest, and refuses another bucket", async () => {
+      const env = await newEnvironment();
+      const dir = path.join(root, "manifests");
+      fs.mkdirSync(dir, { recursive: true });
+      const first = await publish(env, source("1.0.0"));
+      const forms = first.inputsAnswer().contract!;
+      const beside = path.join(dir, "contract.json");
+      fs.writeFileSync(beside, JSON.stringify(forms));
+      await expect(
+         env.readContractLocationFor(beside, path.join(dir, "manifest.json")),
+      ).resolves.toBeDefined();
+      await expect(
+         env.readContractLocationFor(
+            "gs://other-bucket/c.json",
+            "gs://host-bucket/m.json",
+         ),
+      ).rejects.toThrow(/another bucket/);
    });
 });

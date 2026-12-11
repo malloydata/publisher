@@ -349,4 +349,6 @@ export type UpstreamSchemaReader = (args: {
    tables: readonly UpstreamTable[];
    connection: (connectionName: string) => Promise<UpstreamReadConnection>;
    refresh: boolean;
+   /** False: a read that fails reads as failed, never as the last reading. */
+   keepLastOnFailure?: boolean;
 }) => Promise<Record<string, UpstreamSchemaReading>>;
