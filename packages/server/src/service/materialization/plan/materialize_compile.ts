@@ -1920,10 +1920,16 @@ export async function otherFileBases(
       const byName = new Map(
          generated.plans.map((p) => [p.buildSourceName, p]),
       );
+      // One file whose targets cannot be walked is left out alone; the other
+      // files' bases stay available to their downstreams.
+      let targets;
+      try {
+         targets = await generated.runtime.getBuildTargets(generated.model);
+      } catch {
+         continue;
+      }
       const planned = new Map<string, PersistSource>();
-      for (const source of plannedSources(
-         await generated.runtime.getBuildTargets(generated.model),
-      )) {
+      for (const source of plannedSources(targets)) {
          const plan = byName.get(source.name);
          if (!plan || planned.has(plan.sourceID)) continue;
          planned.set(
