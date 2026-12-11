@@ -19,6 +19,7 @@ import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import { createHash } from "crypto";
+import { createReadStream } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
@@ -149,6 +150,74 @@ export async function readManifestBytes(uri: string): Promise<Uint8Array> {
    // physicalTableName strings are extracted from the file, so CodeQL's
    // js/path-injection alert here is a false positive.
    return fs.readFile(uri);
+}
+
+/** Thrown when a bounded read passes its byte cap. */
+export class LocationTooLargeError extends Error {
+   constructor(uri: string, maxBytes: number) {
+      super(`${uri} is over the ${maxBytes}-byte limit`);
+      this.name = "LocationTooLargeError";
+   }
+}
+
+/**
+ * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
+ * does, streamed: refused once it passes `maxBytes`, and abandoned (the
+ * request aborted or the stream destroyed) after `timeoutMs`.
+ */
+export async function readLocationBounded(
+   uri: string,
+   bounds: { maxBytes: number; timeoutMs: number },
+): Promise<Uint8Array> {
+   const abort = new AbortController();
+   let stream: NodeJS.ReadableStream & { destroy?: (e?: Error) => void };
+   const timer = setTimeout(() => {
+      abort.abort();
+      stream?.destroy?.(
+         new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`),
+      );
+   }, bounds.timeoutMs);
+   try {
+      if (uri.startsWith("gs://")) {
+         const { bucket, key } = parseBucketUri(uri, "gs://");
+         gcsClient ??= new Storage();
+         stream = gcsClient.bucket(bucket).file(key).createReadStream();
+      } else if (uri.startsWith("s3://")) {
+         const { bucket, key } = parseBucketUri(uri, "s3://");
+         s3Client ??= new S3({ followRegionRedirects: true });
+         const res = await s3Client.send(
+            new GetObjectCommand({ Bucket: bucket, Key: key }),
+            { abortSignal: abort.signal },
+         );
+         if (!res.Body) throw new Error(`Empty S3 response for ${uri}`);
+         stream = res.Body as NodeJS.ReadableStream;
+      } else {
+         const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
+         stream = createReadStream(local);
+      }
+      if (abort.signal.aborted) {
+         throw new Error(
+            `Timed out after ${bounds.timeoutMs}ms reading ${uri}`,
+         );
+      }
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
+         const bytes =
+            typeof chunk === "string"
+               ? Buffer.from(chunk)
+               : (chunk as Uint8Array);
+         total += bytes.byteLength;
+         if (total > bounds.maxBytes) {
+            stream.destroy?.();
+            throw new LocationTooLargeError(uri, bounds.maxBytes);
+         }
+         chunks.push(bytes);
+      }
+      return Buffer.concat(chunks);
+   } finally {
+      clearTimeout(timer);
+   }
 }
 
 /**

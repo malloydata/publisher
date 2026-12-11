@@ -222,6 +222,8 @@ const ENTRY_EXPORTS = [
    "./reads/gate_reads:queryFilterReadsOfQuery",
    "./run/extract_catalog:snapshotsChangingTables",
    "./run/manifest_loader:isUsableTableName",
+   "./run/manifest_loader:LocationTooLargeError",
+   "./run/manifest_loader:readLocationBounded",
    "./run/manifest_loader:readManifestBytes",
    "./serve/served_copy:ServedColumn",
    "./serve/served_copy:typeDeclaration",

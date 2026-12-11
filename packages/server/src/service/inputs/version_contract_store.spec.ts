@@ -384,3 +384,24 @@ describe("what a version's binding check reports", () => {
       );
    });
 });
+
+describe("a bounded location read", () => {
+   it("refuses a file past its cap while reading it", async () => {
+      const { readLocationBounded, LocationTooLargeError } = await import(
+         "../materialization"
+      );
+      const big = path.join(root, "big.json");
+      fs.writeFileSync(big, "x".repeat(200_000));
+      await expect(
+         readLocationBounded(big, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toBeInstanceOf(LocationTooLargeError);
+      expect(
+         (
+            await readLocationBounded(big, {
+               maxBytes: 300_000,
+               timeoutMs: 5_000,
+            })
+         ).byteLength,
+      ).toBe(200_000);
+   });
+});

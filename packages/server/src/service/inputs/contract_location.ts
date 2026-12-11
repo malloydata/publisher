@@ -13,7 +13,7 @@ import { BadRequestError } from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { readManifestBytes } from "../materialization";
+import { LocationTooLargeError, readLocationBounded } from "../materialization";
 import {
    ContractUnreadableError,
    decodeContractForms,
@@ -124,23 +124,17 @@ export async function readContractLocation(
    location: string,
 ): Promise<VersionContract> {
    let bytes: Uint8Array;
-   let timer: ReturnType<typeof setTimeout> | undefined;
    try {
-      bytes = await Promise.race([
-         readManifestBytes(location),
-         new Promise<never>((_, reject) => {
-            timer = setTimeout(
-               () =>
-                  reject(
-                     new Error(
-                        `Timed out after ${CONTRACT_READ_TIMEOUT_MS}ms reading the contract at ${location}`,
-                     ),
-                  ),
-               CONTRACT_READ_TIMEOUT_MS,
-            );
-         }),
-      ]);
+      bytes = await readLocationBounded(location, {
+         maxBytes: CONTRACT_MAX_BYTES,
+         timeoutMs: CONTRACT_READ_TIMEOUT_MS,
+      });
    } catch (error) {
+      if (error instanceof LocationTooLargeError) {
+         throw new BadRequestError(
+            `The contract at ${location} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
+         );
+      }
       // Nothing at the location is the caller's to fix; anything else (a
       // timeout, the network, credentials) is the server's.
       if (isNotFound(error)) {
@@ -149,13 +143,6 @@ export async function readContractLocation(
       throw new Error(
          `Could not read the contract at ${location}: ${(error as Error).message}`,
          { cause: error },
-      );
-   } finally {
-      if (timer) clearTimeout(timer);
-   }
-   if (bytes.byteLength > CONTRACT_MAX_BYTES) {
-      throw new BadRequestError(
-         `The contract at ${location} is ${bytes.byteLength} bytes, over the ${CONTRACT_MAX_BYTES}-byte limit.`,
       );
    }
    let text: string;
