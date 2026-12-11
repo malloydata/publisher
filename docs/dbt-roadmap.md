@@ -870,7 +870,9 @@ the parse check (`dbt-manifest-stale`); a plan entry per `#(dbt)` injection poin
 of those nodes with their parents through command-line `+fqn:` selection, ancestor snapshots
 excluded; a per-node contract
 check as each node finishes; run status and manifest entries from `run_results.json`; one "new data arrived" batch at the
-run's end; `dbt test` inside `dbt build` holding the results from binding; snapshots kept as primary
+run's end; `dbt test` inside `dbt build` holding the results from binding in generations mode (in
+place the tested relation stays written, only the stored tables over it are held, and the node is
+named in `failed[]`); snapshots kept as primary
 data; Postgres `threads` against the session broker's build lane. Depends on S6's core (P3). Hosted,
 it runs only in per-build runners, after the dlt runner's prerequisites
 ([build runner](build-runner.md#6-isolation)).

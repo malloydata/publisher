@@ -96,11 +96,13 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
     (an injection point over a snapshot) runs in the same run, as its own `dbt snapshot --select
     "fqn:<dotted fqn>"` step, since the build's exclusion would drop it. It runs **before** the
     build, so it captures the state of any model it reads as of before this run's rebuild of that
-    model; a snapshot meant to capture the rebuilt state needs its own later run.
+    model; a snapshot meant to capture the rebuilt state needs its own later run. `dbt snapshot`
+    runs no tests, so the planned snapshot's own tests join the follow-up test step below.
   - **Tests the exclusion would drop** (refinement, relayed, to confirm with Kyle). dbt drops a
     test whenever any of its parents is excluded, in every indirect-selection mode, so a test over
     a selected model and an excluded snapshot would never run. The wrapper finds those tests in
-    the committed manifest and runs them by name, `dbt test --select "fqn:<test fqn>"`, after the
+    the committed manifest, together with the tests of any planned snapshot, and runs them by name,
+    `dbt test --select "fqn:<test fqn>"`, after the
     build and before anything binds; their outcomes count as the build's own, and a failure there
     fails the tested model's built descendants too ([§5](#5-tests)). An alternative to probe:
     `--exclude-resource-type snapshot` (dbt 1.8 and later) in place of the `--exclude`, which may
@@ -249,8 +251,17 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   generation binds.
 - **The manifest entry** carries `dbt { relation, runId, manifestHash }` (names pending: Kyle), and
   `generation` in generations mode.
+- **A failed model fails its built descendants.** Whenever a model fails, in the build or in the
+  follow-up test step, including through a test over several models that dbt reports while still
+  building a descendant of one of them, every descendant of it that the run built is failed too:
+  out of `changed[]`, into `failed[]`. A stored table never rebuilds from a relation built over a
+  failed input.
 - **"New data arrived."** A succeeded node is the signal that its relation has new data. The run
   sends one [S6](dbt-roadmap.md#the-open-source-primitives) batch at its end, never one per node.
+  In generations mode the batch follows the binding: a generation that binds sends its outcomes
+  as mapped; a run whose generation does not bind sends `changed[]` empty and every node it
+  selected in `failed[]`, so nothing rebuilds over a generation no reader sees. In place, the
+  per-node outcomes stand, since each relation is already written.
   Its `asOf` is the run's start ([freshness](freshness.md#5-open-decisions), Decision 10): for the
   child, the time Publisher started the child process, which it records itself and which is never
   later than dbt's own start. No artifact field is needed: dbt-core 1.9's `run_results.json` has no
@@ -292,9 +303,10 @@ of a generation, and its rows are never rebuilt from current state.
   recorded row count for: it refuses the run if that snapshot's relation is missing or its count
   is below the one recorded. A snapshot with no recorded count, one that has never run, passes; its
   first run creates the relation, and Publisher records the count after it. After the run, it compares counts again and reports a
-  shrink (code name pending: Kyle), like the ingest design's row-drop guard. A snapshot configured
-  with `hard_deletes` that removes rows shrinks by design; the guard must allow it (open,
-  [§11](#11-open-decisions)).
+  shrink (code name pending: Kyle), like the ingest design's row-drop guard. `hard_deletes` needs
+  no exception: its documented modes (`ignore`, `invalidate`, `new_record`) close out or add rows
+  and never remove them, so any shrink is data loss
+  ([hard_deletes](https://docs.getdbt.com/reference/resource-configs/hard-deletes)).
 
 ## 7. Stored tables over dbt outputs
 
@@ -358,8 +370,12 @@ stale a dependent's answer may be.
   dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
   refuses it.
 - **Refinement, relayed, to confirm with Kyle: checking at run time.** Publish does not parse, so
-  at publish the names compared are those in each committed manifest. Each run's own parse, made
-  before the child writes anything ([§2](#2-the-dbt-child)), resolves the run-target names;
+  at publish the names compared are those in each committed manifest. The child contract has no
+  reply channel once stdin closes, so the check is its own step: Publisher first starts a
+  parse-only child (`dbt parse` under the generated target, which writes nothing to the
+  warehouse), reads the run-target names from the manifest it emits, runs the check, and only then
+  starts the build child, whose own re-parse must match ([§2](#2-the-dbt-child)). That parse
+  resolves the run-target names;
   Publisher records them for the package and checks them against the names recorded for every
   earlier-published package before the build starts. A run whose names overlap stops there,
   writing nothing. A clash found only this way puts the warning on the second package from that
@@ -370,6 +386,13 @@ stale a dependent's answer may be.
   relations; and the owner's own later run is checked only against earlier-published packages, so
   it does not catch that either. The window closes for a pair once both have run under their real
   targets.
+- **How the second package binds** while its runs are held. It reads no other package's provider
+  ([inputs](inputs.md#the-resolution-order)). In place, its `#(dbt)` handles resolve to the
+  relations its own committed manifest names under its generated target, read as they stand, as
+  on the external path; they are the owner's writes, checked against the second package's own
+  contracts. In generations mode it has no bound generation of its own, so its dbt-provided
+  sources answer as before a provider's first build ([inputs §5](inputs.md#5-serving-and-refusal))
+  until it can run.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
   overlap (or switched to `external`); the second package's runs then start.
 
@@ -394,9 +417,8 @@ keep their last good tables, and re-checks those handles; the next successful ru
 start; an external run does not, so S7's run-started signal stays open there
 ([S7](dbt-roadmap.md#the-open-source-primitives)).
 
-**Decision 4 (open, for the maintainers): the snapshot marker and `hard_deletes`.** Where the
-primary-data marker lives, so `persist_docs` cannot rewrite it; and how the shrink guard tells a
-`hard_deletes` removal from a lost table.
+**Decision 4 (open, for the maintainers): the snapshot marker.** Where the primary-data marker
+lives, so `persist_docs` cannot rewrite it.
 
 ## 12. The names
 

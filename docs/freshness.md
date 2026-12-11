@@ -64,8 +64,10 @@ Read the cited sections for the rules. In brief:
   rule), read from the tag only, with no
   default. There is no fallback, since an extract is never live.
 - **dbt** ([dbt roadmap S6 and S7](dbt-roadmap.md#the-open-source-primitives)). A finished dbt run
-  is the "new data arrived" event, and its dependents rebuild; the run-start signal is open for an
-  external run, and known for a run of Publisher's [dbt child](dbt.md) (proposed).
+  is the "new data arrived" event, and its dependents rebuild. S7's run-started call, which holds
+  dependents' builds while a run is in progress, is open for an external run and needless for a
+  run of Publisher's [dbt child](dbt.md) (proposed); the run's start time used as `dataAsOf` is
+  Decision 10.
   `#(ingest) freshness.window` is the ingest design's author cadence, pending this pass
   ([who fills a shape](dbt-roadmap.md#who-fills-a-shape)).
 

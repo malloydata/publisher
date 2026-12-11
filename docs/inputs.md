@@ -564,7 +564,10 @@ real check failure.
 **New data arrived.** An input changes when an environment rebinds a handle, an ingest commits, an
 extract's generation moves, or a dbt run finishes. The producer can be Publisher's own run, an
 ingest or a run of its [dbt child](dbt.md#4-plan-run-and-manifest), or a run elsewhere that calls
-the route. Each producer emits one event, **new data
+the route. Only the relations in `changed[]` rebuild what reads them; a relation in `failed[]` is
+re-checked, and the stored tables over it keep serving. In the dbt child's generations mode the
+batch follows the binding: a run whose generation does not bind names everything it selected in
+`failed[]` ([dbt §4](dbt.md#4-plan-run-and-manifest)). Each producer emits one event, **new data
 arrived**, once per run, as a batch: `{changed[], failed[], asOf}`, each item shaped like a
 `TableRead` plus its handle. A run that lands `orders` and then `customers` therefore never rebuilds
 a reader that joins them in between. The dbt roadmap's
