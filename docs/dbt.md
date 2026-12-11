@@ -215,6 +215,10 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either. The tested model is the test's `attached_node`; a test with none (a singular test) fails every model in its `depends_on` that the run built, and each of their dependents is held as [§5](#5-tests) says |
   | `partial success` (a microbatch model) | failed, as above. Some batches were already written in place, so readers of the relation may see part of the new data; its dependent stored tables are not rebuilt |
 
+  The outcome is per relation, and final: a relation whose node wrote successfully and whose
+  error-severity test then failed is named only in `failed[]`, never also in `changed[]`, so S6
+  keeps the stored tables over it rather than inferring success from a passing shape check.
+
   A failed or skipped node's dependents keep their last good tables, with
   `dbt-upstream-run-failed` ([S6](dbt-roadmap.md#the-open-source-primitives)).
 - **A node that fails Publisher's contract check** (its per-node check, [§3](#3-where-the-data-lands))
@@ -351,8 +355,14 @@ reclaim keeps every generation a bound one references (through pointer views or 
 or the design uses deep clones and rebuilds views.
 
 **Decision 2 (open, for the maintainers): a killed dbt child.** What an interrupted run leaves
-(in place: relations dbt had already replaced; in generations mode: a partial schema), and who
-cleans it up ([external pipelines, Decision 2](external-pipelines.md#7-open-decisions)).
+(in place: relations dbt had already replaced; in generations mode: a partial schema), who cleans
+it up ([external pipelines, Decision 2](external-pipelines.md#7-open-decisions)), and who
+reconciles readers. A child killed before its `finished` event and `run_results.json` may already
+have committed in-place writes, and sends no batch. The decision must name a recovery owner and a
+reconcile step that never counts partial writes as a successful refresh nor confuses them with a
+later run. One option: Publisher, from its own node events, sends one batch for the interrupted run
+(keyed by its run id) naming every relation the run selected in `failed[]`, so their stored tables
+keep their last good tables, and re-checks those handles; the next successful run refreshes them.
 
 **Decision 3 (open, for the maintainers): run-start on the external path.** The child knows its run
 start; an external run does not, so S7's run-started signal stays open there
