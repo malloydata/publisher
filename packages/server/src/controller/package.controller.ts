@@ -646,12 +646,7 @@ export class PackageController {
       // §2): one that holds no contract fails the dry run as it fails the
       // publish.
       const contract = contractLocation
-         ? await environment.readContractLocationFor(
-              contractLocation,
-              versionManifestLocation(
-                 (body as Record<string, unknown>).manifestLocation,
-              ),
-           )
+         ? await environment.readContractLocationFor(contractLocation)
          : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";

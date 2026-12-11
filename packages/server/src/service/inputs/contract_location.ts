@@ -80,43 +80,33 @@ function within(root: string, child: string): boolean {
 }
 
 /**
- * Refuse (400) a `contractLocation` outside where a version's files are
- * kept: it must be in the bucket of the version's build manifest, in that
- * manifest's own directory, or under this environment's package storage.
- * A `..` segment, and a symlink that leads out, are refused too.
+ * Refuse (400) a `contractLocation` outside a root this server owns: its
+ * environment's package storage. A location a request names is never a
+ * root (a build manifest's included), and an object-store location is
+ * refused until a configured root covers it. A `..` segment, and a symlink
+ * that leads out, are refused too. Returns the location's resolved path,
+ * which the read opens, so what was checked is what is read.
  */
 export async function assertContractLocationAllowed(
    location: string,
-   allowed: { manifestLocation?: string; storageRoot: string },
-): Promise<void> {
+   allowed: { storageRoot: string },
+): Promise<string> {
    const refuse = (why: string): never => {
       throw new BadRequestError(
-         `\`contractLocation\` ${why}: it must be beside the version's build manifest (its bucket, or its directory) or under this server's package storage.`,
+         `\`contractLocation\` ${why}: it must be under this server's package storage.`,
       );
    };
    if (location.split(/[\\/]/).includes("..")) refuse("may not contain ..");
-   const bucket = bucketOf(location);
-   if (bucket !== undefined) {
-      if (
-         allowed.manifestLocation === undefined ||
-         bucketOf(allowed.manifestLocation) !== bucket
-      ) {
-         refuse("is in another bucket than the version's build manifest");
-      }
-      return;
+   if (bucketOf(location) !== undefined) {
+      refuse("is in an object store, which no configured root covers");
    }
    const local = localPath(location);
    if (local === undefined) refuse("is not a location this server reads");
    const target = await realPath(local!);
-   const roots = [allowed.storageRoot];
-   const manifest = allowed.manifestLocation
-      ? localPath(allowed.manifestLocation)
-      : undefined;
-   if (manifest !== undefined) roots.push(path.dirname(manifest));
-   for (const root of roots) {
-      if (within(await realPath(root), target)) return;
+   if (!within(await realPath(allowed.storageRoot), target)) {
+      refuse("is outside where this server keeps versions' files");
    }
-   refuse("is outside where this version's files are kept");
+   return target;
 }
 
 /** The machine form of the contract at `location`; throws when it cannot be read or is not one. */

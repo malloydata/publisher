@@ -3659,17 +3659,13 @@ export class Environment {
     */
    public async recordVersionContractLocation(
       packageName: string,
-      version: {
-         versionId: string;
-         contentHash: string;
-         manifestPath: string | null;
-      },
+      version: { versionId: string; contentHash: string },
       location: string,
       /** Already checked and read by the caller, which need not be again. */
       validated = false,
    ): Promise<void> {
       if (!validated) {
-         await this.readContractLocationFor(location, version.manifestPath);
+         await this.readContractLocationFor(location);
       }
       const store = this.contractStore;
       const environmentId = this.boundEnvironmentId;
@@ -3684,20 +3680,17 @@ export class Environment {
    }
 
    /**
-    * The contract at `location`, which must be where this version's host or
-    * this server keeps a version's files: beside its build manifest (the
-    * same bucket, or the manifest's own directory), or under this
-    * environment's package storage. Anything else is a 400.
+    * The contract at `location`, which must be under this environment's
+    * package storage (`assertContractLocationAllowed`): read at the path
+    * that was checked. Anything else is a 400.
     */
    public async readContractLocationFor(
       location: string,
-      manifestLocation: string | null | undefined,
    ): Promise<VersionContract> {
-      await assertContractLocationAllowed(location, {
-         manifestLocation: manifestLocation ?? undefined,
+      const resolved = await assertContractLocationAllowed(location, {
          storageRoot: this.environmentPath,
       });
-      return readContractLocation(location);
+      return readContractLocation(resolved);
    }
 
    /**
@@ -3822,10 +3815,7 @@ export class Environment {
       if (contractLocation !== undefined) {
          return {
             load: {
-               contract: await this.readContractLocationFor(
-                  contractLocation,
-                  version.manifestPath,
-               ),
+               contract: await this.readContractLocationFor(contractLocation),
             },
             location: contractLocation,
          };
@@ -3836,10 +3826,7 @@ export class Environment {
          try {
             return {
                load: {
-                  contract: await this.readContractLocationFor(
-                     recorded,
-                     version.manifestPath,
-                  ),
+                  contract: await this.readContractLocationFor(recorded),
                },
                location: recorded,
             };

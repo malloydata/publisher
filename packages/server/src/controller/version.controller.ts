@@ -146,10 +146,7 @@ export class VersionController {
       if (contractLocation && requestedVersionId(version) !== undefined) {
          const resolved = await versions.resolve(packageName, version);
          if (resolved) {
-            await environment.readContractLocationFor(
-               contractLocation,
-               (location as string | null) ?? resolved.manifestPath,
-            );
+            await environment.readContractLocationFor(contractLocation);
             await environment.recordVersionContractLocation(
                packageName,
                resolved,

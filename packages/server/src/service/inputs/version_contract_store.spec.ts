@@ -296,36 +296,73 @@ describe("where a contractLocation may point", () => {
       const outside = path.join(root, "outside.json");
       fs.writeFileSync(outside, "{}");
       const env = await newEnvironment();
-      await expect(env.readContractLocationFor(outside, null)).rejects.toThrow(
-         /outside where this version's files are kept/,
+      await expect(env.readContractLocationFor(outside)).rejects.toThrow(
+         /outside where this server keeps versions' files/,
       );
       await expect(
-         env.readContractLocationFor(`${envPath}/../outside.json`, null),
+         env.readContractLocationFor(`${envPath}/../outside.json`),
       ).rejects.toThrow(/may not contain \.\./);
       const link = path.join(envPath, "link.json");
       fs.symlinkSync(outside, link);
-      await expect(env.readContractLocationFor(link, null)).rejects.toThrow(
-         /outside where this version's files are kept/,
+      await expect(env.readContractLocationFor(link)).rejects.toThrow(
+         /outside where this server keeps versions' files/,
       );
    });
 
-   it("takes one beside the build manifest, and refuses another bucket", async () => {
+   it("is not widened by a manifestLocation the same request names", async () => {
+      const attacker = path.join(root, "attacker");
+      fs.mkdirSync(attacker, { recursive: true });
+      const forms = (
+         await publish(await newEnvironment(), source("1.0.0"))
+      ).inputsAnswer().contract!;
+      const planted = path.join(attacker, "contract.json");
+      fs.writeFileSync(planted, JSON.stringify(forms));
       const env = await newEnvironment();
-      const dir = path.join(root, "manifests");
-      fs.mkdirSync(dir, { recursive: true });
-      const first = await publish(env, source("1.0.0"));
-      const forms = first.inputsAnswer().contract!;
-      const beside = path.join(dir, "contract.json");
-      fs.writeFileSync(beside, JSON.stringify(forms));
+      // A publish naming a manifest beside it is still refused.
+      const location = source("1.1.0");
       await expect(
-         env.readContractLocationFor(beside, path.join(dir, "manifest.json")),
-      ).resolves.toBeDefined();
-      await expect(
-         env.readContractLocationFor(
-            "gs://other-bucket/c.json",
-            "gs://host-bucket/m.json",
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation: path.join(attacker, "manifest.json"),
+               contractLocation: planted,
+            },
          ),
-      ).rejects.toThrow(/another bucket/);
+      ).rejects.toBeInstanceOf(BadRequestError);
+      // As is the direct read a dry run or a bind makes.
+      await expect(env.readContractLocationFor(planted)).rejects.toThrow(
+         /outside where this server keeps versions' files/,
+      );
+   });
+
+   it("refuses an object-store location, which no configured root covers", async () => {
+      const env = await newEnvironment();
+      await expect(
+         env.readContractLocationFor("gs://host-bucket/c.json"),
+      ).rejects.toThrow(/no configured root covers/);
+      await expect(
+         env.readContractLocationFor("s3://host-bucket/c.json"),
+      ).rejects.toThrow(/no configured root covers/);
+   });
+
+   it("reads the path it checked", async () => {
+      const env = await newEnvironment();
+      const forms = (await publish(env, source("1.0.0"))).inputsAnswer()
+         .contract!;
+      const inside = path.join(envPath, "kept-contract.json");
+      fs.writeFileSync(inside, JSON.stringify(forms));
+      const link = path.join(envPath, "kept-link.json");
+      fs.symlinkSync(inside, link);
+      expect((await env.readContractLocationFor(link)).inputs.length).toBe(
+         forms.schema.inputs instanceof Array
+            ? (forms.schema.inputs as unknown[]).length
+            : 0,
+      );
    });
 });
 
