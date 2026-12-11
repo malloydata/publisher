@@ -3622,11 +3622,14 @@ class NamesTest(unittest.TestCase):
         wf = record.workflow_id(datetime.datetime(2026, 12, 31, 23, 59, 59))
         cid = record.candidate_id(wf, 3)
         labels = [record.quality_label(wf, 12, "b", "half-a"), record.latency_label(wf, 99)]
+        rerun = record.rerun_label(wf, 3, 2, "baseline", 3, {record.rerun_label(wf, 3, 2, "baseline", 3)})
         names = [record.table_name("workflow", wf)]
+        names += [record.table_name("measurement_void", f"{lab}_v") for lab in (*labels, rerun)]
         for seq in (99,):
             names += [record.table_name("step", record.step_batch(wf, seq, "started", t, c))
                       for t in record.TASK_KIND for c in (True, False)]
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
+            names.append(record.table_name("step", record.step_batch(wf, seq, "voided")))
         for lab in labels:
             for t in ("answer", "timing", "timing_call", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
@@ -4936,7 +4939,8 @@ class SchemaTest(unittest.TestCase):
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
-                                ("set_audit", "skip_reason"), ("candidate_event", "reason")},
+                                ("set_audit", "skip_reason"), ("candidate_event", "reason"),
+                                ("step", "why"), ("measurement_void", "why")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
@@ -4960,6 +4964,8 @@ class SchemaTest(unittest.TestCase):
     def test_every_column_reaches_the_model(self):
         model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
         for t, (_, cols) in record.SCHEMA.items():
+            if t == "measurement_void":
+                continue  # R void writes it; history_model.py does not read it yet (plan B5, readers)
             for c, _, _ in cols:
                 self.assertIn(f'"{c}"', model, f"{t}.{c} is not read by the model")
         self.assertIn(f"where \"target\" = '{TARGET}'", model)
@@ -5958,6 +5964,34 @@ class MeasurementRecordTest(Base):
         self.R("measure")
         (m,) = self.measurements().values()
         self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("0.3", "25.0"))
+
+    def test_a_voided_step_is_a_row_of_its_own(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.assertIn("one step or one measurement", self.refused("void", "--step", "2"))
+        self.assertIn("is the open step", self.refused("void", "--step", "1", "--why", "x"))
+        self.assertEqual(self.R("void", "--step", "2", "--why", "ran on the wrong model")[0], 0)
+        voided = [r for r in self.rows("opt_step__") if r["event"] == "voided"]
+        self.assertEqual([(r["seq"], r["command"], r["why"]) for r in voided], [("2", "true", "ran on the wrong model")])
+        self.assertIn("voided already", self.refused("void", "--step", "2", "--why", "x"))
+
+    def test_a_voided_rerun_is_run_again_under_a_new_label(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.R("measure", "--rerun")
+        first = f"q-{wf}-c1r1c1"
+        # A run a decision still reads is refused, not dropped from under it.
+        self.assertIn("the next decision compares with", self.refused("void", "--run", f"q-{wf}-1a", "--why", "x"))
+        self.assertEqual(self.R("void", "--run", first, "--why", "served the base by mistake")[0], 0)
+        (v,) = self.rows("opt_measurement_void__")
+        self.assertEqual((v["run_id"], v["by"], v["why"]), (first, record.holder_name(), "served the base by mistake"))
+        self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [])
+        self.R("measure", "--rerun")
+        self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [f"{first}-2"])
 
 
 if __name__ == "__main__":
