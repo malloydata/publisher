@@ -259,8 +259,10 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 - **"New data arrived."** A succeeded node is the signal that its relation has new data. The run
   sends one [S6](dbt-roadmap.md#the-open-source-primitives) batch at its end, never one per node.
   In generations mode the batch follows the binding: a generation that binds sends its outcomes
-  as mapped; a run whose generation does not bind sends `changed[]` empty and every node it
-  selected in `failed[]`, so nothing rebuilds over a generation no reader sees. In place, the
+  as mapped; a run whose generation does not bind sends every node it selected in `failed[]`, so
+  nothing rebuilds over a generation no reader sees. A planned snapshot is the exception: it
+  writes outside the generation, before the build ([§2](#2-the-dbt-child)), so a snapshot step
+  that succeeded stays in `changed[]` even when the generation does not bind. In place, the
   per-node outcomes stand, since each relation is already written.
   Its `asOf` is the run's start ([freshness](freshness.md#5-open-decisions), Decision 10): for the
   child, the time Publisher started the child process, which it records itself and which is never
@@ -359,7 +361,11 @@ stale a dependent's answer may be.
 - **What counts as a clash.** Two packages clash when their dbt children would write overlapping
   relations: the `relation_name`s their nodes resolve to **under each package's run target**
   intersect. A project's name and schemas alone do not decide it.
-- **Two versions of one package are one package.** They never clash with each other.
+- **Two versions of one package are one package.** They never clash with each other. They can
+  still run at once, so (relayed, to confirm with Kyle) a dbt child run claims every relation its
+  parse resolves under the existing single-writer rule, that two runs never write one table at once
+  ([package versions](package-versions.md#materializations)), before it writes; a run of another
+  version that needs one of those relations waits for the claim.
 - **Scope and persistence.** Ownership is decided per environment (per server, standalone) and
   recorded where Publisher keeps the version's other records (`publisher.db` standalone, the host's
   store behind a host), so it survives a restart and never depends on the order packages load at
@@ -374,7 +380,10 @@ stale a dependent's answer may be.
   reply channel once stdin closes, so the check is its own step: Publisher first starts a
   parse-only child (`dbt parse` under the generated target, which writes nothing to the
   warehouse), reads the run-target names from the manifest it emits, runs the check, and only then
-  starts the build child, whose own re-parse must match ([§2](#2-the-dbt-child)). That parse
+  starts the build child, whose own re-parse must match ([§2](#2-the-dbt-child)), and whose
+  resolved `relation_name`s must equal the checked set: the §2 comparison leaves target-derived
+  fields out, so this comparison is made separately, and a mismatch fails the run with
+  `dbt-manifest-stale` before anything is written. That parse
   resolves the run-target names;
   Publisher records them for the package and checks them against the names recorded for every
   earlier-published package before the build starts. A run whose names overlap stops there,
@@ -419,6 +428,16 @@ start; an external run does not, so S7's run-started signal stays open there
 
 **Decision 4 (open, for the maintainers): the snapshot marker.** Where the primary-data marker
 lives, so `persist_docs` cannot rewrite it.
+
+**Decision 5 (open, for the maintainers): whose contract decides a node's outcome.** A contract is
+stored per version ([inputs §2](inputs.md#2-contracts)), and several versions of a package can
+serve one in-place relation. When a node's relation passes the current version's contract and
+fails an older serving version's, the per-node check ([§4](#4-plan-run-and-manifest)) needs a rule.
+Options: (a) the version whose run it is decides the batch outcome, and each other serving version
+refuses its own handle, by drift, without holding the batch back; (b) every serving version's
+contract must pass, or the node is failed for all; (c) a per-version outcome: each version rebuilds
+or holds its own stored tables by its own contract. In generations mode the question is the same
+for whether the generation binds.
 
 ## 12. The names
 

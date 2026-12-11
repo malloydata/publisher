@@ -240,7 +240,9 @@ Each provider keeps its own ownership rule, defined on its own page; this page s
   [dbt child](dbt.md) runs the project that writes it, decided per environment and kept across
   restarts. When two packages' children would write overlapping relations, the package published
   first owns them; the second loads and serves, but its dbt runs do not start, with a warning naming
-  the owner ([dbt §10](dbt.md#10-ownership), proposed). The handle is the table
+  the owner ([dbt §10](dbt.md#10-ownership), proposed). This is not yet a single-writer guarantee:
+  until the owner has run once, its names come from its committed manifest, so a later package can
+  run first and write a relation the owner will write too, a window dbt §10 states. The handle is the table
   path, or in the literal `virtual()` form the `unique_id`, and either names one relation.
 - **Environment binding:** stored by the host with the environment's configuration, not on a
   table.
@@ -433,7 +435,9 @@ data against the type and fail that build with their own code, so a mismatch nev
 readers can see.
 
 **dbt checks before it binds, not before it commits.** When Publisher runs dbt in its
-[dbt child](dbt.md), each node the run built is checked against its contract as it finishes. In
+[dbt child](dbt.md), each node the run built is checked against its contract as it finishes.
+Which serving version's contract decides the node's outcome, when versions differ, is open
+([dbt §11](dbt.md#11-open-decisions), Decision 5). In
 generations mode that is before the generation binds, so a node that fails its contract never
 reaches a reader. In place, the default, dbt has already written the relation: live readers see a
 changed shape until the check refuses the handle, as any drift does ([§6](#6-drift-and-recovery)),
