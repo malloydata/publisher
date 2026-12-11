@@ -3612,12 +3612,11 @@ export class Environment {
                this.versionArchivedHook?.(packageName, versionId),
             // Only a version with no row: its publish rolled back, so the
             // host mark its load set names nothing.
-            publishRolledBack: (packageName, versionId) => {
-               this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
-            },
+            publishRolledBack: (packageName, versionId) =>
+               this.forgetHostMark(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
                // A version published again under this id starts unmarked.
-               this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+               this.forgetHostMark(packageName, versionId);
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -4081,6 +4080,11 @@ export class Environment {
       await pkg.reloadAllModels({});
       await pkg.materialization().bindCompiled({ extracts: {} });
       return true;
+   }
+
+   /** Forget that a host owns `versionId`: a version published again starts unmarked. */
+   private forgetHostMark(packageName: string, versionId: string): void {
+      this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
    }
 
    /**
