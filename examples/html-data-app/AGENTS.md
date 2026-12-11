@@ -69,7 +69,7 @@ It adds one global, `window.Publisher`:
 - `Publisher.context` is `{ environment, package }`, inferred from the page URL
   (else taken from the context Publisher injects into the page).
 - `Publisher.on`, `emit`, `givens`, `setGivens` and `onGivensChange` are the page's side
-  of the host bus. `on` takes `app.*` and `givens.set`, `emit` takes `app.*` (anything else
+  of the host bus. `on` takes `app.*` (a host's givens arrive through `onGivensChange`), `emit` takes `app.*` (anything else
   throws a `TypeError`) and returns `false` when no host can hear it; the givens store
   (`setGivens`, `givens`, `onGivensChange`) works with or without a host.
 - `Publisher.setToken(token | null)` sets a bearer token used by all later
@@ -172,8 +172,8 @@ Omit `height` and the frame auto-sizes: the embedded page measures its own conte
 and posts its height; the host accepts that message only from the iframe it
 created. The page only has to load `/sdk/publisher.js`. Same-origin embeds
 authenticate with the browser's cookies; for a cross-origin embed, mint a
-short-lived signed token server-side and pass it as `token` (the embedded page
-authenticates with it). Never put a long-lived or admin token in client HTML. See
+short-lived signed token server-side and return it from `getToken` (the runtime hands
+it to the page and uses it for the page's queries). Never put a long-lived or admin token in client HTML. See
 `public/embed-test.html` for a live demo.
 
 ## Live reload

@@ -40,6 +40,7 @@ mount, put it in `src`, and create the bridge in an effect once the element is t
 should not depend on it, and a new function must not rebuild the bridge:
 
 ```tsx
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
    createDataAppBridge,
    createDataAppNonce,
@@ -78,8 +79,9 @@ function DataApp({ src, mintToken }: { src: string; mintToken: () => Promise<str
       />
    );
 }
-// elsewhere: await bridge.send("givens.set", { givens: { region: "EMEA" } });
-//            const off = bridge.on("query.ran", (ran) => log(ran.modelPath, ran.rowCount));
+// `bridge` is the state set above (undefined until the effect has run). From a handler in this component:
+//   await bridge?.send("givens.set", { givens: { region: "EMEA" } });
+//   const off = bridge?.on("query.ran", (ran) => log(ran.modelPath, ran.rowCount));
 ```
 
 Options are `src` (a string or a `URL`, or `origin` instead; it must have an http(s) origin, since every post names that exact
@@ -98,6 +100,10 @@ A `getToken` that resolves to an empty string or to anything but a string counts
 host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
 time its token expires. Size token lifetimes for that.
 
+The page's first query waits for the bind at most 5 s. A `getToken` slower than that lets the
+query leave without the token or the host's givens, and the 401 retry then adds both. Mint or
+cache the token before the frame mounts.
+
 The bridge answers only a port it transferred to that iframe, and a proof that carries the nonce.
 Pass `nonce` whenever the bridge is created again for an iframe that has already loaded: the page
 reads its nonce once at load, so a bridge with a new random one could never match it. Keep one
@@ -107,12 +113,12 @@ from the page and each `load`. Each bridge has its own random `host` id: the pag
 so a new bridge's hello replaces the link and the page proves to it afresh; the events the page emits
 meanwhile queue, and post to the new bridge at its bind. It returns `{ nonce, send, on, ready, handles, destroy }` and the SDK
 exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
-`PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
+`PublisherPayloads`, `PublisherReplyPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
 `givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and
 `givens.set`; any other type throws a `TypeError`. A `givens.set`'s `givens` is an object carrying only strings, finite numbers, booleans, `null`, and dense arrays and plain
 objects of them; `undefined` (where the page's own `setGivens` would drop the key), a `Date`, `Map` or class instance, a sparse
-array, `NaN`, a bigint, a function, a cycle, `givens` as an array, a scalar or missing, or a `toJSON` that turns the patch into anything but an object rejects with a `TypeError` at once and the
-bridge holds nothing of it. The patch is copied at the `send`. `query.ran`
+array, `NaN`, a bigint, a function, a cycle, `givens` as an array, a scalar or missing, or a `toJSON` at any level of the patch rejects with a `TypeError` at once and the
+bridge holds nothing of it. The patch is copied at the `send`. The bridge holds what the page last reported, plus its own `givens.set` sends the page hasn't answered yet. A given the host removes returns to the page's default after a reload. `query.ran`
 carries each query's text and givens to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
 the bridge's newest hello, so a send made after the iframe's load goes to the document that load
 made: queued sends flush once the link has seen that hello, at the proof when the proof names it,
