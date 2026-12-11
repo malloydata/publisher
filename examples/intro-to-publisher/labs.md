@@ -107,10 +107,13 @@ The agent does all of this, and shows each command before it runs it:
   data files and the tour bar:
   ```bash
   mkdir -p examples/intro-to-publisher/work && cd examples/intro-to-publisher/work
-  npm create @malloy-publisher/malloy-package@latest feederwatch -- --data ../../feederwatch/data/observations.parquet
+  npm create --yes @malloy-publisher/malloy-package@latest feederwatch -- --data ../../feederwatch/data/observations.parquet
   cp ../../feederwatch/data/sites.parquet ../../feederwatch/data/species.parquet feederwatch/data/
   mkdir -p feederwatch/public && cp ../board/* feederwatch/public/
   ```
+  `--yes` is npm's own flag and goes before the package name: it stops npm asking whether to
+  install the generator. Everything after the lone `--` goes to the generator, which takes only
+  its own flags.
 - Changes two settings before the first start. It adds `"modelPage": "viewer"` to
   `work/publisher.config.json`, so Publisher shows each source as a page that lists its fields,
   their descriptions and its access rules. And it turns on Publisher's log of the agent's tool

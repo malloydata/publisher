@@ -222,7 +222,12 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   move or delete them yourself.
 - **Data and package.** Skip what is already done: the data, if
   `examples/feederwatch/data/observations.parquet` exists; the scaffold, if
-  `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped.
+  `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped. Run the
+  generator exactly as `labs.md` writes it: `npm create --yes <package> feederwatch -- --data
+  <file>`. `--yes` is npm's flag and goes before the package name; nothing but the generator's
+  own flags goes after the lone `--` (a `--yes` there fails with "unknown option"). Check that
+  `feederwatch/publisher.json` exists before the copy commands that follow; if the generator
+  failed, stop and show its error instead of running them.
 - **Settings.** Before the first start, add `"modelPage": "viewer"` to
   `examples/intro-to-publisher/work/publisher.config.json`, and add `--logs-enabled` to the
   `start` and `reset` scripts in `examples/intro-to-publisher/work/package.json`, keeping the
