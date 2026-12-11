@@ -386,6 +386,24 @@ describe.skipIf(process.platform === "win32")("logs store", () => {
          { "x-publisher-caller": REST_CALLER },
       );
       expect(refused.status).toBe(400);
+      // A query that did not answer was served from nowhere, not "live".
+      let failed: Record<string, unknown>[] = [];
+      const landed = await pollUntil(
+         async () =>
+            (failed = (
+               await restQuery(
+                  server,
+                  "logs",
+                  "logs",
+                  "logs.malloy",
+                  `run: queries -> { where: caller = '${REST_CALLER}'; select: outcome, answered_from }`,
+               )
+            ).rows).length === 1,
+         20_000,
+         250,
+      );
+      expect(landed).toBe(true);
+      expect(failed).toEqual([{ outcome: "bad_request", answered_from: null }]);
       await stopGracefully(server);
       const stored = await storedRows(
          root,

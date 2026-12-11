@@ -79,7 +79,7 @@ source: tool_calls is logs.table('server.tool_call') extend {
   }
 }
 
-#(doc) The queries this server answered, one row per access record, without #(secure) given values. A query an MCP tool ran joins its tool call by `span_id`. The views leave out queries against this `logs` environment itself; the source keeps them.
+#(doc) The queries this server answered, one row per access record, without #(secure) given values. A query an MCP tool ran joins its tool call by `span_id`. The views leave out queries against this `logs` environment itself, except `for_call`, which lists every query one call ran; the source keeps them.
 source: queries is logs.table('server.query') extend {
   primary_key: event_id
   rename: source_name is `source`
@@ -92,9 +92,9 @@ source: queries is logs.table('server.query') extend {
     #(doc) Day the query was answered
     # label="Day"
     query_day is recorded_at.day
-    #(doc) Where the answer came from: live when no stored table answered
+    #(doc) Where the answer came from: live when no stored table answered. Empty for a query that did not answer ok
     # label="Served from"
-    answered_from is served_from ?? 'live'
+    answered_from is pick served_from ?? 'live' when outcome = 'ok' else null
 
   measure:
     #(doc) Number of queries
