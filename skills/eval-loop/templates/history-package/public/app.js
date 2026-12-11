@@ -47,7 +47,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, runLead, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, runLead, LATENCY_KEEP_RULE, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -710,7 +710,8 @@ function candidateLeadBlock(id) {
       body.closest('.block').dataset.guide = 'change-lead'
       const st = candidateStory(id, evidence)
       const why = candidateWhy(c, st)
-      put(body, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, firstThenMore(why)) : null)
+      // A latency change's reason is the keep rule itself: said whole, never folded.
+      put(body, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, c.kind === 'latency' ? why : firstThenMore(why)) : null)
       if (c.kind === 'quality') {
         const targets = arr(evidence).filter((e) => e.is_target)
         put(body, c.base_a != null && c.cand_a != null ? h('p', { class: 'asked', text: `Right over every question, two tries each: ${c.base_a} and ${c.base_b ?? '?'} before, ${c.cand_a} and ${c.cand_b ?? '?'} with it.` }) : null,
@@ -725,7 +726,7 @@ function candidateLeadBlock(id) {
       if (!r) return put(body, state('No replay with its tables yet.'), editParts(c, mine, undone))
       // Not kept: the queries that lost their stored table are the cause, so they come first.
       const parts = resultParts(r)
-      if (!isKept(c) && r.lost.length) parts.splice(1, 0, parts.splice(2, 1)[0])
+      if (!isKept(c) && r.lost.length) parts.splice(1, 0, parts.splice(3, 1)[0])
       const slow = h('div')
       put(body, parts, slow, builtPart(confirmBuilds(builds, c), arr(mine)[0], { folded: true }), editParts(c, mine, undone))
       return slowPart(c, r, opts, slow)
@@ -896,7 +897,10 @@ const BARS_KEY = 'Grey: before, the replay without the stored tables. Colour: af
 /** The result's parts: the queries a stored table answered, the ones still live (closed unless `openLive`). */
 const resultParts = (r, { openLive = false, first = 10 } = {}) => [
   h('p', { class: 'trend-key', text: BARS_KEY }),
-  h('div', { 'data-guide': 'change-bars' }, part(`Answered by a stored table (${plural(r.stored.length, 'query', 'queries')})`, r.stored.length ? pairBars(r.stored, r.max, storedWords, { first }) : missing('No query was answered by a stored table.'))),
+  // A query an earlier change's table already answered, before and with this one, is not this change's doing: folded.
+  ...((fresh, already) => [h('div', { 'data-guide': 'change-bars' }, part(already.length ? `Answered by a stored table only with it (${plural(fresh.length, 'query', 'queries')})` : `Answered by a stored table (${plural(r.stored.length, 'query', 'queries')})`,
+    fresh.length ? pairBars(fresh, r.max, storedWords, { first }) : missing('No query was answered by a stored table.'))),
+  already.length ? h('details', { class: 'more' }, h('summary', { text: `Answered by an earlier change’s stored table, before and with it (${plural(already.length, 'query', 'queries')})` }), pairBars(already, r.max, storedWords, { first: Infinity })) : null])(r.stored.filter((p) => !p.already), r.stored.filter((p) => p.already)),
   r.lost.length ? part(`Answered live, from a stored table before (${plural(r.lost.length, 'query', 'queries')})`, pairBars(r.lost, r.max, lostWords, { first: Infinity })) : null,
   r.live.length ? h('details', { class: 'more', open: openLive }, h('summary', { text: `Still answered live (${plural(r.live.length, 'query', 'queries')}): unchanged` }), pairBars(r.live, r.max, unchangedWords, { first: Infinity })) : null]
 /** What a set of tables left slow, one line a reason, from the simulator's why_not for each live query. */
@@ -1636,9 +1640,10 @@ function candidateWhy(c, st) {
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
-  if (c.status === 'slower') return 'Not kept: with the new tables, some queries were faster but at least one was slower than before. A latency edit is kept only when none is slower.'
+  if (c.status === 'slower') return `Not kept: with the new tables, at least one query was slower than before. ${LATENCY_KEEP_RULE}`
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest replay with the change settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
+  if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, and no query got slower with its tables. ${LATENCY_KEEP_RULE}`
   // Any other end (void, say) is said in the model's words, never as kept.
   return c.status_label ? `${cap(c.status_label)}.` : ''
 }
@@ -1675,7 +1680,7 @@ function builtPart(builds, edit, { folded = false } = {}) {
     runs.size > 1 ? { label: 'Replay', cell: (r) => link('measurement', r.b.run_id, measurementName(r.b.run_id)) } : null,
     { label: 'Queries answered from it', cell: (r) => [r.w.answered, r.w.queries.length ? ': ' : '', r.w.queries.map((q, i) => [i ? ', ' : '', link('query', q, q)])] }])
     : missing('No build of its tables was recorded. A replay records each table it built once a person publishes the tables.')
-  const title = rows.length ? `What was built (${plural(rows.length, 'table')})` : 'What was built'
+  const title = rows.length ? `The stored tables built for its replay (${plural(rows.length, 'table')}, earlier changes’ tables included)` : 'What was built'
   return h('section', { class: 'part', 'data-part': 'what-was-built' }, folded && rows.length ? more(title, table) : [h('h3', { text: title }), table])
 }
 function candidatePage(s) {

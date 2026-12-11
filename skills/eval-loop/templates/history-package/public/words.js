@@ -14,7 +14,7 @@ export const GLOSSARY = [
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
   { term: 'Change', match: ['candidate', 'candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). The app numbers them: Quality change 2, Latency change 1.' },
-  { term: 'Keep rule', plain: 'A quality change is kept only when the questions it targets pass more often with it and no question that always passed starts to fail.' },
+  { term: 'Keep rule', plain: 'A quality change is kept only when the questions it targets pass more often with it and no question that always passed starts to fail. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance: 20% and 10 ms.' },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
   { term: 'After', plain: 'One change’s own after: the measurement taken with it in place, compared against the one before it.' },
@@ -1361,13 +1361,24 @@ export function qualitySentence(c, what = null) {
  * A latency pair's lead (one latencyPairs entry): "Stored tables made queries faster: typical 0.10 s to 0.01 s,
  * slowest 5% 1.85 s to 0.40 s." Null with no pair.
  */
-/** How much a time must change to count as moved, not noise: a fifth either way. */
-export const MOVED_RATIO = 1.2
-/** "faster", "slower" or "same": whether a time moved by at least MOVED_RATIO. */
+/**
+ * How much a time must move to count as faster or slower, not noise: the loop's own defaults (query_replay.py
+ * `compare`: `latency_band` 0.2 in eval.toml, `--min-delta-ms` 10). A time moved when it changed by more than a fifth
+ * AND by more than 10 ms. The keep rule for a latency change reads the same test, query by query.
+ */
+export const LATENCY_BAND = 0.2
+export const MIN_DELTA_MS = 10
+/** @deprecated the band as a ratio; read LATENCY_BAND. */
+export const MOVED_RATIO = 1 + LATENCY_BAND
+/** "faster", "slower" or "same": whether a time moved by more than the band and by more than MIN_DELTA_MS. */
 export function movedBy(beforeMs, afterMs) {
-  if (beforeMs == null || afterMs == null || beforeMs <= 0 || afterMs <= 0) return 'same'
-  return afterMs * MOVED_RATIO <= beforeMs ? 'faster' : afterMs >= beforeMs * MOVED_RATIO ? 'slower' : 'same'
+  if (beforeMs == null || afterMs == null || beforeMs <= 0 || afterMs < 0) return 'same'
+  const delta = afterMs - beforeMs
+  if (Math.abs(delta) <= MIN_DELTA_MS || Math.abs(afterMs / beforeMs - 1) <= LATENCY_BAND) return 'same'
+  return delta < 0 ? 'faster' : 'slower'
 }
+/** The keep rule for a latency change, as the loop applies it (record.py confirm_outcome). */
+export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower only when its time grows by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise.`
 export function latencySentence(p) {
   if (!p) return null
   const to = (b, a) => { const t = timesShown(b, a); return t ? `${t[0]} to ${t[1]}` : `${secs(b)} to ${secs(a)}` }
@@ -1485,7 +1496,7 @@ export function latencyResult(pairs, tabled, tiles = new Set(), tabledBefore = n
   }
   const rows = [...by.values()].filter((p) => num(p.base_ms) !== null && num(p.candidate_ms) !== null)
     .map((p) => ({ ...p, before: num(p.base_ms), after: num(p.candidate_ms), saved: num(p.base_ms) - num(p.candidate_ms) }))
-  const stored = rows.filter((p) => tabled.has(p.query_id)).sort((x, y) => y.saved - x.saved || String(x.query_id).localeCompare(String(y.query_id)))
+  const stored = rows.filter((p) => tabled.has(p.query_id)).map((p) => ({ ...p, already: tabledBefore.has(p.query_id) })).sort((x, y) => y.saved - x.saved || String(x.query_id).localeCompare(String(y.query_id)))
   const byBefore = (x, y) => y.before - x.before || String(x.query_id).localeCompare(String(y.query_id))
   const live = rows.filter((p) => !tabled.has(p.query_id) && !tabledBefore.has(p.query_id)).sort(byBefore)
   const lost = rows.filter((p) => !tabled.has(p.query_id) && tabledBefore.has(p.query_id)).sort(byBefore)
@@ -1851,13 +1862,14 @@ export function runLead(cands, name = (c) => c.title || c.candidate_id) {
   const first = list[0]
   const out = []
   if (first.kind === 'quality' && first.base_a != null) out.push(`Before its change the model got ${rightOnAverage(first.base_a, first.base_b, first.out_of)}.`)
-  if (first.kind === 'latency' && first.baseline_p50_ms != null) out.push(`Before its change the typical query took ${secs(first.baseline_p50_ms)}.`)
+  if (first.kind === 'latency' && first.baseline_p50_ms != null) out.push(`Before its change the typical query took ${secs(first.baseline_p50_ms)}${first.baseline_p95_ms != null ? ` and the slowest 5% ${secs(first.baseline_p95_ms)}` : ''}.`)
   const tried = `It tried ${plural(list.length, 'change')}`
   if (!kept.length) out.push(`${tried} and kept none.`)
   else {
-    const said = kept.map((c) => (c.kind === 'quality' && c.cand_a != null ? `${name(c)}, which got ${rightOnAverage(c.cand_a, c.cand_b, c.out_of)}`
-      : c.kind === 'latency' && c.confirm_p50_ms != null ? `${name(c)}, with which the typical query took ${secs(c.confirm_p50_ms)}` : name(c)))
+    const said = kept.map((c) => (c.kind === 'quality' && c.cand_a != null ? `${name(c)}, which got ${rightOnAverage(c.cand_a, c.cand_b, c.out_of)}` : name(c)))
     out.push(`${tried} and kept ${kept.length === list.length ? (list.length > 1 ? 'all of them' : 'it') : kept.length === 1 ? 'one' : kept.length}: ${said.join('; ')}.`)
+    // A latency change: what got better first, then what stayed about the same (latencyMoves).
+    if (kept.length === 1 && kept[0].kind === 'latency') { const m = latencyMoves(kept[0]); if (m) out.push(m) }
   }
   return out.join(' ')
 }
@@ -1883,9 +1895,36 @@ export function changeLead(c, { edit = null, built = null, r = null } = {}) {
     const lost = r.lost?.length ? `, because ${plural(r.lost.length, 'query', 'queries')} that a stored table answered before ran live with it` : ''
     return `It made ${r.total.of === 'tiles' ? `the dashboard’s ${plural(r.total.n, 'tile')}` : 'the workload'} slower, ${secsChange(r.total.before, r.total.after)}${lost}, so it was not kept.`
   }
+  if (KEPT_STATUSES.includes(c.status)) { const said = latencyMoves(c, r); if (said) return said }
   const tables = built ? `It built ${plural(built, 'stored table')}` : 'It stored tables'
   const p50 = secsChange(c.baseline_p50_ms, c.confirm_p50_ms)
   return p50 ? `${tables}; the typical query went from ${p50.replace(' → ', ' to ')}${KEPT_STATUSES.includes(c.status) ? ', every answer the same' : ''}.` : `${tables}.`
+}
+/**
+ * A kept latency change in two sentences: what got better first, then what stayed about the same. "With it, the
+ * slowest 5% went from 2.02 s to 823 ms, and 5 queries that ran live now read a stored table (14.8 s → 252 ms
+ * together). The typical query stayed about the same (25 ms → 26 ms)." `r` is latencyResult's (optional): its
+ * stored queries a table answered only with this change are the ones it made faster. Null with no times.
+ */
+export function latencyMoves(c, r = null) {
+  const m = [['the typical query', c?.baseline_p50_ms, c?.confirm_p50_ms], ['the slowest 5%', c?.baseline_p95_ms, c?.confirm_p95_ms]]
+    .filter(([, b, a]) => b != null && a != null).map(([name, b, a]) => ({ name, b: Number(b), a: Number(a), move: movedBy(Number(b), Number(a)) }))
+  if (!m.length) return null
+  const to = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} to ${t[1]}` }
+  const arrow = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} → ${t[1]}` }
+  const better = m.filter((x) => x.move === 'faster').reverse().map((x) => `${x.name} went from ${to(x)}`)
+  const fresh = (r?.stored || []).filter((p) => !p.already && p.saved > 0)
+  if (fresh.length) {
+    const b = fresh.reduce((t, p) => t + p.before, 0), a = fresh.reduce((t, p) => t + p.after, 0)
+    better.push(`${fresh.length === 1 ? 'a query that ran live now reads' : `${fresh.length} queries that ran live now read`} a stored table (${secsChange(b, a)}${fresh.length > 1 ? ' together' : ''})`)
+  }
+  const same = m.filter((x) => x.move === 'same').map((x) => `${x.name} stayed about the same (${arrow(x)})`)
+  const worse = m.filter((x) => x.move === 'slower').map((x) => `${x.name} went from ${to(x)}`)
+  const out = []
+  if (better.length) out.push(`With it, ${andList(better)}.`)
+  if (same.length) out.push(`${cap1(andList(same))}.`)
+  if (worse.length) out.push(`${cap1(andList(worse))}.`)
+  return out.join(' ')
 }
 /** One query a stored table answered: "11.5 s → 51 ms, 11.4 s saved", or "about the same" when the noise bands overlap. */
 export function storedWords(p) {

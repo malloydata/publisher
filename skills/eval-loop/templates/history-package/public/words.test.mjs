@@ -845,7 +845,7 @@ test('two times that round to the same seconds show milliseconds, and only diffe
   assert.equal(pairWords({ base_ms: 12, candidate_ms: 7, saved_ms: 5, bands_overlap: false }), 'Faster, outside the noise: 12 ms → 7 ms')
   assert.equal(pairWords({ base_ms: 7, candidate_ms: 7, saved_ms: 0.001, bands_overlap: false }), 'The same: 7 ms → 7 ms')
   const pair = (more) => ({ kept: true, label: 'kept: same answers, faster', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
-  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 12 ms to 7 ms, slowest 5% 400 ms to 333 ms.')
+  assert.equal(latencySentence(pair()), 'Stored tables kept the same answers, and query times did not change: typical 12 ms to 7 ms, slowest 5% 400 ms to 333 ms.')
   assert.equal(latencySentence(pair({ before: { p50: 7, p95: 333 } })), 'Stored tables kept the same answers, and query times did not change: typical 7 ms to 7 ms, slowest 5% 333 ms to 333 ms.')
   assert.equal(overviewSentence(null, pair()), 'The typical query went from 12 ms to 7 ms.')
   assert.equal(overviewSentence(null, pair({ before: { p50: 7, p95: 333 } })), 'The typical query stayed at 7 ms.')
@@ -1159,7 +1159,7 @@ test('a run is said in a sentence, a measurement of two tries as their average',
   const q = [{ candidate_id: 'c1', kind: 'quality', status: 'kept', base_a: 81, base_b: 74, cand_a: 84, cand_b: 83, out_of: 88 }]
   assert.equal(runLead(q, () => 'Quality change 1'), 'Before its change the model got 77.5 of 88 right on average (two tries: 81 and 74). It tried 1 change and kept it: Quality change 1, which got 83.5 of 88 right on average (two tries: 84 and 83).')
   const l = [{ candidate_id: 'a', kind: 'latency', status: 'slower', baseline_p50_ms: 25 }, { candidate_id: 'b', kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26 }]
-  assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 25 ms. It tried 2 changes and kept one: b, with which the typical query took 26 ms.')
+  assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 25 ms. It tried 2 changes and kept one: b. The typical query stayed about the same (25 ms → 26 ms).')
   assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'rejected' }]), 'It tried 1 change and kept none.')
   assert.equal(runLead([]), null)
 })
@@ -1168,7 +1168,7 @@ test('a change is said in one sentence, and a query inside the noise is about th
   const { changeLead, storedWords } = await import('./words.js')
   assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
     'It changed 4 files (22 lines added, 3 removed) and took answers right from 83.5 to 86.5 of 88.')
-  assert.equal(changeLead({ kind: 'latency', status: 'confirmed', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'It built 12 stored tables; the typical query went from 709 ms to 26 ms, every answer the same.')
+  assert.equal(changeLead({ kind: 'latency', status: 'confirmed', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'With it, the typical query went from 709 ms to 26 ms.')
   assert.equal(changeLead({ kind: 'latency', status: 'slower' }, { r: { total: { of: 'tiles', n: 10, before: 1480, after: 15000 }, lost: [1, 2, 3, 4, 5] } }),
     'It made the dashboard’s 10 tiles slower, 1.48 s → 15.0 s, because 5 queries that a stored table answered before ran live with it, so it was not kept.')
   assert.equal(storedWords({ before: 16, after: 18, saved: -2, base_min_ms: 15, base_max_ms: 19, candidate_min_ms: 17, candidate_max_ms: 20 }), '16 ms → 18 ms, about the same (inside the noise)')
@@ -1394,4 +1394,17 @@ test('a measurement is all its tries, and a link to it opens its first try', asy
   assert.equal(tryPlace(measurementOfTry([{ open_run_id: 'x' }], 'x')), null)
   assert.equal(measurementOfTry(rows, 'nope'), null)
   assert.deepEqual(failuresCard('1.5', '0.5', 2).numbers, [['Not right, on average', '1.5'], ['Search missed a field', '0.5']])
+})
+
+test('a kept latency change leads with what got better, then what stayed the same; the keep rule is the loop’s', async () => {
+  const { latencyMoves, movedBy, LATENCY_KEEP_RULE, latencyResult } = await import('./words.js')
+  // Latency change 3 of the recording: typical 25 → 26 ms, slowest 5% 2.02 s → 823 ms.
+  const c = { kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26, baseline_p95_ms: 2020, confirm_p95_ms: 823 }
+  const r = latencyResult([{ query_id: 'a', base_ms: 4940, candidate_ms: 15 }, { query_id: 'b', base_ms: 19, candidate_ms: 19 }], new Set(['a', 'b']), new Set(), new Set(['b']))
+  assert.equal(latencyMoves(c, r), 'With it, the slowest 5% went from 2.02 s to 823 ms and a query that ran live now reads a stored table (4.94 s → 15 ms). The typical query stayed about the same (25 ms → 26 ms).')
+  assert.equal(movedBy(25, 30), 'same')   // 5 ms: under the 10 ms floor
+  assert.equal(movedBy(100, 115), 'same') // 15%: inside the band
+  assert.equal(movedBy(100, 125), 'slower')
+  assert.equal(movedBy(2020, 823), 'faster')
+  assert.match(LATENCY_KEEP_RULE, /more than 20% and by more than 10 ms/)
 })
