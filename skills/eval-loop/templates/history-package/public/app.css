@@ -460,3 +460,18 @@ code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
 .life2__answer { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; }
 .life2__big { font-size: 26px; font-weight: 600; }
 @media (max-width: 760px) { .life2__pair { grid-template-columns: 1fr; } }
+
+/* An agent's answer, drawn from its markdown: whole, never cut; a code block wraps. */
+.text--md { white-space: normal; max-height: none; overflow: visible; }
+.pair--answer .text--md { max-height: none; overflow: visible; }
+.md > * { margin: 0; }
+.md > * + * { margin-top: 10px; }
+.md .md__h { font-weight: 600; }
+.md > ul, .md > ol { padding-left: 22px; }
+.md code { font: 12.5px/1.5 var(--mono); background: var(--bg); padding: 1px 4px; border-radius: 3px; }
+.md .md__code { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.md .md__code code { background: none; padding: 0; }
+.md__table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 13.5px; }
+.md th, .md td { padding: 4px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+.md th { font-weight: 600; }

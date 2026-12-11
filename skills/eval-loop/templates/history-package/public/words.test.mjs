@@ -1408,3 +1408,17 @@ test('a kept latency change leads with what got better, then what stayed the sam
   assert.equal(movedBy(2020, 823), 'faster')
   assert.match(LATENCY_KEEP_RULE, /more than 20% and by more than 10 ms/)
 })
+
+test('an agent’s answer is read from its markdown, as blocks and inline runs, never as HTML', async () => {
+  const { mdBlocks, mdInline } = await import('./words.js')
+  const text = '**6,899 sites** reported cats.\n\n| has_cats | sites |\n|---|---|\n| true | 6,899 |\n\nFinal query:\n\n```malloy\nrun: sites -> {\n  where: season = 2023\n}\n```\n\n- one *two*\n- `three`\n\n## Done'
+  const b = mdBlocks(text)
+  assert.deepEqual(b.map((x) => x.t), ['p', 'table', 'p', 'code', 'ul'])
+  assert.deepEqual(b[1], { t: 'table', head: ['has_cats', 'sites'], rows: [['true', '6,899']] })
+  assert.equal(b[3].lang, 'malloy')
+  assert.equal(b[3].v, 'run: sites -> {\n  where: season = 2023\n}')
+  assert.deepEqual(mdInline('**6,899 sites** in `sites`, *about* <b>x</b>'), [{ t: 'b', v: '6,899 sites' }, { t: 'text', v: ' in ' }, { t: 'code', v: 'sites' }, { t: 'text', v: ', ' }, { t: 'i', v: 'about' }, { t: 'text', v: ' <b>x</b>' }])
+  // A trailing label with nothing after it is dropped.
+  assert.deepEqual(mdBlocks('The answer is 5.\n\nFinal query:\n').map((x) => x.t), ['p'])
+  assert.deepEqual(mdBlocks('site_count and has_cats').map((x) => x.v), ['site_count and has_cats'])
+})

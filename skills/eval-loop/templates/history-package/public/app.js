@@ -47,7 +47,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, runLead, LATENCY_KEEP_RULE, movedBy, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -231,6 +231,16 @@ const NO_TOKENS = 'Not recorded: an older run did not store tokens'
 const sum = (rows, key) => { const have = rows.map((r) => r[key]).filter((v) => v !== null && v !== undefined); return have.length ? have.reduce((n, v) => n + Number(v), 0) : null }
 // Text an agent or a person wrote, in full: it wraps, and the block grows with it.
 const fullText = (text) => h('p', { class: 'text text--prose text--full', text })
+// Markdown an agent wrote, drawn with DOM nodes from words.js's parse (text is only ever set as text, never as HTML).
+const mdRuns = (v) => mdInline(v).map((r) => (r.t === 'text' ? r.v : h(r.t === 'b' ? 'strong' : r.t === 'i' ? 'em' : 'code', { text: r.v })))
+// data-code: the agent's own words, quoted, so ?check=1 does not read a "null" in them as one the page failed to draw.
+const markdown = (text) => h('div', { class: 'md', 'data-code': '' }, mdBlocks(text).map((x) => (
+  x.t === 'p' ? h('p', {}, mdRuns(x.v))
+    : x.t === 'h' ? h('p', { class: 'md__h' }, mdRuns(x.v))
+      : x.t === 'code' ? h('pre', { class: 'md__code' }, h('code', { text: x.v }))
+        : x.t === 'table' ? h('div', { class: 'md__table' }, h('table', {}, h('thead', {}, h('tr', {}, x.head.map((c) => h('th', {}, mdRuns(c))))),
+          h('tbody', {}, x.rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, mdRuns(c))))))))
+          : h(x.t, {}, x.items.map((it) => h('li', {}, mdRuns(it)))))))
 /**
  * A plain table: `columns` are { key, label, cell(row) -> text or node, num, optional }; an optional column is left
  * out when no row has a value for it. `open: (row) -> [page, id]` makes the
@@ -1340,7 +1350,7 @@ function questionLifePage() {
     const side = (kind, a, needs, m) => lifeSide(kind, kind === 'before' ? 'Before' : 'After', ` · ${measurementTitle(names.measurement.get(measurementTries(m)[0])?.label) || m.state_label}, ${when(m.started_at)}`, [
       ['What search returned', neededList(needs)],
       ['The agent’s query', a?.final_query ? h('pre', { class: 'text life2__code', text: a.final_query }) : missing('Not recorded.')],
-      ['The answer', a?.answer_text ? h('p', { class: 'life2__answer', text: firstPara(a.answer_text) }) : missing('Not recorded.')],
+      ['The answer', a?.answer_text ? h('p', { class: 'life2__answer' }, mdRuns(firstPara(a.answer_text))) : missing('Not recorded.')],
       ['The verdict', h('p', {}, b2(cap(verdictWords(a || {}))), '. ', link('answer', kind === 'before' ? p.firstKey : p.latestKey, 'Open this answer'))]])
     body.replaceChildren(
       h('p', { class: 'life2__q' }, '“', link('question', p.qid, p.question), '”'),
@@ -2118,7 +2128,7 @@ function answerPage(s) {
           body.closest('.block').dataset.guide = 'answer-verdict'
           put(body, verdictKey(a) === 'human' ? h('p', { class: 'missing', text: NEEDS_HUMAN }) : verdictKey(a) === 'near' ? h('p', { class: 'missing', text: NEAR_MATCH }) : null,
             h('div', { class: 'pair pair--answer', 'data-guide': 'answer-pair' },
-              h('div', {}, h('h4', { text: 'The agent’s answer' }), a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing(a.turns == null ? 'The answer’s text was not stored: an older run did not record it.' : 'The agent gave no answer: it was cut off or it errored.')),
+              h('div', {}, h('h4', { text: 'The agent’s answer' }), a.answer_text ? h('div', { class: 'text text--prose text--md' }, markdown(a.answer_text)) : missing(a.turns == null ? 'The answer’s text was not stored: an older run did not record it.' : 'The agent gave no answer: it was cut off or it errored.')),
               h('div', {}, h('h4', { text: 'The right answer' }), rightAnswer(scoredOn), workedOut(scoredOn))))
         },
       }),

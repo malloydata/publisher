@@ -2112,3 +2112,77 @@ export function runTries(points, workflowRunId) {
   if (!t.length) return null
   return `Each number is the average of its tries: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
 }
+
+// ---- An agent's answer, from its markdown ----
+/**
+ * Inline markdown as runs: [{ t: 'text' | 'code' | 'b' | 'i', v }]. Code first (nothing inside it is read), then
+ * **bold** and *italic* or _italic_. Plain text otherwise; never HTML.
+ */
+export function mdInline(text) {
+  const out = []
+  const push = (t, v) => { if (v) out.push({ t, v }) }
+  const s = String(text ?? '')
+  const re = /`([^`]+)`|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])/g
+  let at = 0
+  for (const m of s.matchAll(re)) {
+    push('text', s.slice(at, m.index))
+    if (m[1] !== undefined) push('code', m[1])
+    else if (m[2] !== undefined || m[3] !== undefined) push('b', m[2] ?? m[3])
+    else push('i', m[4] ?? m[5])
+    at = m.index + m[0].length
+  }
+  push('text', s.slice(at))
+  return out
+}
+const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+/**
+ * Markdown as blocks, for the app to draw with DOM nodes: { t: 'p', v } (inline text), { t: 'h', level, v },
+ * { t: 'code', lang, v } (a fenced block, kept whole), { t: 'ul' | 'ol', items: [v] }, { t: 'table', head: [v],
+ * rows: [[v]] }. A heading, or a lone line ending in a colon ("Final query:"), with nothing after it is dropped.
+ */
+export function mdBlocks(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const out = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    const fence = /^\s*(```+|~~~+)\s*([\w-]*)\s*$/.exec(line)
+    if (fence) {
+      const body = []
+      i++
+      while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++])
+      i++
+      out.push({ t: 'code', lang: fence[2] || '', v: body.join('\n') })
+      continue
+    }
+    if (!line.trim()) { i++; continue }
+    const head = /^\s*(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
+    if (head) { out.push({ t: 'h', level: head[1].length, v: head[2] }); i++; continue }
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
+      const headRow = cells(line)
+      i += 2
+      const rows = []
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(cells(lines[i++]))
+      out.push({ t: 'table', head: headRow, rows })
+      continue
+    }
+    const bullet = /^\s*([-*+]|\d+[.)])\s+/
+    if (bullet.test(line)) {
+      const ordered = /^\s*\d/.test(line)
+      const items = []
+      while (i < lines.length && (bullet.test(lines[i]) || (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length))) {
+        if (bullet.test(lines[i])) items.push(lines[i].replace(bullet, ''))
+        else items[items.length - 1] += ` ${lines[i].trim()}`
+        i++
+      }
+      out.push({ t: ordered ? 'ol' : 'ul', items })
+      continue
+    }
+    const para = []
+    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s)/.test(lines[i]) && !(para.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i]))) para.push(lines[i++].trim())
+    out.push({ t: 'p', v: para.join(' ') })
+  }
+  // A label with nothing under it: a trailing heading, or a trailing line that ends in a colon.
+  while (out.length && (out.at(-1).t === 'h' || (out.at(-1).t === 'p' && /:\s*$/.test(out.at(-1).v) && out.at(-1).v.length < 60))) out.pop()
+  return out
+}
