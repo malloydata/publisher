@@ -1,0 +1,106 @@
+# External pipelines: the child contract
+
+> **Status: proposed. A design; nothing in it ships.** This page is the shared base for the
+> pipelines Publisher runs out of process: dlt ingestion ([ingest](ingest.md)) and dbt
+> ([dbt](dbt.md)). It holds what both kinds share: how Publisher starts a pipeline child, how the
+> two talk, how a child receives secrets, how it is cancelled, and where it runs. Each kind's page
+> holds only what is its own. Every name introduced here is pending
+> ("name pending: Kyle") until it is signed off.
+
+## 1. What a pipeline child is
+
+A **pipeline child** is a one-shot child process that Publisher forks for one pipeline run, and
+that exits when the run ends. It runs a third-party Python tool (dlt, or Apache dbt-core) that
+Publisher does not load into its own process. Publisher never imports the tool, never evaluates
+the package's Python or Jinja in its own process, and never serves a query from the child.
+
+A pipeline run is part of a build, like any other table Publisher builds: it has a plan entry, an
+instruction, a run status and manifest entries in the shapes every other kind uses
+([materialization architecture](materialization-architecture.md)). The run is started by whatever
+starts builds: an on-demand run, the opt-in
+[standalone scheduler](materialization.md#the-standalone-scheduler), or a host's control plane
+through `buildInstructions`.
+
+**Decided:**
+
+- **Two kinds share one contract.** dlt ([ingest](ingest.md)) and dbt ([dbt](dbt.md)) run as
+  pipeline children under this one contract. A third kind would join it, not add its own.
+- **Always out of process.** A pipeline tool never runs in Publisher's own process, standalone or
+  hosted.
+- **Hosted, only in a per-build runner.** Behind a host, a pipeline child runs only inside a
+  [build runner](build-runner.md), never on a serving worker ([§5](#5-where-a-child-runs)).
+
+## 2. The child contract
+
+The contract between Publisher and a child. It is the same for every kind; a kind's request and
+events add fields, never a second channel.
+
+| Part | Rule |
+| --- | --- |
+| **Transport** | Publisher writes one JSON request to the child's stdin and closes it. The child writes its events to stdout. Nothing else is a channel: no socket, no file the two both poll, no callback URL |
+| **Framing** | stdout is NDJSON: one JSON object per line, each with a `type` (`started`, `progress`, `node`, `finished` and the kind's own, names pending: Kyle). A line that is not one JSON object with a known `type` fails the run, `pipeline-protocol-error` (name pending: Kyle). stderr is diagnostic only: Publisher keeps a bounded tail of it for operators and never parses it |
+| **Secrets by environment-variable name** | The request names each secret by the environment variable that holds it, never by value. Publisher sets those variables in the child's environment from its own connection configuration. A secret value never appears on stdin, on stdout, in an event, in a manifest or in a log Publisher writes. A file a tool needs (dbt's `profiles.yml`) is written from those variables inside the child's private temporary filesystem, and only there ([dbt](dbt.md#2-the-dbt-child)) |
+| **Identity** | The child runs under its own unprivileged user ID, not Publisher's, with a working directory of its own. It reads the package version it was given and writes only its own scratch space and the destinations its credential allows |
+| **Cancel** | Cancelling a run signals the child; the child stops at its tool's next safe point, reports `cancelled`, and exits. A child that does not exit within a grace period is killed. What a killed child leaves is the kind's to clean up ([§7](#7-open-decisions)) |
+| **No free text** | Everything the child reports is structured: a code, a subject (a node, a stream, a table) and fields. A tool's own message may ride along in `detail`, which is operator-only, as the [check format](check-format.md#a-problem) defines it. No free text from a child reaches a reader, an agent or `get_context`, and none is parsed for meaning |
+| **Exit** | The exit code says only whether the child exited cleanly. The run's outcome is its last `finished` event; a child that exits without one has failed |
+
+**Why these rules.** A child runs code the package supplies (a dlt source, dbt models and macros),
+so Publisher treats its output as untrusted data. One channel in, one framed channel out, secrets
+only by name, and nothing free-form crossing into what readers see, keeps that code from reaching
+Publisher's own process, its other credentials, or a reader's answer.
+
+## 3. One origin kind for pipelines
+
+**Decided (relayed, to confirm):** a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`
+(final names pending: Kyle). A plan entry, an instruction, a run status and a manifest entry for a
+pipeline are the shapes every built table uses
+([materialization architecture](materialization-architecture.md#the-principle)), with the
+runner-specific fields under the runner's own key (for dbt, `dbt { relation, runId, manifestHash }`,
+[dbt §4](dbt.md#4-plan-run-and-manifest)).
+
+A pipeline run emits "new data arrived" once, at its end, as the batch
+[inputs §6](inputs.md#6-drift-and-recovery) defines, through the one
+[S6](dbt-roadmap.md#the-open-source-primitives) core.
+
+## 4. Images
+
+**Decided (relayed, to confirm):** each kind has its own image variant, `-dlt` and `-dbt` (names
+pending: Kyle), built on one Python base and speaking this one child protocol. The serving image
+carries no Python pipeline tool. Each variant pins its tool and its dependencies by hash. The dbt
+variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
+
+## 5. Where a child runs
+
+- **Standalone.** Publisher forks the child on the same machine, under its own user ID
+  ([§2](#2-the-child-contract)), and with the kind's image variant installed.
+- **Hosted.** Only in a per-build [build runner](build-runner.md#6-isolation), never on a serving
+  worker. The child holds only the credential for its own target connection; its egress reaches its
+  origins and destinations only. Each kind's page says which hosts those are. The runner's
+  isolation is the [build runner's Decision 4](build-runner.md#9-open-decisions).
+
+## 6. The kinds
+
+| Kind | Tool | Page | What it adds |
+| --- | --- | --- | --- |
+| Ingest | dlt | [ingest](ingest.md) | a sync's streams landed in a DuckLake catalog, checked against the type before commit |
+| dbt | Apache dbt-core | [dbt](dbt.md) | a dbt project's nodes built in the warehouse, in place or as generations |
+
+The ingest page is owned by the ingest design.
+
+## 7. Open decisions
+
+**Decision 1 (open, for the maintainers): the cancel signal and grace period.** Which signal a
+cancel sends first, how long the grace period is, and whether a host's lease
+([build runner §5](build-runner.md#5-cancellation-and-lease)) replaces the signal in a runner.
+
+**Decision 2 (open, for the maintainers): what a killed child leaves.** Who drops a killed child's
+partial work: the kind's next run, the reclaimer, or the host. Each kind's page records its own
+answer.
+
+**Decision 3 (open, for the maintainers): the event names.** The `type` values above are a sketch.
+
+## Names pending: Kyle
+
+Every name on this page: the event `type`s, `pipeline-protocol-error`, the origin kind and its
+`runner` values, and the image variants `-dlt` and `-dbt`.

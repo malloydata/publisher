@@ -180,7 +180,7 @@ sits on the query that produces it.
 | --- | --- | --- | --- | --- |
 | **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
 | **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
-| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide | the package | whoever publishes the package |
+| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide. A dbt model's relation is an input with a contract, whether dbt ran in Publisher's [dbt child](dbt.md) or elsewhere; in the dbt child's generations mode (opt-in), the handle resolves to the relation in the bound generation ([dbt §3](dbt.md#3-where-the-data-lands)) | the package; a relation shared by packages has one owner ([ownership](#ownership)) | whoever publishes the package |
 | **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request |
 | **Runtime default** | nothing | the handle, read as a table path (identity) | any handle no earlier step resolves | nobody: the runtime applies it, and records it with reason `runtime-default` |
@@ -236,8 +236,12 @@ Each provider keeps its own ownership rule. This page adds none.
   package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
-- **dbt:** none: the handle is the table path, or in the literal `virtual()` form the `unique_id`,
-  and either names one relation.
+- **dbt:** a relation shared by several packages has one owning package: the one whose
+  [dbt child](dbt.md) runs the project that writes it. Others read it as an input. Two packages
+  that both run one dbt project get a load warning naming both (code name pending: Kyle), as the
+  ingest design rules for one sync, though not a refusal, since dbt, not Publisher, decides where
+  the project writes. The handle is the table path, or in the literal `virtual()` form the
+  `unique_id`, and either names one relation.
 - **Environment binding:** stored by the host with the environment's configuration, not on a
   table.
 
@@ -426,7 +430,11 @@ carries `cause: connection`. For a contract finding the subject is the source an
 
 **A provider that writes a table checks before it commits.** Ingest and extracts check the staged
 data against the type and fail that build with their own code, so a mismatch never lands in a table
-readers can see.
+readers can see. dbt, when Publisher runs it in its [dbt child](dbt.md), is a provider that checks
+before it binds: each node the run built is checked against its contract before the run's batch
+names it changed, and in generations mode before the generation binds, so a node that fails its
+contract never reaches a reader in that mode. In place, dbt has already written the relation, so a
+failure there refuses the handle as any drift does ([§6](#6-drift-and-recovery)).
 
 **A build checks its origin first.** Before a build starts, it checks its origin against the
 source's input contract. A mismatch fails the build, never the table that is serving.
@@ -544,7 +552,9 @@ binding. A transient outage is retried, never refused, so one replica's refusal 
 real check failure.
 
 **New data arrived.** An input changes when an environment rebinds a handle, an ingest commits, an
-extract's generation moves, or a dbt run finishes. Each producer emits one event, **new data
+extract's generation moves, or a dbt run finishes. The producer can be Publisher's own run, an
+ingest or a run of its [dbt child](dbt.md#4-plan-run-and-manifest), or a run elsewhere that calls
+the route. Each producer emits one event, **new data
 arrived**, once per run, as a batch: `{changed[], failed[], asOf}`, each item shaped like a
 `TableRead` plus its handle. A run that lands `orders` and then `customers` therefore never rebuilds
 a reader that joins them in between. The dbt roadmap's

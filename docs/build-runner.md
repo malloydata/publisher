@@ -88,9 +88,14 @@ Decision 4:
   origins, and nothing a serving replica needs.
 - **Network isolation.** A runner reaches only its origins, its destinations and the host.
 - **An image variant.** A runner image without the serving surface (no Console, no MCP).
-- **The dlt child process.** An ingest runs dlt, which executes Python the package supplies. Whether
-  that child process runs in a runner, under which of the controls above, is the security question
-  this page answers once Decision 4 is decided.
+- **Pipeline children.** An ingest runs dlt, and a dbt run runs Apache dbt-core, each as a
+  [pipeline child](external-pipelines.md) that executes code the package supplies (a dlt source;
+  dbt models and macros). Decided: a hosted dbt run needs runner isolation, the same as dlt, and
+  runs only in a per-build runner ([dbt §9](dbt.md#9-hosted)). For dbt (decided, relayed, to
+  confirm): the child's identity holds only its target connection's credential, with no lake key;
+  its egress reaches the warehouse hosts only, since its deps are vendored at publish; and parsing
+  never runs on a serving worker. Which of the controls above a dlt child runs under is the security
+  question this page answers once Decision 4 is decided.
 
 ## 7. Database sessions
 
@@ -111,7 +116,8 @@ From the database-sessions design, proposed in
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, and ingest (proposed). Each would go through the same plan entry, instruction, run,
+rollups, ingest (proposed), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run is
+not a candidate but a rule: it runs only here ([§6](#6-isolation)). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
 ## 9. Open decisions
@@ -127,11 +133,15 @@ callback; (c) to the store a serving replica reads.
 
 **Decision 3 (open, for the maintainers): who emits "new data arrived".** Options: (a) the runner,
 once at the end of its run; (b) the host, from the manifest it distributes; (c) both, deduplicated
-by run.
+by run. For a dbt run the batch's content is decided either way: the nodes `run_results.json`
+reports succeeded, sent once at the run's end ([dbt §4](dbt.md#4-plan-run-and-manifest)).
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
-runner.
+runner. For dbt this is decided: a hosted dbt child runs only in a runner, after the dlt
+prerequisites, with its target credential only and egress to the warehouse hosts only
+([§6](#6-isolation)). A dbt runner holds a warehouse credential, not a lake-only identity, until
+dbt writes into the managed lake ([dbt, future work](dbt.md#future-work)).
 
 **Decision 5 (open, for the maintainers): cancellation and lease.** Options: (a) a process signal
 only; (b) a lease the runner renews with the host, and abandons the build when it cannot; (c) both.
@@ -139,7 +149,9 @@ And who drops a killed runner's staging tables: the next runner, the host, or a 
 
 **Decision 6 (open, for the maintainers): which builds move.** Whether extracts, `#(materialize)`,
 rollups and ingest all move to runners, which stay on the serving pool, and whether a standalone
-Publisher keeps building in process. Also whether a runner runs one source or a whole run's plan
+Publisher keeps building in process. Hosted dbt runs are not open: they move (Decision 4). A
+standalone Publisher runs its dbt child as a child of its own process
+([external pipelines §5](external-pipelines.md#5-where-a-child-runs)). Also whether a runner runs one source or a whole run's plan
 (with internal parallelism, within its session broker's cap).
 
 **Decision 7 (open, for the maintainers): the input contract a runner checks against.** Whether a runner
