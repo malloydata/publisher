@@ -34,7 +34,7 @@ A facilitator says the same lines in the room, so use these words when you offer
 | 1 | "Run the intro to Publisher." | malloy-getting-started | `setup` |
 | 2 | "Model the data." | malloy-modeling (and what it routes to), malloy-queries, malloy-charts | `model` |
 | 3 | "Build a report." | malloy-reports | `report` |
-| 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
+| 4 | "Ask questions." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Build a data app." | malloy-html-data-apps | `app` |
 | 6 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
 | 7 | "Walk through a real optimization." (Lab 2) | eval-report, malloy-materialization | `optimization` |
@@ -246,7 +246,7 @@ points to make. In short:
   matter. The person runs the nested view and sees its Malloy beside its SQL.
 - **Step 3, build a report.** Write a grid report on the model's views and open it. The person
   edits it in Publisher and sees the lines that changed.
-- **Step 4, ask it things.** Answer a suggested question, then stop and explain the search you
+- **Step 4, ask questions.** Answer a suggested question, then stop and explain the search you
   ran: one target per measure, dimension and value, and what matched. The person then finds
   both of your calls in Publisher's logs.
 - **Step 5, build a data app.** Set the app's title first, then build it on the same views.

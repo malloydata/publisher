@@ -164,7 +164,7 @@ with no `tiles=` loads with a warning and shows nothing). Once the file compiles
 - When they are back, run `diff -u` on the copy and the file, show the changed lines in the
   chat, and say in one sentence what each change does. Delete the copy.
 
-## Step 4: ask it things
+## Step 4: ask questions
 
 ### 4a. The question
 

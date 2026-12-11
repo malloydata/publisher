@@ -224,7 +224,7 @@ The agent shows you the lines of the file that changed, and what each does.
 
 Skills: malloy-reports. Look at: your report in Publisher.
 
-## Step 4: "Ask it things."
+## Step 4: "Ask questions."
 
 **Goal:** a plain-language answer from your model, and how the agent found it.
 
