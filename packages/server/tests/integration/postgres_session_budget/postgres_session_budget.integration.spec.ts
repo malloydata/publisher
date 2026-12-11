@@ -21,7 +21,6 @@ import { fixtureDDL, writePackage } from "./fixture";
 import {
    describeSessions,
    dockerLogReader,
-   isHeldCollationSession,
    LOG_LINE_PREFIX,
    longestHandoffOverlap,
    maxOpenAtOnce,
@@ -32,19 +31,20 @@ import {
 /**
  * How many Postgres sessions Publisher opens against one customer database,
  * read from the database server's own connection log rather than from
- * anything Publisher reports. The server runs with
- * `PUBLISHER_POSTGRES_POOL_MAX=1`, and its one Postgres connection logs in as
- * a role only this spec uses, so every session in the log under that role is
+ * anything Publisher reports. Its Postgres connections log in as a role only
+ * this spec uses, so every session in the log under that role is
  * Publisher's.
  *
  * Each step runs on a fresh server, so no schema cache is warm, and stops it
  * before the next, so every session it opened has closed. Per step the spec
- * reads three numbers: sessions opened, the most open at once, and logins the
- * database refused. A refusal counts even when a retry recovered from it.
+ * reads three numbers: logins (sessions opened), the most open at once, and
+ * logins the database refused. A refusal counts even when a retry recovered
+ * from it.
  *
- * The ceilings in `CEILINGS` are what `main` measures today. They only go
- * down: a change that lowers a number lowers its ceiling in the same diff,
- * and a change that raises one fails here.
+ * Every step holds the session broker's invariants against the database's
+ * cap (docs/database-sessions.md §12): never more sessions open at once than
+ * the cap; logins at most the cap plus a small reconnect allowance, since the
+ * broker reuses its sessions; and no login refused.
  *
  * Opt-in. It needs:
  * - PUBLISHER_TEST_POSTGRES_URL: a superuser URL on a server the spec may
@@ -61,50 +61,25 @@ const required = !!process.env.PUBLISHER_TEST_SESSION_BUDGET;
 const enabled = !!url && !!container;
 setDefaultTimeout(600_000);
 
-/**
- * Today's numbers on `main`. Lower a ceiling when a change lowers its number;
- * never raise one to make a change pass.
- */
-const CEILINGS = {
+/** The broker's invariants, against the database's cap. */
+const BUDGET = {
    /** The role's CONNECTION LIMIT: a backstop against a runaway, not the check. */
    roleConnectionLimit: 3,
-   /** Most sessions open at once in any step but the busy one. */
-   maxOpenAtOnce: 1,
+   /** The database's cap in most steps (`sessions.perDatabase`). */
+   cap: 1,
+   /** The cap of the steps that need lanes with floors: the role's limit. */
+   laneCap: 3,
    /**
-    * Sessions one cold load of the fixture opens: 27 table schema reads and 2
-    * `.sql()` schema reads, each on a new session, and one session held for all
-    * of the load's collation reads (79 before that session was shared).
+    * Logins a step may take past its cap: a session the database or the
+    * broker closed (idle for `sessions.idleMs`, or broken) is opened again.
     */
-   sessionsPerColdLoad: 30,
-   /**
-    * Three packages loading at once, counted by kind (179 sessions in all
-    * before the collation reads shared a session):
-    * - schema reads: the 27 table and 2 `.sql()` reads, one session each.
-    *   The connection's schema cache serves the other two packages' reads.
-    * - held collation sessions: one per load's round, so 3. A round gives its
-    *   session to a query waiting on the pool; when the waiter is another
-    *   round, they used to pass the one slot back and forth, a new session per
-    *   statement (44 in one run). The ceiling leaves room for a handoff or
-    *   three, and fails on that.
-    */
-   threeLoadsSchemaReadSessions: 29,
-   threeLoadsCollationSessions: 6,
+   reconnectAllowance: 3,
    /**
     * Ten reloads at once of a package served from a `location`: it is a
     * published version, so `?reload=true` answers before it reads the
     * database.
     */
    sessionsTenReloadsOfAVersion: 0,
-   /**
-    * Ten queries at once, counted once the boot's load has gone quiet: one
-    * session per query.
-    */
-   sessionsTenQueries: 10,
-   /**
-    * The connection test, two table listings, a connection edit, and a
-    * listing through the edited connection's new pool: one session each.
-    */
-   sessionsConnectionRoutes: 4,
    /** Logins refused, summed over every step but the busy one. */
    refusals: 0,
 };
@@ -158,22 +133,31 @@ describe.skipIf(!enabled && !required)(
          },
       });
 
-      async function spawn(packages: string[]): Promise<SpawnedServer> {
+      async function spawn(
+         packages: string[],
+         {
+            cap = BUDGET.cap,
+            environments = ["e1"],
+            env = {},
+         }: {
+            cap?: number;
+            environments?: string[];
+            env?: Record<string, string>;
+         } = {},
+      ): Promise<SpawnedServer> {
          const server = await spawnServer({
             config: {
                frozenConfig: false,
-               environments: [
-                  {
-                     name: "e1",
-                     packages: packages.map((name) => ({
-                        name,
-                        location: packageDirs[name],
-                     })),
-                     connections: [connection()],
-                  },
-               ],
+               environments: environments.map((name) => ({
+                  name,
+                  packages: packages.map((p) => ({
+                     name: p,
+                     location: packageDirs[p],
+                  })),
+                  connections: [connection()],
+               })),
             },
-            env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+            env: { PUBLISHER_SESSIONS_PER_DATABASE: String(cap), ...env },
          });
          servers.push(server);
          await server.waitUntilServing(120_000);
@@ -260,14 +244,21 @@ describe.skipIf(!enabled && !required)(
          return { sessions, refusals, atOnce };
       }
 
-      function expectAtOnce(step: StepResult): void {
+      /** The broker's invariants for a step run at `cap`. */
+      function expectWithinCap(step: StepResult, cap = BUDGET.cap): void {
          // Recomputed, so the calibration step uses the gap it just measured.
          step.atOnce = maxOpenAtOnce(step.sessions, exitGapMs);
-         if (step.atOnce > CEILINGS.maxOpenAtOnce) {
+         if (step.atOnce > cap) {
             throw new Error(
-               `${step.atOnce} sessions open at once (ceiling ${CEILINGS.maxOpenAtOnce}):\n${describeSessions(step.sessions)}`,
+               `${step.atOnce} sessions open at once (cap ${cap}):\n${describeSessions(step.sessions)}`,
             );
          }
+         if (step.sessions.length > cap + BUDGET.reconnectAllowance) {
+            throw new Error(
+               `${step.sessions.length} logins (cap ${cap} + ${BUDGET.reconnectAllowance} reconnects):\n${describeSessions(step.sessions)}`,
+            );
+         }
+         expect(step.refusals).toBe(0);
       }
 
       beforeAll(async () => {
@@ -290,7 +281,7 @@ describe.skipIf(!enabled && !required)(
          await admin.runSQL(`SELECT pg_reload_conf()`);
          // CONNECTION LIMIT does not apply to superusers.
          await admin.runSQL(
-            `CREATE ROLE ${role} LOGIN NOSUPERUSER PASSWORD '${password}' CONNECTION LIMIT ${CEILINGS.roleConnectionLimit}`,
+            `CREATE ROLE ${role} LOGIN NOSUPERUSER PASSWORD '${password}' CONNECTION LIMIT ${BUDGET.roleConnectionLimit}`,
          );
          // Each session's statements, so a failure names the code path.
          await admin.runSQL(`ALTER ROLE ${role} SET log_statement = 'all'`);
@@ -343,15 +334,12 @@ describe.skipIf(!enabled && !required)(
          }
       });
 
-      it("calibrates: queries one after another are one session at a time", async () => {
+      it("calibrates: queries one after another reuse one session", async () => {
          const QUERIES = 500;
-         let loaded = 0;
          const step = await measure("calibrate", async () => {
             const server = await spawn(["p1"]);
             const load = await fetch(`${envUrl(server)}/packages/p1`);
             expect(load.status).toBe(200);
-            await waitQuiet();
-            loaded = parseSessionLog(readLog(), role).sessions.length;
             for (let i = 0; i < QUERIES; i++) {
                const res = await fetch(
                   `${envUrl(server)}/packages/p1/models/m1.malloy/query`,
@@ -367,19 +355,15 @@ describe.skipIf(!enabled && !required)(
                await res.arrayBuffer();
             }
          });
-         // Only the queries, which are known to run one after another.
-         const queries = step.sessions.slice(
-            step.sessions.length -
-               (parseSessionLog(readLog(), role).sessions.length - loaded),
-         );
-         exitGapMs = longestHandoffOverlap(queries);
+         // Whatever sessions there were ran one after another: the overlap
+         // between them is the log's exit gap.
+         exitGapMs = longestHandoffOverlap(step.sessions);
          console.log(
-            `[session budget] exit gap ${exitGapMs} ms over ${queries.length} sessions`,
+            `[session budget] exit gap ${exitGapMs} ms over ${step.sessions.length} sessions`,
          );
          expect(exitGapMs).toBeLessThan(MAX_EXIT_GAP_MS);
-         expect(queries.length).toBe(QUERIES);
-         expect(step.refusals).toBe(0);
-         expectAtOnce(step);
+         // 500 queries and a cold load, on the sessions of one cap.
+         expectWithinCap(step);
       });
 
       it("one cold load", async () => {
@@ -388,10 +372,7 @@ describe.skipIf(!enabled && !required)(
             const res = await addPackage(server, "p1");
             expect(res.status).toBe(200);
          });
-         expectAtOnce(step);
-         expect(step.sessions.length).toBeLessThanOrEqual(
-            CEILINGS.sessionsPerColdLoad,
-         );
+         expectWithinCap(step);
       });
 
       it("three packages loading at once", async () => {
@@ -404,18 +385,41 @@ describe.skipIf(!enabled && !required)(
             );
             expect(res.map((r) => r.status)).toEqual([200, 200, 200]);
          });
-         expectAtOnce(step);
-         const collation = step.sessions.filter(isHeldCollationSession);
-         const schemaReads = step.sessions.length - collation.length;
-         console.log(
-            `[session budget] three loads: schema reads ${schemaReads}, held collation sessions ${collation.length}`,
-         );
-         expect(schemaReads).toBeLessThanOrEqual(
-            CEILINGS.threeLoadsSchemaReadSessions,
-         );
-         expect(collation.length).toBeLessThanOrEqual(
-            CEILINGS.threeLoadsCollationSessions,
-         );
+         expectWithinCap(step);
+      });
+
+      it("two environments over one database share its cap", async () => {
+         const step = await measure("two environments", async () => {
+            const server = await spawn(["empty"], {
+               environments: ["e1", "e2"],
+            });
+            const res = await Promise.all(
+               ["e1", "e2"].map((e) =>
+                  fetch(`${server.baseUrl}/api/v0/environments/${e}/packages`, {
+                     method: "POST",
+                     headers: json,
+                     body: JSON.stringify({
+                        name: "p1",
+                        location: packageDirs.p1,
+                     }),
+                  }),
+               ),
+            );
+            expect(res.map((r) => r.status)).toEqual([200, 200]);
+            // One database, one cap, whichever environment asks.
+            const status = (await (
+               await fetch(`${server.baseUrl}/api/v0/status`)
+            ).json()) as {
+               databases?: { connections: string[]; cap: number }[];
+            };
+            expect(status.databases).toEqual([
+               expect.objectContaining({
+                  connections: ["pg"],
+                  cap: BUDGET.cap,
+               }),
+            ]);
+         });
+         expectWithinCap(step);
       });
 
       it("ten reloads of a published version at once", async () => {
@@ -435,7 +439,7 @@ describe.skipIf(!enabled && !required)(
             );
             expect(res.map((r) => r.status)).toEqual(Array(10).fill(200));
          });
-         expectAtOnce(step);
+         expectWithinCap(step);
          // Sessions the reloads opened, without the startup load.
          const reloads =
             parseSessionLog(readLog(), role).sessions.length - baseline;
@@ -443,19 +447,13 @@ describe.skipIf(!enabled && !required)(
          // A published version's reload reads nothing from the database, so
          // ten of them at once open no session at all.
          expect(reloads).toBeLessThanOrEqual(
-            CEILINGS.sessionsTenReloadsOfAVersion,
+            BUDGET.sessionsTenReloadsOfAVersion,
          );
       });
 
       it("ten queries at once", async () => {
-         let baseline = 0;
          const step = await measure("ten queries", async () => {
             const server = await spawn(["p1"]);
-            // The boot load's collation reads run after the server serves. A
-            // query that arrives while they run takes their session, and the
-            // round opens another, so the queries wait for them to finish.
-            await waitQuiet();
-            baseline = parseSessionLog(readLog(), role).sessions.length;
             const res = await Promise.all(
                Array.from({ length: 10 }, (_, i) =>
                   fetch(
@@ -472,12 +470,68 @@ describe.skipIf(!enabled && !required)(
             );
             expect(res.map((r) => r.status)).toEqual(Array(10).fill(200));
          });
-         expectAtOnce(step);
-         // Sessions the queries opened, without the boot load.
-         const queries =
-            parseSessionLog(readLog(), role).sessions.length - baseline;
-         console.log(`[session budget] ten queries alone: ${queries}`);
-         expect(queries).toBeLessThanOrEqual(CEILINGS.sessionsTenQueries);
+         expectWithinCap(step);
+      });
+
+      it("queries proceed while catalog reads saturate their lane", async () => {
+         const step = await measure("queries during loads", async () => {
+            const server = await spawn(["p1"], { cap: BUDGET.laneCap });
+            // Three cold loads read the catalog (the metadata lane) while
+            // queries run on the query lane's floor.
+            const loads = ["p2", "p3"].map((p) => addPackage(server, p));
+            const queries = Array.from({ length: 10 }, (_, i) =>
+               fetch(
+                  `${envUrl(server)}/packages/p1/models/m${(i % 5) + 1}.malloy/query`,
+                  {
+                     method: "POST",
+                     headers: json,
+                     body: JSON.stringify({
+                        query: `run: m${(i % 5) + 1}_base -> { aggregate: row_count }`,
+                     }),
+                  },
+               ),
+            );
+            const answered = await Promise.all(queries);
+            expect(answered.map((r) => r.status)).toEqual(Array(10).fill(200));
+            expect((await Promise.all(loads)).map((r) => r.status)).toEqual([
+               200, 200,
+            ]);
+         });
+         expectWithinCap(step, BUDGET.laneCap);
+      });
+
+      it("answers CONNECTION_POOL_EXHAUSTED with its detail once the wait passes", async () => {
+         const step = await measure("exhausted", async () => {
+            const server = await spawn(["empty"], {
+               env: { PUBLISHER_SESSIONS_WAIT_MS: "1000" },
+            });
+            const sql = (statement: string) =>
+               fetch(`${envUrl(server)}/connections/pg/sqlQuery`, {
+                  method: "POST",
+                  headers: json,
+                  body: JSON.stringify({ sqlStatement: statement }),
+               });
+            // The cap's one session, held for three seconds.
+            const holding = sql("SELECT pg_sleep(3)");
+            await new Promise((r) => setTimeout(r, 500));
+            const refused = await sql("SELECT 1");
+            expect(refused.status).toBe(503);
+            expect(refused.headers.get("retry-after")).not.toBeNull();
+            const body = (await refused.json()) as {
+               reason?: string;
+               pool?: Record<string, unknown>;
+            };
+            expect(body.reason).toBe("CONNECTION_POOL_EXHAUSTED");
+            expect(body.pool).toMatchObject({
+               connection: "pg",
+               lane: "query",
+               cap: BUDGET.cap,
+               inUse: 1,
+            });
+            expect(Number(body.pool?.waitedMs)).toBeGreaterThanOrEqual(900);
+            expect((await holding).status).toBe(200);
+         });
+         expectWithinCap(step);
       });
 
       it("connection routes, the connection test, and a connection edit", async () => {
@@ -508,16 +562,14 @@ describe.skipIf(!enabled && !required)(
                body: JSON.stringify(connection()),
             });
             expect(edit.status).toBe(200);
-            // The edit built a new pool; this read goes through it.
+            // The edited connection takes over the old one's budget: this
+            // read goes through it, under the same cap.
             const after = await fetch(
                `${envUrl(server)}/connections/pg/schemas/s2/tables`,
             );
             expect(after.status).toBe(200);
          });
-         expectAtOnce(step);
-         expect(step.sessions.length).toBeLessThanOrEqual(
-            CEILINGS.sessionsConnectionRoutes,
-         );
+         expectWithinCap(step);
       });
 
       it("a busy database: a load fails without hanging, then loads once it frees", async () => {
@@ -527,7 +579,7 @@ describe.skipIf(!enabled && !required)(
             async () => {
                const server = await spawn(["empty"]);
                // The harness takes every session the role may open.
-               for (let i = 0; i < CEILINGS.roleConnectionLimit; i++) {
+               for (let i = 0; i < BUDGET.roleConnectionLimit; i++) {
                   const c = new Client({
                      host: pg.host,
                      port: pg.port,
@@ -559,7 +611,7 @@ describe.skipIf(!enabled && !required)(
       });
 
       it("no login was refused outside the busy step", () => {
-         expect(refusalsOutsideBusy).toBeLessThanOrEqual(CEILINGS.refusals);
+         expect(refusalsOutsideBusy).toBeLessThanOrEqual(BUDGET.refusals);
       });
    },
 );
