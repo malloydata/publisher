@@ -21,8 +21,19 @@ skill and follow it; do not improvise around it. If a skill is wrong, or is miss
 step needs, say so to the person, note it, and carry on as the skill says rather than working
 around it.
 
-If this checkout has no `examples/intro-to-publisher/labs.md`, stop and say the tour needs a
-clone of the Publisher repository, started with `claude` in its root.
+**First, before any download or setup: check where the session started.** A session finds this
+skill and its `malloy` connection only when Claude Code starts in the clone's root, and nothing
+fixes that later short of starting again. Compare the directory the session started in with
+`git rev-parse --show-toplevel`. If they differ, stop there. Say so in one or two sentences, and
+give the two commands with the clone's real path:
+
+1. Quit Claude Code: type `/exit`.
+2. In the terminal, run `cd <the clone's root> && claude`, then type "Run the intro to
+   Publisher." again.
+
+Do nothing else until the person has started again in the right folder. If this checkout has no
+`examples/intro-to-publisher/labs.md`, it is not a clone of the Publisher repository: stop and
+say the tour needs one, started with `claude` in its root.
 
 The steps are the plan, so do not enter plan mode, even where a modeling skill suggests it.
 
@@ -104,11 +115,13 @@ checkpoint and the choice of the next step come in a message of their own after 
   Then write the change with the step's skill, show the few lines you wrote, and say in a short
   paragraph what they do. A change they want is something they ask for, never something they
   edit.
-- **Show it first, explain after.** Step 2 does not stop to ask: take the skills' recommended
-  default for each business choice and record each as a choice in the field's description. Of
-  malloy-modeling's workflow, step 2 needs only discover, build base sources, build joined
-  sources (malloy-model, malloy-document, malloy-gotchas-modeling) and a published
-  `index.malloy`; curating comes in step 6, and review at the wrap-up. Read
+- **Show it first, explain after.** Step 2's build does not stop to ask: take the skills'
+  recommended default for each business choice and record each as a choice in the field's
+  description. The one question in step 2 comes after the build, when the person defines one
+  term of their own (`reference/part1-steps.md`, 2e). Of malloy-modeling's workflow, step 2 needs
+  only discover, build base sources, build joined sources (malloy-model, malloy-document,
+  malloy-gotchas-modeling) and a published `index.malloy`. Hiding the raw columns is part of the
+  build; who sees which rows comes in step 6, and review at the wrap-up. Read
   malloy-gotchas-modeling and malloy-queries before your first query of the data: its columns
   include reserved words such as `Year`, `Month` and `Day`.
 - **Save in an order where every save compiles.** The server recompiles on each save, and a save
@@ -133,14 +146,17 @@ checkpoint and the choice of the next step come in a message of their own after 
   | The package page: data files, models, reports, app | http://localhost:4000/default/feederwatch |
   | The model page for one source | http://localhost:4000/default/feederwatch/index.malloy?source=<source> |
   | One model file's code | http://localhost:4000/default/feederwatch/<file>.malloy?view=code |
-
-  A model file other than `index.malloy` is private: Publisher shows its code, but its **Model**
-  button leads to an error page. Use such a file only for its code. For fields, views, running a
-  view and the Malloy and SQL buttons, send the person to the model page of a published source
-  (`index.malloy?source=<source>`), and never tell them to click **Model** on a private file.
   | A report | http://localhost:4000/default/feederwatch/<path without .malloy> |
   | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
   | The logs | see step 4 in `reference/part1-steps.md` |
+
+  Once `index.malloy` exports the sources (from step 2c on), every other model file is private.
+  Its code view (`?view=code`) works, but its **Model** page only says "This file is private:
+  people query its sources through index.malloy", with a link to the published source. And the
+  package page no longer lists it under **Models**. So from step 2c on, every `show.url` and
+  every link you give for fields, views, running a view, or the Malloy and SQL buttons is the
+  model page of a published source (`index.malloy?source=<source>`). Never send the person to a
+  private file's **Model** page, or to the package page to click a model file.
 
   Use a source name `list_packages` or `get_context` returned. Never send the person to the
   server's log or to an `/api/` address. When a log line or an API answer matters, such as who
@@ -247,19 +263,13 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   address) and say once: "The bar along the top of Publisher says which step you're on and what
   to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
   Publisher: FeederWatch"; say to ignore it.
-- **Where the session started.** Compare the working directory your session started in with the
-  clone's root (`git rev-parse --show-toplevel`). A session finds the repository's skills and its
-  `malloy` connection only when it starts in the clone's root. If it started elsewhere, say so in
-  one line, and give the one fix that applies from the table in `AGENTS.md`, section 2 ("Connect
-  your agent"). Keep the reconnect below for a session that started in the clone.
 - **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
   Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
-  Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the
-  list, the project's MCP servers were declined or are turned off for this folder, or the session
-  started somewhere else. Give the one fix: run
+  Publisher was running. Wait until `list_packages` answers. The session started in the clone's
+  root (checked before anything else), so if they say `malloy` is not in the list, the project's
+  MCP servers were declined or are turned off for this folder. Give the one fix: run
   `claude mcp add --transport http malloy http://localhost:4040/mcp` from this folder, then
-  `/mcp` and Reconnect. If the session started in another folder, say to start `claude` again
-  here.
+  `/mcp` and Reconnect.
 
 ## Steps 2 to 6
 
@@ -269,9 +279,12 @@ points to make. In short:
 - **Step 2, model the data.** The person looks at the raw columns and the starter model while
   you build the model: a few dimensions, measures and joins, a few views and one nested view.
   Then say what each kind of field is, point at one of each by name, and say why descriptions
-  matter. The person runs the nested view and sees its Malloy beside its SQL.
-- **Step 3, build a report.** Write a grid report on the model's views and open it. The person
-  edits it in Publisher and sees the lines that changed.
+  matter. The person runs the nested view and sees its Malloy beside its SQL, and in the SQL the
+  valid-rows rule the Malloy never mentions. Then they pick one term the data does not define,
+  such as a region, decide its edge case, and run a view on it.
+- **Step 3, build a report.** The person picks the report's subject from two you propose, one
+  using their own definition from step 2. Write a grid report that answers it and open it. The
+  person edits it in Publisher and sees the lines that changed.
 - **Step 4, ask questions.** Suggest a few questions in the chat and answer the person's. Then,
   once, say how you found the answers, tied to their `#(doc)` and `#(index)` lines: the search
   reads the descriptions. The logs app, listing every call they just made, closes the step.
@@ -318,25 +331,34 @@ naming a report. And run one tile of each report with the givens set, as the app
 whose `reason` is `INHERITED_FILTER_UNVERIFIED` means a base source is still missing from the
 import.
 
+For the exact location, make the fields `private` on the published source: the raw `LATITUDE`
+and `LONGITUDE`, every dimension built on them, and any reached through a join, such as the
+sites table's. `private` rather than `internal`, because a source that extends this one, such as
+one a report declares, can still read an `internal` field.
+
 When the rules are written, keep the message short, in this shape (intent, not wording):
 
 1. One sentence on what changed, such as "analysts now see only their own state's rows".
-2. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
+2. The exact location, refused, in front of them. Query one site's latitude and longitude
+   yourself, with givens that pass the source's rules, and quote what comes back: a 400 whose
+   problem reads `'latitude' is private`. Say in one sentence why: the field is not published,
+   so no query, report or agent can reach it. A search does not list it either.
+3. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
    change. No test table and no list of addresses; offer more only if the person asks.
    Say, before they find it, that the step-3 report now reads "Access denied" in Publisher's own
    page, and that this is the rule working: a secure given is set by the login system in front
    of Publisher, there is none on a laptop, and the report page has no control for one. The
    app's menu stands in for that login system. Never send the person to the report in this
    step.
-3. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
+4. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
    source), quoted in the chat, with a phrase saying what `#(secure)` marks, and one line saying
    the menu is testing this rule, and the rule lives in the model, so every app, report and agent
    gets it.
-4. Two short lines of caveat, in your own words: on a laptop anyone can pick any role. Served for
+5. Two short lines of caveat, in your own words: on a laptop anyone can pick any role. Served for
    real, the caller never sets these values: the login system in front of Publisher sets the
    givens from the person's verified account, replacing anything the app or agent sent, and it
    must be the only way to reach Publisher.
-5. Stop: "In Claude Code, type *done* when you've looked." The break comes in a separate
+6. Stop: "In Claude Code, type *done* when you've looked." The break comes in a separate
    message after that.
 
 ## The break between the labs
@@ -395,7 +417,8 @@ the person's own package. Every number you say comes from the app's pages, never
   model's source and say why in one line.
 - At the end, write `done` with every task the person finished: the tour bar then opens on its
   **All steps** page, so they can click back through every step. Then list what was built with
-  the page to open for each, and leave the server running so the links work. Above the list, say
+  the page to open for each (for the model, the model page of a published source, never a model
+  file's own page), and leave the server running so the links work. Above the list, say
   how to stop it (stop the background task, or `Ctrl-C` in its terminal) and how to start it
   again later (`npm start` in `examples/intro-to-publisher/work/`).
 - Before saying the package stays, check the clone's path (`git rev-parse --show-toplevel`). If

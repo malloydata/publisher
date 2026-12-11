@@ -60,7 +60,9 @@ git clone --depth 1 https://github.com/malloydata/publisher ~/publisher-tour && 
 ```
 
 Start Claude Code in the clone's folder, as this command does. A session started anywhere else
-does not find the tour or the agent's Malloy tools. Then type "Run the intro to Publisher." If
+does not find the tour or the agent's Malloy tools, so the agent checks this before anything
+else: if you started somewhere else, it stops and gives you the two commands to start again in
+the clone's folder. Then type "Run the intro to Publisher." If
 Claude Code does not recognize it, type "Read skills/intro-to-publisher/SKILL.md and follow it."
 
 The clone goes to `~/publisher-tour` wherever you run it. `--depth 1` downloads only the latest version of the files, not the repository's
@@ -204,11 +206,20 @@ builds it in several minutes, and tells you when it is done.
    - **Views** are saved queries. A nested one puts a small table or chart inside each row, such
      as the top species inside each state.
 
+   The model publishes only these named, described fields. The raw columns under them stay out
+   of sight, so nobody, person or agent, picks `HOW_MANY` in place of birds counted.
+
    Every field has a description. Publisher shows it on the model page, and it is what an
    agent's search reads to find the right field when you ask a question in plain words (step 4).
 4. **Look at it.** On the model page, you run the nested view and see its few lines of Malloy
    beside the much longer SQL Publisher wrote for it: the **<>** (Malloy) and **SQL** buttons on
-   the open view.
+   the open view. The SQL keeps only the rows FeederWatch marks valid, though the Malloy never
+   says so: the rule is written once in the model, and every query, yours or an agent's, gets it.
+5. **Your own definition.** Some terms the data does not define. Which states and provinces make
+   up the Pacific Northwest? Is British Columbia in it? The agent offers a few such terms, and
+   **you decide** one, with one question about its edge case. The agent writes it as a
+   dimension whose description records your decision, and a view on it that you run. The model
+   is where that definition lives, so every report, app and agent uses the same one.
 
 Skills: malloy-modeling and the skills it routes to, malloy-queries, malloy-charts. Look at: the
 package page, http://localhost:4000/default/feederwatch, and the model page, whose address the
@@ -219,10 +230,13 @@ http://localhost:4000/default/feederwatch-reference/index.malloy?source=observat
 
 ## Step 3: "Build a report."
 
-**Goal:** a dashboard on your model, which you change yourself.
+**Goal:** a dashboard that answers one question about your data, which you change yourself.
 
-The agent writes a report: a page of charts on the model's views, laid out as a grid. It opens it
-in Publisher. Then you:
+The agent proposes two subjects drawn from your model, one using the definition you made in step
+2, such as how birds per checklist differ across your regions, season by season. **You decide**:
+pick one or name your own. The agent writes a report on it: a page of charts on the model's
+views, laid out as a grid, with a title that says what it shows. It opens it in Publisher. Then
+you:
 
 1. Click **Edit**, top right.
 2. Drag a chart's edge to resize it, or click **+ Add** for a new one. The bar says "Draft
@@ -287,6 +301,8 @@ The steps:
   participant's exact home location. **You decide** with one question. Choose "Let me choose" to
   set each part yourself.
 - The agent writes the rules and says in one sentence what changed.
+- The agent asks Publisher for one site's exact location in front of you, and you see it
+  refused. The field is not published, so no query, report or agent can reach it.
 - You see it in your app: its **Viewing as** menu picks who you are. Pick an analyst role, and
   the rows change to that state's. The app is the same for everyone; the rows differ because the
   rule is in the model.
@@ -307,7 +323,9 @@ verified account and replaces anything the app or agent sent, so the person cann
 That holds only while it is the only way to reach Publisher.
 
 Skills: malloy-model, its access-control section; malloy-html-data-apps for the app's "Viewing
-as" menu. Look at: the package page, your app.
+as" menu. Look at: your app. Not the model page, for now: it cannot yet run a view on a source
+whose rule reads a list of values, such as the states an analyst works on (a fix is in
+progress).
 
 ## Step 7 (Lab 2): "Start lab 2."
 

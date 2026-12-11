@@ -21,9 +21,9 @@ each time. Every field is optional, and the tour bar ignores a field it does not
       "Each description is what search reads to find a field."
     ],
     "do": [
-      "Under **Views**, click `top_species_by_state` to run it.",
-      "On the open view, click the **<>** (Malloy) button, then **SQL**.",
-      "Click `feederwatch` at the top, then the model file under **Models**, or type *next* in Claude Code."
+      "Read down **Dimensions**: only the named fields, none of the raw codes from the file.",
+      "Under **Views**, click `top_species_by_state`, then on the open view **<>** (Malloy) and **SQL**.",
+      "In the SQL, find the `WHERE` line on `VALID`. Then, in Claude Code, type *done*."
     ],
     "rev": 2
   }
