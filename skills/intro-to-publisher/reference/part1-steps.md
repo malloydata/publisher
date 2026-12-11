@@ -66,6 +66,12 @@ these kinds of things:
 - A **ratio measure** beside the plain totals, for instance birds per checklist beside birds
   counted and checklists.
 - A **`#(doc)` on every field**, in plain words, with an example value.
+- **A count of species counts full species only.** The species table holds more than species:
+  "this or that" pairs (a slash in the name), "sp." entries, hybrids, and subspecies groups
+  that belong to a parent species. Counting every code gives 472 where 394 are full species.
+  The finished example shows one way: `species_level_code` in
+  `examples/feederwatch/species.malloy` maps each code to the full species it counts as, and
+  leaves out the ones that are not one. Say the choice in the field's `#(doc)`.
 - A few **views**, and one **nested view** as the showpiece, with a chart tag, for instance the
   top states, each with its top species.
 
