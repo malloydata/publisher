@@ -284,7 +284,7 @@ Walk through it in three stops, one message each, each ending with "Next stop?" 
 
 1. **Quality.** First say what was done, in plain words: an agent answered 88 test questions whose
    right answers were already known, each answer was scored, and a change to the model was kept
-   only if more answers came out right. Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ . Say the "Before and
+   only if more answers came out right. Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/overview . Say the "Before and
    after" numbers as the app says them, then show the kept change's code from
    `examples/feederwatch-evals/recorded-run/edits/` with one sentence on what it does.
 2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run

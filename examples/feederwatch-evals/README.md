@@ -59,7 +59,8 @@ after `#`.
 
 | What | Page |
 |---|---|
-| Both before-and-afters | `#/` |
+| How it works (opens first) | `#/` |
+| Both before-and-afters | `#/overview` |
 | Quality over time, both improve steps | `#/quality` |
 | The first quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
 | Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
