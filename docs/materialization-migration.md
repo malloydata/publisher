@@ -108,7 +108,7 @@ refused before 0.24.0): `monthly` would consume rows that bound excludes, so it 
 warehouse. A persisted view,
 named query or rollup over stored sources, joined or in another file, reads their tables; a rollup
 records as its upstreams only the stored sources its build SQL reads, so a joined source none of
-its fields reads is not one (#2480). An
+its fields reads is not one (from 0.25.0, #2480). An
 extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when

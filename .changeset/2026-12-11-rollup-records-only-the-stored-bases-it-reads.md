@@ -9,7 +9,7 @@ A rollup records, and needs, only the stored sources its SQL reads
 **Migration.**
 
 - **Nothing rebuilds on upgrade.** The rollup's content address is its rows' SQL, which a join no field reads leaves unchanged, so its table keeps its address and keeps serving.
-- **One more rebuild, at most.** A rollup table built on 0.23.x still records the unread source in its `builtFrom`; if that source is rebuilt first, the rollup rebuilds once with it. Its next build records only what it reads.
+- **One more rebuild, at most.** A rollup table built on 0.24.x still records the unread source in its `builtFrom`; if that source is rebuilt first, the rollup rebuilds once with it. Its next build records only what it reads.
 - **Hosts:** the plan's edges for such a rollup name fewer upstreams, so a rerun's upstream closure and the tables a strict manifest must carry shrink with them.
 
-[upgrading-to-0.24.md](../docs/upgrading-to-0.24.md#a-rollup-reads-only-the-stored-sources-its-sql-reads-2480) has the detail.
+[upgrading-to-0.25.md](../docs/upgrading-to-0.25.md#a-rollup-reads-only-the-stored-sources-its-sql-reads-2480) has the detail.

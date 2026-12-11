@@ -22,7 +22,7 @@ Each row cites the pull request that made the change. The release notes on the
 ## What 0.24.0 includes
 
 Every change below has merged to `main` and ships in 0.24.0. Each row cites the pull request that
-made it: #2395, #2423 and #2480.
+made it: #2395 and #2423.
 
 ## 1. Package authors (models)
 
@@ -55,20 +55,6 @@ has the detail.
 | A refusal of a `#@ persist` source (a given or gate in the build, `.sql()`, `@env.`, an empty `storage=`, a reserved `name=`) | `persist-not-built`, `persist-invalid` | `materialize-not-built`, `materialize-invalid`, same outcome | Nothing |
 | A `#(rollup)` on a gated extension of a stored source that only inherits | Refused, `upstream_table_unusable` | Planned over the base's table, gate applied at read | Nothing |
 | A persisted view, named query or rollup over a query-shaped stored source, a join of two or more stored sources, or a stored base in another file | Refused under `#(materialize)` | Built over those tables, under either spelling, when the downstream's model imports each stored base's declaring file itself. A base reached only through another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not substituted: the downstream is refused (`upstream_table_unusable`) and answered live, never recomputed from the warehouse | Import the stored base's file directly in the downstream's model |
-
-### A rollup reads only the stored sources its SQL reads (#2480)
-
-A `#(rollup)` built over stored tables records as its upstreams, and needs, only the stored sources
-its build SQL reads. A stored source its base declares (a join, say) that no field of the rollup's
-build reads is no longer one of them. A source the build reads only through its base's `where:` is
-still one.
-
-| Written | 0.23.x | 0.24.0 | What to do |
-| --- | --- | --- | --- |
-| A rollup over a source that joins a stored source none of its grain, measures or `where:` reads (`source: both is orders extend { join_one: r is regions on … }` with `#(rollup) grain=["cat"]`) | `regions` an upstream of the rollup: the rollup waited on `regions`' table, was rebuilt when `regions` was, and was not built when `regions`' table was missing (or a host's manifest did not carry it) | `orders` its only upstream: the rollup is built from `orders`' table whether or not `regions` has one, and a plan edge, `builtFrom` and the tables a host must carry name `orders` alone | Nothing |
-
-The rollup's own content address does not move: it is computed from its rows' SQL, which a join no
-field reads leaves unchanged. A rollup table built on 0.23.x keeps its address and keeps serving.
 
 ## 2. API clients and hosts
 
@@ -131,10 +117,6 @@ field reads leaves unchanged. A rollup table built on 0.23.x keeps its address a
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
-- **Rollups over a joined stored source they do not read** (#2480) keep their content address, so
-  nothing rebuilds on upgrade. A rollup table built on 0.23.x still records the unread source in
-  its `builtFrom`, so if that source is rebuilt before the rollup is, the rollup rebuilds once more
-  with it. Its next build records only what it reads, and it stops following that source.
 
 ## 4. Check before you upgrade
 
