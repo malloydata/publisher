@@ -223,7 +223,7 @@ export class TestRunService {
             bypass: startedBy.bypass,
             seed,
             identity: {
-               testRun: record.id,
+               testRunId: record.id,
                ...(caller ? { caller } : {}),
             },
          },

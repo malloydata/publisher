@@ -110,7 +110,7 @@ export interface TestRunOptions {
     * Who the run's queries are recorded as (the access record): the run's
     * id, and the caller who started it, when one is known.
     */
-   identity?: { caller?: string; testRun?: string };
+   identity?: { caller?: string; testRunId?: string };
    /** The last run's addresses and outcomes, for `changed` and `last-failed`. */
    state?: TestState;
    /** Run one slice of the selected tests (`--check-tests-shard i/n`). */
@@ -1185,7 +1185,7 @@ function queryPort(
    packageName: string,
    versionId: string | undefined,
    shared: QueryUseCase | undefined,
-   identity: { caller?: string; testRun?: string } = {},
+   identity: { caller?: string; testRunId?: string } = {},
    /** Whether a system test's query may skip `#(authorize)` (D6). */
    bypass: boolean = true,
 ): QueryPort {
@@ -1646,7 +1646,7 @@ export interface DataRunRequest {
    bypass: boolean;
    seed: number;
    /** Recorded on each query's access record. */
-   identity?: { caller?: string; testRun?: string };
+   identity?: { caller?: string; testRunId?: string };
 }
 
 /**

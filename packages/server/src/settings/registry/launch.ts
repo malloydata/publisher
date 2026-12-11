@@ -103,10 +103,10 @@ export const launch = [
    }),
    setting({
       key: "checkTestsSeed",
-      type: integer({ min: 0 }),
+      type: integer({ min: 1 }),
       kind: "launch",
       description:
-         "With {checkTests}: the seed of the shuffled order tests run in; unset, a fresh one, printed.",
+         "With {checkTests}: the seed of the shuffled order tests run in, a positive integer; unset, a fresh one, printed.",
       notes: "Tests run in a shuffled order, so a test that depends on another's run order fails. Every run prints its seed; pass it back to replay that order exactly.",
    }),
    setting({
@@ -132,7 +132,7 @@ export const launch = [
       kind: "launch",
       description:
          "With {checkTests}: also write the result records as JSON to this path.",
-      notes: "One record per test: its name, subject, kind, status, severity, failure count, threshold, description, audience, run_as, duration and the fields a failure affects. Never row values. The shape the results read (`test-results`) will serve.",
+      notes: "The CLI's own document, not the check format's: a `run` (its id, `on`, seed, duration, `passed` and counts), one record per test (its name, subject, kind, status, reason, severity, failure count, threshold, expected and actual values, description, audience, run_as, duration and the fields a failure affects) and the run's problems. Never row values. A server's `GET …/test-results` serves its own records, which differ.",
    }),
    setting({
       key: "checkTestsShard",

@@ -66,7 +66,7 @@ export function callerHeaderName(): string {
 /** Who the gateway says is asking and the trace the request belongs to. */
 export type AccessIdentity = Pick<
    AccessRecordBase,
-   "caller" | "traceId" | "testRun"
+   "caller" | "traceId" | "testRunId"
 >;
 
 /** The identity a request's headers carry, with a key only for what is present so it spreads into a record base. */
@@ -525,7 +525,7 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
     * joins them to the run. `decision: "bypassed"` marks a system run. Not
     * yet a column of the logs store's `publisher.query` event.
     */
-   testRun?: string;
+   testRunId?: string;
    outcome: AccessOutcome;
    status: number;
    durationMs: number;
@@ -610,8 +610,8 @@ function setAccessSpanAttributes(record: AccessRecord): void {
          ? { "publisher.access.decision": record.decision }
          : {}),
       ...(record.caller ? { "publisher.access.caller": record.caller } : {}),
-      ...(record.testRun
-         ? { "publisher.access.test_run": record.testRun }
+      ...(record.testRunId
+         ? { "publisher.access.test_run": record.testRunId }
          : {}),
       ...(record.rowCount !== undefined
          ? { "publisher.access.row_count": record.rowCount }

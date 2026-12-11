@@ -95,7 +95,7 @@ export async function runCheckWithTests(
       update: loaded.get("checkTestsUpdate"),
       ci,
       cwd,
-      identity: { testRun: id },
+      identity: { testRunId: id },
    };
    // T6: the last run's state, for `changed` and `last-failed`, and a shard.
    const statePath =
