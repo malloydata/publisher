@@ -268,7 +268,7 @@ model compiles, not before. Tell the person in one line when it is built, and ch
 
 As in SKILL.md, "Step 6: who sees what", and `labs.md`. Curate first: `index.malloy` exports
 only the sources people should use. Then the access rules (`#(authorize)`, `#(access_filter)`,
-with givens). Then fix every report's import and clear the package's warnings, as SKILL.md says
+with givens). Then fix every report's import and check each report, as SKILL.md says
 under "Step 6: who sees what": a report that imports only the source is denied on every query
 once the source has an access rule. Then show the app, with this list:
 

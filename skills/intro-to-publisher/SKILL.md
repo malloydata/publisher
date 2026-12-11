@@ -311,9 +311,12 @@ source has an access rule. So, after writing the rules, change every report's im
 the givens by name too (`import { observations, ROLE, STATES } from "feederwatch.malloy"`), or
 import the whole file (`import "feederwatch.malloy"`). Importing from `index.malloy` does not
 work. When the rule's `where:` sits on a base source the published source extends, import that
-base source as well. Reload, then read the package's warnings (`reload_package`'s reply,
-`get_status`, or `warnings` on `GET /api/v0/environments/default/packages/<pkg>`). Do not go on
-while a `row-level-gate-unexpressible` or `INHERITED_FILTER_UNVERIFIED` warning names a report.
+base source as well. Then check two things, and do not go on until both are clean. Reload and
+read the package's warnings (`reload_package`'s reply, or `warnings` on
+`GET /api/v0/environments/default/packages/<pkg>`): none may be a `row-level-gate-unexpressible`
+naming a report. And run one tile of each report with the givens set, as the app would: a 403
+whose `reason` is `INHERITED_FILTER_UNVERIFIED` means a base source is still missing from the
+import.
 
 When the rules are written, keep the message short, in this shape (intent, not wording):
 
