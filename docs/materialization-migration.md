@@ -128,7 +128,11 @@ no future in v2:
    `#(rollup)` (an unknown key, a line that does not parse) fails the publish here, and would
    fail the load on a reload or restart too
    ([fails the load, or refused alone](materialization.md#fails-the-load-or-refused-alone)).
-5. **Build.** On a standalone server nothing builds on publish: run
+5. **Publish, then build.** The dry run discarded the tree, so a build now would build the package
+   as installed. Publish the edited tree: the same `POST …/packages` without `dryRun`, with the
+   `version` in its `publisher.json` bumped (new content under a published version answers 409
+   `VERSION_CONFLICT`). In watch mode the edited files are the package: reload it instead
+   (`GET …/packages/{pkg}?reload=true`). On a standalone server nothing builds on publish: run
    `malloy-pub materialize --environment <env> --package <pkg> --wait`, or
    `POST …/packages/{pkg}/materializations`. Expect every migrated source to build once, even with
    `name=` unchanged ([addresses](#addresses-what-moves-once)). An incremental source starts again
