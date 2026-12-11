@@ -795,8 +795,11 @@ def in_use(alias: str) -> str:
 
 
 def state_sql(template: str, alias: str) -> str:
-    """STATE_N or STATE_LABEL for the measurement `alias`, reading the part `kept_changes`."""
-    return template.replace("{alias}", alias).replace("{kept_changes}", "select * from " + CTE.format("kept_changes"))
+    """STATE_N or STATE_LABEL for the measurement `alias`, reading the parts `kept_changes` and `kept_models`."""
+    out = template.replace("{alias}", alias)
+    for name in ("kept_changes", "kept_models"):
+        out = out.replace("{" + name + "}", "select * from " + CTE.format(name))
+    return out
 
 
 # The measured noise of each set: every VALID check of the model as it is
@@ -1002,17 +1005,38 @@ KEPT_CHANGES = """with k as (
     left join m on m.candidate_id = c.candidate_id
     where s.status in ({kept})"""
 
-# Which model a measurement measured, from the kept changes: the newest
-# change kept before it started, or, for a kept candidate's own check or
-# replay, that change. `{alias}` is the measurement; `in_use` its column
-# saying it measured the model people use. In words (STATE_LABEL, joined to
-# that change as `x`): "Before any change", "With Quality change 2" (the
-# change's name as the app gives it, CANDIDATE_TITLE), or "Not kept: ...".
+# The model each kept change was measured on: one row per measurement of
+# its candidate (its own check, or a latency candidate's confirm replay), with
+# the package and the two hashes it recorded. `package` is the target when a
+# row did not record one.
+KEPT_MODELS = """select x.candidate_id, x.target, x.change_n,
+      coalesce(nullif(m.package, ''), m.target) as package, nullif(m.model_sha, '') as model_sha,
+      nullif(m.content_hash, '') as content_hash
+    from ({kept_changes}) x
+    join ({measurement}) m on m.candidate_id = x.candidate_id and m.role in ('candidate', 'confirm')"""
+
+# Which model a measurement measured, from the kept changes: for a kept
+# candidate's own check or replay, that change; else the kept change measured
+# on the same model: the same package and `model_sha` when both rows have
+# one, else the same package and `content_hash`; else, when no hash matches
+# (a row with no hash), the newest change kept before it started. A new run's
+# baseline of a model a change was kept on is that change, though another
+# target package's change was kept earlier. `{alias}` is the measurement,
+# with `package`, `model_sha` and `content_hash` as KEPT_MODELS gives them;
+# `in_use` its column saying it measured the model people use. In words
+# (STATE_LABEL, joined to that change as `x`): "Before any change", "With
+# Quality change 2" (the change's name as the app gives it, CANDIDATE_TITLE),
+# or "Not kept: ...".
 STATE_N = """(case when {alias}.in_use and {alias}.candidate_id in (select candidate_id from ({kept_changes}))
             then (select max(change_n) from ({kept_changes}) x where x.candidate_id = {alias}.candidate_id)
            when {alias}.in_use
-            then (select max(change_n) from ({kept_changes}) x
-                  where x.target = {alias}.target and x.kept_at <= {alias}.started_at) end)"""
+            then coalesce(
+              (select max(x.change_n) from ({kept_models}) x where x.target = {alias}.target
+                 and x.package = {alias}.package and x.model_sha = {alias}.model_sha),
+              (select max(x.change_n) from ({kept_models}) x where x.target = {alias}.target
+                 and x.package = {alias}.package and x.content_hash = {alias}.content_hash),
+              (select max(change_n) from ({kept_changes}) x
+                  where x.target = {alias}.target and x.kept_at <= {alias}.started_at)) end)"""
 STATE_LABEL = """(case when not {alias}.in_use
             then 'Not kept: ' || coalesce(regexp_extract({alias}.candidate_name, '^[^:]*'), 'a change')
            when {alias}.state_n is null then 'Before any change'
@@ -1033,6 +1057,8 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
       string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
       min(m.started_at) as started_at, max(m.ended_at) as ended_at, max(m.role) as role,
       max(nullif(m.candidate_id, '')) as candidate_id,
+      max(coalesce(nullif(m.package, ''), m.target)) as package, max(nullif(m.model_sha, '')) as model_sha,
+      max(nullif(m.content_hash, '')) as content_hash,
       count(*) as answers,
       count(*) filter (where a.outcome = 'pass') as right_answers,
       count(*) filter (where a.outcome = 'near') as near_answers,
@@ -1060,6 +1086,7 @@ QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
     c as (select t.check_key, max(t.target) as target, max(t.workflow_run_id) as workflow_run_id,
             max(t.check_n) as check_n, min(t.started_at) as started_at, max(t.ended_at) as ended_at,
             max(t.role) as role, max(t.candidate_id) as candidate_id, count(*) as tries,
+            max(t.package) as package, max(t.model_sha) as model_sha, max(t.content_hash) as content_hash,
             max(t.answers) as answers,
             avg(t.right_answers) as right_avg, avg(t.near_answers) as near_avg, avg(t.wrong_answers) as wrong_avg,
             avg(t.no_verdict_answers) as no_verdict_avg,
@@ -1096,6 +1123,8 @@ QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
 # typical query (`p50_ms`) and the slowest 5% (`p95_ms`).
 LATENCY_HISTORY = """with u as (select m.run_id, m.target, m.workflow_run_id, m.started_at, m.role,
             nullif(m.candidate_id, '') as candidate_id, m.label, m.p50_ms, m.p95_ms, m.total_ms, m.queries,
+            coalesce(nullif(m.package, ''), m.target) as package, nullif(m.model_sha, '') as model_sha,
+            nullif(m.content_hash, '') as content_hash,
             m.share_instant, m.share_slow, {in_use_m} as in_use, s.title as candidate_name,
             s.status_label as candidate_status_label
           from ({measurement_totals}) m
@@ -3250,9 +3279,10 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("kept_changes", KEPT_CHANGES, "candidate_event measurement_totals candidate candidate_status",
          kept=kept_words, complete=complete("status"))
     part("quality_tries", QUALITY_TRIES, "measurement_labelled answer", complete=complete("m.status"))
-    part("quality_history", QUALITY_HISTORY, "quality_tries check candidate_status kept_changes",
+    part("kept_models", KEPT_MODELS, "kept_changes measurement")
+    part("quality_history", QUALITY_HISTORY, "quality_tries check candidate_status kept_changes kept_models",
          in_use_c=in_use("c"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
-    part("latency_history", LATENCY_HISTORY, "measurement_totals candidate_status kept_changes",
+    part("latency_history", LATENCY_HISTORY, "measurement_totals candidate_status kept_changes kept_models",
          in_use_m=in_use("m"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
     part("quality_points", QUALITY_POINTS, "check_split check candidate_status", low=low, high=high,
          in_use_k=in_use("k"))

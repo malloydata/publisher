@@ -279,6 +279,29 @@ class BeforeAndAfter(unittest.TestCase):
         out = run_sql(self.d, "kept_changes", "select change_n, candidate_id, measured_run_id from {x}")
         self.assertEqual(out, f"1,{wf}_c2,l-{wf}-3")
 
+    def test_a_baseline_is_credited_with_the_change_its_model_hash_names(self):
+        """plan C1: a quality baseline started after a latency change on another package was kept, and was
+        credited with it by the clock, though its hash was the quality change's."""
+        wf, wl = "t_2612100000", "t_2612100500"
+        write(self.d, "candidate", [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "kind": "quality", "n": 1},
+                                    {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "kind": "latency", "n": 1}])
+        write(self.d, "candidate_event", [
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
+            {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "confirmed"}])
+        base = {"kind": "quality", "selection": "all", "status": "complete", "side": "a"}
+        ms = [("q-1", wf, "baseline", "", 1, "t", "h0", "00"), ("q-2", wf, "candidate", f"{wf}_c1", 2, "t", "h1", "01"),
+              ("q-3", "t_2612100800", "baseline", "", 1, "t", "h1", "08"),
+              ("q-4", "t_2612100900", "baseline", "", 1, "", "", "09")]
+        write(self.d, "measurement", [{**base, "run_id": r, "workflow_run_id": w, "role": role, "candidate_id": c,
+                                       "check_n": n, "package": pkg, "content_hash": h,
+                                       "started_at": f"2026-12-10T{hh}:00:00+00:00"} for r, w, role, c, n, pkg, h, hh in ms]
+              + [{"run_id": "l-1", "workflow_run_id": wl, "kind": "latency", "role": "confirm", "candidate_id": f"{wl}_c1",
+                  "package": "t-dash", "content_hash": "d1", "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
+        write(self.d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "split": "dev", "outcome": "pass"} for r, *_ in ms])
+        out = run_sql(self.d, "quality_history", "select try_run_ids, state_label from {x} order by started_at")
+        # q-4 recorded no hash: the clock credits the newest change kept before it.
+        self.assertEqual(out.splitlines(), ["q-1,Before any change", "q-2,With Quality change 1",
+                                            "q-3,With Quality change 1", "q-4,With Latency change 1"])
 
     def test_the_latency_pages_latest_replay_is_never_a_rejected_one(self):
         """The Latency page opened on the target's newest replay, whatever it measured: a rejected change's
