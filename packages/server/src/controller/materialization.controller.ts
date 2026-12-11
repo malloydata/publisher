@@ -79,6 +79,7 @@ export class MaterializationController {
       context: { environmentName: string; packageName: string },
    ): {
       forceRefresh?: boolean;
+      skipTestGate?: boolean;
       reseed?: boolean;
       sourceNames?: string[];
       buildInstructions?: BuildInstruction[];
@@ -90,6 +91,7 @@ export class MaterializationController {
    } {
       const result: {
          forceRefresh?: boolean;
+         skipTestGate?: boolean;
          reseed?: boolean;
          sourceNames?: string[];
          buildInstructions?: BuildInstruction[];
@@ -150,6 +152,15 @@ export class MaterializationController {
             );
          }
          result.forceRefresh = body.forceRefresh;
+      }
+      // Build past the build gate, for this run only (docs/testing.md).
+      if (body.skipTestGate !== undefined) {
+         if (typeof body.skipTestGate !== "boolean") {
+            throw new BuildInstructionsInvalidError(
+               "skipTestGate must be a boolean",
+            );
+         }
+         if (body.skipTestGate) result.skipTestGate = true;
       }
       // Full rebuild of the in-scope incremental sources. Separate from
       // forceRefresh, which only defeats skip-if-unchanged: conflating them

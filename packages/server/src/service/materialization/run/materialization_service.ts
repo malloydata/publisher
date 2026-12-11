@@ -63,6 +63,7 @@ import { recordDeprecatedUsage } from "../../../deprecated_usage_metrics";
 import {
    BuildInstruction,
    BuildPlan,
+   isLegacyFailedEntry,
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
@@ -158,6 +159,12 @@ export interface RunBuildOptions {
    runContext?: components["schemas"]["RunContext"];
    /** The version createMaterialization resolved; null when unversioned. */
    version: string | null;
+   /**
+    * Build without the build gate: no source's tests run on its new table
+    * (`skipTestGate`, recorded as `metadata.testGateSkipped`). Absent: the
+    * gate runs.
+    */
+   skipTestGate?: boolean;
 }
 
 /**
@@ -207,6 +214,12 @@ export type RunCollaboratorOverrides =
 /** What a create may ask of a run (see MaterializationService.createMaterialization). */
 interface CreateMaterializationOptions {
    forceRefresh?: boolean;
+   /**
+    * Skip the build gate for this run: the way past a blocking test without
+    * a new package version. The route is an operator's, and so is this; the
+    * run records it in its metadata and the server logs it.
+    */
+   skipTestGate?: boolean;
    /**
     * Rebuild the in-scope incremental sources from scratch, ignoring their
     * recorded boundaries. Distinct from `forceRefresh`, which only defeats
@@ -928,6 +941,8 @@ export class MaterializationService {
          sourceNames: options.sourceNames ?? null,
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
+         // The build gate was skipped for this run, on its request.
+         ...(options.skipTestGate ? { testGateSkipped: true } : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -945,6 +960,16 @@ export class MaterializationService {
               }
             : {}),
       };
+
+      if (options.skipTestGate) {
+         // An operator's call to build past a blocking test: on the record.
+         logger.warn("Materialization run skips the build gate", {
+            environmentName,
+            packageName,
+            ...(version !== null ? { versionId: version } : {}),
+            mode: metadata.mode,
+         });
+      }
 
       const start = (): Promise<Materialization> =>
          this.startRun({
@@ -1301,6 +1326,7 @@ export class MaterializationService {
                         forceRefresh,
                         reseed,
                         buildInstructions,
+                        ...(options.skipTestGate ? { skipTestGate: true } : {}),
                         // Orchestrated-only: an auto-run depends on the
                         // local store, which a supplied ledger would replace.
                         ledger: orchestrated ? options.ledger : undefined,
@@ -1466,16 +1492,20 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.withExtractBuilds(
+         const built = await this.withGateRefusalsCarried(
             run,
             target,
-            derived,
-            await this.runInstructedBuild(
+            await this.withExtractBuilds(
                run,
                target,
                derived,
-               incremental,
-               state,
+               await this.runInstructedBuild(
+                  run,
+                  target,
+                  derived,
+                  incremental,
+                  state,
+               ),
             ),
          );
          await this.replanWhereDefinitionChanged(run, target, built.failures);
@@ -2098,7 +2128,9 @@ export class MaterializationService {
       }
       if (derived.extracts.length === 0) return built;
       const { environment } = target;
-      const gates = target.pkg.buildTestGates?.();
+      const gates = run.opts.skipTestGate
+         ? undefined
+         : target.pkg.buildTestGates?.();
       const orders = gates
          ? derived.extracts.map((order) => {
               const testGate = gateTestsFor(gates, order.planned.sourceID);
@@ -2152,6 +2184,50 @@ export class MaterializationService {
       return { ...built, entries, failures };
    }
 
+   /**
+    * A source the build gate refused (`tests_failed`) keeps serving its
+    * previous table: its most recent entry at the same address is carried
+    * into this run's manifest in place of the failure's mirror. An ordinary
+    * run carries an unchanged source without building it; this is for the
+    * runs that rebuild one anyway (`forceRefresh`, a table stored as of its
+    * build), so the gate is never a new route to a live answer (D8: a test
+    * never takes a serving table away). The gate runs before the swap or
+    * the commit, so that table is still there. A host's run is its own: it
+    * keeps its manifest.
+    */
+   private async withGateRefusalsCarried(
+      run: RunScope,
+      target: RunTarget,
+      built: InstructedBuildResult,
+   ): Promise<InstructedBuildResult> {
+      if (run.orchestrated) return built;
+      const refused = Object.values(built.failures ?? {}).filter(
+         (f) => f.code === "tests_failed",
+      );
+      if (refused.length === 0) return built;
+      const prior = await this.committer.mostRecentEntries(
+         target.environmentId,
+         run.packageName,
+         run.id,
+         target.reader,
+      );
+      const entries = { ...built.entries };
+      const kept: string[] = [];
+      for (const failure of refused) {
+         const previous = prior[failure.sourceEntityId];
+         if (!previous || isLegacyFailedEntry(previous)) continue;
+         entries[failure.sourceEntityId] = previous;
+         kept.push(failure.sourceName ?? failure.sourceEntityId);
+      }
+      if (kept.length === 0) return built;
+      logger.info("Build gate refused a rebuild: the previous table serves", {
+         materializationId: run.id,
+         packageName: run.packageName,
+         sources: kept,
+      });
+      return { ...built, entries };
+   }
+
    /** The instructed build of the run's sources, with its uniqueness ledger. */
    private async runInstructedBuild(
       run: RunScope,
@@ -2177,7 +2253,9 @@ export class MaterializationService {
          pkg.getBuildPlan()?.sources ?? {},
          target.planRefusals,
       );
-      const testGates = pkg.buildTestGates?.();
+      const testGates = run.opts.skipTestGate
+         ? undefined
+         : pkg.buildTestGates?.();
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
          compiled,
@@ -2383,6 +2461,8 @@ export class MaterializationService {
             sourceNames: opts.sourceNames ?? null,
             mode,
             trigger: opts.trigger,
+            // The build gate was skipped for this run, on its request.
+            ...(opts.skipTestGate ? { testGateSkipped: true } : {}),
             sourcesBuilt,
             sourcesReused,
             ...(sourcesRefused > 0 ? { sourcesRefused } : {}),

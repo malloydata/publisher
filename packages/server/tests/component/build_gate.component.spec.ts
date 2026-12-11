@@ -69,7 +69,11 @@ describe("the build gate on an incremental #(materialize) source (component)", (
 
    /** Start a run and wait for it to settle, whatever its outcome. */
    async function build(
-      options: { reseed?: boolean } = {},
+      options: {
+         reseed?: boolean;
+         forceRefresh?: boolean;
+         skipTestGate?: boolean;
+      } = {},
    ): Promise<Materialization> {
       const created = await service.createMaterialization(
          ENV,
@@ -256,5 +260,37 @@ describe("the build gate on an incremental #(materialize) source (component)", (
       ]);
       expect(failuresOf(refused)[0].reason).toContain("events.unique");
       expect(await served()).toEqual({ n: 2, servedFrom: "database" });
+   }, 120_000);
+
+   it("keeps the previous table serving when the gate refuses a forced rebuild", async () => {
+      await build();
+      expect(await served()).toEqual({ n: 2, servedFrom: "database" });
+      await sql(
+         `INSERT INTO ev VALUES (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 5.0)`,
+      );
+      const forced = await build({ forceRefresh: true });
+      const [failure] = failuresOf(forced);
+      expect(failure).toMatchObject({ code: "tests_failed" });
+      // Counts only, by test.
+      expect(
+         (failure as unknown as { failedTests: unknown[] }).failedTests,
+      ).toEqual([{ name: "events.unique", failures: 1, maxFailures: 0 }]);
+      // Not live: the table the run before built still serves.
+      expect(await served()).toEqual({ n: 2, servedFrom: "database" });
+   }, 120_000);
+
+   it("builds past the gate when the run asks to skip it, and records that it did", async () => {
+      await build();
+      await sql(
+         `INSERT INTO ev VALUES (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 5.0)`,
+      );
+      const skipped = await build({ reseed: true, skipTestGate: true });
+      expect(skipped.status).toBe("MANIFEST_FILE_READY");
+      expect(failuresOf(skipped)).toEqual([]);
+      expect(
+         (skipped.metadata as Record<string, unknown>).testGateSkipped,
+      ).toBe(true);
+      // The repeated id the gate would have refused now serves.
+      expect(await served()).toEqual({ n: 3, servedFrom: "database" });
    }, 120_000);
 });

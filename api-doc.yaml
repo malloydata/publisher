@@ -13048,6 +13048,17 @@ components:
             provided — the caller derived these instructions from
             `GET …/packages/{packageName}/build-plan` up front. Omit for auto-run (the publisher
             self-assigns names and builds all persist sources).
+        skipTestGate:
+          type: boolean
+          default: false
+          description: >-
+            Build without the build gate for this run: no source's
+            `error`-severity data tests run on its new table before it serves
+            (docs/testing.md, "The build gate"). The way past a blocking test
+            without a new package version. It is an operator's switch, as
+            this route is: a gateway that restricts this route restricts it
+            too. The run records it in `metadata.testGateSkipped` (`true`),
+            and the server logs a warning naming the package and version.
         forceRefresh:
           type: boolean
           default: false
@@ -13488,6 +13499,8 @@ components:
             client does not need to know them. Promoting any such field to a
             top-level `Materialization` property is a breaking schema change
             that orchestrated clients must adopt first; do not do it casually.
+            `testGateSkipped` (`true`) is set on a run created with
+            `skipTestGate`, which built without the build gate.
             `errorRetryable` (boolean) is set on a FAILED run that built
             nothing, the whole run's answer beside each source's own in
             `manifest.failures`: `false` when every source failed
