@@ -15,7 +15,7 @@ import type { BuildPlan } from "../domain/types";
 import {
    computeRootReaches,
    indexedDataIdentity,
-   indexesReadAny,
+   fieldsReadAny,
    indexReaches,
    indexReachesYielding,
    planStoresNothing,
@@ -637,12 +637,25 @@ describe("the bound data an index reads", () => {
       ).toBe(JSON.stringify([["orders__x1", "g1"]]));
    });
 
-   it("says whether new data reaches any index", () => {
-      const known = indexes.slice(0, 2);
-      expect(indexesReadAny(known, new Set(["orders__x1"]))).toBe(true);
-      expect(indexesReadAny(known, new Set(["other__x2"]))).toBe(false);
-      expect(indexesReadAny(indexes, new Set(["other__x2"]))).toBe(true);
-      expect(indexesReadAny(undefined, new Set(["other__x2"]))).toBe(true);
-      expect(indexesReadAny([], new Set(["other__x2"]))).toBe(false);
+   it("says whether new data reaches any field, by the rule its values are keyed on", () => {
+      const live = [field("orders_live", "region")];
+      const changed = (id: string) => new Set([id]);
+      expect(fieldsReadAny(indexes, live, changed("orders__x1"))).toBe(true);
+      expect(fieldsReadAny(indexes, live, changed("other__x2"))).toBe(false);
+      expect(
+         fieldsReadAny(
+            indexes,
+            [field("cities", "name")],
+            changed("orders__x1"),
+         ),
+      ).toBe(false);
+      // Unknown reach: a null entry, no entry (a fingerprint that did not
+      // compile), or no plan, reads every bound table.
+      for (const f of [field("blind", "f"), field("unlisted", "f")]) {
+         expect(fieldsReadAny(indexes, [f], changed("other__x2"))).toBe(true);
+      }
+      expect(fieldsReadAny(undefined, live, changed("other__x2"))).toBe(true);
+      expect(fieldsReadAny(indexes, [], changed("orders__x1"))).toBe(false);
+      expect(fieldsReadAny(indexes, live, new Set())).toBe(false);
    });
 });

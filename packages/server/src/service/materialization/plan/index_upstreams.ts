@@ -630,17 +630,24 @@ export function indexedDataIdentity(
 
 /**
  * Whether a bind that changed the data of `changed` (content addresses)
- * changed what any `#(index)` dimension of `indexes` reads: one lists one of
- * them, or one's reach is not known. With `indexes` not known, it may have.
+ * changed what any of `fields` reads, by the rule {@link indexedDataIdentity}
+ * keys its values on: one whose entries list one of them, or one whose reach
+ * is not known (no entry, a `null` one, or no plan), which reads every bound
+ * table.
  */
-export function indexesReadAny(
+export function fieldsReadAny(
    indexes: readonly WireIndexUpstreams[] | undefined,
+   fields: readonly IndexedField[],
    changed: ReadonlySet<string>,
 ): boolean {
-   if (!indexes) return changed.size > 0;
-   return indexes.some(
-      (e) =>
-         e.readsSourceEntityIds === null ||
-         e.readsSourceEntityIds.some((id) => changed.has(id)),
-   );
+   if (changed.size === 0) return false;
+   return fields.some((field) => {
+      const entries = entriesOf(indexes, field);
+      return (
+         !entries ||
+         entries.some((e) =>
+            (e.readsSourceEntityIds ?? []).some((id) => changed.has(id)),
+         )
+      );
+   });
 }

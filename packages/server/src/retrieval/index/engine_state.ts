@@ -50,6 +50,7 @@ import type {
 } from "../../service/environment_ports";
 import type { Package } from "../../service/package";
 import { fcjSettingsOf } from "../../service/package_retrieval_settings";
+import { getDimensionValueSettings } from "../config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
 import type { RetrievalRegistry } from "../registry";
@@ -183,10 +184,35 @@ export function kickFcjBuild(args: {
  */
 export function refreshValuesAfterBind(
    args: Parameters<typeof kickFcjBuild>[0],
+   /** Whether the bind reached any of these indexed dimensions. */
+   reaches: (
+      fields: { modelPath: string; sourceName: string; fieldName: string }[],
+   ) => boolean,
 ): void {
+   // No value is read with value search off, so there is nothing to refresh.
+   if (
+      !getDimensionValueSettings().enabled ||
+      !fcjSettingsOf(args.pkg.getRetrievalSettings?.()).values
+   ) {
+      return;
+   }
    const state = args.registry.engineStates.get(args.pkg);
    if (!state || state.status === "error") return;
-   if (state.status === "building" || state.rebuilding) {
+   // A build still running has no catalog yet: it may have read before the
+   // bind, so it builds again.
+   if (state.status === "building") {
+      state.rebound = true;
+      return;
+   }
+   const fields = [...state.index.catalog.nodes.values()]
+      .filter((n) => n.kind === "dimension" && n.indexed)
+      .map((n) => ({
+         modelPath: n.modelPaths[0],
+         sourceName: n.source,
+         fieldName: n.name,
+      }));
+   if (!reaches(fields)) return;
+   if (state.rebuilding) {
       state.rebound = true;
       return;
    }

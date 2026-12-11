@@ -203,8 +203,10 @@ export function startPackageEmbeddingSync(
    const mz = pkg.materialization?.();
    if (mz && !registry.bindWatched.has(pkg)) {
       registry.bindWatched.add(pkg);
-      mz.onBoundDataChanged((changed) => {
-         if (mz.boundDataReachesIndex(changed)) refreshValuesAfterBind(args);
-      });
+      mz.onBoundDataChanged((changed) =>
+         refreshValuesAfterBind(args, (fields) =>
+            mz.boundDataReachesIndex(changed, fields),
+         ),
+      );
    }
 }

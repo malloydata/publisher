@@ -969,14 +969,42 @@ describe("a bind that serves new data", () => {
       expect(reads).toEqual({ cities: 1, flights: 1 });
 
       generation.now = "g2";
-      refreshValuesAfterBind(args);
+      refreshValuesAfterBind(args, () => true);
       expect(await landed()).toBe(true);
       expect(reads).toEqual({ cities: 2, flights: 1 });
 
       // Nothing changed since: the rebuild reads nothing.
-      refreshValuesAfterBind(args);
+      refreshValuesAfterBind(args, () => true);
       expect(await landed()).toBe(true);
       expect(reads).toEqual({ cities: 2, flights: 1 });
+   });
+
+   it("does nothing when the bind reaches no indexed dimension, or value search is off", async () => {
+      const { pkg, generation, reads, args } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      const before = fcjStateOf(harness.registry, pkg as Package);
+      generation.now = "g2";
+      // Asked with the package's indexed dimensions.
+      const asked: unknown[] = [];
+      refreshValuesAfterBind(args, (fields) => {
+         asked.push(...fields);
+         return false;
+      });
+      expect(asked).toContainEqual({
+         modelPath: "travel.malloy",
+         sourceName: "cities",
+         fieldName: "city",
+      });
+      const retrieval = (
+         pkg as { getRetrievalSettings: () => unknown }
+      ).getRetrievalSettings() as { fcj: Record<string, unknown> };
+      (pkg as Record<string, unknown>).getRetrievalSettings = () => ({
+         ...retrieval,
+         fcj: { ...retrieval.fcj, values: false },
+      });
+      refreshValuesAfterBind(args, () => true);
+      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
    });
 
    it("builds again once a build that may have read before the bind lands", async () => {
@@ -988,7 +1016,7 @@ describe("a bind that serves new data", () => {
          await pollUntil(() => reads.cities + reads.flights > 0, 5_000),
       ).toBe(true);
       generation.now = "g2";
-      refreshValuesAfterBind(args);
+      refreshValuesAfterBind(args, () => true);
       control.gate = undefined;
       open();
       expect(await landed()).toBe(true);

@@ -1673,10 +1673,18 @@ export class BindingLifecycle implements BoundTables {
     * table, its `dataAsOf` and its `builtAt`, and an extract's generation.
     * A bind that serves new data for an address changes its identity, and
     * one that binds the same tables again changes none.
+    *
+    * What queries read now: while a commit compiles, the database entries
+    * from before it ({@link servedDatabaseEntries}), and the extract
+    * generations it binds, which a query reads at once. So a value read
+    * keyed on an identity reads the data of that identity or newer, never
+    * older.
     */
    boundDataIdentities(): ReadonlyMap<string, string> {
       const out = new Map<string, string>();
-      for (const [address, e] of Object.entries(this.databaseEntries ?? {})) {
+      for (const [address, e] of Object.entries(
+         this.servedDatabaseEntries() ?? {},
+      )) {
          out.set(
             address,
             JSON.stringify([

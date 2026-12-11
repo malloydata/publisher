@@ -82,7 +82,7 @@ import {
    declaredSourceIn,
    type IndexedField,
    indexedDataIdentity,
-   indexesReadAny,
+   fieldsReadAny,
    indexReachesYielding,
    renderIndexes,
    rootReachKey,
@@ -729,9 +729,15 @@ export class PackageMaterialization {
       );
    }
 
-   /** Whether new data bound for `changed` reaches any `#(index)` dimension. */
-   boundDataReachesIndex(changed: ReadonlySet<string>): boolean {
-      return indexesReadAny(this.servedIndexes(), changed);
+   /**
+    * Whether new data bound for `changed` reaches any of `fields`, by the
+    * rule {@link indexedDataIdentity} keys their values on.
+    */
+   boundDataReachesIndex(
+      changed: ReadonlySet<string>,
+      fields: readonly IndexedField[],
+   ): boolean {
+      return fieldsReadAny(this.servedIndexes(), fields, changed);
    }
 
    /** The served plan's `indexes`; undefined while it cannot be read. */
