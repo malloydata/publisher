@@ -110,6 +110,7 @@ import {
 import { secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import { releaseAttachReservations } from "./sessions/duckdb_attach";
+import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
    type BrokeredPgPool,
@@ -1969,9 +1970,12 @@ export function buildEnvironmentMalloyConfig(
    function closeOnce(connection: Connection): Promise<void> {
       let closePromise = closePromises.get(connection);
       if (!closePromise) {
-         closePromise = connection
-            .close()
-            .finally(() => releaseAttachReservations(connection));
+         closePromise = connection.close().finally(() => {
+            releaseAttachReservations(connection);
+            // A removed or replaced connection's refused attaches leave
+            // /status with it; a replacement that is refused again says so.
+            sessionBroker().forgetRefusedAttaches(connection.name);
+         });
          closePromises.set(connection, closePromise);
       }
       return closePromise;

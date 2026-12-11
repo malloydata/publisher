@@ -504,6 +504,22 @@ describe("the run-level answer", () => {
       expect(combineRetryable([])).toBeUndefined();
    });
 
+   it("reads a run's wrapped session-broker refusal as retryable", () => {
+      const refusal = ConnectionPoolExhaustedError.forSessions({
+         connection: "pg",
+         lane: "build",
+         cap: 5,
+         inUse: 5,
+         waiting: 1,
+         waitedMs: 10_000,
+         cause: "lane",
+      });
+      const wrapped = new Error("the run's catalog read failed", {
+         cause: refusal,
+      });
+      expect(classifyRunFailure(wrapped)).toBe(true);
+   });
+
    it("reads a run that built nothing from the answer it carries, and anything else as one error", () => {
       expect(classifyRunFailure(new BuildRunFailedError("a; b", false))).toBe(
          false,

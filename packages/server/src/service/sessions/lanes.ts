@@ -71,12 +71,18 @@ export function laneLimits(cap: number): LaneLimits {
  * lane's unused floor free. A `build` lease may take from `query`'s floor
  * what its own ceiling needs past the floors (a cap of 3), and never
  * `metadata`'s; while builds hold it, it is not held for `query` either.
+ * `attached` of `inUse.query` are long-lived attaches: they take only the
+ * slots above the query floor, so the whole floor stays held for direct
+ * queries however many attaches hold sessions. `asAttach` asks for a
+ * long-lived attach's session: it leaves that floor free too.
  */
 export function laneAdmits(
    lane: Lane,
    k: number,
    cap: number,
    inUse: PerLane,
+   attached = 0,
+   asAttach = false,
 ): boolean {
    const { floor, ceiling } = laneLimits(cap);
    if (inUse[lane] + k > ceiling[lane]) return false;
@@ -88,8 +94,9 @@ export function laneAdmits(
       lane === "build" ? ceiling.build : Math.min(inUse.build, ceiling.build);
    held.query = Math.min(floor.query, cap - floor.metadata - borrowed);
    const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
-   const heldForOthers = LANES.filter((l) => l !== lane).reduce(
-      (sum, l) => sum + Math.max(0, held[l] - inUse[l]),
+   const direct: PerLane = { ...inUse, query: inUse.query - attached };
+   const heldForOthers = LANES.filter((l) => l !== lane || asAttach).reduce(
+      (sum, l) => sum + Math.max(0, held[l] - direct[l]),
       0,
    );
    return used + k + heldForOthers <= cap;
