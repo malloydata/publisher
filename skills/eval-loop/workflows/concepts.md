@@ -443,13 +443,17 @@ inconclusive one is no reason to avoid an edit.
 ## Set states
 
 Each move from one state to another has one writer. Every change is a new
-row with a higher revision, never an edit. `R set-rows` keeps to that when a
-set is stored again: a case or golden the same as its latest stored row is
-not written, and a changed one (a status edited by hand keeps its
-`goldenRevision`) is stored as the next revision. It knows the rows in
-`<out>` and, with local storage, in the store; with a loader command it
-cannot read the host's storage back, so bump `goldenRevision` (or
-`caseRevision`) by hand there.
+row with a higher revision, never an edit, and you never number one by
+hand. Every writer of a new case or golden row (`R set-rows`, `R repair`,
+`R review`, and each run storing the set it measured) numbers it from
+storage: one above every stored revision of that question, and above the
+set file's own number (`next_revision` in `record.py`). A case or golden
+the same as its latest stored row is not written again, and a changed one
+(a status edited by hand keeps its `goldenRevision`) is stored as the next
+revision. `R` reads the rows in `<out>` and, with local storage, in the
+store. With a loader command it cannot read the host's storage back, so
+the set file's number is the floor: pull the set (`pull_set.py`) before
+you edit it, so the file is not behind the host.
 
 Each `case` and `golden` row also carries `content_sha`, a hash of its
 content, and the hash is part of its `key`. So two different contents at one

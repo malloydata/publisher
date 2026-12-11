@@ -285,7 +285,7 @@ function quality(root, path) {
       ["Question", (x) => x.question], ["Right", (x) => `${x.right_count} of ${x.decided}`, 1]],
       (x) => go("questions", "q", x.qid))]);
   });
-  panel(root, "Edits tried", "Each change to the model the loop measured. It is kept only if the target questions flip to right in two fresh runs and nothing else breaks.", async (body) => {
+  panel(root, "Edits tried", "Each change to the model the loop measured. It is kept only when, over every working question, the pass rate rises and more questions gain than lose, and no holdout question that passed every try before fails now. The pass rate of the questions it aimed at decides nothing on its own. Some losses, such as a question that always passed or a critical one, are kept only with a written reason.", async (body) => {
     const r = await q("run: attempts -> recent");
     rowsOr(body, r, "No edit has been measured in this package's history yet.", (rows) => table(rows, [
       ["When", (x) => when(x.at)], ["Outcome", (x) => pill(x.outcome, x.outcome === "accepted" ? "good" : "bad")],
