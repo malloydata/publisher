@@ -288,19 +288,24 @@ export async function tryCompileMaterializeCompanion(args: {
          !args.crossFileCompanions.has(modelFile)
       ) {
          const generated = withStoredColumns(round.generated);
+         const modelDef = {
+            contents: args.contents,
+            sourceRegistry: args.sourceRegistry,
+            imports: args.imports,
+         } as unknown as ReturnType<typeof modelDefOf>;
+         const href = pathToFileURL(modelFile).href;
          args.crossFileCompanions.set(
             modelFile,
             GeneratedFiles.over(args.getRuntime)
                .read(pathToFileURL(modelFile))
                .then((text) => ({
                   generated,
-                  text,
+                  // Blanked as a cold compile's is (compileCrossFileCompanion):
+                  // a parent's copy reads the same text whichever model
+                  // compiled the file first.
+                  text: persistBlankedText(modelDef, href, text),
                   modelFile,
-                  modelDef: {
-                     contents: args.contents,
-                     sourceRegistry: args.sourceRegistry,
-                     imports: args.imports,
-                  } as unknown as ReturnType<typeof modelDefOf>,
+                  modelDef,
                }))
                .catch(() => ({
                   unplanned: "its model text could not be read",

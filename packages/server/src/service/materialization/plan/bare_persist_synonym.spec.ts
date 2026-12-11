@@ -865,3 +865,42 @@ source: child is base extend { where: a > 0 }
       expect(child?.freshness).toMatchObject({ window: "6h" });
    });
 });
+
+/**
+ * A parent file's companion is shared through the package plan's cache
+ * whichever model compiles it first; its text is blanked the same way on
+ * both paths, so an extension that inlines another `#@ persist` source of
+ * that file plans alike in either model order.
+ */
+describe("an extension in another file over two #@ persist sources of one file", () => {
+   const packages = planPackages();
+   const P = `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
+#@ persist name="ca_a"
+source: a is raw -> { select: k, v }
+#@ persist name="ca_q"
+source: q is raw -> { select: k, w is v + 1 } extend { primary_key: k }
+`;
+   const C = `##! experimental { persistence }
+import { a, q } from "p.malloy"
+#(materialize) name="ca_c" inline=["q"]
+source: c is a extend { join_one: q with k }
+`;
+   for (const order of [
+      ["p.malloy", "c.malloy"],
+      ["c.malloy", "p.malloy"],
+   ]) {
+      it(`plans the extension with the parent's file compiled first or last (${order.join(", ")})`, async () => {
+         const files: Record<string, string> = {};
+         for (const f of order) files[f] = f === "p.malloy" ? P : C;
+         const { c } = await packages.plan(files);
+         const plan = derivePackagePlan(c, null).plan;
+         expect(
+            Object.values(plan?.sources ?? {})
+               .map((s) => s.name)
+               .sort(),
+         ).toEqual(["a", "c", "q"]);
+         expect(Object.values(plan?.refusedSources ?? {})).toEqual([]);
+      });
+   }
+});
