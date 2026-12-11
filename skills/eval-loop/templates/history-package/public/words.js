@@ -14,7 +14,7 @@ export const GLOSSARY = [
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
   { term: 'Change', match: ['candidate', 'candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). The app numbers them: Quality change 2, Latency change 1.' },
-  { term: 'Keep rule', plain: 'A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance (20% and 10 ms); when no query got faster by more than that, it too needs a written reason.' },
+  { term: 'Keep rule', plain: 'A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. A latency change is kept unless an answer changes, a query gets slower by more than the noise allowance (by default 20% and 10 ms), or the replay could not compare the two sides. Nothing requires a query to get faster.' },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
   { term: 'Before', plain: 'On the Overview, Quality and Latency pages: the first measurement in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
@@ -82,7 +82,7 @@ export const LATENCY_LOOP = [
   { say: 'Pick results worth storing as tables', page: ['latency-options'], more: 'A simulator forecasts which results, stored ahead of time as tables, would save the most time, within a budget for building them.' },
   { say: 'Build the tables', page: ['latency-tables'], more: 'Publisher builds each chosen table, from a line in the model that asks for it.' },
   { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', more: 'The workload runs again, with and without the tables, on the same server, three times each.' },
-  { say: 'Keep only if every answer is the same and nothing is slower', page: ['latency'], from: 'latency-candidate', more: 'The tables stay only when every query returned the same rows as before and no query got slower. If no query got faster either, the agent running the loop must write why the tables are worth keeping. Otherwise they are removed.' },
+  { say: 'Keep only if every answer is the same and nothing is slower', page: ['latency'], from: 'latency-candidate', more: 'The tables stay unless a query returned other rows than before, a query got slower by more than the noise allowance, or the replay could not compare the two sides. Nothing requires a query to get faster. When any of those happens, the tables are removed.' },
 ]
 
 /** Under each ring, before a reader has touched it. One wording for a mouse, a keyboard and a touch screen. */
@@ -978,7 +978,7 @@ export function latencyRules(o, domains = []) {
   return [
     `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(LATENCY_BAND * 100)}% and ${MIN_DELTA_MS} ms. One that makes no query faster by that much is kept only with a written reason.`,
+    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(LATENCY_BAND * 100)}% and ${MIN_DELTA_MS} ms. Nothing requires a query to get faster.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,
@@ -1424,7 +1424,7 @@ export function askedSplit(rows, stillSlowMs = STILL_SLOW_MS) {
   return out
 }
 /** The keep rule for a latency change, as the loop applies it (record.py confirm_outcome). */
-export const LATENCY_KEEP_RULE = `A latency change is kept only when every answer stays the same and no query gets slower with it. A query counts as slower, or faster, only when its time moves by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise. A change that makes no query faster is kept only with a written reason from the agent running the loop. A query whose rows vary from one run to the next on their own is not compared.`
+export const LATENCY_KEEP_RULE = `A latency change is kept unless an answer changes, a query gets slower with it, or the replay could not compare the two sides. A query counts as slower, or faster, only when its time moves by more than ${Math.round(LATENCY_BAND * 100)}% and by more than ${MIN_DELTA_MS} ms; a smaller change is noise. Nothing requires a query to get faster. A query whose rows vary from one run to the next on their own is not compared.`
 export function latencySentence(p) {
   if (!p) return null
   const to = (b, a) => { const t = timesShown(b, a); return t ? `${t[0]} to ${t[1]}` : `${secs(b)} to ${secs(a)}` }

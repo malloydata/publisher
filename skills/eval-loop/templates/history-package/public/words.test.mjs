@@ -473,7 +473,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.deepEqual(rules, [
     'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    'Slower queries: a change is not kept when any one query gets slower by more than 20% and 10 ms. One that makes no query faster by that much is kept only with a written reason.',
+    'Slower queries: a change is not kept when any one query gets slower by more than 20% and 10 ms. Nothing requires a query to get faster.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
@@ -1444,7 +1444,9 @@ test('a kept latency change leads with what got better, then what stayed the sam
   assert.equal(movedBy(100, 125), 'slower')
   assert.equal(movedBy(2020, 823), 'faster')
   assert.match(LATENCY_KEEP_RULE, /more than 20% and by more than 10 ms/)
-  assert.match(LATENCY_KEEP_RULE, /A change that makes no query faster is kept only with a written reason/)
+  assert.match(LATENCY_KEEP_RULE, /^A latency change is kept unless an answer changes, a query gets slower with it, or the replay could not compare the two sides\./)
+  assert.match(LATENCY_KEEP_RULE, /Nothing requires a query to get faster\./)
+  assert.doesNotMatch(LATENCY_KEEP_RULE, /written reason/)
 })
 
 test('an agent’s answer is read from its markdown, as blocks and inline runs, never as HTML', async () => {
