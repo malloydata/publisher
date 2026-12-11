@@ -2707,6 +2707,15 @@ export function buildEnvironmentMalloyConfig(
    const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
       ? defaultConnectionName
       : undefined;
+   // So is a Postgres default: looked up with no name it would otherwise fall
+   // through to the registry's unpooled PostgresConnection, outside the
+   // session broker, and every Postgres session goes through the broker.
+   const defaultPostgresName =
+      defaultConnectionName !== undefined &&
+      assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
+         "postgres"
+         ? defaultConnectionName
+         : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
@@ -2887,7 +2896,8 @@ export function buildEnvironmentMalloyConfig(
             lookupConnection: async (
                requested?: string,
             ): Promise<Connection> => {
-               const name = requested ?? defaultDuckDBName;
+               const name =
+                  requested ?? defaultDuckDBName ?? defaultPostgresName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
                let connection: Connection;
                try {

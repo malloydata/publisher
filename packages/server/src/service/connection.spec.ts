@@ -5387,3 +5387,30 @@ describe("buildCloudStorageSecretSQL — region", () => {
       ).toContain("REGION 'eu-west-2'");
    });
 });
+
+describe("a Postgres connection looked up with no name", () => {
+   it("is the brokered connection a named lookup gets, never the registry's unpooled one", async () => {
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "pg_default",
+               type: "postgres",
+               postgresConnection: { host: "db.example", databaseName: "d" },
+            },
+         ],
+         "/tmp",
+      );
+      try {
+         const unnamed =
+            await config.malloyConfig.connections.lookupConnection();
+         const named =
+            await config.malloyConfig.connections.lookupConnection(
+               "pg_default",
+            );
+         expect(unnamed).toBeInstanceOf(EnvironmentPooledPostgresConnection);
+         expect(unnamed).toBe(named);
+      } finally {
+         await config.releaseConnections();
+      }
+   });
+});
