@@ -2,16 +2,37 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { highlightTokens } from "./highlighter";
+import { highlightTokens, type HighlightedToken } from "./highlighter";
 
-const lineText = (line: Array<{ content: string }>) =>
+const lineText = (line: HighlightedToken[]) =>
    line.map((t) => t.content).join("");
-const colors = (line: Array<{ content: string; color?: string }>) => [
+const colors = (line: HighlightedToken[]) => [
    ...new Set(line.filter((t) => t.content.trim()).map((t) => t.color)),
 ];
+/** The color of the token on `line` whose text is `text`. */
+const colorOf = (line: HighlightedToken[], text: string) => {
+   const token = line.find((t) => t.content.trim() === text);
+   if (!token) throw new Error(`no token "${text}" in "${lineText(line)}"`);
+   return token.color;
+};
+
+/** The color the highlighter gives a keyword, read off `source`. */
+async function keywordColor() {
+   const [line] = await highlightTokens("source: a is b", "malloy");
+   return colorOf(line!, "source");
+}
 
 describe("the Malloy highlighter", () => {
-   it("colors a block annotation as one annotation, keywords and all", async () => {
+   it("colors a one-line description as one description", async () => {
+      const [line] = await highlightTokens(
+         "#(doc) Counted by year, in order.",
+         "malloy",
+      );
+      expect(colors(line!)).toHaveLength(1);
+      expect(colors(line!)).not.toContain(await keywordColor());
+   });
+
+   it("colors a block description as one description, keywords and all", async () => {
       const code = [
          "dimension:",
          "  #(doc) One line, named by the year it starts.",
@@ -25,21 +46,21 @@ describe("the Malloy highlighter", () => {
       const lines = await highlightTokens(code, "malloy");
       expect(lines.map(lineText)).toEqual(code.split("\n"));
 
-      // The one-line annotation's colour is the annotation colour.
-      const annotation = colors(lines[1]!);
-      expect(annotation).toHaveLength(1);
-      // Every line of the block, opener to closer, is that one colour: `by`,
+      // The one-line description's color is the description color.
+      const description = colors(lines[1]!);
+      expect(description).toHaveLength(1);
+      // Every line of the block, opener to closer, is that one color: `by`,
       // `year` and `is` inside it are words, not keywords.
       for (const i of [2, 3, 4, 5, 6])
          expect({ line: i, colors: colors(lines[i]!) }).toEqual({
             line: i,
-            colors: annotation,
+            colors: description,
          });
-      // Highlighting resumes after the closer: the declaration has a keyword.
-      expect(colors(lines[7]!).length).toBeGreaterThan(1);
+      // Highlighting resumes after the closer: `is` is a keyword again.
+      expect(colorOf(lines[7]!, "is")).toBe(await keywordColor());
    });
 
-   it("ends a model-level block annotation at its own closer", async () => {
+   it("ends a model-level block description at its own closer", async () => {
       const code = [
          "##|(doc)",
          "About this model, by year.",
@@ -48,6 +69,35 @@ describe("the Malloy highlighter", () => {
       ].join("\n");
       const lines = await highlightTokens(code, "malloy");
       expect(colors(lines[1]!)).toEqual(colors(lines[0]!));
-      expect(colors(lines[3]!).length).toBeGreaterThan(1);
+      expect(colors(lines[2]!)).toEqual(colors(lines[0]!));
+      expect(colorOf(lines[3]!, "source")).toBe(await keywordColor());
+   });
+
+   it("colors a render tag's name apart from its value", async () => {
+      const [line] = await highlightTokens('# number="0"', "malloy");
+      const name = colorOf(line!, "number");
+      const value = colorOf(line!, '"0"');
+      expect(name).not.toBe(value);
+      // A tag is not a description: its name is not in the description color.
+      const [doc] = await highlightTokens("#(doc) Words.", "malloy");
+      expect(colors(doc!)).not.toContain(name);
+   });
+
+   it("colors `given:` as a keyword", async () => {
+      const [line] = await highlightTokens(
+         "given: first_season :: number is 2020",
+         "malloy",
+      );
+      expect(colorOf(line!, "given")).toBe(await keywordColor());
+   });
+
+   it("colors keywords and strings in ordinary code", async () => {
+      const [line] = await highlightTokens(
+         "source: a is duckdb.table('data/a.parquet')",
+         "malloy",
+      );
+      const keyword = await keywordColor();
+      expect(colorOf(line!, "is")).toBe(keyword);
+      expect(colorOf(line!, "'data/a.parquet'")).not.toBe(keyword);
    });
 });
