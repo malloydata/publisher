@@ -1463,3 +1463,17 @@ test('a latency change refused as slower is said as slower first, its worst quer
   assert.equal(notKeptSentence(pairs, null, 'slower'), 'Not kept: with its tables one query was slower: ‘run: observations -> busiest_map_cells’, 19 ms → 5.63 s.')
   assert.match(notKeptSentence(pairs, null, 'answers_changed'), /returned different rows/)
 })
+
+test('mdBlocks always ends, whatever a code fence looks like', async () => {
+  const { mdBlocks } = await import('./words.js')
+  // A fence whose opener carries two words used to match no rule and never move on: the page hung.
+  const twoWords = mdBlocks('Answer:\n```malloy example\nrun: a -> b\n```\ndone')
+  assert.deepEqual(twoWords.map((x) => x.t), ['p', 'code', 'p'])
+  assert.equal(twoWords[1].lang, 'malloy')
+  assert.equal(twoWords[1].v, 'run: a -> b')
+  // An unclosed fence takes the rest; a tilde fence with a label works the same.
+  assert.deepEqual(mdBlocks('x\n```sql\nselect 1').map((x) => x.t), ['p', 'code'])
+  assert.deepEqual(mdBlocks('~~~ a b\nx\n~~~').map((x) => x.t), ['code'])
+  // Inline triple backticks on one line are text, not a fence, and still end.
+  assert.deepEqual(mdBlocks('```code``` then words').map((x) => x.t), ['p'])
+})

@@ -2191,7 +2191,9 @@ export function mdBlocks(text) {
   let i = 0
   while (i < lines.length) {
     const line = lines[i]
-    const fence = /^\s*(```+|~~~+)\s*([\w-]*)\s*$/.exec(line)
+    // The opener's label may be several words ("```malloy example"): the first is the language. A line with a
+    // backtick after the opener is inline code, not a fence.
+    const fence = /^\s*(```+|~~~+)\s*([\w+#.-]*)[^`]*$/.exec(line)
     if (fence) {
       const body = []
       i++
@@ -2225,6 +2227,9 @@ export function mdBlocks(text) {
     }
     const para = []
     while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s)/.test(lines[i]) && !(para.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i]))) para.push(lines[i++].trim())
+    // Always move on: a line no rule above took, and this loop refused, is a paragraph of its own. Without this
+    // the parser never ends, and the page hangs.
+    if (!para.length) para.push(lines[i++].trim())
     out.push({ t: 'p', v: para.join(' ') })
   }
   // A label with nothing under it: a trailing heading, or a trailing line that ends in a colon.

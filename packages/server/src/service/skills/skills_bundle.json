@@ -672,12 +672,12 @@
                "size": 1111
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:481ba5abddb9eaf423cb2a60a7eb5c1c3ef5e27068499f3a91ddfe5160c67875",
-               "size": 156976
+               "digest": "sha256:5f44e7e0ed7afca799a6c1a0d2c08022fa55294eb37199e1f629703c8f95d6d2",
+               "size": 157368
             },
             "templates/history-package/public/words.test.mjs": {
-               "digest": "sha256:86433d0c73a36fa4c8f3cb29238827e0b086660e47b47baee0f6b7257aa72573",
-               "size": 124655
+               "digest": "sha256:beb84cf7de30e51f55c944c1c9ddfd850bb412b2bc3a1b405a4c1c572a9d760a",
+               "size": 125516
             },
             "templates/optimization-package/history.malloy.tmpl": {
                "digest": "sha256:6a9cac979cc879cce667181c371c543dd478055a576230c6069e5cf68dd5bb4f",
