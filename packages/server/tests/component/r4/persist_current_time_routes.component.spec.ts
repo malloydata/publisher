@@ -125,14 +125,17 @@ describe("stored relations that read the current time, by route", () => {
       Object.values(fixture.pkg.getBuildPlan()?.refusedSources ?? {}).find(
          (r) => r.name === name,
       )?.reason;
+   // A source's `#@ persist` is `#(materialize)`'s synonym, and warns as
+   // `#(materialize)` does; a view or query's keeps its own code.
+   const SOURCES = new Set(["recent", "gated_recent"]);
    const asOfBuild = (subject: string) =>
       fixture.warnings.find(
          (w) =>
             w.subject === subject &&
-            // A source's `#@ persist` is `#(materialize)`'s synonym, and
-            // warns as `#(materialize)` does; a view or query's keeps its own.
-            (w.code === "persist-reads-current-time" ||
-               w.code === "materialize-reads-current-time"),
+            w.code ===
+               (SOURCES.has(subject)
+                  ? "materialize-reads-current-time"
+                  : "persist-reads-current-time"),
       );
 
    it("builds an ungated source, view and query, each with a warning", () => {
