@@ -15,6 +15,7 @@
 
 import { parseSourceID } from "../../source_identity";
 import { Annotations } from "@malloydata/malloy";
+import type { Tag } from "@malloydata/malloy-tag";
 import {
    PERSIST_NOT_BUILT_CODE,
    persistAnnotationFindings,
@@ -24,7 +25,12 @@ import {
 } from "../../annotation_reader";
 import { declaredNotes } from "../../governance/ir/declared_notes";
 import { refusalKey } from "./refusal_key";
-import { readNotes, readRouteIfAny, tableOwnerOf } from "./declaration";
+import {
+   materializeNotes,
+   readNotes,
+   readRouteIfAny,
+   tableOwnerOf,
+} from "./declaration";
 import { SourceMap } from "../text/source_map";
 
 /**
@@ -73,6 +79,10 @@ export function persistLineFindings(
                incremental:
                   readRouteIfAny(annotations, "@")?.text("refresh") ===
                   "incremental",
+               materializeTag: effectiveTag(
+                  def as { annotations?: unknown },
+                  own,
+               ),
             }),
          );
       } else if (owner === "ambiguous") {
@@ -154,4 +164,22 @@ export function materializeOwnerAlongChain(
       if (owner !== "none") return undefined;
    }
    return undefined;
+}
+
+/**
+ * The keys of the `#(materialize)` line a source's `#@ persist` is read as
+ * ({@link materializeNotes}), undefined when it cannot be read.
+ */
+function effectiveTag(
+   def: { annotations?: unknown },
+   own: readonly { text: string }[],
+): Tag | undefined {
+   try {
+      const notes = materializeNotes(def, own);
+      if (notes.length === 0) return undefined;
+      const { tag, log } = readNotes(notes, "materialize");
+      return log.some((m) => m.severity === "error") ? undefined : tag;
+   } catch {
+      return undefined;
+   }
 }

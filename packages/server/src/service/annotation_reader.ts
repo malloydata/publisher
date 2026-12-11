@@ -1662,11 +1662,21 @@ export function persistAnnotationFindings(
    {
       incremental = false,
       subjectKind = "source",
-   }: { incremental?: boolean; subjectKind?: "source" | "query" } = {},
+      materializeTag,
+   }: {
+      incremental?: boolean;
+      subjectKind?: "source" | "query";
+      /**
+       * The keys of the `#(materialize)` line the planner reads a source's
+       * `#@ persist` as (`materializeNotes`): what a deprecation's rewrite
+       * writes.
+       */
+      materializeTag?: Tag;
+   } = {},
 ): PackageAnnotationFinding[] {
    return [
       ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
-      ...persistKeysRetiredFindings(annotations, subjectKind),
+      ...persistKeysRetiredFindings(annotations, subjectKind, materializeTag),
    ].map((finding) => {
       // On an incremental source a typo'd `merge_key=` has a quiet cost:
       // the delta is applied by range replace instead of by row identity.
@@ -1703,6 +1713,27 @@ function motlyScalar(value: unknown): string {
  * `tag`'s properties as `key="value"` assignments, a group's as
  * `group.key="value"`, a flag with no value as its bare name.
  */
+/**
+ * `tag`'s Publisher keys in `order`'s key order, then any `order` does not
+ * hold. A retired or unknown key is not carried, as the chain's own carry
+ * leaves it out.
+ */
+function inWrittenOrder(tag: Tag, order: Tag): Tag {
+   const keys = Object.keys(tag.properties ?? {}).filter((k) =>
+      PERSIST_PUBLISHER_KEYS.has(k),
+   );
+   const first = Object.keys(order.properties ?? {}).filter((k) =>
+      keys.includes(k),
+   );
+   const properties = Object.fromEntries(
+      [...first, ...keys.filter((k) => !first.includes(k))].map((k) => [
+         k,
+         (tag.properties ?? {})[k],
+      ]),
+   );
+   return new Tag({ properties } as ConstructorParameters<typeof Tag>[0]);
+}
+
 function motlyAssignments(tag: Tag, prefix = ""): string[] {
    const out: string[] = [];
    for (const [key, value] of tag.entries()) {
@@ -1752,6 +1783,12 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 export function persistKeysRetiredFindings(
    annotations: Annotations,
    position: "source" | "view" | "query",
+   /**
+    * On a source, the keys of the `#(materialize)` line the planner reads it
+    * as: the rewrite writes these, never a key the source only inherits from
+    * a base that is not its own (a base's `name=`).
+    */
+   materializeTag?: Tag,
 ): AnnotationFinding[] {
    let tag: Tag;
    try {
@@ -1791,7 +1828,11 @@ export function persistKeysRetiredFindings(
    if (keys.length === 0) return [...storage, ...nestedKeys];
    // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
-   const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
+   const line = `#(materialize) ${motlyAssignments(
+      position === "source" && materializeTag
+         ? inWrittenOrder(materializeTag, carried)
+         : carried,
+   ).join(" ")}`.trimEnd();
    if (position === "source") {
       // An old key form on the line (`queryMetadata`, a retired spelling)
       // fails the load with its own `#(materialize)` rewrite

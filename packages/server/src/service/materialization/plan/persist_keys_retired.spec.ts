@@ -45,6 +45,24 @@ const retired = (c: Awaited<ReturnType<typeof compiled>>) =>
       .map((f) => [f.subject, f.outcome, f.rewrite ?? f.message]);
 
 describe("#@ persist with a Publisher key", () => {
+   it("names the line the source is read as: a base's name= is not carried to its extension", async () => {
+      const c =
+         await compiled(`${RAW}#@ persist name="base_t" freshness.window="1d"
+source: base is raw -> { group_by: id, c }
+#@ persist
+source: child is base extend { where: id > 0 }
+`);
+      const rewrites = Object.fromEntries(
+         (c.annotationFindings ?? [])
+            .filter((f) => f.code === "deprecated-persist-keys")
+            .map((f) => [f.subject, f.rewrite?.split(" in place of")[0]]),
+      );
+      expect(rewrites).toEqual({
+         base: 'write `#(materialize) name="base_t" freshness.window="1d"`',
+         child: 'write `#(materialize) freshness.window="1d"`',
+      });
+   });
+
    it("warns on a source, with the #(materialize) line carrying every key, and plans it as that line", async () => {
       const c =
          await compiled(`${RAW}#@ persist name="x" freshness.window="1d" query_metadata.team="ops"
