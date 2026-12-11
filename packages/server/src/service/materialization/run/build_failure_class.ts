@@ -413,6 +413,11 @@ export function failedUpstreamsOf(
    // this source failed. A strict miss names one by sourceID; the chained
    // refusal names them by bare name, which two models can share, so a name
    // is matched only among this source's own declared upstreams.
+   // Known limit: two declared upstreams of one name from different files
+   // both match a bare name (and a build copy's id, whose file is the
+   // copy's), so both are reported failed. Matching by sourceID needs the
+   // chained refusal and the copy's id to carry the declaring file; the
+   // message then names one upstream too many, never the wrong cause.
    const missedId = strictMissSourceId(err)?.sourceID;
    const missedNames = new Set(
       err instanceof ChainedUpstreamMissingError ? err.missing : [],

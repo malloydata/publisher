@@ -265,7 +265,6 @@ export function materializeNotes<N extends { text: string }>(
    return [{ ...persist[0], text: persistNotesAsMaterialize(def, persist) }];
 }
 
-/** The `#(materialize)` line `notes`, a source's own `#@` notes, mean together. */
 /**
  * The keys a `#@ persist` source inherits along its `#@` chain, as the chain
  * has always given them: how its table refreshes and when it goes stale. Its
