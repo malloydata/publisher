@@ -91,7 +91,7 @@ export function duckDBMemoryCommitment(
    };
 }
 
-/** `/status`'s `duckdbMemoryOvercommit` (name pending sign-off). */
+/** `/status`'s `duckdbMemoryOvercommit`. */
 export interface DuckDBMemoryOvercommit {
    /** The `memory_limit` every instance but a storage destination's opens with; absent under `off`. */
    memoryLimit?: string;

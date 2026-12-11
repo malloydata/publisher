@@ -69,7 +69,7 @@ export const UNLOAD_IDLE_MS = 5 * 60_000;
 /** The janitor's own `memory_limit`: it holds nothing. */
 const JANITOR_MEMORY_LIMIT = "32MB";
 
-/** Name pending sign-off. Label: action ('flush'|'squeeze'|'unload'). */
+/** Label: action ('flush'|'squeeze'|'unload'). */
 const releases = lazyCounter(
    "publisher_memory_releases_total",
    "Memory releases the memory governor made under pressure. Label: action ('flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
