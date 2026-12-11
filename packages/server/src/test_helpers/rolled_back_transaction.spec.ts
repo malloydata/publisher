@@ -62,10 +62,11 @@ describe("withRolledBackTransaction", () => {
  * the test process on DuckDB 1.5.x once a Postgres-backed catalog's session
  * dies (src/service/duckdb_open_transaction.ts), and a LATER spec in that
  * process is the one that fails. New code uses withRolledBackTransaction.
- * Each count may only go down; lower it here when a file sheds one.
+ * Each count may only go down; lower it here when a file sheds one. A BEGIN
+ * passed as the first of several statements counts too.
  */
 const BARE_BEGIN =
-   /(?:\.(?:run|runSQL|runAndReadAll|query|exec)|\brun)\(\s*["'`](?:begin(?: transaction)?|start transaction);?["'`]\s*\)/gi;
+   /(?:\.(?:run|runSQL|runAndReadAll|query|exec)|\brun)\(\s*["'`](?:begin(?: transaction)?|start transaction);?["'`]\s*[,)]/gi;
 
 const KNOWN: Record<string, number> = {
    // Build sessions, whose dispose() rolls back first.
@@ -79,7 +80,8 @@ const KNOWN: Record<string, number> = {
    "src/service/connection.spec.ts": 1,
    "src/service/duckdb_hard_close.spec.ts": 1,
    "src/service/extracts/extract_malloy_sql.spec.ts": 1,
-   "src/service/materialization/run/extract_build.spec.ts": 2,
+   "src/service/materialization/run/extract_build.spec.ts": 3,
+   "src/service/materialization/run/reclaim_extract_generations.spec.ts": 1,
    // A node-postgres client holding a lock: Postgres, not DuckDB.
    "src/service/extracts/describe_extract_postgres.spec.ts": 1,
    "src/service/extracts/storage_rewrite_binding.spec.ts": 2,
@@ -110,6 +112,19 @@ function scanned(dir: string, out: string[] = []): string[] {
 }
 
 describe("bare BEGINs in specs", () => {
+   it("count a BEGIN alone and a BEGIN first of several statements", () => {
+      const count = (code: string) => code.match(BARE_BEGIN)?.length ?? 0;
+      // Built from parts, so this file's own source does not match the scan below.
+      const begin = "BEGIN";
+      expect(count(`await conn.run("${begin}")`)).toBe(1);
+      expect(
+         count(
+            `await lake.query(\n  "${begin} TRANSACTION",\n  "INSERT 1",\n  "COMMIT",\n)`,
+         ),
+      ).toBe(1);
+      expect(count(`await conn.run("${begin}; INSERT 1; COMMIT")`)).toBe(0);
+   });
+
    it("only go down: new code uses withRolledBackTransaction", () => {
       const found: Record<string, number> = {};
       for (const dir of ["src", "tests"]) {
