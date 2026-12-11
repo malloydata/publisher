@@ -60,6 +60,8 @@ export interface PostgresSessionSpec {
    statementTimeoutMs?: number;
    /** Overrides {@link CONNECT_TIMEOUT_MS} (a spec's). */
    connectTimeoutMs?: number;
+   /** The connection's `buildStatementTimeoutMs`, replacing the setting's. */
+   buildStatementTimeoutMs?: number;
 }
 
 /**
@@ -77,8 +79,7 @@ export function laneStatementTimeoutMs(lane: Lane): number {
       case "metadata":
          return settings.get("sessions.metadataStatementTimeoutMs");
       case "build":
-         // Builds run as long as they need; the connection's own still applies.
-         return 0;
+         return settings.get("sessions.buildStatementTimeoutMs");
    }
 }
 
@@ -100,12 +101,19 @@ export function laneSettingsSQL(
    lane: Lane,
    path: string,
    connectionStatementTimeoutMs: number | undefined,
+   /** The query lane's timeout for this statement, from its request. */
+   requestStatementTimeoutMs?: number,
+   /** The build lane's timeout for this connection, replacing the setting's. */
+   connectionBuildStatementTimeoutMs?: number,
 ): string {
    const parts: string[] = [];
-   const timeout = lowerTimeout(
-      laneStatementTimeoutMs(lane),
-      connectionStatementTimeoutMs,
-   );
+   const laneTimeout =
+      lane === "query" && requestStatementTimeoutMs !== undefined
+         ? requestStatementTimeoutMs
+         : lane === "build" && connectionBuildStatementTimeoutMs !== undefined
+           ? connectionBuildStatementTimeoutMs
+           : laneStatementTimeoutMs(lane);
+   const timeout = lowerTimeout(laneTimeout, connectionStatementTimeoutMs);
    if (timeout > 0) parts.push(`SET statement_timeout = ${timeout}`);
    if (lane === "metadata") {
       parts.push(`SET lock_timeout = ${METADATA_LOCK_TIMEOUT_MS}`);
@@ -237,8 +245,14 @@ export function postgresSessionDriver(
          await spec.setup(session.client);
          session.laneSettings = undefined;
       },
-      async lend(session, lane, path) {
-         const sql = laneSettingsSQL(lane, path, spec.statementTimeoutMs);
+      async lend(session, lane, path, options) {
+         const sql = laneSettingsSQL(
+            lane,
+            path,
+            spec.statementTimeoutMs,
+            options?.statementTimeoutMs,
+            spec.buildStatementTimeoutMs,
+         );
          await session.client.query(sql);
          session.laneSettings = sql;
       },
@@ -397,7 +411,9 @@ function brokeSession(session: PgSession, error: unknown): boolean {
    // A database error carries a SQLSTATE; a connection-level one does not,
    // or is in class 08 (connection exception) or 57P (operator intervention).
    if (typeof code !== "string") return true;
-   return code.startsWith("08") || code.startsWith("57P");
+   // 57014: cancelled (a statement timeout, a cancel request): a cancelled
+   // session is destroyed rather than reused.
+   return code.startsWith("08") || code.startsWith("57P") || code === "57014";
 }
 
 /**
@@ -501,9 +517,15 @@ export function brokeredPgPool(args: {
    databaseKey?: string;
    sessionLimit?: number;
    pooler?: "none" | "transaction";
+   buildStatementTimeoutMs?: number;
 }): BrokeredPgPool {
    const pooler = args.pooler ?? "none";
-   const groupKey = postgresGroupKey(args.clientConfig, args.setupSQL, pooler);
+   // Sessions differ by their build timeout too: their lane settings say so.
+   const groupKey = postgresGroupKey(
+      args.clientConfig,
+      args.setupSQL,
+      `${pooler}|build:${args.buildStatementTimeoutMs ?? ""}`,
+   );
    const member = sessionBroker().register<PgSession>({
       databaseKey:
          args.databaseKey ??
@@ -520,6 +542,9 @@ export function brokeredPgPool(args: {
          setup: args.setup,
          ...(args.statementTimeoutMs !== undefined
             ? { statementTimeoutMs: args.statementTimeoutMs }
+            : {}),
+         ...(args.buildStatementTimeoutMs !== undefined
+            ? { buildStatementTimeoutMs: args.buildStatementTimeoutMs }
             : {}),
       }),
    });

@@ -243,8 +243,11 @@ describe("a SQL Server lane's settings", () => {
       );
       expect(laneRequestTimeoutMs("metadata", 600_000)).toBe(metadata);
       expect(laneRequestTimeoutMs("metadata", 1_000)).toBe(1_000);
-      // A build runs as long as the connection lets it.
+      // A build's lane timeout (60 min) is above the connector's own.
       expect(laneRequestTimeoutMs("build", 600_000)).toBe(600_000);
+      // A query's own timeout, from its request, replaces the lane's.
+      expect(laneRequestTimeoutMs("query", 600_000, 5_000)).toBe(5_000);
+      expect(laneRequestTimeoutMs("metadata", 600_000, 5_000)).toBe(metadata);
    });
 });
 

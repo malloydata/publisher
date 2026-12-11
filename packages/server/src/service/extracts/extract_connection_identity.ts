@@ -242,6 +242,7 @@ const NOT_IDENTITY = new Set([
    // How many sessions, and how they are shared: not which data.
    "sessionLimit",
    "pooler",
+   "buildStatementTimeoutMs",
 ]);
 
 /** `value` with every string that reads as a URL stripped of its credentials. */

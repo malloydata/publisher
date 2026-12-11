@@ -30,6 +30,7 @@ import { compactQueryPath, type QueryProvenance } from "../query_provenance";
 import { bigIntReplacer } from "../../json_utils";
 import { MCP_ERROR_MESSAGES } from "../mcp_constants";
 import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
+import { requestTimeoutMs } from "../../query_request_timeout";
 
 /**
  * Malloy's two ways of saying a name is not in the model's namespace: a bare
@@ -93,6 +94,14 @@ const executeQueryShape = {
       .optional()
       .describe(
          "Per-query given values that override model defaults. Keys are given names declared in the model's given: block.",
+      ),
+   timeoutMs: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+         "This query's timeout in milliseconds, in place of the server's default, up to the server's query.maxTimeoutMs; more is refused. Only for a query known to scan a lot; omit it otherwise.",
       ),
    includeHiddenFilesAndSources: z
       .boolean()
@@ -192,12 +201,19 @@ export function registerExecuteQueryTool(
 
          const hasAdhocQuery = !!query;
          const hasNamedQuery = !!queryName;
+         let timeoutMs: number | undefined;
+         let timeoutError: string | undefined;
+         try {
+            timeoutMs = requestTimeoutMs(params.timeoutMs);
+         } catch (error) {
+            timeoutError = (error as Error).message;
+         }
          const argumentError =
             !hasAdhocQuery && !hasNamedQuery
                ? MCP_ERROR_MESSAGES.MISSING_REQUIRED_PARAMS
                : hasAdhocQuery && hasNamedQuery
                  ? MCP_ERROR_MESSAGES.MUTUALLY_EXCLUSIVE_PARAMS
-                 : undefined;
+                 : timeoutError;
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
          try {
@@ -214,6 +230,7 @@ export function registerExecuteQueryTool(
                   includeHiddenFilesAndSources,
                   // A cancelled call stops the query at the driver.
                   clientSignal: extra?.signal,
+                  ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                   identity: accessIdentityOf(extra?.requestInfo?.headers),
                },
                {

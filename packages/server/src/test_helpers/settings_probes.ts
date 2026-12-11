@@ -146,6 +146,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxResponseBytes": () => getMaxResponseBytes(),
    "query.defaultRowLimit": () => getDefaultQueryRowLimit(),
    "query.timeoutMs": () => getQueryTimeoutMs(),
+   "query.maxTimeoutMs": () => settings.get("query.maxTimeoutMs"),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
    "sessions.perDatabase": () => getSessionsPerDatabase(),
@@ -161,6 +162,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "sessions.breaker": () => brokerLimitsFromSettings().breaker,
    "sessions.queryStatementTimeoutMs": () =>
       laneSettingsSQL("query", "probe", undefined),
+   "sessions.buildStatementTimeoutMs": () =>
+      settings.get("sessions.buildStatementTimeoutMs"),
    "sessions.metadataStatementTimeoutMs": () =>
       laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),

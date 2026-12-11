@@ -732,10 +732,17 @@ async function attachDuckLakeWithMode(
          attachCommand,
          creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
       );
+      // A cap that cannot be set leaves DuckDB's own pool, as before it was
+      // capped: logged, never a failed attach.
       await capPostgresAttachPool(
          connection,
          ducklakeMetadataCatalog(dbName),
          DUCKLAKE_CATALOG_SESSIONS,
+      ).catch((capError: unknown) =>
+         logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
+            dbName,
+            error: errMessage(capError),
+         }),
       );
       // Origin and instance tell apart two attaches logged in one
       // millisecond: a connection's and a destination's, or two on one

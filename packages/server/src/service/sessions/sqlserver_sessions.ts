@@ -205,12 +205,20 @@ export function laneSettingsBatch(lane: Lane, path: string): string {
    return parts.join("; ") + ";";
 }
 
-/** The request timeout of a session lent to `lane`; 0 is none. */
+/**
+ * The request timeout of a session lent to `lane`; 0 is none. A query's own
+ * timeout, from its request, replaces the query lane's.
+ */
 export function laneRequestTimeoutMs(
    lane: Lane,
    ownRequestTimeoutMs: number,
+   requestStatementTimeoutMs?: number,
 ): number {
-   return lowerTimeout(laneStatementTimeoutMs(lane), ownRequestTimeoutMs);
+   const laneTimeout =
+      lane === "query" && requestStatementTimeoutMs !== undefined
+         ? requestStatementTimeoutMs
+         : laneStatementTimeoutMs(lane);
+   return lowerTimeout(laneTimeout, ownRequestTimeoutMs);
 }
 
 /** Run `sql` as one batch on `connection`. */
@@ -301,9 +309,13 @@ export function sqlserverSessionDriver(
             session.connection.reset((err) => (err ? reject(err) : resolve()));
          });
       },
-      async lend(session, lane, path) {
+      async lend(session, lane, path, options) {
          session.connection.config.options.requestTimeout =
-            laneRequestTimeoutMs(lane, session.ownRequestTimeoutMs);
+            laneRequestTimeoutMs(
+               lane,
+               session.ownRequestTimeoutMs,
+               options?.statementTimeoutMs,
+            );
          await runBatch(session.connection, laneSettingsBatch(lane, path));
       },
       async cancel(session) {

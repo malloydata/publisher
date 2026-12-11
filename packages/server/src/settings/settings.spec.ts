@@ -82,6 +82,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxResponseBytes": "PUBLISHER_QUERY_MAX_RESPONSE_BYTES",
    "query.defaultRowLimit": "PUBLISHER_QUERY_DEFAULT_ROW_LIMIT",
    "query.timeoutMs": "PUBLISHER_QUERY_TIMEOUT_MS",
+   "query.maxTimeoutMs": "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
@@ -106,6 +107,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "sessions.breaker": "PUBLISHER_SESSIONS_BREAKER",
    "sessions.queryStatementTimeoutMs":
       "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+   "sessions.buildStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
    "sessions.metadataStatementTimeoutMs":
       "PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",

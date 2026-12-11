@@ -5,6 +5,7 @@ import {
    DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
    DEFAULT_SESSIONS_PER_DATABASE,
 } from "../../constants";
+import { statementTimeoutFor } from "../../service/sessions/timeouts";
 import { setting } from "../setting";
 import { boolean, integer, number } from "../types";
 
@@ -99,11 +100,21 @@ export const sessions = [
    setting({
       key: "sessions.queryStatementTimeoutMs",
       type: integer({ min: 0 }),
-      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      default: (resolving) =>
+         statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
          "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a query. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server, which has no server-side statement timeout, it is the session's request timeout, after which the batch is cancelled on the server; the connector's own request timeout (10 min) wins when it is lower. `0` sets none, leaving the connection's.",
-      defaultText: "{query.timeoutMs}",
+      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server, which has no server-side statement timeout, it is the session's request timeout, after which the batch is cancelled on the server; the connector's own request timeout (10 min) wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
+      defaultText: "{query.timeoutMs} less 30 s",
+   }),
+   setting({
+      key: "sessions.buildStatementTimeoutMs",
+      type: integer({ min: 0 }),
+      default: 3_600_000,
+      description:
+         "statement_timeout of a database session lent to a build, in ms; 0 sets none.",
+      notes: "The `statement_timeout` a session gets while it runs a materialization or extract build's statement. A statement past it is cancelled on the database, its session destroyed, and the build fails as a timed-out build does. A connection's `buildStatementTimeoutMs` replaces it for that connection, higher or lower; a connection's own `statementTimeoutMilliseconds` still wins when it is lower. `0` sets none.",
+      defaultText: "`3600000` (60 min)",
    }),
    setting({
       key: "sessions.metadataStatementTimeoutMs",

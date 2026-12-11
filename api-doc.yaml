@@ -580,6 +580,13 @@ paths:
                     The `sessionLimit` of `Connection`: the most sessions this
                     server opens on the connection's database, lowering
                     `sessions.perDatabase` there and never raising it.
+                buildStatementTimeoutMs:
+                  type: integer
+                  minimum: 0
+                  description: >
+                    The `buildStatementTimeoutMs` of `Connection`: a build
+                    statement's timeout on this connection, replacing
+                    `sessions.buildStatementTimeoutMs`, higher or lower.
                 pooler:
                   type: string
                   enum: [none, transaction]
@@ -10088,6 +10095,18 @@ components:
             'If true, returns a simple JSON array of row objects in the form
             {"columnName": value}. If false (default), returns the full Malloy
             result with type metadata for rendering.'
+        timeoutMs:
+          type: integer
+          minimum: 1
+          description: >-
+            Optional. This query's timeout in milliseconds, in place of the
+            server's `query.timeoutMs`, up to the server's `query.maxTimeoutMs`
+            (by default `query.timeoutMs`, so a longer timeout needs an
+            operator to raise it). A value over that cap, or not a whole
+            number of milliseconds of at least 1, is refused with a 400 that
+            names the cap. The query's statements on the database get 30 s
+            less (under 60 s, half; never under 1 s), so the database cancels
+            them first. Absent, `query.timeoutMs` applies.
         versionId:
           type: string
           description: >-
@@ -11113,6 +11132,17 @@ components:
             environment, that names it: when several set one, the lowest wins.
             Applies to Postgres and SQL Server connections; other types ignore it
             for now.
+        buildStatementTimeoutMs:
+          type: integer
+          minimum: 0
+          description: >
+            Optional. The `statement_timeout`, in milliseconds, of a
+            materialization or extract build's statement on this connection's
+            database, replacing `sessions.buildStatementTimeoutMs` (60 min by
+            default) for this connection, higher or lower. A statement past it
+            is cancelled on the database and the build fails as a timed-out
+            build does. `statementTimeoutMilliseconds` still wins when it is
+            lower. `0` sets none. Applies to Postgres connections.
         pooler:
           type: string
           enum: [none, transaction]
