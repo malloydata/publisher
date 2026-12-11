@@ -532,8 +532,9 @@ function builtAfter() {
 }
 const isKept = (c) => KEPT_STATUSES.includes(c.status)
 const RECENT_DAYS = 7  // history_model.RECENT_DAYS: the window the recently_asked view reads
-// The recently-asked rows of the checks a quality number counts from: valid, of a model people use.
-const recentPoints = (rows) => arr(rows).filter((r) => r.verdict === 'VALID' && r.role !== 'candidate')
+// The recently-asked rows of the checks a quality number counts from: valid, of a model people use (the model's
+// in_use, which counts a kept change's own check and never one that was not kept).
+const recentPoints = (rows) => arr(rows).filter((r) => r.verdict === 'VALID' && r.in_use !== false)
 const scoredPoints = (rows) => arr(rows).filter((r) => r.scored > 0 && r.in_use !== false)
 // The trend's points: every scored try of the model in use, and a kept edit's check of every question after it.
 const trendPoints = (rows, cands) => {

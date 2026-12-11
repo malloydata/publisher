@@ -166,6 +166,22 @@ class ModelInUse(unittest.TestCase):
         out = run_sql(self.d, "quality_points", "select check_n, passed from {x} where split = 'all' order by check_n")
         self.assertEqual(out.splitlines(), ["1,3", "2,7"])
 
+    def test_recently_asked_and_stability_read_the_model_in_use(self):
+        """plan C4: recently-asked dropped every candidate's check, kept ones too; stability read baselines only."""
+        out = run_sql(self.d, "recently_asked", "select check_n, in_use from {x} order by check_n")
+        self.assertEqual(out.splitlines(), ["1,true", "2,true", "3,false"])
+        # The kept candidate's check is the latest of the model in use: its two tries on q1 passed.
+        write(self.d, "measurement", [{"run_id": r, "workflow_run_id": "t_2612100000", "kind": "quality", "role": role,
+                                       "candidate_id": c, "content_hash": h, "status": "complete",
+                                       "started_at": f"2026-12-10T0{n}:00:00+00:00"}
+                                      for r, role, c, h, n in (("s1", "baseline", "", "h0", 5),
+                                                               ("s2", "candidate", "t_2612100000_c1", "h1", 6),
+                                                               ("s3", "candidate", "t_2612100000_c2", "h2", 7))])
+        write(self.d, "answer", [{"run_id": r, "qid": "q9", "attempt": 0, "outcome": o}
+                                 for r, o in (("s1", "fail"), ("s2", "pass"), ("s3", "fail"))])
+        out = run_sql(self.d, "question_stability", "select model_key, runs, stability from {x} where qid = 'q9'")
+        self.assertEqual(out, "h1,1,stable_pass")
+
     def test_the_latest_retrieval_point_is_the_kept_candidates_try(self):
         out = run_sql(self.d, "retrieval_points", "select run_id from {x} where is_latest")
         self.assertEqual(out, "q-t_2612100000-2b")

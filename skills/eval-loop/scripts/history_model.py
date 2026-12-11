@@ -830,14 +830,16 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
 SCORED = "outcome in ('pass', 'fail', 'near')"
 
 # Each question's stability over every run of the model people use now: the
-# model (content hash, else version) and set version of the latest baseline
-# or plain measurement, and every such measurement of that same model and
-# set. Only runs that completed (`complete`). `stable_pass` passed every scored try, `stable_fail` failed every one,
+# model (content hash, else version) and set version of the latest
+# measurement of the model in use (`in_use`: a baseline, a plain measure, or
+# a kept change's own check), and every such measurement of that same model
+# and set. Only runs that completed (`complete`). `stable_pass` passed every scored try, `stable_fail` failed every one,
 # `unstable` did both; `held` has no scored try or a key the judge doubted.
 # 100% means every question is a stable pass.
 QUESTION_STABILITY = """with m as (
-      select run_id, target, coalesce(nullif(content_hash, ''), base_version) as model_key, set_sha, started_at
-      from ({measurement}) where kind = 'quality' and {unedited} and {complete}),
+      select m.run_id, m.target, coalesce(nullif(m.content_hash, ''), m.base_version) as model_key, m.set_sha,
+        m.started_at
+      from ({measurement}) m where m.kind = 'quality' and {in_use_m} and {complete}),
     -- each target's own latest model and set: two targets are never compared
     latest as (select target, model_key, set_sha from m
                qualify row_number() over (partition by target order by started_at desc nulls last, run_id desc) = 1),
@@ -1162,7 +1164,9 @@ MIN_HEADLINE = 10
 # headline questions hold, and a pass rate weighted by how many people asked
 # each, a point estimate with no range. Every window holds different
 # questions, so two checks are compared only by whether their ranges overlap.
-RECENTLY_ASKED = """with k as (select workflow_run_id, target, check_n, role, candidate_id, verdict, "at" from ({check})),
+RECENTLY_ASKED = """with k as (select k.workflow_run_id, k.target, k.check_n, k.role, k.candidate_id, k.verdict, k."at",
+            {in_use_k} as in_use
+          from ({check}) k),
     r as (select workflow_run_id, check_n, run_id from ({check_run})),
     q as (select r.workflow_run_id, r.check_n, a.qid, max(coalesce(nullif(a.split, ''), 'none')) as split,
             bool_and(a.outcome = 'pass') as passed
@@ -1177,7 +1181,7 @@ RECENTLY_ASKED = """with k as (select workflow_run_id, target, check_n, role, ca
               and ls.window_end >= k."at" - interval {days} day and ls.window_start <= k."at"
             group by all),
     j as (select asked.*, q.split, q.passed from asked join q using (workflow_run_id, check_n, qid)),
-    t as (select k.workflow_run_id, k.target, k.check_n, k.role, k.candidate_id, k.verdict, k."at",
+    t as (select k.workflow_run_id, k.target, k.check_n, k.role, k.candidate_id, k.verdict, k."at", k.in_use,
             count(j.qid) filter (where j.split in ('holdout', 'test')) as n,
             count(j.qid) filter (where j.split in ('holdout', 'test') and j.passed) as passed,
             count(j.qid) as all_n, count(j.qid) filter (where j.passed) as all_passed,
@@ -2552,7 +2556,7 @@ source: latency_history is {db}.sql(\"\"\"{latency_history}\"\"\") extend {{
 source: recently_asked is {db}.sql(\"\"\"{recently_asked}\"\"\") extend {{
   primary_key: recent_key
   view: by_check is {{
-    select: workflow_run_id, check_n, role, candidate_id, verdict, `at`, window_start, window_end, window_days,
+    select: workflow_run_id, check_n, role, candidate_id, verdict, `at`, in_use, window_start, window_end, window_days,
       n, passed, low, high, all_n, all_passed, all_low, all_high, test_n, test_passed, test_low, test_high,
       asks_covered, window_asks, share_of_window_asks, users_rate
     order_by: `at`
@@ -3250,8 +3254,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
-    part("question_stability", QUESTION_STABILITY, "measurement answer case", unedited=unedited("role"),
-         complete=complete("status"))
+    part("question_stability", QUESTION_STABILITY, "measurement answer case candidate_status",
+         in_use_m=in_use("m"), complete=complete("m.status"))
     part("set_noise", SET_NOISE, "check check_run measurement", unedited_c=unedited("c.role"))
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
@@ -3296,7 +3300,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          in_use_k=in_use("k"))
     all_low, all_high = wilson_sql("all_passed", "all_n")
     test_low, test_high = wilson_sql("test_passed", "test_n")
-    part("recently_asked", RECENTLY_ASKED, "check check_run answer case_ask log_sample",
+    part("recently_asked", RECENTLY_ASKED, "check check_run answer case_ask log_sample candidate_status",
+         in_use_k=in_use("k"),
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
