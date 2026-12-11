@@ -95,7 +95,7 @@ import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
 import { ThemeStore } from "./service/theme_store";
-import { createAdminApp, warnIfAdminHostWidened } from "./routes/admin";
+import { createAdminApp, resolveAdminAllowedHosts } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
 import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
@@ -231,10 +231,14 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // here so a malformed port fails startup before anything binds.
    const ADMIN_PORT = settings.get("admin.port") ?? null;
    const ADMIN_HOST = settings.get("admin.host");
-   const ADMIN_ALLOWED_HOSTS = settings.get("admin.allowedHosts");
-   if (ADMIN_PORT !== null) {
-      warnIfAdminHostWidened(ADMIN_HOST, ADMIN_ALLOWED_HOSTS);
-   }
+   // Resolved here so a bad entry fails startup before storage opens.
+   const ADMIN_ALLOWED_HOSTS =
+      ADMIN_PORT === null
+         ? []
+         : resolveAdminAllowedHosts(
+              ADMIN_HOST,
+              settings.get("admin.allowedHosts"),
+           );
    // The catalog database the admin API finds catalogs in, read here so a malformed
    // storage setting fails startup. Null leaves the catalog routes answering 503.
    const ADMIN_CATALOG_CONFIG =

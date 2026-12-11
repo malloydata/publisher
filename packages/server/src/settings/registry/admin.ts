@@ -24,7 +24,7 @@ export const admin = [
       // the admin operations with it.
       default: "127.0.0.1",
       description: "Host the admin API binds to; {host} does not move it.",
-      notes: "Host binding for the admin API. Deliberately not moved by `PUBLISHER_HOST`: putting the main API on every interface does not expose the admin operations. Widen it only inside the network the orchestrator calls from, never behind a public ingress. A listener off loopback answers only the Host names in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, so list the names its callers use.",
+      notes: "Host binding for the admin API. Deliberately not moved by `PUBLISHER_HOST`: putting the main API on every interface does not expose the admin operations. Widen it only inside the network the orchestrator calls from, never behind a public ingress. A widened listener answers the loopback names plus the Host names in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, so list the names its callers use.",
       aliases: { env: ["PUBLISHER_ADMIN_HOST"], flags: ["--admin_host"] },
    }),
    setting({

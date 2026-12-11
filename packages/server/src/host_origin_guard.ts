@@ -12,7 +12,7 @@ const ENTRY = /^(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*|\[[0-9A-Fa-f:.]+\])$/;
 
 const HOST_ECHO_LIMIT = 100;
 
-/** The hostname the URL parser reads from `host` (`name[:port]`), or null when `host` is anything more. */
+/** The hostname the URL parser reads from `host` (`name[:port]`), or null when it adds userinfo, a path beyond `/`, or query or fragment text. */
 function hostnameOf(host: string): string | null {
    // The URL parser strips tabs and newlines and would read them as part of a name.
    if (/\s/.test(host)) return null;
@@ -41,7 +41,9 @@ function originOf(url: string): string | null {
 /** An `admin.allowedHosts` entry in the form a request's Host is compared in; throws on one outside the grammar. */
 export function normalizeAllowedHost(entry: string): string {
    const hostname = ENTRY.test(entry) ? hostnameOf(entry) : null;
-   if (hostname === null) {
+   // The URL parser reads `10.0.5` as 10.0.0.5 and `0` as 0.0.0.0, so a name it rewrites is refused, not allowed as another address.
+   const rewritten = !entry.startsWith("[") && hostname !== entry.toLowerCase();
+   if (hostname === null || rewritten) {
       throw new Error(
          `admin.allowedHosts: '${entry}' is not a hostname, IPv4 address or bracketed IPv6 address; give no scheme, port or path, and no leading '.' or '*'.`,
       );
@@ -49,12 +51,7 @@ export function normalizeAllowedHost(entry: string): string {
    return hostname;
 }
 
-/**
- * Answers only a Host that is loopback or in `allowedHosts` (port and case
- * ignored), and only a browser that is same-origin, through `refuse`, so a
- * DNS-rebinding or cross-origin page cannot reach what is behind it. A request
- * with no `Origin` and no `Sec-Fetch-Site` is not a browser's and passes.
- */
+/** A request with neither `Origin` nor `Sec-Fetch-Site` is not a browser's, so scripts and the control plane pass. */
 export function hostOriginGuard(
    allowedHosts: readonly string[],
    refuse: (

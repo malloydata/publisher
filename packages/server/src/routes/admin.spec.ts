@@ -16,7 +16,7 @@ import { logger } from "../logger";
 import { settings } from "../settings";
 import { buildRouteApp } from "../test_helpers/route_app";
 import { withSettings } from "../test_helpers/settings_env";
-import { createAdminApp, warnIfAdminHostWidened } from "./admin";
+import { createAdminApp, resolveAdminAllowedHosts } from "./admin";
 
 /** The admin port the variables `env` give a server. */
 const adminPort = (env: Record<string, string>) =>
@@ -978,9 +978,22 @@ describe("the admin listener's Host and Origin guard", () => {
          "",
          "a/b",
          "[::1",
+         // The URL parser would read these as other addresses.
+         "10.0.5",
+         "0",
+         "0x7f000001",
       ]) {
          expect(() => guardedApp([entry])).toThrow(/admin\.allowedHosts/);
+         expect(() => resolveAdminAllowedHosts("127.0.0.1", [entry])).toThrow(
+            /admin\.allowedHosts/,
+         );
       }
+   });
+
+   it("returns the entries normalized, for the callers to pass on", () => {
+      expect(
+         resolveAdminAllowedHosts("127.0.0.1", ["Publisher-Admin", "10.0.0.5"]),
+      ).toEqual(["publisher-admin", "10.0.0.5"]);
    });
 
    it("accepts hostnames with underscores, IPv4 and bracketed IPv6", () => {
@@ -994,12 +1007,12 @@ describe("the admin listener's Host and Origin guard", () => {
          (() => {}) as never,
       );
       try {
-         warnIfAdminHostWidened("127.0.0.1", []);
-         warnIfAdminHostWidened("localhost", []);
-         warnIfAdminHostWidened("::1", []);
-         warnIfAdminHostWidened("0.0.0.0", ["publisher-admin"]);
+         resolveAdminAllowedHosts("127.0.0.1", []);
+         resolveAdminAllowedHosts("localhost", []);
+         resolveAdminAllowedHosts("::1", []);
+         resolveAdminAllowedHosts("0.0.0.0", ["publisher-admin"]);
          expect(warn).not.toHaveBeenCalled();
-         warnIfAdminHostWidened("0.0.0.0", []);
+         resolveAdminAllowedHosts("0.0.0.0", []);
          expect(warn).toHaveBeenCalledTimes(1);
          expect(String(warn.mock.calls[0]?.[0])).toContain(
             "PUBLISHER_ADMIN_ALLOWED_HOSTS",

@@ -17,7 +17,7 @@ import {
    type UnrecoverableProblem,
 } from "../health";
 import { frameAncestorsMiddleware } from "../frame_ancestors";
-import { hostOriginGuard } from "../host_origin_guard";
+import { hostOriginGuard, normalizeAllowedHost } from "../host_origin_guard";
 import { httpMetricsMiddleware } from "../instrumentation";
 import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
@@ -322,16 +322,19 @@ export function registerWatchModeRoutes(
    );
 }
 
-/** Warns once at startup when the listener is off loopback and no name beyond loopback is allowed, which locks out every client that is not on loopback. */
-export function warnIfAdminHostWidened(
+/** The allowed hosts, normalized: a bad entry fails startup here, before anything opens, and a listener off loopback with none listed warns once. */
+export function resolveAdminAllowedHosts(
    bindHost: string,
    allowedHosts: readonly string[],
-): void {
+): readonly string[] {
+   const hosts = allowedHosts.map(normalizeAllowedHost);
    const loopback = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(bindHost);
-   if (loopback || allowedHosts.length > 0) return;
-   logger.warn(
-      `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
-   );
+   if (!loopback && hosts.length === 0) {
+      logger.warn(
+         `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
+      );
+   }
+   return hosts;
 }
 
 /**

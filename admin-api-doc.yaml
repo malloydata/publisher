@@ -45,8 +45,8 @@ info:
     that carries an `Origin` other than its own, or a `Sec-Fetch-Site` other
     than `same-origin` or `none`, is refused too: both answer 403 on every
     route. A request with neither header is not a browser's and passes, as
-    the control plane's, `curl`'s and a script's do. Only `/health*` and
-    `/metrics` answer any `Host`. A proxy that rewrites `Host` owns the host
+    the control plane's, `curl`'s and a script's do. Only `/health*`, and
+    `/metrics` on an admin-only process, answer any `Host`. A proxy that rewrites `Host` owns the host
     check, and a browser behind one is refused.
   version: v0
 servers:
