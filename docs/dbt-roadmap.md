@@ -53,8 +53,9 @@ A dbt developer should be able to:
   lands in a DuckLake catalog through the admin API's loads
   ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)); the `dlt-sync` skill runs a
   dlt pipeline locally and lands each stream that way today. Planned: ingestion declared in the
-  package with `#(ingest)`, which Publisher runs as a one-shot child process per run (JSON on stdin,
-  NDJSON out), never in its own process.
+  package with `#(ingest)`, which Publisher runs as one child per (run, sync), a process (JSON on
+  stdin, NDJSON out) or a child container over a socket, never in its own process
+  ([ingest](ingest.md)).
 - **Open source first.** Capability lands in the open-source Publisher: anything that defines
   _what_ the system can do (a declaration surface, a build mechanic, a check). A managed offering
   can host dbt runs on top of these primitives, and add scheduling against freshness objectives,
@@ -613,13 +614,13 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 
 A sync stream is planned, not built: `#(ingest)` is a reserved route today. Its connector (a dlt
 source file, its settings and a write-only secret) lives on a sync, a resource under the landing
-connection. The tag sits on the `virtual()` source it provides, not on a type: several pipelines
-may ingest the same shape, and the tag is what injects this pipeline's data into this source. It
-takes no `into=`, because the handle names the stream: `shop.orders` is sync `shop`, stream
-`orders`, landed as generations at the package's own address in the catalog `lake` reads. It does not select fields
-with `except:` either. The type picks the fields: a column the stream carries and the type does not
-declare is never landed, so a personal field such as an email cannot reach the lake by being left
-off a list.
+connection. The tag sits on the `virtual()` source it provides, not on a type: several pipelines may
+ingest the same shape, and the tag is what injects this pipeline's data into this source. It takes
+no `into=`, because the handle names the stream: `shop.orders` is sync `shop`, stream `orders`,
+landed as generations at the package's own address in the catalog `lake` reads. It does not select
+fields with `except:` either. The type picks the fields: a column the stream carries and the type
+does not declare is never landed, so a personal field such as an email cannot reach the lake by
+being left off a list.
 
 ```malloy
 ##! experimental.virtual_source
@@ -634,12 +635,12 @@ type: OrdersT is {
 source: orders is lake.virtual('shop.orders')::OrdersT
 ```
 
-`freshness.window` is the author's cadence as the ingest design has it today; its spelling and
-meaning are pending the annotation pass across freshness and schedules, so this sketch does not
-settle it. Each package that ingests a stream pulls its own copy; a second package pulling the same stream
-is allowed, with a warning ([inputs](inputs.md#ownership)). The ingest checks the staged rows against `OrdersT` before it
-commits, so a stream that drifts from the type fails that run and never lands in the table readers
-see.
+`freshness.window` is the author's cadence as the [ingest design](ingest.md) has it today; its
+spelling and meaning are pending the annotation pass across freshness and schedules, so this sketch
+does not settle it. Each package that ingests a stream pulls its own copy; a second package pulling
+the same stream is allowed, with a warning ([inputs](inputs.md#ownership)). The ingest checks the
+staged rows against `OrdersT` before it commits, so a stream that drifts from the type fails that
+run and never lands in the table readers see.
 
 **Ingest and the type** (decided). The type steers dlt: an ingest passes the type's declared
 columns and Malloy types to dlt as column hints, so the table is created in the declared types from

@@ -16,7 +16,7 @@ ownership and reclaim. That holds for a `#(materialize)` source, view or named q
 an `#(extract)` generation, an `#(index)`, the v1 `#@ persist`, and ingest (proposed) once it lands.
 Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified.
 
-A review of this page is invited from the author of the ingest (dlt) design, whose tables would be
+A review of this page is invited from the author of the [ingest](ingest.md) design, whose tables would be
 the next kind to go through these contracts.
 
 ## The contracts
@@ -154,7 +154,7 @@ is a plan entry of its own package's run, as
 [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its instruction,
 manifest entry and status in the same shapes as the others.
 
-*Proposed ([ingest](ingest.md#11-open-questions-and-proposals)):* yes; an ingest is an extract entry
+*Proposed (by the ingest design's authors; see [ingest §11](ingest.md#11-open-questions-and-proposals)):* yes; an ingest is an extract entry
 with `origin: ingest` in its package's run, in the extract's shapes.
 
 **Decision 3 (open, for the maintainers): the serve verdict in v1.** Whether v1 status carries one
