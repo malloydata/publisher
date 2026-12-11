@@ -784,7 +784,13 @@ write on the admin catalog's database).
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
-  lane, the cap, the sessions in use and waiting, the wait and its cause.
+  lane, the cap, the sessions in use and waiting, the wait and its cause. `pool.cause` is a stable
+  value to act on: `breaker` (the database refused a login and no other is tried until the
+  `Retry-After`; another server would meet the same database, so answer rather than retry
+  elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
+  too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
+  cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
+  database). The message always starts `Connection '<name>' has no free database session`.
 - **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
   `CONNECTION LIMIT` included, or a pooler's refusal), the breaker opens (`sessions.breaker`): the
   cap on statement sessions drops to those open less one, at least one, and no other login is

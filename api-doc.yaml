@@ -12100,8 +12100,7 @@ components:
             long it waited; `cause` what it waited on: `queue_full`, `cap`,
             `breaker` (the cap lowered after a refused login), `lane` (its
             lane's ceiling, or other lanes' floors), `statements`,
-            `login_rate` or `total` (the server-wide cap). An open set: read an
-            unrecognized `cause` as `cap`. Absent otherwise.
+            `login_rate` or `total` (the server-wide cap). Absent otherwise.
           required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
@@ -12119,6 +12118,19 @@ components:
               type: integer
             cause:
               type: string
+              enum:
+                [queue_full, cap, breaker, lane, statements, login_rate, total]
+              description: >-
+                Stable and machine-readable. `breaker`: the database refused a
+                login for lack of connections and this server tries none until
+                its cool-down ends (the `Retry-After`); another server of the
+                same fleet meets the same database, so answer it rather than
+                retrying elsewhere. `cap` and `queue_full`: this server's
+                sessions of the database are all in use, or too many
+                statements wait for one. `lane`: the statement's lane is at
+                its ceiling, or the other lanes' floors are held. `statements`:
+                the database's statement cap. `login_rate`: the login token
+                bucket. `total`: this server's sessions across every database.
         unbuiltReason:
           type: string
           description: >-
